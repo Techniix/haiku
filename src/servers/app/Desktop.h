@@ -270,6 +270,7 @@ public:
 									{ return fSnapOverlay.CountRects() > 0; }
 			void				Redraw();
 			void				RedrawBackground();
+			void				WindowShapesChanged();
 
 			bool				ReloadDecor(DecorAddOn* oldDecor);
 
