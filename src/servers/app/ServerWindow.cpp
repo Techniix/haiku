@@ -4493,6 +4493,12 @@ ServerWindow::HandleDirectConnection(int32 bufferState, int32 driverState)
 	// what is still waiting for the next frame must not land on top of it
 	if ((bufferState & B_DIRECT_MODE_MASK) != B_DIRECT_STOP)
 		fDesktop->HWInterface()->FlushPendingFrame();
+	// The application is about to draw there: what is still waiting to reach
+	// the screen must not end up on top of it.
+	if ((bufferState & B_DIRECT_MODE_MASK) != B_DIRECT_STOP) {
+		if (Compositor* compositor = fDesktop->GetCompositor())
+			compositor->FlushLocked();
+	}
 
 	BRegion onScreenContent;
 	fWindow->GetOnScreenContentRegion(&onScreenContent);

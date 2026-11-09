@@ -59,6 +59,7 @@
 #include "BitmapManager.h"
 #include "CursorManager.h"
 #include "CursorSet.h"
+#include "Compositor.h"
 #include "Desktop.h"
 #include "DecorManager.h"
 #include "DrawingEngine.h"
@@ -3499,6 +3500,12 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			bool success = false;
 
 			BReference<ServerBitmap> bitmap(GetBitmap(token), true);
+			// RenkuOS (4e80389657): what the compositor has pending is drawn
+			// before the screen is read
+			if (bitmap != NULL) {
+				if (Compositor* compositor = fDesktop->GetCompositor())
+					compositor->Flush();
+			}
 			::HWInterface* interface = fDesktop->HWInterface();
 			if (bitmap != NULL && interface->IsDoubleBuffered()
 				&& interface->FrontBuffer() != NULL

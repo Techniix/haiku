@@ -485,6 +485,8 @@ Desktop::Desktop(uid_t userID, const char* targetScreen)
 
 Desktop::~Desktop()
 {
+	// its thread uses the desktop
+	fCompositor.Unset();
 	if (fVirtualScreen.HWInterface() != NULL)
 		fVirtualScreen.HWInterface()->SetDamageListener(NULL);
 	delete fScreenCapture;
@@ -546,18 +548,22 @@ Desktop::Init()
 
 	HWInterface()->SetDPMSMode(B_DPMS_ON);
 	HWInterface()->SetDamageListener(fScreenCapture);
-	// Renga (M-30, Kasen phase 1): tear-free drawing, unless the settings
-	// or safe mode say otherwise
-	HWInterface()->StartTearFree();
-
 	// The compositor builds the screen in the back buffer, which not every kind
 	// of screen has. Safe mode is the way back if it doesn't work on a machine.
 	if (fSettings->CompositedDesktop() && HWInterface()->IsDoubleBuffered()
 		&& !_IsSafeMode()) {
 		fCompositor.SetTo(new(std::nothrow) Compositor(this));
+		if (fCompositor.IsSet() && fCompositor->InitCheck() != B_OK)
+			fCompositor.Unset();
 	}
 	debug_printf("app_server: desktop is %scomposited\n",
 		fCompositor.IsSet() ? "" : "not ");
+
+	// Renga (M-30, Kasen phase 1): tear-free drawing, unless the settings
+	// or safe mode say otherwise. The compositor paces its own frames to
+	// the screen, so the frame pacer only runs without it.
+	if (!fCompositor.IsSet())
+		HWInterface()->StartTearFree();
 
 	// Restore brightness
 	{
@@ -1082,6 +1088,8 @@ Desktop::LockDirectScreen(team_id team)
 		HWInterface()->FlushPendingFrame();
 		// Renga (batch 7): BWindowScreen writes the frame buffer itself
 		HWInterface()->DirectAccessChanged(1);
+		if (fCompositor.IsSet())
+			fCompositor->ScreenTaken();
 	}
 
 	return status;
@@ -1095,6 +1103,8 @@ Desktop::UnlockDirectScreen(team_id team)
 		fDirectScreenLock.Unlock();
 		fDirectScreenTeam = -1;
 		HWInterface()->DirectAccessChanged(-1);
+		if (fCompositor.IsSet())
+			fCompositor->ScreenReleased();
 		return B_OK;
 	}
 
