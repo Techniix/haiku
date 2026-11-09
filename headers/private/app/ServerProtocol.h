@@ -440,6 +440,11 @@ enum {
 		// Renga (M-30): bool enabled; replies status_t (B_NOT_ALLOWED in
 		// safe mode, B_UNSUPPORTED without a back buffer)
 
+	// RenkuOS (M-22 item 2, Kasen phase 2): composited desktop, applies
+	// from the next start of app_server
+	AS_SET_COMPOSITED_DESKTOP,
+	AS_GET_COMPOSITED_DESKTOP,
+
 	AS_LAST_CODE
 };
 
