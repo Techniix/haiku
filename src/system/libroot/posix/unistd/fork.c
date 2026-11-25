@@ -187,18 +187,23 @@ vfork(void)
 {
 	thread_id thread;
 
-	// exec*() uses malloc(), so the heap needs to continue working
-	// in vfork()ed children.
+	// exec*() in the child takes the env and heap locks: none may be held now
+	defer_signals();
+	__env_before_fork();
 	__heap_before_fork();
 
 	thread = _kern_fork();
 	if (thread == 0) {
 		// we are the child
 		__heap_after_fork_child();
+		__env_after_fork_child();
 	} else {
 		// we are the parent
 		__heap_after_fork_parent();
+		__env_after_fork_parent();
 	}
+
+	undefer_signals();
 
 	if (thread < 0) {
 		// something went wrong
