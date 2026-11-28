@@ -39,7 +39,9 @@ mkdir -p "$downloads"
 # preconnect, which a one-shot nc would answer and then be gone)
 (
 	while :; do
-		nc -l -p $port -s 127.0.0.1 < /tmp/rg-use-response > /dev/null 2>&1
+		nc -l -p $port -s 127.0.0.1 < /tmp/rg-use-response > /dev/null 2>&1 &
+		echo $! > /tmp/rg-use-nc.pid
+		wait $!
 	done
 ) &
 server=$!
@@ -62,6 +64,18 @@ wait_for() {
 	return 1
 }
 
+# Chromium's processes (and its crash handler), from /proc: pgrep -f and
+# pkill -f cannot find them under Renguin, whose /proc/<pid>/cmdline of
+# another process is a 64-character copy that ends inside the binary's
+# path (".../usr/lib/chromium/chromiu")
+chromium_pids() {
+	for entry in /proc/[0-9]*; do
+		case $(tr '\0' ' ' < "$entry/cmdline" 2>/dev/null) in
+		*usr/lib/chromium/*) echo "${entry#/proc/}" ;;
+		esac
+	done
+}
+
 # ends the browser $1 with SIGTERM; RESULT quit_<name> line
 quit_browser() {
 	browser=$1
@@ -76,10 +90,13 @@ quit_browser() {
 	status=$?
 	[ "$rc" = timeout ] || rc=$status
 	sleep 2
-	left=$(pgrep -f /usr/lib/chromium/chromium | wc -l)
-	pkill -KILL -f /usr/lib/chromium/chromium 2>/dev/null
+	left=$(chromium_pids | wc -l)
+	[ "$left" -gt 0 ] && kill -KILL $(chromium_pids) 2>/dev/null
 	dumps=$(find "$profile" -name '*.dmp' 2>/dev/null | wc -l)
-	echo "RESULT quit_$name rc=$rc secs=$seconds left=$left dumps=$dumps"
+	# Chromium's own word on its children, per browser (the kernel's fault
+	# log is capped per boot)
+	crashes=$(grep -c -E 'exited unexpectedly|has crashed|launch failed|Received signal|crashed' "$log")
+	echo "RESULT quit_$name rc=$rc secs=$seconds left=$left dumps=$dumps crashes=$crashes"
 	rc=
 }
 
@@ -143,9 +160,11 @@ for child in $(children "$browser"); do
 		others=$((others + 1))
 	fi
 done
+# one GPU process start per "in process gpu-process" line: more is a
+# restart; and none may have died
 gpu=$(grep -c 'in process gpu-process' "$log")
-[ "$gpu" -gt 1 ] && gpu=1
-echo "RESULT processes zygote=$zygotes renderer=$renderers gpu=$gpu utility=$((others - gpu))"
+gpu_failures=$(grep -c -E 'GPU process exited unexpectedly|GPU process launch failed|GPU process has crashed|GPU process isn.t usable' "$log")
+echo "RESULT processes zygote=$zygotes renderer=$renderers gpu=$gpu utility=$((others - (gpu > 0 ? 1 : 0))) gpu_failures=$gpu_failures"
 echo "$processes" | head -n 16 | sed 's/^/INFO process (pid ppid): /'
 echo "RESULT script $(console renguin-script-ok)"
 echo "RESULT size $(console renguin-size)"
@@ -161,8 +180,9 @@ quit_browser "$browser" first
 grep -E 'FATAL|Check failed|Received signal|exited unexpectedly|launch failed|crashed' "$log" \
 	| cut -c 1-240 | head -n 10 | sed 's/^/INFO /'
 kill "$server" 2>/dev/null
-pkill -f "nc -l -p $port" 2>/dev/null
 wait "$server" 2>/dev/null
+kill "$(cat /tmp/rg-use-nc.pid 2>/dev/null)" 2>/dev/null
+rm -f /tmp/rg-use-nc.pid
 
 # 2. the downloaded clip, played from the Downloads folder
 rm -rf "$profile"

@@ -682,7 +682,10 @@ ensure_linux_user()
 	/proc/<pid>/task (the GPU process CHECKs it), so --no-zygote,
 	--in-process-gpu and the in-process network service are gone: the
 	zygote, renderers, the GPU process and the network service run as on
-	Linux. What stays: --no-sandbox, since the sandbox needs user, PID and
+	Linux (review of PR 63: Debian roots get the same file as
+	/etc/chromium.d/renguin, which Debian's launcher sources, and
+	--disable-gpu only while there is no /dev/dri/renderD128).
+	What stays: --no-sandbox, since the sandbox needs user, PID and
 	network namespaces and seccomp-bpf with SIGSYS (coordinator,
 	2026-11-28: off by default, said plainly in the note and in the
 	Renguin Manager; a separate item); --disable-gpu, since a Linux root
@@ -705,8 +708,11 @@ static const char* kChromiumConf =
 	"	mkdir -p \"$HOME/.config/renguin\" && : > "
 		"\"$HOME/.config/renguin/chromium-sandbox-noted\"\n"
 	"fi\n"
-	"CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --no-sandbox --disable-gpu "
-		"--ozone-platform=wayland\"\n";
+	"CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland\"\n"
+	"# No GL driver reaches Renga's GPUs without a DRM render node: software\n"
+	"# compositing then (the GPU process would fail and leave no frame).\n"
+	"[ -e /dev/dri/renderD128 ] || CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS "
+		"--disable-gpu\"\n";
 
 
 static bool
@@ -734,9 +740,10 @@ linux_setting(const char* name, bool fallback)
 	program reading it at the same moment never sees it half written.
 */
 static void
-write_root_file(const char* linuxPath, const char* text, mode_t mode)
+write_file_in_root(const std::string& root, const char* linuxPath,
+	const char* text, mode_t mode)
 {
-	std::string path = root_path(linuxPath);
+	std::string path = root + linuxPath;
 	FILE* file = fopen(path.c_str(), "r");
 	if (file != NULL) {
 		// (batch 14: the whole file; the bwrap shim is larger than 4 KB)
@@ -753,7 +760,7 @@ write_root_file(const char* linuxPath, const char* text, mode_t mode)
 	std::string linuxFile(linuxPath);
 	for (size_t slash = linuxFile.find('/', 1); slash != std::string::npos;
 			slash = linuxFile.find('/', slash + 1))
-		mkdir(root_path(linuxFile.substr(0, slash).c_str()).c_str(), 0755);
+		mkdir((root + linuxFile.substr(0, slash)).c_str(), 0755);
 	char temporary[PATH_MAX];
 	snprintf(temporary, sizeof(temporary), "%s.%ld", path.c_str(),
 		(long)getpid());
@@ -769,13 +776,53 @@ write_root_file(const char* linuxPath, const char* text, mode_t mode)
 
 
 static void
+write_root_file(const char* linuxPath, const char* text, mode_t mode)
+{
+	write_file_in_root(kRoot, linuxPath, text, mode);
+}
+
+
+/*!	Batch 16 (review of PR 63): the other Linux roots
+	(/boot/system/non-packaged/compat/linux-roots/<name>, the Debian root
+	of batch 14) whose Chromium launcher is Debian's: it sources every file
+	in /etc/chromium.d, with the same CHROMIUM_FLAGS variable.
+*/
+static std::vector<std::string>
+debian_roots()
+{
+	std::vector<std::string> roots;
+	std::string parent(kRoot);
+	parent = parent.substr(0, parent.rfind('/')) + "/linux-roots";
+	DIR* directory = opendir(parent.c_str());
+	if (directory == NULL)
+		return roots;
+	while (dirent* entry = readdir(directory)) {
+		if (entry->d_name[0] == '.')
+			continue;
+		std::string root = parent + "/" + entry->d_name;
+		if (exists(root + "/etc/debian_version"))
+			roots.push_back(root);
+	}
+	closedir(directory);
+	return roots;
+}
+
+
+static void
 ensure_chromium_flags()
 {
+	std::vector<std::string> debian = debian_roots();
 	if (!linux_setting("chromium_flags", true)) {
 		unlink(root_path("/etc/chromium/renguin.conf").c_str());
+		for (size_t i = 0; i < debian.size(); i++)
+			unlink((debian[i] + "/etc/chromium.d/renguin").c_str());
 		return;
 	}
 	write_root_file("/etc/chromium/renguin.conf", kChromiumConf, 0644);
+	for (size_t i = 0; i < debian.size(); i++) {
+		write_file_in_root(debian[i], "/etc/chromium.d/renguin",
+			kChromiumConf, 0644);
+	}
 }
 
 

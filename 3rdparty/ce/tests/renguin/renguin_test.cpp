@@ -647,6 +647,27 @@ run_chromium_dump(const char* name, const char* extraFlags,
 }
 
 
+/*!	Batch 16 (review of PR 63): ends every Linux Chromium process (and its
+	crash handler) natively; returns how many there were. Haiku keeps the
+	host path of a team's binary in its arguments, which name
+	".../usr/lib/chromium/".
+*/
+static int
+kill_chromium_teams()
+{
+	int killed = 0;
+	team_info team;
+	int32 cookie = 0;
+	while (get_next_team_info(&cookie, &team) == B_OK) {
+		if (strstr(team.args, "/usr/lib/chromium/") != NULL
+			&& kill_team(team.team) == B_OK) {
+			killed++;
+		}
+	}
+	return killed;
+}
+
+
 /*!	Batch 12 (hardware report, 2026-11-21): plain "chromium" in a window,
 	with Chromium's process model and Alpine's launcher (so the flags of
 	/etc/chromium/renguin.conf, without --single-process), on Renga's
@@ -682,12 +703,15 @@ run_chromium_window(const char* name, int seconds)
 		"rc=$?; echo linux-status $rc >&2; exit $rc' "
 		"> /dev/null 2> /tmp/rg-chrome-win.err; "
 		"printf 'CE-RC:%%d\\n' $?; }; "
-		"timeout 20 /bin/linux pkill -f /usr/lib/chromium/chromium; "
+		"true; "
 		"%s/bin/busybox grep -c -E 'CONSOLE.*renguin-chromium-ok 123 number "
 		"42' /tmp/rg-chrome-win.err", seconds, kRoot);
 	bigtime_t started = system_time();
 	std::string output = run_with_heartbeat(command);
 	bigtime_t took = system_time() - started;
+	// what is left of it (pkill -f cannot find it: Renguin's
+	// /proc/<pid>/cmdline of another process is a 64-character copy)
+	kill_chromium_teams();
 	int status = -1;
 	size_t marker = output.find("CE-RC:");
 	if (marker != std::string::npos)
@@ -775,10 +799,13 @@ compositor_window_size(const char* title)
 
 //! Lines of the kernel log that report a fault of a Linux Chromium thread.
 static int
-chromium_faults_logged()
+chromium_faults_logged(bool all = false)
 {
-	std::string count = run("grep -c 'foreign ABI fault: thread .*(team "
-		"[0-9]*, chromium)' /var/log/syslog 2>/dev/null");
+	std::string count = run(all
+		? "grep -c 'foreign ABI fault: thread [0-9]* (team' /var/log/syslog "
+			"2>/dev/null"
+		: "grep -c 'foreign ABI fault: thread .*(team [0-9]*, chromium)' "
+			"/var/log/syslog 2>/dev/null");
 	return atoi(count.c_str());
 }
 
@@ -787,8 +814,10 @@ chromium_faults_logged()
 	pages media.html and play.html), with the flags users get (Alpine's
 	launcher and /etc/chromium/renguin.conf: no sandbox, the zygote and the
 	GPU process as on Linux). Nothing needs a network.
-	  chrome.usable_processes   while it runs: a zygote, a renderer and
-	                            the GPU process, each its own process
+	  chrome.usable_processes   a zygote, a renderer and exactly one GPU
+	                            process start with no GPU process failure
+	                            (process tree from /proc/<pid>/status; the
+	                            GPU process's own log line)
 	  chrome.usable_script      the page's script ran
 	  chrome.usable_window_size --window-size=900,700 is the size of the
 	                            compositor's window (app_server's frame,
@@ -803,8 +832,12 @@ chromium_faults_logged()
 	                            clip from ~/Downloads (file://)
 	  chrome.usable_quit        both browsers end on SIGTERM with status
 	                            0 within 30 s, leave no Chromium process
-	                            and no crash dump, and no Chromium thread
-	                            faulted (kernel log)
+	                            (counted from /proc: pgrep -f cannot see
+	                            them) and no crash dump, their logs report
+	                            no crashed or failed child, and no Linux
+	                            thread faulted during the run (the
+	                            kernel's fault log holds 64 per boot: a
+	                            full log fails the check)
 */
 static void
 run_chromium_usable()
@@ -815,7 +848,7 @@ run_chromium_usable()
 			"missing)", socketPath);
 		return;
 	}
-	int faultsBefore = chromium_faults_logged();
+	int faultsBefore = chromium_faults_logged(true);
 	// usable.sh says when its page is up (/tmp/rg-chrome-use.ready); the
 	// window is measured here, on Renga's side, and the size handed back
 	static volatile bool sUsableDone;
@@ -849,14 +882,16 @@ run_chromium_usable()
 	sUsableDone = true;
 	pthread_join(measurer, NULL);
 	delete application;
-	int faults = chromium_faults_logged() - faultsBefore;
+	int faults = chromium_faults_logged(true) - faultsBefore;
 
 	std::string processes = result_value(output, "processes");
-	int zygote = 0, renderer = 0, gpu = 0, utility = 0;
-	sscanf(processes.c_str(), "zygote=%d renderer=%d gpu=%d utility=%d",
-		&zygote, &renderer, &gpu, &utility);
+	int zygote = 0, renderer = 0, gpu = 0, utility = 0, gpuFailures = -1;
+	sscanf(processes.c_str(), "zygote=%d renderer=%d gpu=%d utility=%d "
+		"gpu_failures=%d", &zygote, &renderer, &gpu, &utility, &gpuFailures);
+	// one GPU process start and no GPU process failure (a restart shows as
+	// a second start)
 	report("chrome.usable_processes", zygote >= 1 && renderer >= 1
-			&& gpu == 1, "%s (%.1f s for the whole run)",
+			&& gpu == 1 && gpuFailures == 0, "%s (%.1f s for the whole run)",
 		processes.c_str(), took / 1000000.0);
 
 	std::string script = result_value(output, "script");
@@ -900,12 +935,19 @@ run_chromium_usable()
 
 	std::string first = result_value(output, "quit_first");
 	std::string second = result_value(output, "quit_second");
+	// the kernel logs at most 64 faults of Linux threads per boot
+	// (foreign_personality_fault()): past that, faults are not counted
+	const int kFaultLogCap = 64;
+	bool faultsCounted = faultsBefore + faults < kFaultLogCap;
 	bool clean = first.find("rc=0 ") == 0 && second.find("rc=0 ") == 0
-		&& first.find(" left=0 dumps=0") != std::string::npos
-		&& second.find(" left=0 dumps=0") != std::string::npos
-		&& faults == 0;
+		&& first.find(" left=0 dumps=0 crashes=0") != std::string::npos
+		&& second.find(" left=0 dumps=0 crashes=0") != std::string::npos
+		&& faults == 0 && faultsCounted;
 	report("chrome.usable_quit", clean, "first [%s], second [%s], %d "
-		"Chromium faults logged", first.c_str(), second.c_str(), faults);
+		"Linux thread faults logged during the run%s (%d before; the kernel "
+		"logs at most %d per boot)", first.c_str(), second.c_str(), faults,
+		faultsCounted ? "" : ", LOG FULL: faults not counted",
+		faultsBefore, kFaultLogCap);
 
 	if (output.find("RESULT done") == std::string::npos
 		|| !clean || video.empty() || fileVideo.empty()) {
