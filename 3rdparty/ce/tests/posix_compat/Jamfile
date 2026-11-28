@@ -114,6 +114,17 @@ Application thread_stack_test :
 	thread_stack_test.cpp
 ;
 
+# __thread in threads on the kernel's stacks and on stacks of their own:
+# the program's TLS, a DT_NEEDED library's and dlopen()ed libraries'
+# (runtime_loader's dynamic TLS; batch 15's llvmpipe crash).
+for lib in needed early late gone reuse {
+	SharedLibrary libthread_tls_$(lib).so : thread_tls_lib_$(lib).c ;
+}
+Application thread_tls_test :
+	thread_tls_test.cpp
+	: libthread_tls_needed.so
+;
+
 # Memory semantics V8 and PartitionAlloc rely on (kernel VM only).
 Application vm_semantics_test :
 	vm_semantics_test.cpp
@@ -152,5 +163,8 @@ LINKFLAGS on execinfo_test += -Wl,-z,separate-code
 
 if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests : affinity_test epoll_test execinfo_test proc_test eventfd_test getdents_test inotify_test libc_ext_test memfd_test seqpacket_test
-		mqueue_test quic_udp_test shm_test signalfd_test socket_ext_test tcp_close_test tcp_info_test tcp_keepalive_test thread_atexit_test thread_stack_test timerfd_test ucontext_test user_locks_test vm_semantics_test ;
+		mqueue_test quic_udp_test shm_test signalfd_test socket_ext_test tcp_close_test tcp_info_test tcp_keepalive_test thread_atexit_test thread_stack_test thread_tls_test timerfd_test ucontext_test user_locks_test vm_semantics_test ;
+	AddFilesToHaikuImage system non-packaged lib : libthread_tls_needed.so
+		libthread_tls_early.so libthread_tls_late.so libthread_tls_gone.so
+		libthread_tls_reuse.so ;
 }
