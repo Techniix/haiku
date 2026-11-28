@@ -10,6 +10,7 @@
 
 #include <support/TLS.h>
 
+#include <locks.h>
 #include <tls.h>
 
 #include <util/kernel_cpp.h>
@@ -64,7 +65,8 @@ private:
 
 			unsigned	_Generation() const;
 
-			status_t	_ResizeVector(unsigned minimumSize);
+			status_t	_ResizeVector(unsigned minimumSize,
+							unsigned generation);
 
 			TLSBlock**	fVector;
 			Generation*	fGeneration;
@@ -73,6 +75,16 @@ private:
 
 
 TLSBlockTemplates*	TLSBlockTemplates::fInstance;
+
+// Guards the block templates. load_library() and unload_library() change
+// them (under the runtime_loader's lock), while get_tls_address() reads them
+// from any thread without that lock: a thread's first access to a module's
+// TLS copies the module's template, and fTemplates may be reallocated by a
+// dlopen() in another thread meanwhile. The fast path of get_tls_address()
+// (the thread's block exists and its vector is up to date) takes no lock.
+// Lock order: the runtime_loader lock, then this one, then the heap lock.
+static const char* const kTLSLockName = "runtime_loader TLS";
+static recursive_lock sTLSLock = RECURSIVE_LOCK_INITIALIZER(kTLSLockName);
 
 
 void
@@ -108,6 +120,7 @@ TLSBlockTemplates::Get()
 unsigned
 TLSBlockTemplates::Register(const TLSBlockTemplate& block)
 {
+	RecursiveLocker _(sTLSLock);
 	unsigned dso;
 
 	if (!fFreeDSOs.empty()) {
@@ -130,16 +143,31 @@ TLSBlockTemplates::Unregister(unsigned dso)
 	if (dso == unsigned(-1))
 		return;
 
-	fGeneration++;
+	RecursiveLocker _(sTLSLock);
+
+	// Stamp the freed slot with the new generation: every thread whose
+	// vector is older then drops its block for this slot on its next access.
+	// Without it the slot kept the generation of its registration, so a
+	// thread that made any TLS access between this unload and the slot's
+	// reuse by the next module (its vector caught up with the generation)
+	// went on using the unloaded module's block for the new module: another
+	// module's data and size (Mesa's llvmpipe crashed in LLVM 21's
+	// timeTraceProfilerBegin() on a non-null TimeTraceProfilerInstance).
+	unsigned generation = fGeneration + 1;
+	fTemplates[dso].SetGeneration(generation);
 	fFreeDSOs.push_back(dso);
+	__atomic_store_n(&fGeneration, generation, __ATOMIC_RELEASE);
 }
 
 
 void
 TLSBlockTemplates::SetBaseAddress(unsigned dso, addr_t baseAddress)
 {
-	if (dso != unsigned(-1))
-		fTemplates[dso].SetBaseAddress(baseAddress);
+	if (dso == unsigned(-1))
+		return;
+
+	RecursiveLocker _(sTLSLock);
+	fTemplates[dso].SetBaseAddress(baseAddress);
 }
 
 
@@ -149,6 +177,13 @@ TLSBlockTemplates::GetGeneration(unsigned dso) const
 	if (dso == unsigned(-1))
 		return fGeneration;
 	return fTemplates[dso].Generation();
+}
+
+
+unsigned
+TLSBlockTemplates::CurrentGeneration() const
+{
+	return __atomic_load_n(&fGeneration, __ATOMIC_ACQUIRE);
 }
 
 
@@ -233,23 +268,37 @@ DynamicThreadVector::DestroyAll()
 TLSBlock&
 DynamicThreadVector::operator[](unsigned dso)
 {
-	unsigned generation = TLSBlockTemplates::Get().GetGeneration(-1);
-	if (_Generation() < generation) {
-		// We need to destroy any blocks whose DSO generation has changed
-		// to be greater than our own generation.
-		for (unsigned dsoIndex = 0; dsoIndex < _Size(); dsoIndex++) {
+	TLSBlockTemplates& templates = TLSBlockTemplates::Get();
+	unsigned generation = templates.CurrentGeneration();
+
+	// Fast path, without the lock: the vector is up to date and has a block.
+	if (_DoesExist() && _Generation() == generation && dso < _Size()) {
+		TLSBlock& block = (*fVector)[dso + 1];
+		if (!block.IsInvalid())
+			return block;
+	}
+
+	RecursiveLocker _(sTLSLock);
+	generation = templates.GetGeneration(-1);
+
+	if (_DoesExist() && _Generation() < generation) {
+		// Destroy the blocks of the slots that were unloaded (and maybe
+		// reused by another module) since this vector was last brought up
+		// to date. Slots past the templates' count have no blocks.
+		unsigned count = std::min(_Size(), templates.Count());
+		for (unsigned dsoIndex = 0; dsoIndex < count; dsoIndex++) {
 			TLSBlock& block = (*fVector)[dsoIndex + 1];
-			unsigned dsoGeneration
-				= TLSBlockTemplates::Get().GetGeneration(dsoIndex);
-			if (dsoGeneration > _Generation() && dsoGeneration <= generation)
+			if (!block.IsInvalid()
+				&& templates.GetGeneration(dsoIndex) > _Generation()) {
 				block.Destroy();
+			}
 		}
 
 		fGeneration->SetCounter(generation);
 	}
 
 	if (_Size() <= dso) {
-		status_t result = _ResizeVector(dso + 1);
+		status_t result = _ResizeVector(dso + 1, generation);
 		if (result != B_OK)
 			return fNullBlock;
 	}
@@ -275,7 +324,7 @@ DynamicThreadVector::_Generation() const
 
 
 status_t
-DynamicThreadVector::_ResizeVector(unsigned minimumSize)
+DynamicThreadVector::_ResizeVector(unsigned minimumSize, unsigned generation)
 {
 	static const unsigned kInitialSize = 4;
 	unsigned size = std::max(minimumSize, kInitialSize);
@@ -293,6 +342,13 @@ DynamicThreadVector::_ResizeVector(unsigned minimumSize)
 		fGeneration = new Generation;
 		if (fGeneration == NULL)
 			return B_NO_MEMORY;
+
+		// A new vector has no blocks, so it is up to date. It used to
+		// start at 0: after any unload (generation > 0) the thread's next
+		// access destroyed every block of a module loaded after that unload,
+		// the ones it had just made included (their values were reset and
+		// pointers to them dangled).
+		fGeneration->SetCounter(generation);
 	}
 
 	*(Generation**)*fVector = fGeneration;
@@ -317,5 +373,13 @@ void
 destroy_thread_tls()
 {
 	DynamicThreadVector().DestroyAll();
+}
+
+
+status_t
+tls_reinit_after_fork()
+{
+	recursive_lock_init(&sTLSLock, kTLSLockName);
+	return B_OK;
 }
 

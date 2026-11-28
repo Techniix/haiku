@@ -787,6 +787,17 @@ enter_userspace(Thread* thread, UserThreadEntryArguments* args)
 				sizeof(tls)) != B_OK) {
 			return B_BAD_ADDRESS;
 		}
+
+		// Renga (2026-11-28): the slots tls_allocate() hands out start out
+		// NULL too. A stack the kernel creates is a fresh area, but one the
+		// program supplies (pthread_attr_setstack(), spawn_thread() with a
+		// stack_address) holds whatever its memory held, so tls_get() on
+		// those slots returned garbage in such threads (thread_tls_test).
+		if (!foreignABI && user_memset(
+				(addr_t*)thread->user_local_storage + TLS_FIRST_FREE_SLOT, 0,
+				TLS_SIZE - sizeof(tls)) != B_OK) {
+			return B_BAD_ADDRESS;
+		}
 	} else {
 		// This is a fork()ed thread.
 
