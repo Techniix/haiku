@@ -774,7 +774,12 @@ also selects `mesa_upgrade_test` and is refused, see above).
   finalizers then ran twice). Three libraries: A, `dlopen()`ed, opens B in
   its constructor and closes it in its destructor; B needs C. Each
   destructor logs its letter; per child (`exit`, `dlclose`): exit status 0,
-  A, B and C once each, B before C.
+  A, B and C once each, B before C. fix/rld-tls-hardening adds D (needs E),
+  whose destructor calls a hook of the test, and three children checked for
+  their exact log: `busy_dlclose` (`exit()` waits for another thread's
+  `dlclose()` in progress), `join_loader` (a destructor run by `exit()`
+  joins a thread that uses `dlopen()`: no deadlock) and `fork_dlclose` (a
+  child `fork()`ed from such a destructor unmaps on `dlclose()`).
 - **renga_depot** (renga-* images, `renga_depot_test`, suite directory
   `package_priority`; batch 12): Renga Depot's first part, through
   HaikuDepot's harness hook ('Trdp', harness images only): the window and

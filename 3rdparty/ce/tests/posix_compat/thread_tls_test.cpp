@@ -33,19 +33,43 @@
 	  tls.concurrent_dlopen  threads starting and using TLS while another
 	                         thread loads and unloads TLS libraries
 	Each check runs for both kinds of thread.
+
+	fix/rld-tls-hardening, in child processes:
+	  tls.concurrent_churn   28 copies of one library (distinct TLS
+	                         modules, the templates grow 8 -> 16 -> 32):
+	                         two threads load and unload them all while
+	                         four threads dlopen() them and use their TLS,
+	                         and new threads make first accesses; each
+	                         access sees the initial contents or what that
+	                         thread last wrote, never another module's
+	  tls.signal_slow_path   a SIGUSR1 handler that uses the TLS of the 28
+	                         modules, sent to new threads in the middle of
+	                         their first accesses (the slow path)
+	  tls.fresh_many_modules a new team loads the 28 modules, then new
+	                         threads make their first accesses: the
+	                         runtime_loader heap's realloc() never grew the
+	                         heap, so a thread's vector stopped growing and
+	                         get_tls_address() returned NULL (found by the
+	                         first version of signal_slow_path)
+	A CE-INFO line gives the cost of the fast and the slow path.
 */
 
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <OS.h>
 #include <TLS.h>
+#include <image.h>
 
 
 #define SUITE "thread_tls"
@@ -658,9 +682,693 @@ check_concurrent_dlopen()
 }
 
 
-int
-main()
+// #pragma mark - many modules: churn, signals, cost
+
+
+/*!	fix/rld-tls-hardening. libthread_tls_churn.so is copied to
+	kChurnModules file names, which load as as many distinct TLS modules:
+	with the program's, the DT_NEEDED library's and the early one they make
+	the templates' vector grow at least 8 -> 16 -> 32 while other threads
+	are in get_tls_address()'s slow path. Each part runs in a child process
+	of its own (a fresh vector of templates each time; a crash or a hang
+	ends only the child), which writes one result line to a pipe.
+*/
+static const int kChurnModules = 28;
+static const int kChurnRounds = 3;
+static const bigtime_t kChurnRoundTime = 600000;
+static const bigtime_t kSignalTime = 1000000;
+static const unsigned kChurnInitial = 0x4348524e;
+
+static char sChurnDirectory[64];
+static char sChurnPaths[kChurnModules][128];
+
+struct ChurnHandle {
+	void*			handle;
+	unsigned*		(*value)(void);
+	unsigned char*	(*zeroes)(void);
+	unsigned		(*size)(void);
+};
+
+
+static bool
+churn_open(int index, ChurnHandle& module)
 {
+	module.handle = dlopen(sChurnPaths[index], RTLD_NOW | RTLD_LOCAL);
+	if (module.handle == NULL)
+		return false;
+	module.value = (unsigned* (*)(void))dlsym(module.handle,
+		"tls_churn_value_address");
+	module.zeroes = (unsigned char* (*)(void))dlsym(module.handle,
+		"tls_churn_zeroes_address");
+	module.size = (unsigned (*)(void))dlsym(module.handle,
+		"tls_churn_zeroes_size");
+	if (module.value == NULL || module.zeroes == NULL || module.size == NULL) {
+		dlclose(module.handle);
+		module.handle = NULL;
+		return false;
+	}
+	return true;
+}
+
+
+static void
+churn_paths(const char* directory)
+{
+	strlcpy(sChurnDirectory, directory, sizeof(sChurnDirectory));
+	for (int i = 0; i < kChurnModules; i++) {
+		snprintf(sChurnPaths[i], sizeof(sChurnPaths[i]),
+			"%s/libthread_tls_churn_%02d.so", directory, i);
+	}
+}
+
+
+static bool
+copy_file(const char* from, const char* to)
+{
+	int in = open(from, O_RDONLY);
+	if (in < 0)
+		return false;
+	int out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	if (out < 0) {
+		close(in);
+		return false;
+	}
+	char buffer[16384];
+	ssize_t length;
+	bool ok = true;
+	while ((length = read(in, buffer, sizeof(buffer))) > 0)
+		ok &= write(out, buffer, length) == length;
+	close(in);
+	close(out);
+	return ok && length == 0;
+}
+
+
+/*!	Copies libthread_tls_churn.so (found through the images of the team
+	once loaded) into a new directory under /tmp.
+*/
+static bool
+make_churn_copies()
+{
+	char directory[] = "/tmp/thread_tls_churn_XXXXXX";
+	if (mkdtemp(directory) == NULL)
+		return false;
+	churn_paths(directory);
+
+	void* handle = dlopen("libthread_tls_churn.so", RTLD_NOW | RTLD_LOCAL);
+	if (handle == NULL)
+		return false;
+	char path[B_PATH_NAME_LENGTH] = "";
+	image_info info;
+	int32 cookie = 0;
+	while (get_next_image_info(B_CURRENT_TEAM, &cookie, &info) == B_OK) {
+		if (strstr(info.name, "libthread_tls_churn.so") != NULL) {
+			strlcpy(path, info.name, sizeof(path));
+			break;
+		}
+	}
+	dlclose(handle);
+
+	bool ok = path[0] != '\0';
+	for (int i = 0; ok && i < kChurnModules; i++)
+		ok = copy_file(path, sChurnPaths[i]);
+	return ok;
+}
+
+
+static void
+remove_churn_copies()
+{
+	for (int i = 0; i < kChurnModules; i++)
+		unlink(sChurnPaths[i]);
+	rmdir(sChurnDirectory);
+}
+
+
+static volatile bool sChurnStop;
+static int32 sChurnChecks;
+static int32 sChurnFailures;
+static int32 sChurnCycles;
+static int32 sChurnFresh;
+static char sChurnError[160];
+
+
+static void
+churn_fail(const char* format, ...)
+{
+	if (atomic_add(&sChurnFailures, 1) != 0)
+		return;
+	va_list args;
+	va_start(args, format);
+	vsnprintf(sChurnError, sizeof(sChurnError), format, args);
+	va_end(args);
+}
+
+
+static unsigned
+churn_tag(int thread, int module, unsigned sequence)
+{
+	return 0x80000000u | (thread << 20) | (module << 12)
+		| (sequence & 0xfff);
+}
+
+
+/*!	Checks the calling thread's block of \a module: its initial contents,
+	or the value this thread last wrote to it (\a last, 0 if none) while
+	the module stayed loaded. Anything else is another module's block.
+*/
+static void
+churn_check(const ChurnHandle& module, int index, unsigned last,
+	const char* who)
+{
+	atomic_add(&sChurnChecks, 1);
+	unsigned value = *module.value();
+	if (value == kChurnInitial) {
+		unsigned char* zeroes = module.zeroes();
+		for (unsigned i = 0; i < module.size(); i++) {
+			if (zeroes[i] != 0) {
+				churn_fail("%s: module %d .tbss byte %u is 0x%02x", who,
+					index, i, zeroes[i]);
+				return;
+			}
+		}
+		return;
+	}
+	if (last == 0 || value != last) {
+		churn_fail("%s: module %d value 0x%x (want 0x%x or 0x%x)", who, index,
+			value, kChurnInitial, last);
+	}
+}
+
+
+static void*
+churn_loader(void* data)
+{
+	int index = (int)(addr_t)data;
+	ChurnHandle modules[kChurnModules];
+	unsigned last[kChurnModules];
+	unsigned sequence = 0;
+	memset(last, 0, sizeof(last));
+	while (!sChurnStop) {
+		// Opens all, in opposite orders in the two loaders, touching each;
+		// then closes all.
+		for (int i = 0; i < kChurnModules; i++) {
+			int m = index == 0 ? i : kChurnModules - 1 - i;
+			if (!churn_open(m, modules[m])) {
+				churn_fail("loader: dlopen(%s) failed", sChurnPaths[m]);
+				modules[m].handle = NULL;
+				continue;
+			}
+			churn_check(modules[m], m, last[m], "loader");
+			last[m] = churn_tag(index, m, ++sequence);
+			*modules[m].value() = last[m];
+		}
+		for (int i = kChurnModules; i-- > 0;) {
+			if (modules[i].handle == NULL)
+				continue;
+			if (*modules[i].value() != last[i])
+				churn_fail("loader: module %d lost its value", i);
+			dlclose(modules[i].handle);
+		}
+		atomic_add(&sChurnCycles, 1);
+	}
+	return NULL;
+}
+
+
+static void*
+churn_toucher(void* data)
+{
+	int index = (int)(addr_t)data;
+	unsigned last[kChurnModules];
+	unsigned sequence = 0;
+	unsigned random = 0x9e3779b9u * (index + 1);
+	memset(last, 0, sizeof(last));
+	while (!sChurnStop) {
+		random = random * 1103515245u + 12345u;
+		int a = (random >> 8) % kChurnModules;
+		int b = (a + 1 + (random >> 20) % (kChurnModules - 1)) % kChurnModules;
+		ChurnHandle first, second;
+		if (!churn_open(a, first)) {
+			churn_fail("toucher: dlopen(%s) failed", sChurnPaths[a]);
+			continue;
+		}
+		churn_check(first, a, last[a], "toucher");
+		last[a] = churn_tag(index, a, ++sequence);
+		*first.value() = last[a];
+		if (churn_open(b, second)) {
+			churn_check(second, b, last[b], "toucher");
+			last[b] = churn_tag(index, b, ++sequence);
+			*second.value() = last[b];
+			if (*first.value() != last[a] || *second.value() != last[b]) {
+				churn_fail("toucher: modules %d and %d: 0x%x, 0x%x (want 0x%x,"
+					" 0x%x)", a, b, *first.value(), *second.value(), last[a],
+					last[b]);
+			}
+			dlclose(second.handle);
+		} else
+			churn_fail("toucher: dlopen(%s) failed", sChurnPaths[b]);
+		dlclose(first.handle);
+	}
+	return NULL;
+}
+
+
+static void*
+churn_fresh_thread(void* data)
+{
+	// A new thread's first access to a module: only the initial contents.
+	int m = (int)(addr_t)data;
+	ChurnHandle module;
+	if (!churn_open(m, module)) {
+		churn_fail("new thread: dlopen(%s) failed", sChurnPaths[m]);
+		return NULL;
+	}
+	churn_check(module, m, 0, "new thread");
+	*module.value() = 1;
+	dlclose(module.handle);
+	atomic_add(&sChurnFresh, 1);
+	return NULL;
+}
+
+
+static void*
+churn_spawner(void* data)
+{
+	ThreadKind kind = (ThreadKind)(addr_t)data;
+	int m = kind;
+	while (!sChurnStop) {
+		Thread thread;
+		m = (m + 5) % kChurnModules;
+		if (start_thread(thread, kind, churn_fresh_thread, (void*)(addr_t)m))
+			join_thread(thread);
+		else
+			free(thread.stack);
+	}
+	return NULL;
+}
+
+
+static int
+churn_child(int fd)
+{
+	alarm(30);
+	// two loaders, a toucher of each kind twice, a spawner of each kind
+	const int count = 2 + 2 * KIND_COUNT + KIND_COUNT;
+	Thread threads[count];
+	sChurnStop = false;
+	int n = 0;
+	for (int i = 0; i < 2; i++, n++)
+		start_thread(threads[n], KIND_KERNEL_STACK, churn_loader,
+			(void*)(addr_t)i);
+	for (int i = 0; i < 2 * KIND_COUNT; i++, n++)
+		start_thread(threads[n], (ThreadKind)(i % KIND_COUNT), churn_toucher,
+			(void*)(addr_t)(2 + i));
+	for (int i = 0; i < KIND_COUNT; i++, n++)
+		start_thread(threads[n], (ThreadKind)i, churn_spawner,
+			(void*)(addr_t)i);
+	snooze(kChurnRoundTime);
+	sChurnStop = true;
+	for (int i = 0; i < count; i++)
+		join_thread(threads[i]);
+
+	dprintf(fd, "%d %d %d %d %s\n", (int)sChurnChecks, (int)sChurnFailures,
+		(int)sChurnCycles, (int)sChurnFresh,
+		sChurnFailures ? sChurnError : "-");
+	return 0;
+}
+
+
+// A signal handler that uses dynamic TLS, interrupting new threads in the
+// middle of their first accesses (the slow path, which grows their vector
+// up to kChurnModules + 4 entries and allocates the blocks).
+
+static ChurnHandle sHeld[kChurnModules];
+static __thread int sSignalIndex = -1;
+static int32 sSignalsHandled;
+static thread_id sSignalTarget = -1;
+static int32 sWorkerStage;
+static int32* volatile sWorkerUserThread;
+	// the current worker's user_thread (private user_thread_defs.h: the
+	// pthread pointer, flags, wait_status, then defer_signals)
+static int sSignalFD = -1;
+static thread_id sLastSignalled = -1;
+
+
+static void
+signal_tls_handler(int)
+{
+	atomic_add(&sSignalsHandled, 1);
+	atomic_set(&sLastSignalled, find_thread(NULL));
+	int index = sSignalIndex;
+	for (int m = 0; m < kChurnModules; m++) {
+		unsigned* address = sHeld[m].value();
+		if (address == NULL || area_for(address) < 0) {
+			// a failure, not a crash: get_tls_address() gave no block
+			churn_fail("handler: module %d TLS address %p (thread index %d, "
+				"%d signals so far)", m, address, index,
+				(int)atomic_get(&sSignalsHandled));
+			return;
+		}
+		unsigned value = *address;
+		if (value != kChurnInitial && value != churn_tag(index & 0xff, m, 0))
+			churn_fail("handler: module %d value 0x%x", m, value);
+	}
+}
+
+
+static void*
+signal_worker(void* data)
+{
+	int index = (int)(addr_t)data;
+	sWorkerUserThread = (int32*)tls_get(4);
+		// TLS_USER_THREAD_SLOT
+	sSignalIndex = index;
+	for (int m = 0; m < kChurnModules; m++) {
+		unsigned* address = sHeld[m].value();
+		if (address == NULL || area_for(address) < 0) {
+			void** vector = (void**)tls_get(5);
+				// TLS_DYNAMIC_THREAD_VECTOR
+			churn_fail("thread %d: module %d TLS address %p; vector %p, "
+				"[0] %p, signalled %d", index, m, address, vector,
+				vector != NULL ? vector[0] : NULL,
+				atomic_get(&sLastSignalled) == find_thread(NULL));
+			return NULL;
+		}
+		churn_check(sHeld[m], m, 0, "signalled thread");
+		*sHeld[m].value() = churn_tag(index & 0xff, m, 0);
+		atomic_set(&sWorkerStage, m + 1);
+	}
+	for (int m = 0; m < kChurnModules; m++) {
+		if (*sHeld[m].value() != churn_tag(index & 0xff, m, 0))
+			churn_fail("signalled thread: module %d lost its value", m);
+	}
+	atomic_add(&sChurnFresh, 1);
+	return NULL;
+}
+
+
+static void*
+signal_sender(void*)
+{
+	// The signals come in at any point of the thread's work, at the
+	// scheduler's preemptions.
+	while (!sChurnStop) {
+		thread_id target = atomic_get(&sSignalTarget);
+		if (target >= 0)
+			send_signal(target, SIGUSR1);
+		snooze(100);
+	}
+	return NULL;
+}
+
+
+/*!	SIGALRM in the signal child: a hang. Reports where the current thread
+	was instead of only dying.
+*/
+static void
+signal_alarm_handler(int)
+{
+	thread_id target = atomic_get(&sSignalTarget);
+	thread_info info;
+	memset(&info, 0, sizeof(info));
+	if (target >= 0)
+		get_thread_info(target, &info);
+	int32* userThread = sWorkerUserThread;
+	int defer = -1;
+	unsigned long long pending = 0;
+	if (userThread != NULL) {
+		defer = userThread[4];
+		pending = *(uint64*)(userThread + 6);
+	}
+	snooze(200000);
+	int32 stageLater = sWorkerStage;
+	thread_info infoLater;
+	memset(&infoLater, 0, sizeof(infoLater));
+	if (target >= 0)
+		get_thread_info(target, &infoLater);
+	dprintf(sSignalFD, "%d 1 %d %d hang: thread %d at stage %d (state %d, "
+		"sem %d, user time %lld, kernel time %lld; 200 ms later stage %d, "
+		"user %lld, kernel %lld), defer_signals %d, pending 0x%llx, %d "
+		"signals handled, alarm in thread %d\n", (int)sChurnChecks,
+		(int)sSignalsHandled, (int)sChurnFresh, (int)target,
+		(int)sWorkerStage, (int)info.state, (int)info.sem,
+		(long long)info.user_time, (long long)info.kernel_time,
+		(int)stageLater, (long long)infoLater.user_time,
+		(long long)infoLater.kernel_time, defer, pending,
+		(int)sSignalsHandled, (int)find_thread(NULL));
+	_exit(3);
+}
+
+
+static int
+signal_child(int fd, bool withSignals)
+{
+	sSignalFD = fd;
+	struct sigaction alarmAction = {};
+	alarmAction.sa_handler = signal_alarm_handler;
+	sigaction(SIGALRM, &alarmAction, NULL);
+	alarm(20);
+	for (int m = 0; m < kChurnModules; m++) {
+		if (!churn_open(m, sHeld[m])) {
+			dprintf(fd, "0 1 0 0 dlopen(%s) failed\n", sChurnPaths[m]);
+			return 1;
+		}
+	}
+	struct sigaction action = {};
+	action.sa_handler = signal_tls_handler;
+	action.sa_flags = SA_RESTART;
+	sigaction(SIGUSR1, &action, NULL);
+
+	if (!withSignals) {
+		// The threads alone: a fresh team, 28 modules loaded by the main
+		// thread, new threads make their first accesses.
+		for (int i = 0; i < 20; i++) {
+			pthread_t thread;
+			if (pthread_create(&thread, NULL, signal_worker,
+					(void*)(addr_t)(1000 + i)) == 0) {
+				pthread_join(thread, NULL);
+			}
+		}
+		dprintf(fd, "%d %d 0 %d %s\n", (int)sChurnChecks,
+			(int)sChurnFailures, (int)sChurnFresh,
+			sChurnFailures ? sChurnError : "-");
+		return 0;
+	}
+
+	sChurnStop = false;
+	Thread sender;
+	start_thread(sender, KIND_KERNEL_STACK, signal_sender, NULL);
+	bigtime_t end = system_time() + kSignalTime;
+	for (int i = 0; system_time() < end; i++) {
+		pthread_attr_t attributes;
+		pthread_attr_init(&attributes);
+		pthread_t thread;
+		if (pthread_create(&thread, &attributes, signal_worker,
+				(void*)(addr_t)i) == 0) {
+			atomic_set(&sWorkerStage, 0);
+			atomic_set(&sSignalTarget, get_pthread_thread_id(thread));
+			pthread_join(thread, NULL);
+			atomic_set(&sSignalTarget, -1);
+		}
+		pthread_attr_destroy(&attributes);
+	}
+	sChurnStop = true;
+	join_thread(sender);
+
+	dprintf(fd, "%d %d %d %d %s\n", (int)sChurnChecks, (int)sChurnFailures,
+		(int)sSignalsHandled, (int)sChurnFresh,
+		sChurnFailures ? sChurnError : "-");
+	return 0;
+}
+
+
+struct ChildResult {
+	bool	exited;
+	int		status;
+	int		checks;
+	int		failures;
+	int		count;
+	int		threads;
+	char	error[160];
+};
+
+
+static void
+run_child(const char* self, const char* mode, ChildResult& result)
+{
+	memset(&result, 0, sizeof(result));
+	strlcpy(result.error, "no result line", sizeof(result.error));
+	int pipeFDs[2];
+	if (pipe(pipeFDs) != 0)
+		return;
+	pid_t pid = fork();
+	if (pid == 0) {
+		close(pipeFDs[0]);
+		char fd[16];
+		snprintf(fd, sizeof(fd), "%d", pipeFDs[1]);
+		execl(self, self, mode, sChurnDirectory, fd, (char*)NULL);
+		_exit(127);
+	}
+	close(pipeFDs[1]);
+	char line[256] = "";
+	ssize_t length = 0, total = 0;
+	while (total < (ssize_t)sizeof(line) - 1 && (length = read(pipeFDs[0],
+			line + total, sizeof(line) - 1 - total)) > 0) {
+		total += length;
+	}
+	line[total] = '\0';
+	close(pipeFDs[0]);
+	int status = 0;
+	waitpid(pid, &status, 0);
+	result.exited = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	result.status = WIFEXITED(status) ? WEXITSTATUS(status)
+		: -WTERMSIG(status);
+	int offset = 0;
+	if (sscanf(line, "%d %d %d %d %n", &result.checks, &result.failures,
+			&result.count, &result.threads, &offset) == 4 && offset > 0) {
+		strlcpy(result.error, line + offset, sizeof(result.error));
+		char* newline = strchr(result.error, '\n');
+		if (newline != NULL)
+			*newline = '\0';
+	}
+}
+
+
+static void
+check_concurrent_churn(const char* self)
+{
+	int checks = 0, failures = 0, cycles = 0, fresh = 0, crashed = 0;
+	char error[200] = "";
+	for (int round = 0; round < kChurnRounds; round++) {
+		ChildResult result;
+		run_child(self, "--churn", result);
+		checks += result.checks;
+		failures += result.failures;
+		cycles += result.count;
+		fresh += result.threads;
+		if (!result.exited) {
+			crashed++;
+			if (error[0] == '\0') {
+				snprintf(error, sizeof(error), "round %d: child status %d",
+					round, result.status);
+			}
+		} else if (result.failures > 0 && error[0] == '\0')
+			snprintf(error, sizeof(error), "round %d: %s", round, result.error);
+	}
+	report("concurrent_churn", failures == 0 && crashed == 0 && checks > 0
+			&& cycles > 0,
+		"%d rounds of %d ms in new processes: %d TLS modules loaded and "
+		"unloaded by 2 threads (%d cycles; templates 8 -> 16 -> 32 in each "
+		"round) while 4 threads dlopen() them and use their TLS and %d new "
+		"threads make first accesses: %d checks, %d wrong, %d children "
+		"crashed%s%s", kChurnRounds, (int)(kChurnRoundTime / 1000),
+		kChurnModules, cycles, fresh, checks, failures, crashed,
+		error[0] ? "; first: " : "", error);
+}
+
+
+static void
+check_fresh_many_modules(const char* self)
+{
+	ChildResult result;
+	run_child(self, "--fresh", result);
+	report("fresh_many_modules", result.exited && result.failures == 0
+			&& result.threads == 20,
+		"a new team dlopen()s %d TLS modules, then 20 new threads make their "
+		"first accesses to them (each thread's vector grows to %d entries): "
+		"%d threads done, %d checks, %d wrong, child status %d%s%s",
+		kChurnModules, kChurnModules + 4, result.threads, result.checks,
+		result.failures, result.status, result.failures ? "; first: " : "",
+		result.failures ? result.error : "");
+}
+
+
+static void
+check_signal_slow_path(const char* self)
+{
+	ChildResult result;
+	run_child(self, "--signal", result);
+	report("signal_slow_path", result.exited && result.failures == 0
+			&& result.count > 0 && result.threads > 0,
+		"a SIGUSR1 handler using the TLS of %d modules, sent every 100 us to "
+		"new threads making their first accesses to them: %d threads, %d "
+		"signals handled, %d checks, %d wrong, child status %d%s%s",
+		kChurnModules, result.threads, result.count, result.checks,
+		result.failures, result.status, result.failures ? "; first: " : "",
+		result.failures ? result.error : "");
+}
+
+
+static bigtime_t sSlowPathTime;
+
+
+static void*
+measure_thread(void*)
+{
+	bigtime_t start = system_time();
+	for (int m = 0; m < kChurnModules; m++)
+		(*sHeld[m].value())++;
+	sSlowPathTime = system_time() - start;
+	return NULL;
+}
+
+
+/*!	CE-INFO only: what a TLS access costs on the fast path, and on the slow
+	path (a new thread's first access to a module: vector growth and the
+	block's allocation), for comparing runtime_loaders.
+*/
+static void
+measure_paths()
+{
+	for (int m = 0; m < kChurnModules; m++) {
+		if (!churn_open(m, sHeld[m])) {
+			while (m-- > 0)
+				dlclose(sHeld[m].handle);
+			return;
+		}
+	}
+	const int kAccesses = 1000000;
+	unsigned* (*value)(void) = sHeld[0].value;
+	bigtime_t start = system_time();
+	for (int i = 0; i < kAccesses; i++)
+		(*value())++;
+	bigtime_t fast = system_time() - start;
+
+	const int kThreads = 50;
+	bigtime_t slow = 0;
+	for (int i = 0; i < kThreads; i++) {
+		pthread_t thread;
+		if (pthread_create(&thread, NULL, measure_thread, NULL) != 0)
+			break;
+		pthread_join(thread, NULL);
+		slow += sSlowPathTime;
+	}
+	for (int m = 0; m < kChurnModules; m++)
+		dlclose(sHeld[m].handle);
+
+	printf("CE-INFO %s: TLS access %lld ns on the fast path, %lld ns on the "
+		"slow path (first access of a new thread, %d modules x %d threads)\n",
+		SUITE, (long long)(fast * 1000 / kAccesses),
+		(long long)(slow * 1000 / (kThreads * kChurnModules)), kChurnModules,
+		kThreads);
+	fflush(stdout);
+}
+
+
+int
+main(int argc, char** argv)
+{
+	if (argc == 4 && (strcmp(argv[1], "--churn") == 0
+			|| strcmp(argv[1], "--signal") == 0
+			|| strcmp(argv[1], "--fresh") == 0)) {
+		churn_paths(argv[2]);
+		int fd = atoi(argv[3]);
+		if (strcmp(argv[1], "--churn") == 0)
+			return churn_child(fd);
+		return signal_child(fd, strcmp(argv[1], "--signal") == 0);
+	}
+
 	sToThread = create_sem(0, "thread_tls to thread");
 	sToMain = create_sem(0, "thread_tls to main");
 
@@ -673,6 +1381,15 @@ main()
 	for (int kind = 0; kind < KIND_COUNT; kind++)
 		check_after_unload((ThreadKind)kind);
 	check_concurrent_dlopen();
+
+	if (make_churn_copies()) {
+		check_concurrent_churn(argv[0]);
+		check_fresh_many_modules(argv[0]);
+		check_signal_slow_path(argv[0]);
+		measure_paths();
+	} else
+		report("churn_copies", false, "libthread_tls_churn.so not copied");
+	remove_churn_copies();
 
 	delete_sem(sToThread);
 	delete_sem(sToMain);

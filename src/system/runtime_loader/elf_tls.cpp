@@ -11,7 +11,9 @@
 #include <support/TLS.h>
 
 #include <locks.h>
+#include <syscalls.h>
 #include <tls.h>
+#include <user_thread_defs.h>
 
 #include <util/kernel_cpp.h>
 
@@ -34,19 +36,35 @@ private:
 			void*		fPointer;
 };
 
+// A thread's vectors that were replaced by a larger one. They are freed when
+// the thread exits, not when they are replaced: a signal handler that grows
+// the vector may interrupt the fast path of get_tls_address() after its load
+// of the vector pointer, which then reads the old vector (an entry copied to
+// the new one, so still right). free()d, its first words held the heap's
+// bookkeeping (thread_tls.signal_slow_path read "block" 0x60). With the
+// vector doubling, they take at most as much memory as the current one.
+struct RetiredVector {
+	void*			vector;
+	RetiredVector*	next;
+};
+
 class Generation {
 public:
 	inline				Generation();
 
 			unsigned	Counter() const	{ return fCounter; }
 			unsigned	Size() const	{ return fSize; }
+			RetiredVector* Retired() const	{ return fRetired; }
 
 			void		SetCounter(unsigned counter)	{ fCounter = counter; }
 			void		SetSize(unsigned size)	{ fSize = size; }
+			void		SetRetired(RetiredVector* retired)
+							{ fRetired = retired; }
 
 private:
 			unsigned	fCounter;
 			unsigned	fSize;
+			RetiredVector* fRetired;
 };
 
 class DynamicThreadVector {
@@ -55,9 +73,11 @@ public:
 
 			void		DestroyAll();
 
-	inline	TLSBlock&	operator[](unsigned dso);
+	inline	TLSBlock	operator[](unsigned dso);
 
 private:
+			TLSBlock	_SlowPath(unsigned dso);
+
 			bool		_DoesExist() const	{ return *fVector != NULL; }
 			unsigned	_Size() const
 							{ return _DoesExist()
@@ -70,7 +90,6 @@ private:
 
 			TLSBlock**	fVector;
 			Generation*	fGeneration;
-			TLSBlock	fNullBlock;
 };
 
 
@@ -83,8 +102,68 @@ TLSBlockTemplates*	TLSBlockTemplates::fInstance;
 // dlopen() in another thread meanwhile. The fast path of get_tls_address()
 // (the thread's block exists and its vector is up to date) takes no lock.
 // Lock order: the runtime_loader lock, then this one, then the heap lock.
+//
+// Signals are deferred while the lock is held (TLSLocker). Otherwise a
+// signal handler that uses a __thread variable through get_tls_address()
+// gets the recursive lock on its own thread and runs the slow path on a
+// half-updated vector, on fTemplates in the middle of a push_back(), or
+// re-enters the runtime_loader heap from inside a malloc() of the
+// interrupted slow path. defer_signals() costs two increments of the
+// user_thread's counter and no syscall (one is_computer_on() when a signal
+// came in meanwhile), and only the slow path pays it, which a thread runs
+// once per module and generation. Signals are deferred before the lock is
+// taken and allowed again after it is released: a handler that came in
+// inside recursive_lock_lock() or _unlock() (the mutex held, the holder not
+// yet or no longer set) waited for ever for the mutex its own thread held
+// (thread_tls.signal_slow_path hung). A thread that waits for the lock with
+// a signal pending retries the wait until the lock is free, as libroot's
+// fork() does with its own lock.
+//
+// The fast path defers nothing: a handler that interrupts it and grows the
+// vector leaves the old vector intact (RetiredVector). Remaining limit, the
+// same as upstream Haiku's: a handler that interrupts dlopen() or dlclose()
+// on its own thread and makes a first access to a module re-enters the
+// runtime_loader heap (dlopen() and dlclose() are not async-signal-safe).
 static const char* const kTLSLockName = "runtime_loader TLS";
 static recursive_lock sTLSLock = RECURSIVE_LOCK_INITIALIZER(kTLSLockName);
+
+
+// libroot's defer_signals() and undefer_signals() (user_thread.h); the
+// runtime_loader has no is_computer_on(), so the syscall is called directly.
+static inline void
+defer_signals()
+{
+	((user_thread*)tls_get(TLS_USER_THREAD_SLOT))->defer_signals++;
+}
+
+
+static inline void
+undefer_signals()
+{
+	user_thread* thread = (user_thread*)tls_get(TLS_USER_THREAD_SLOT);
+	if (--thread->defer_signals == 0 && thread->pending_signals != 0) {
+		// a dummy syscall: the pending signals are handled on its return
+		_kern_is_computer_on();
+	}
+}
+
+
+class TLSLocker {
+public:
+	TLSLocker()
+	{
+		defer_signals();
+		recursive_lock_lock(&sTLSLock);
+	}
+
+	~TLSLocker()
+	{
+		recursive_lock_unlock(&sTLSLock);
+		undefer_signals();
+			// a signal that came in meanwhile is handled here, with the
+			// lock free and the vector consistent
+	}
+};
 
 
 void
@@ -120,7 +199,7 @@ TLSBlockTemplates::Get()
 unsigned
 TLSBlockTemplates::Register(const TLSBlockTemplate& block)
 {
-	RecursiveLocker _(sTLSLock);
+	TLSLocker _;
 	unsigned dso;
 
 	if (!fFreeDSOs.empty()) {
@@ -143,7 +222,7 @@ TLSBlockTemplates::Unregister(unsigned dso)
 	if (dso == unsigned(-1))
 		return;
 
-	RecursiveLocker _(sTLSLock);
+	TLSLocker _;
 
 	// Stamp the freed slot with the new generation: every thread whose
 	// vector is older then drops its block for this slot on its next access.
@@ -166,7 +245,7 @@ TLSBlockTemplates::SetBaseAddress(unsigned dso, addr_t baseAddress)
 	if (dso == unsigned(-1))
 		return;
 
-	RecursiveLocker _(sTLSLock);
+	TLSLocker _;
 	fTemplates[dso].SetBaseAddress(baseAddress);
 }
 
@@ -234,7 +313,8 @@ TLSBlock::Destroy()
 Generation::Generation()
 	:
 	fCounter(0),
-	fSize(0)
+	fSize(0),
+	fRetired(NULL)
 {
 }
 
@@ -252,6 +332,10 @@ DynamicThreadVector::DynamicThreadVector()
 void
 DynamicThreadVector::DestroyAll()
 {
+	// A signal handler's TLS access must not see the half-destroyed vector.
+	defer_signals();
+
+	fGeneration = _DoesExist() ? (Generation*)*(void**)*fVector : NULL;
 	for (unsigned i = 0; i < _Size(); i++) {
 		TLSBlock& block = (*fVector)[i + 1];
 		if (!block.IsInvalid())
@@ -261,25 +345,58 @@ DynamicThreadVector::DestroyAll()
 	free(*fVector);
 	*fVector = NULL;
 
+	if (fGeneration != NULL) {
+		RetiredVector* retired = fGeneration->Retired();
+		while (retired != NULL) {
+			RetiredVector* next = retired->next;
+			free(retired->vector);
+			free(retired);
+			retired = next;
+		}
+	}
 	delete fGeneration;
+	fGeneration = NULL;
+
+	undefer_signals();
 }
 
 
-TLSBlock&
+TLSBlock
 DynamicThreadVector::operator[](unsigned dso)
 {
-	TLSBlockTemplates& templates = TLSBlockTemplates::Get();
-	unsigned generation = templates.CurrentGeneration();
+	unsigned generation = TLSBlockTemplates::Get().CurrentGeneration();
 
 	// Fast path, without the lock: the vector is up to date and has a block.
-	if (_DoesExist() && _Generation() == generation && dso < _Size()) {
-		TLSBlock& block = (*fVector)[dso + 1];
-		if (!block.IsInvalid())
-			return block;
+	// A signal handler may grow the vector at any point here. The size is
+	// read before the vector pointer, so the vector read is at least that
+	// large (an old one is kept, see RetiredVector), and the block is
+	// returned by value.
+	if (fGeneration != NULL && fGeneration->Counter() == generation) {
+		unsigned size = fGeneration->Size();
+		__asm__ __volatile__("" ::: "memory");
+		TLSBlock* vector = *(TLSBlock* volatile*)fVector;
+		if (vector != NULL && dso < size) {
+			TLSBlock block = vector[dso + 1];
+			if (!block.IsInvalid())
+				return block;
+		}
 	}
 
-	RecursiveLocker _(sTLSLock);
-	generation = templates.GetGeneration(-1);
+	return _SlowPath(dso);
+}
+
+
+TLSBlock
+DynamicThreadVector::_SlowPath(unsigned dso)
+{
+	TLSBlockTemplates& templates = TLSBlockTemplates::Get();
+	TLSLocker _;
+	unsigned generation = templates.GetGeneration(-1);
+
+	// A signal handler may have made the vector between the constructor and
+	// here (before signals were deferred): take its Generation, not the
+	// NULL the constructor saw.
+	fGeneration = _DoesExist() ? (Generation*)*(void**)*fVector : NULL;
 
 	if (_DoesExist() && _Generation() < generation) {
 		// Destroy the blocks of the slots that were unloaded (and maybe
@@ -300,14 +417,14 @@ DynamicThreadVector::operator[](unsigned dso)
 	if (_Size() <= dso) {
 		status_t result = _ResizeVector(dso + 1, generation);
 		if (result != B_OK)
-			return fNullBlock;
+			return TLSBlock();
 	}
 
 	TLSBlock& block = (*fVector)[dso + 1];
 	if (block.IsInvalid()) {
 		status_t result = block.Initialize(dso);
 		if (result != B_OK)
-			return fNullBlock;
+			return TLSBlock();
 	}
 
 	return block;
@@ -327,20 +444,21 @@ status_t
 DynamicThreadVector::_ResizeVector(unsigned minimumSize, unsigned generation)
 {
 	static const unsigned kInitialSize = 4;
-	unsigned size = std::max(minimumSize, kInitialSize);
 	unsigned oldSize = _Size();
-	if (size <= oldSize)
+	unsigned size = std::max(minimumSize, std::max(oldSize * 2, kInitialSize));
+	if (minimumSize <= oldSize)
 		return B_OK;
 
-	void* newVector = realloc(*fVector, (size + 1) * sizeof(TLSBlock));
-	if (newVector == NULL)
-		return B_NO_MEMORY;
-
-	*fVector = (TLSBlock*)newVector;
-	memset((void*)(*fVector + oldSize + 1), 0, (size - oldSize) * sizeof(TLSBlock));
+	// Everything that can fail comes before the vector changes, so a failure
+	// leaves the thread's state as it was. The Generation of a new vector
+	// used to be allocated after the (then) realloc(): when that failed, entry 0
+	// (the Generation pointer; the memset() starts at entry 1) held garbage
+	// while *fVector was set, so _DoesExist() was true and _Size() read
+	// through the garbage pointer on the next access.
+	Generation* newGeneration = NULL;
 	if (fGeneration == NULL) {
-		fGeneration = new Generation;
-		if (fGeneration == NULL)
+		newGeneration = new Generation;
+		if (newGeneration == NULL)
 			return B_NO_MEMORY;
 
 		// A new vector has no blocks, so it is up to date. It used to
@@ -348,11 +466,41 @@ DynamicThreadVector::_ResizeVector(unsigned minimumSize, unsigned generation)
 		// access destroyed every block of a module loaded after that unload,
 		// the ones it had just made included (their values were reset and
 		// pointers to them dangled).
-		fGeneration->SetCounter(generation);
+		newGeneration->SetCounter(generation);
 	}
 
-	*(Generation**)*fVector = fGeneration;
+	// A new vector instead of realloc(): the old one is kept until the
+	// thread exits (RetiredVector).
+	RetiredVector* retired = NULL;
+	if (*fVector != NULL) {
+		retired = (RetiredVector*)malloc(sizeof(RetiredVector));
+		if (retired == NULL) {
+			delete newGeneration;
+			return B_NO_MEMORY;
+		}
+	}
+	TLSBlock* newVector = (TLSBlock*)malloc((size + 1) * sizeof(TLSBlock));
+	if (newVector == NULL) {
+		free(retired);
+		delete newGeneration;
+		return B_NO_MEMORY;
+	}
+
+	if (*fVector != NULL)
+		memcpy((void*)newVector, *fVector, (oldSize + 1) * sizeof(TLSBlock));
+	memset((void*)(newVector + oldSize + 1), 0,
+		(size - oldSize) * sizeof(TLSBlock));
+	if (newGeneration != NULL)
+		fGeneration = newGeneration;
+	*(Generation**)newVector = fGeneration;
+
+	if (retired != NULL) {
+		retired->vector = *fVector;
+		retired->next = fGeneration->Retired();
+		fGeneration->SetRetired(retired);
+	}
 	fGeneration->SetSize(size);
+	*fVector = newVector;
 
 	return B_OK;
 }
@@ -362,7 +510,7 @@ void*
 get_tls_address(unsigned dso, addr_t offset)
 {
 	DynamicThreadVector dynamicThreadVector;
-	TLSBlock& block = dynamicThreadVector[dso];
+	TLSBlock block = dynamicThreadVector[dso];
 	if (block.IsInvalid())
 		return NULL;
 	return block + offset;

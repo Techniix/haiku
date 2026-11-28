@@ -137,6 +137,16 @@ realloc(void* oldBuffer, size_t newSize)
 	RecursiveLocker _(sLock);
 
 	void* newBuffer = sAllocator.Reallocate(oldBuffer, newSize);
+	if (newBuffer == NULL && newSize != 0) {
+		// Reallocate() only uses the heap as it is, like Allocate(): enlarge
+		// it, as malloc() does. Without this, realloc() failed for good once
+		// the heap was full (Reallocate() keeps the old buffer then), so a
+		// thread's TLS vector could not grow and get_tls_address() returned
+		// NULL in a new thread of a team with many TLS modules
+		// (thread_tls.fresh_many_modules).
+		if (grow_heap(newSize) == B_OK)
+			newBuffer = sAllocator.Reallocate(oldBuffer, newSize);
+	}
 	if (oldBuffer == newBuffer) {
 		TRACE(("realloc(%p, %lu) old buffer is large enough\n",
 			oldBuffer, newSize));
