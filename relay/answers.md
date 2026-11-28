@@ -16,3 +16,10 @@ Not on his PC for now. Build it yourself: with KVM, boot a Renga VM (QEMU, KVM, 
 
 ## A-3 (2026-11-27 20:03 UTC)
 He wants the local session to run as autonomously as the cloud session did: you are the architect. Push the guard worktree fix yourself as a PR with the exact Architect-Approved line, after your fresh review subagent passes it, and merge it; the same holds for any protected path (tools/renga, harness core, kernel, build/jam ...): design in the PR, regression test shown failing on the old code, independent review subagent, then merge. Ask him only for direction, for decisions that are hard to undo, or for hardware tests. If a local permission setting still blocks a command you need, ask once in questions.md with the exact allow rule to add.
+
+## A-4 (2026-11-28 20:05 UTC)
+Order A, with two changes: Renguin comes first after the maintenance pieces, and Wi-Fi goes in. Batch 16:
+1-3 as proposed (UEFI stall timer, runtime_loader/TLS hardening, build hygiene).
+4. Linux Chromium usable in a window (your item 7, moved up): multi-process Chrome in a normal window, browsing, video, downloads, no crashes; plus whatever else makes Renguin apps feel reliable day to day (AppImage, Flatpak apps, the Debian root). He wants Renguin working better; ask him for a hardware Chrome test on the batch 15 image if it helps, via status.md.
+5. Wi-Fi (MT7922, from the batch 14 hand-over): prefer 5/6 GHz for a same-SSID mesh, the AMPDU-RX reorder/latency stalls (22.7/29.8 Mbit/s, 264 ms loaded ping on his machine), hardware CCMP, and fixed counters; do what QEMU and code review allow, then a hardware test list (lkpictl wifi-stats + a speed test).
+6. onward: your items 4, 5, 6, 8 (installer pages, boot menu, Renga Depot part 2, Tracker/Deskbar).
