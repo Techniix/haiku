@@ -30,7 +30,7 @@ tools/renga/                          @none
 src/system/kernel/                    @full
 src/system/kernel/debug/              @full crashlog kdl
 src/system/boot/                      @full
-src/system/runtime_loader/            @full
+src/system/runtime_loader/            @full runtime_loader
 src/system/libroot/                   @full posix_compat
 src/system/libnetwork/                @full posix_compat
 src/system/glue/                      @full
@@ -87,6 +87,7 @@ src/kits/shared/                      @full largefont
 3rdparty/ce/tests/packagefs/          packagefs
 3rdparty/ce/tests/pointer/            pointer
 3rdparty/ce/tests/posix_compat/       posix_compat
+3rdparty/ce/tests/runtime_loader/     runtime_loader
 3rdparty/ce/tests/rengadoctor/        rengadoctor
 3rdparty/ce/tests/renguin/            renguin
 3rdparty/ce/tests/renguinmanager/     renguinmanager

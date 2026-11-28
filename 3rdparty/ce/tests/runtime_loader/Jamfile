@@ -1,0 +1,19 @@
+SubDir HAIKU_TOP 3rdparty ce tests runtime_loader ;
+
+# The runtime loader's term functions (fix/rld-fini-order): each image's run
+# once, also when one of them dlclose()s a library at exit. Three small
+# libraries from one source (rld_fini_lib.c, included by one file per
+# library), every image.
+SharedLibrary librld_fini_c.so : rld_fini_lib_c.c ;
+SharedLibrary librld_fini_b.so : rld_fini_lib_b.c : librld_fini_c.so ;
+SharedLibrary librld_fini_a.so : rld_fini_lib_a.c ;
+
+Application rld_fini_test :
+	rld_fini_test.c
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged lib
+		: librld_fini_a.so librld_fini_b.so librld_fini_c.so ;
+	AddFilesToHaikuImage system non-packaged bin ce-tests : rld_fini_test ;
+}
