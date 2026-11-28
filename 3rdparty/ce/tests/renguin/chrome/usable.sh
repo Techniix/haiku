@@ -115,7 +115,8 @@ processes=$(for entry in /proc/[0-9]*; do
 	line=$(tr '\0' ' ' < "$entry/cmdline" 2>/dev/null)
 	case $line in
 	*chrome_crashpad*) ;;
-	*usr/lib/chromium/chromium*)
+	*usr/lib/chromium/chromiu*)
+		# (the copy may end right there)
 		echo "${entry#/proc/} $(sed -n 's/^PPid:[[:space:]]*//p' "$entry/status" 2>/dev/null)" ;;
 	esac
 done)
