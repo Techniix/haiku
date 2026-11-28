@@ -70,6 +70,17 @@ public:
 
 	virtual	status_t			Shutdown(int direction) = 0;
 
+			// Renga (batch 16): SO_PASSCRED_PRIVATE (unix_credentials.h)
+			bool				PassCredentials() const
+									{ return atomic_get(
+										(int32*)&fPassCredentials) != 0; }
+			void				SetPassCredentials(bool pass)
+									{ atomic_set(&fPassCredentials,
+										pass ? 1 : 0); }
+	static	status_t			AttachCredentials(
+									ancillary_data_container*& container,
+									bool& created);
+
 	static	status_t			Create(net_socket* socket, UnixEndpoint** _endpoint);
 
 protected:
@@ -85,6 +96,8 @@ private:
 
 protected:
 			UnixAddress			fAddress;
+
+			int32				fPassCredentials;
 
 private:
 			mutex				fLock;

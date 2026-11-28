@@ -22,6 +22,8 @@
 #include <net_socket.h>
 #include <net_stack.h>
 
+#include <unix_credentials.h>
+
 #include "unix.h"
 #include "UnixAddressManager.h"
 #include "UnixEndpoint.h"
@@ -158,6 +160,15 @@ unix_getsockopt(net_protocol *protocol, int level, int option, void *value,
 {
 	UnixEndpoint* endpoint = (UnixEndpoint*)protocol;
 
+	if (level == SOL_SOCKET && option == SO_PASSCRED_PRIVATE) {
+		// Renga (batch 16): unix_credentials.h
+		if (*_length < (int)sizeof(int))
+			return B_BAD_VALUE;
+		*(int*)value = endpoint->PassCredentials() ? 1 : 0;
+		*_length = sizeof(int);
+		return B_OK;
+	}
+
 	if (level == SOL_SOCKET && option == SO_PEERCRED) {
 		if (*_length < (int)sizeof(ucred))
 			return B_BAD_VALUE;
@@ -177,6 +188,14 @@ unix_setsockopt(net_protocol *protocol, int level, int option,
 	const void *_value, int length)
 {
 	UnixEndpoint* endpoint = (UnixEndpoint*)protocol;
+
+	if (level == SOL_SOCKET && option == SO_PASSCRED_PRIVATE) {
+		// Renga (batch 16): unix_credentials.h
+		if (length != sizeof(int))
+			return B_BAD_VALUE;
+		endpoint->SetPassCredentials(*(const int*)_value != 0);
+		return B_OK;
+	}
 
 	if (level == SOL_SOCKET) {
 		if (option == SO_RCVBUF) {
@@ -375,11 +394,22 @@ unix_process_ancillary_data(net_protocol *self,
 		find_thread(NULL), self, container, buffer, bufferSize);
 
 	int totalCount = 0;
+	const ucred* credentials = NULL;
+	bool wantCredentials = ((UnixEndpoint*)self)->PassCredentials();
 
 	ancillary_data_header header;
 	void* data = NULL;
 	while ((data = gStackModule->next_ancillary_data(container, data, &header)) != NULL) {
-		// we support only SCM_RIGHTS
+		if (header.level == SOL_SOCKET && header.type == SCM_CREDENTIALS_PRIVATE
+			&& header.len == sizeof(ucred)) {
+			// Renga (batch 16): the sender's credentials, only for a
+			// receiver that asks for them, and only the first (a stream
+			// read can span several messages)
+			if (credentials == NULL && wantCredentials)
+				credentials = (const ucred*)data;
+			continue;
+		}
+		// besides those, we support only SCM_RIGHTS
 		if (header.level != SOL_SOCKET || header.type != SCM_RIGHTS)
 			return B_BAD_VALUE;
 
@@ -391,12 +421,29 @@ unix_process_ancillary_data(net_protocol *self,
 	// the message is delivered with MSG_CTRUNC and no descriptors (the
 	// container's are closed with it, none leak). B_NO_MEMORY tells
 	// net_socket.cpp so.
-	size_t neededBufferSpace = CMSG_SPACE(sizeof(int) * totalCount);
+	size_t credentialsSpace = credentials != NULL
+		? CMSG_SPACE(sizeof(ucred)) : 0;
+	size_t rightsSpace = totalCount > 0
+		? CMSG_SPACE(sizeof(int) * totalCount) : 0;
+	size_t neededBufferSpace = credentialsSpace + rightsSpace;
 	if (bufferSize < neededBufferSpace)
 		return B_NO_MEMORY;
+	if (neededBufferSpace == 0)
+		return 0;
+
+	// the credentials first, as Linux orders them
+	if (credentials != NULL) {
+		cmsghdr* credentialsHeader = (cmsghdr*)buffer;
+		credentialsHeader->cmsg_level = SOL_SOCKET;
+		credentialsHeader->cmsg_type = SCM_CREDENTIALS_PRIVATE;
+		credentialsHeader->cmsg_len = CMSG_LEN(sizeof(ucred));
+		memcpy(CMSG_DATA(credentialsHeader), credentials, sizeof(ucred));
+	}
+	if (totalCount == 0)
+		return neededBufferSpace;
 
 	// init header
-	cmsghdr* messageHeader = (cmsghdr*)buffer;
+	cmsghdr* messageHeader = (cmsghdr*)((uint8*)buffer + credentialsSpace);
 	messageHeader->cmsg_level = SOL_SOCKET;
 	messageHeader->cmsg_type = SCM_RIGHTS;
 	messageHeader->cmsg_len = CMSG_LEN(sizeof(int) * totalCount);
@@ -409,6 +456,8 @@ unix_process_ancillary_data(net_protocol *self,
 	int i = 0;
 	data = NULL;
 	while ((data = gStackModule->next_ancillary_data(container, data, &header)) != NULL) {
+		if (header.type != SCM_RIGHTS)
+			continue;
 		int count = header.len / sizeof(file_descriptor*);
 		file_descriptor** descriptors = (file_descriptor**)data;
 

@@ -86,6 +86,7 @@
 #include <team.h>
 #include <thread.h>
 #include <vfs.h>
+#include <unix_credentials.h>
 
 
 //#define TRACE_RENGUIN_NET
@@ -177,6 +178,13 @@
 
 #define LX_SCM_RIGHTS		1
 #define LX_SCM_CREDENTIALS	2
+
+// struct ucred (SCM_CREDENTIALS, SO_PEERCRED): the layout of Haiku's
+struct linux_ucred {
+	int32	pid;
+	uint32	uid;
+	uint32	gid;
+};
 
 #define LX_IP_TOS				1
 #define LX_IP_TTL				2
@@ -2417,13 +2425,24 @@ control_to_linux(uint64 haikuControl, socklen_t haikuLength, uint64 control,
 		}
 		size_t dataLength = header->cmsg_len - CMSG_LEN(0);
 		const uint8* data = (const uint8*)CMSG_DATA(header);
+		linux_ucred credentials;
 
 		int level = header->cmsg_level, type = header->cmsg_type;
 		if (level == SOL_SOCKET) {
 			level = LX_SOL_SOCKET;
 			if (type == SCM_RIGHTS)
 				type = LX_SCM_RIGHTS;
-			else if (type == SCM_TIMESTAMP)
+			else if (type == SCM_CREDENTIALS_PRIVATE
+				&& dataLength == sizeof(linux_ucred)) {
+				// batch 16: the sender's credentials (SO_PASSCRED, the
+				// unix module's SCM_CREDENTIALS_PRIVATE); the ids as this
+				// Linux program sees them
+				type = LX_SCM_CREDENTIALS;
+				memcpy(&credentials, data, sizeof(credentials));
+				credentials.uid = renguin_linux_id(credentials.uid);
+				credentials.gid = renguin_linux_id(credentials.gid);
+				data = (const uint8*)&credentials;
+			} else if (type == SCM_TIMESTAMP)
 				type = LX_SO_TIMESTAMP;
 					// Linux's SCM_TIMESTAMP is SO_TIMESTAMP; struct
 					// timeval has the same layout on x86_64
@@ -3029,6 +3048,21 @@ renguin_sys_setsockopt(int fd, int64 level, int64 option, uint64 value,
 		return 0;
 	}
 
+	if (level == LX_SOL_SOCKET && option == LX_SO_PASSCRED) {
+		// batch 16: AF_UNIX sockets get the sender's credentials with each
+		// message (SCM_CREDENTIALS; Chromium's zygote learns its
+		// children's process ids so); accepted without effect elsewhere
+		int family = socket_family(fd);
+		if (family < 0)
+			return -LX_ENOTSOCK;
+		if (family != AF_UNIX)
+			return 0;
+		if (length < sizeof(int32))
+			return -LX_EINVAL;
+		return renguin_encode(_user_setsockopt(fd, SOL_SOCKET,
+			SO_PASSCRED_PRIVATE, (const void*)(addr_t)value, sizeof(int32)));
+	}
+
 	int haikuLevel, haikuOption;
 	bool accept;
 	if (!option_to_haiku(level, option, &haikuLevel, &haikuOption, &accept)) {
@@ -3115,6 +3149,14 @@ renguin_sys_getsockopt(int fd, int64 level, int64 option, uint64 value,
 		return 0;
 	}
 
+	if (level == LX_SOL_SOCKET && option == LX_SO_PASSCRED
+		&& socket_family(fd) == AF_UNIX) {
+		// batch 16: see renguin_sys_setsockopt()
+		return renguin_encode(_user_getsockopt(fd, SOL_SOCKET,
+			SO_PASSCRED_PRIVATE, (void*)(addr_t)value,
+			(socklen_t*)(addr_t)userLength));
+	}
+
 	int haikuLevel, haikuOption;
 	bool accept;
 	if (!option_to_haiku(level, option, &haikuLevel, &haikuOption, &accept)) {
@@ -3156,6 +3198,19 @@ renguin_sys_getsockopt(int fd, int64 level, int64 option, uint64 value,
 		if (renguin_copy_in(&flag, value, sizeof(flag)) == B_OK) {
 			flag = flag != 0 ? 1 : 0;
 			renguin_copy_out(value, &flag, sizeof(flag));
+		}
+	}
+	if (haikuLevel == SOL_SOCKET && haikuOption == SO_PEERCRED
+		&& length >= sizeof(linux_ucred)) {
+		// batch 16: the peer's ids as this Linux program sees its own
+		// (getuid() answers 1000 for Renga's user, linux_user switch), so
+		// a server comparing them (D-Bus) finds the same user
+		linux_ucred credentials;
+		if (renguin_copy_in(&credentials, value, sizeof(credentials))
+				== B_OK) {
+			credentials.uid = renguin_linux_id(credentials.uid);
+			credentials.gid = renguin_linux_id(credentials.gid);
+			renguin_copy_out(value, &credentials, sizeof(credentials));
 		}
 	}
 	return 0;
