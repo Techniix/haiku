@@ -4,7 +4,7 @@ Plan for batches 17 and 18 (Renguin only), maintainer request M-2 and decision A
 the real Chromium sandbox, with namespaces and seccomp-bpf (SIGSYS) in the Renguin module. Roadmap
 `F-27`; system call status in `src/add-ons/kernel/personalities/renguin/COVERAGE.md`; Flatpak and Steam
 detail in [flatpak-and-steam-under-renguin.md](flatpak-and-steam-under-renguin.md). Status: proposal,
-waiting for the maintainer's OK (relay Q-6). Nothing here is implemented by this note.
+waiting for the maintainer's OK. Nothing here is implemented by this note.
 
 ## What "full featured" means
 
@@ -29,8 +29,8 @@ says so, on the maintainer's hardware (Hardware Tested). The two are reported ap
 
 ## Where Renguin stands (`ce/main` at `dfada0e6`, 2026-11-28)
 
-- 240 of 350 x86-64 calls implemented, 8 stubbed, 102 missing (`COVERAGE.md`; batch 16 adds `capget`
-  and `capset`, `SO_PASSCRED`/`SCM_CREDENTIALS`, `/proc/<pid>/task`). `unshare`, `setns`, `seccomp`,
+- 242 of 350 x86-64 calls implemented, 7 stubbed, 101 missing (`COVERAGE.md`, counts corrected with
+  this plan: `chroot` moved from stubbed to implemented; batch 16 adds `capget` and `capset`, `SO_PASSCRED`/`SCM_CREDENTIALS`, `/proc/<pid>/task`). `unshare`, `setns`, `seccomp`,
   `ptrace`, `mount`, `pivot_root`, `modify_ldt`, `futex_waitv`, `process_vm_readv` are `ENOSYS`.
 - `chroot()` exists as a per-team root path (batch 14), without privilege checks. No mount table.
 - x86-64 only. Renga images are built without an x86 secondary architecture, so the kernel's ia32
@@ -60,7 +60,7 @@ day of implementation and its partial run). "QEMU" means the acceptance test run
 | R3 | Mount namespace | A per-team mount table over Renguin's path layer (generalises the batch 14 root): bind, read-only bind, tmpfs, `proc`, `pivot_root`, `umount2(MNT_DETACH)`, private propagation; `/proc/self/mountinfo` from it | New `libc-mountns`: binds and masks visible only inside, escapes by `..`, links and descriptors refused, fork/exec keep the table | QEMU | R2 | L | Missing; `chroot()` only |
 | R4 | PID, net, UTS, IPC, cgroup namespaces | PID 1 inside, `/proc` showing only the namespace; a network namespace with loopback only; hostname per namespace; SysV IPC per namespace; cgroup as a view | New `libc-ns`: one check per namespace kind, `setns()` through `/proc/<pid>/ns/*` | QEMU | R2, R3 | M | Missing |
 | R5 | Sandboxed Flatpak | Alpine's real `bubblewrap` replaces the shim; `xdg-dbus-proxy`; Flathub remote; Manager GUI (search, install, remove, permissions shown as enforced) | `renguin.flatpak.sandboxed_app`: the test app cannot read a home file it has no permission for, and can with `--filesystem=home`; existing `flatpak.*` keep passing. HW: one Flathub app installed and run | QEMU + HW | R1-R4 | M | Unsandboxed step 1 (QEMU Tested); D-Bus proxy, Flathub, GUI open |
-| R6 | Chromium sandbox | `--no-sandbox` dropped from `renguin.conf`; the namespace sandbox and the seccomp-bpf layer both active | `renguin.chrome.sandbox`: `chrome://sandbox` dump reports both layers; a renderer's forbidden call gets SIGSYS; `chrome.usable_*` still pass. HW: a browsing day, video, downloads | QEMU + HW | R1-R4, PR #63 | M | `--no-sandbox`, said plainly in the Manager |
+| R6 | Chromium sandbox | `--no-sandbox` dropped from `renguin.conf`; the namespace sandbox and the seccomp-bpf layer both active | `renguin.chrome.sandbox`: `chrome://sandbox` dump reports both layers; a renderer's forbidden call gets SIGSYS; `chrome.usable_*` still pass. HW: a browsing day, video, downloads. Without the GPU item below Chromium stays on `--disable-gpu`: WebGL and video decode and compositing in software | QEMU + HW | R1-R4, PR #63 | M | `--no-sandbox`, said plainly in the Manager |
 | R7 | ptrace | `TRACEME`, `ATTACH`, `SEIZE`, `INTERRUPT`, `PEEK*/POKE*`, `GET/SETREGS`, `GETFPREGS`, `GETSIGINFO`, `SYSCALL`, `SINGLESTEP`, `CONT`, `DETACH`, event options (fork, clone, exec, exit); `process_vm_readv/writev`; `SECCOMP_RET_TRACE`; on Haiku's debugger interface | New `libc-ptrace`; `ladder.gdb` (break, step, backtrace of a test program) and `ladder.strace` (expected call list) | QEMU | R1 for `RET_TRACE` only | L | Missing; native debugger faults handled (`brand.debugger_fault`) |
 | R8 | sysfs and udev | A generated `/sys`: `class/input`, `class/sound`, `class/video4linux`, `class/net`, `bus/usb`, `devices/system/cpu`; `NETLINK_KOBJECT_UEVENT` for hotplug; a libudev that reads them (eudev or libudev-zero in the roots) | New `libc-sysfs` (tree shape, attributes); `udevadm info` enumerates a uinput device; a uevent on create and remove | QEMU | none | M | Missing; no `/sys` |
 | R9 | evdev gamepads | SDL and Steam Input find pads through udev, not by probing `/dev/input` | `renguin.debian.sdl_gamepad`: SDL2 in the Debian root sees a uinput pad and its buttons. HW: a real pad in a Linux game | QEMU + HW | R8 | S | evdev, uinput and hidraw ioctls done (`libc-evdev`) |
@@ -69,11 +69,11 @@ day of implementation and its partial run). "QEMU" means the acceptance test run
 | R12 | XWayland | X11 programs on Renga's Wayland compositor with Renga's decorations | `wayland.xwayland_window`: an X11 test client maps a window and gets input | QEMU | none | M | Not started |
 | R13 | i386 personality | ia32 compatibility mode built into Renga's kernel; ELF32 loader; `int 0x80`, `sysenter` and 32-bit `syscall` entry; i386 call numbers and structures (`stat64`, `iovec`, `msghdr`, signal frames, `ucontext`); `set_thread_area`, `modify_ldt`; 32-bit `mmap` limits | New `renguin.i386.*`: the static test programs rebuilt with `-m32` (same expected output), then dynamic i386 glibc; the x86-64 suite unchanged | QEMU | none (kernel, protected path) | XL | Not started; compat mode not compiled in |
 | R14 | Multilib root | Debian i386 and amd64 multiarch in the Debian root; `ld.so.cache` for both | `renguin.debian.i386_hello`, `i386_sdl` (headless) | QEMU | R13 | M | Debian amd64 root (QEMU Tested) |
-| R15 | Steam client | `steam` (32-bit bootstrap), `steamwebhelper` (CEF), Steam Linux Runtime with pressure-vessel under real `bwrap` | QEMU: bootstrap unpacks and starts to its login window from a pinned offline copy, if Valve's terms allow pinning; HW: log in, install and launch one native Linux game | HW (QEMU partial) | R5, R6, R8, R9, R10, R12, R14 | L | 64-bit SDL game started outside a client (batch 14) |
-| R16 | Wine and Proton | Wine (WoW64 build) from a root; then Proton through Steam; `futex_waitv` (fsync), `modify_ldt` | `renguin.wine.cmd` (`wine cmd /c echo` output) and `renguin.wine.window` (a Win32 test program's window through XWayland). HW: one Proton game | QEMU + HW | R12, R13 (32-bit parts), R15 for Proton | L | Investigated only |
+| R15 | Steam client | `steam` (32-bit bootstrap), `steamwebhelper` (CEF), Steam Linux Runtime with pressure-vessel under real `bwrap` | QEMU: bootstrap unpacks and starts to its login window from a pinned offline copy, if Valve's terms allow pinning; HW: log in, install and launch one native Linux game. On software rendering (llvmpipe) only 2D or light 3D games pass; a demanding game needs the GPU item | HW (QEMU partial) | R5, R6, R8, R9, R10, R12, R14 | L | 64-bit SDL game started outside a client (batch 14) |
+| R16 | Wine and Proton | Wine (WoW64 build) from a root; then Proton through Steam; `futex_waitv` (fsync), `modify_ldt` | `renguin.wine.cmd` (`wine cmd /c echo` output) and `renguin.wine.window` (a Win32 test program's window through XWayland). HW: one Proton game. DXVK and VKD3D-Proton on lavapipe make most Proton games unplayable: the acceptance is a light title until the GPU item lands | QEMU + HW | R12, R13 (32-bit parts), R15 for Proton | L | Investigated only |
 | R17 | Native feel | GTK 3/4 and Qt 5/6 themes live with Appearance; FileChooser portal shown as Renga's file panel; Open with; icons and the badge on window tab and window list; Deskbar and Switcher entries; HiDPI; notifications; tray (StatusNotifierItem); drag and drop both ways | `linux_apps.*` all pass (today `open_with` and `appimage` are flaky); new `dbus.portal_file_chooser`, `linux_apps.notify`, `linux_apps.tray`, `linux_apps.theme_live`; `largefont` | QEMU + HW (look) | R12 for X11 programs | L | Partly: themes, Open with, Deskbar entries, HiDPI env, badge in Deskbar and Tracker |
 | R18 | Renguin Manager polish | A GUI and a switch for every item above (sandbox per program, Flatpak, devices, audio server, i386, XWayland, tracer); a per-program compatibility report ("missing features by app"); Debian and Arch roots from the GUI | `renguin_manager.switches` lists every switch and each one changes behaviour; `largefont`; screenshots reviewed | QEMU | each feature | M | Tabs, switches, diagnostics exist; report and root choice open |
-| R19 | System call coverage | Every call in `COVERAGE.md` implemented or refused on purpose with its errno; LTP's syscall tests as the measure | `renguin.ltp`: a pinned LTP subset run in the harness, pass count recorded and never lower than the last batch; `COVERAGE.md` updated | QEMU | R1-R4, R7 | L | 240 implemented, 102 missing |
+| R19 | System call coverage | Every call in `COVERAGE.md` implemented or refused on purpose with its errno; LTP's syscall tests as the measure | `renguin.ltp`: a pinned LTP subset run in the harness, pass count recorded and never lower than the last batch; `COVERAGE.md` updated | QEMU | R1-R4, R7 | L | 242 implemented, 7 stubbed, 101 missing |
 | R20 | Performance | Startup time of a dynamic program, futex wake-to-run, epoll round trip, `getpid` round trip; a direct dispatch path for the hottest calls if the numbers ask for it | `renguin.bench.*` with QEMU baselines that fail on a 20 % regression; HW: the same numbers next to Linux on the maintainer's machine | QEMU + HW | none | M | No benchmark exists |
 
 ## Order
@@ -88,37 +88,55 @@ boot run. Steps are small enough to revert alone.
 1. **Security model note** (architect, docs): which Linux semantics are kept exactly (filter
    evaluation, return action precedence, SIGSYS siginfo, ID mapping rules, mount visibility), which
    are refused, and the threat model for each. Reviewed before code.
-2. **R1a** `no_new_privs`, seccomp strict mode, set-uid ignored under `no_new_privs`.
-3. **R1b** filter mode: BPF checker and interpreter, all return actions except `TRAP` and `TRACE`.
-4. **R1c** `RET_TRAP` with SIGSYS siginfo, `TSYNC`, inheritance; libseccomp's tests.
-5. **R2** user namespace and ID maps.
-6. **R3a** mount table per team; bind and read-only bind; mountinfo from it.
-7. **R3b** tmpfs, `proc`, `pivot_root`, `umount2`; the chroot privilege rule.
-8. **R4** PID, network, UTS, IPC and cgroup namespaces.
-9. **R5** real bubblewrap; sandboxed Flatpak; `xdg-dbus-proxy`; Flathub and the GUI.
-10. **R6** Chromium sandbox on by default (switch to turn it off, named plainly).
-11. **R7** ptrace in two steps (attach, memory, registers; then syscall stops, events, `RET_TRACE`).
-12. **R8** `/sys` and uevents; **R9** SDL gamepads on top.
-13. Four-way sweep, image, hardware list: Chromium sandbox browsing, a Flathub app, `gdb` on a
-    Linux program, a real gamepad in a Linux game.
+2. **R13a** the kernel's ia32 compatibility mode built into Renga's kernel, nothing else of i386:
+   all four profiles boot and the x86-64 `renguin` suite is unchanged. It goes first because it
+   carries the boot-break risk (entry and signal paths of every program), it gives the whole batch's
+   runs a chance to expose a regression, and it blocks R14-R16.
+3. **R1a** `no_new_privs`, seccomp strict mode, set-uid ignored under `no_new_privs`.
+4. **R1b** filter mode: BPF checker and interpreter, all return actions except `TRAP` and `TRACE`.
+5. **R1c** `RET_TRAP` with SIGSYS siginfo, `TSYNC`, inheritance; libseccomp's tests.
+6. **R2** user namespace and ID maps.
+7. **R3a** mount table per team; bind and read-only bind; mountinfo from it.
+8. **R3b** tmpfs, `proc`, `pivot_root`, `umount2`; the chroot privilege rule.
+9. **R4** PID, network, UTS, IPC and cgroup namespaces.
+10. **R5** real bubblewrap; sandboxed Flatpak; `xdg-dbus-proxy`; Flathub and the GUI.
+11. **R6** Chromium sandbox on by default (switch to turn it off, named plainly).
+12. **R7** ptrace in two steps (attach, memory, registers; then syscall stops, events, `RET_TRACE`).
+13. **R8** `/sys` and uevents; **R9** SDL gamepads on top.
+14. Four-way sweep, image, hardware list: Chromium sandbox browsing, a Flathub app, `gdb` on a
+    Linux program, a real gamepad in a Linux game, a normal boot of the image (R13a).
 
 ### Batch 18: devices, 32-bit, Steam, Wine, polish
 
 1. **R12** XWayland.
 2. **R10** PipeWire/PulseAudio server; **R11** V4L2.
-3. **R13** i386 personality in steps: (a) compat mode built into Renga's kernel with the
-   x86-64 suite unchanged; (b) ELF32 static programs, `int 0x80`; (c) the i386 structure layouts and
-   signal frames; (d) `set_thread_area`, `modify_ldt`; (e) dynamic i386 glibc.
+3. **R13** i386 personality, the remaining steps (R13a is in batch 17): (b) ELF32 static programs,
+   `int 0x80`; (c) the i386 structure layouts and signal frames; (d) `set_thread_area`,
+   `modify_ldt`; (e) dynamic i386 glibc.
 4. **R14** multilib root; **R15** Steam client and one game (hardware).
 5. **R16** Wine, then Proton (hardware).
 6. **R17** native feel; **R18** Manager polish; **R19** coverage; **R20** performance.
 7. Four-way sweep, image, hardware list: Steam login and a game, a Proton game, webcam and
    microphone in Chromium, audio in a game, the look of GTK and Qt programs, the benchmark numbers.
 
-Rough total: batch 17 about 25-30 sessions, batch 18 about 35-45. Batch 18 is the larger risk: if it
-runs long, R16 (Proton part), R19 and R20 move to a batch 19, keeping Steam and Wine's first steps in
-18. Hardware lists go through `status.md` at the end of each batch, and after R6, R13 and R15 if a
-QEMU result leaves doubt.
+Rough total, from the sizes in the table: batch 17 about 25-38 sessions, batch 18 about 36-54. Batch
+18 is the larger risk: if it runs long, R16 (Proton part), R19 and R20 move to a batch 19, keeping
+Steam and Wine's first steps in 18. Hardware lists go through `status.md` at the end of each batch,
+and after R6, R13 and R15 if a QEMU result leaves doubt.
+
+## Decision needed: GPU for Linux programs
+
+Without GPU acceleration, Linux programs render with llvmpipe (OpenGL) and lavapipe (Vulkan). That
+holds back three items: Chromium keeps `--disable-gpu` (WebGL, video and compositing in software,
+R6); Steam games pass only as 2D or light 3D titles (R15); DXVK and VKD3D-Proton on lavapipe make
+most Proton games unplayable (R16). Choices:
+
+- **(a)** accept software rendering for batches 17 and 18, and say so in the Manager and the docs;
+- **(b)** a GPU item: a DRM render node (`/dev/dri/renderD*`) for Linux programs and Vulkan through
+  Quasar (`F-35`, `F-47`), in batch 18 or 19.
+
+Recommendation: (b) in batch 19, after R13-R16 make a game launchable at all, so the GPU work has a
+real game to be measured on; batches 17 and 18 run on (a) meanwhile.
 
 ## Risks
 
@@ -135,7 +153,7 @@ QEMU result leaves doubt.
   the risk is lower, but `no_new_privs`, set-uid handling and capability checks must be right first.
 - **The i386 personality touches the kernel's entry and signal paths** for all programs. Haiku's
   compat mode has had little use on x86-64 without a secondary architecture; building it into Renga
-  may break native boots (hence step 3a alone, with a boot run on every profile). 32-bit structure
+  may break native boots (hence R13a alone, early in batch 17, with a boot run on every profile). 32-bit structure
   layouts are a large, error-prone table; each one needs a check.
 - **Steam and Proton depend on outside code** (Valve's runtime, CEF, anti-cheat) and on network and
   an account: their acceptance is hardware-only and may expose missing pieces late.
@@ -143,8 +161,6 @@ QEMU result leaves doubt.
 
 ## Out of scope
 
-- GPU acceleration for Linux programs (DRM render nodes, Vulkan through Quasar: `F-35`, `F-47`).
-  Linux programs stay on llvmpipe and lavapipe; Chromium keeps `--disable-gpu`.
 - Kernel-level anti-cheat, Linux kernel modules, eBPF (`bpf()`), Landlock, `io_uring`, real cgroup
   resource control (cgroup files stay a view), systemd and Snap.
 - 32-bit native Haiku/BeOS programs (a separate roadmap item).
