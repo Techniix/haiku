@@ -735,6 +735,18 @@ colours (`glReadPixels` before `SwapBuffers`). GLInfo must still run after
 `BScreen::GetBitmap`) in at least 16 colours and 2% not its background.
 Host check: `mesa_upgrade.setup`.
 
+Since batch 15 (option A, decisions log 2026-11-27) the image itself ships
+libglvnd 1.7.0-100 and mesa 26.3.0-101, so the transaction above has
+nothing left to do on a new image; it describes the move from a batch 14
+image. `mesa_image_test` (suite `mesa_image`, suite directory `mesa`,
+renga-* images, every run, no network) checks the image instead: the
+active packages (libglvnd and libglvnd_devel 1.7.0-100, mesa, mesa_devel,
+mesa_eglvnd and mesa_lavapipe 26.3.0-101, gcc_syslibs 15, llvm21_libs 21,
+vulkan_loader 1.4), no mesa_swpipe or llvm12_libs (`mesa22_gone`), then
+the same OpenGL, GLInfo and GLTeapot checks. Run it alone with
+`tools/renga/renga-test mesa_image --profile renga-raw` (`renga-test mesa`
+also selects `mesa_upgrade_test` and is refused, see above).
+
 ## Current suites
 
 - **disk_engine** (every image, `disk_engine_test`, suite directory
