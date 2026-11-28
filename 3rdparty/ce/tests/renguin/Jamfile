@@ -68,6 +68,9 @@ programs += [ RenguinLinuxProgram libc-syncobj : libc-syncobj.c : libc
 	: -static ] ;
 programs += [ RenguinLinuxProgram libc-unix : libc-unix.c : libc
 	: -static ] ;
+# SO_PASSCRED and SCM_CREDENTIALS (batch 16: Chromium's zygote).
+programs += [ RenguinLinuxProgram libc-passcred : libc-passcred.c : libc
+	: -static ] ;
 programs += [ RenguinLinuxProgram libc-vdso : libc-vdso.c : libc
 	: -static ] ;
 programs += [ RenguinLinuxProgram libc-evdev : libc-evdev.c : libc
