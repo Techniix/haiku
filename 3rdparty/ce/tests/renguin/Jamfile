@@ -74,6 +74,9 @@ programs += [ RenguinLinuxProgram libc-evdev : libc-evdev.c : libc
 	: -static ] ;
 programs += [ RenguinLinuxProgram libc-xattr : libc-xattr.c : libc
 	: -static ] ;
+# capget() and capset() (batch 16: Chromium's zygote drops capabilities).
+programs += [ RenguinLinuxProgram libc-caps : libc-caps.c : libc
+	: -static ] ;
 # IPv4-mapped IPv6 addresses (batch 11).
 programs += [ RenguinLinuxProgram libc-dualstack : libc-dualstack.c : libc
 	: -static ] ;
