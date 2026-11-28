@@ -23,3 +23,18 @@ renga-guard blocks every push from a linked git worktree (it looks for tools/ren
 Options: A) you push it and open the PR (cd ~/renga/wtguard.IQHC && git push origin HEAD:infra/guard-worktree) / B) leave it; the session pushes worktree commits from the main repository by SHA, which works.
 Recommendation: A when convenient; B meanwhile.
 If no answer by: the end of batch 14, B, and the commit stays local.
+
+## Q-4 (2026-11-28 20:05 UTC)
+Batch 16 order. Batches 14 and 15 are done (images 2026.11.28-batch14 and -batch15). Proposed pieces, in order:
+1. Harness: the stall timer starts at the boot loader's welcome line, so OVMF's silence (up to 241 s here) no longer loses UEFI runs.
+2. runtime_loader/TLS hardening from the #51/#52 reviews (lock in terminate_program, fork reset, an OOM path, a real lock contention test).
+3. Build hygiene: mirror the pinned HaikuPorts "current" files so image builds don't depend on upstream keeping them; tidy the libsdl3 patch.
+4. F-23 installer wizard, next pages: Hardware check, Boot, Account and network, Software (hardware test: spare disk, UEFI).
+5. F-22 graphical boot menu, first part (icons, themed, switchable, text menu kept), with the wizard's Boot page (hardware test: your dual-boot machine).
+6. Renga Depot part 2: choose-source menu, richer app pages, scheduled Update all.
+7. Linux Chromium in a window (open since batch 13; hardware test at the end).
+8. F-66 Tracker tabs and breadcrumb, then F-41 Deskbar pinned apps (each switchable).
+Later: F-44 bundled apps batch 1, F-24 GUI part 2.
+Options: A) this order / B) features first (4-8, then 1-3) / C) another order or other pieces (say which).
+Recommendation: A. Pieces 1-3 take about a day in QEMU and make every later gate more reliable; 4 and 5 share the boot page and disk layout; 7 can move to batch 17 if the batch runs long.
+If no answer by: 2026-11-29 12:00 UTC, the session does 1-3 (maintenance, within its remit) and waits for an answer before 4-8.
