@@ -44,6 +44,8 @@ public:
 			void		SetBaseAddress(unsigned dso, addr_t baseAddress);
 
 			unsigned	GetGeneration(unsigned dso) const;
+			unsigned	CurrentGeneration() const;
+			unsigned	Count() const	{ return fTemplates.size(); }
 
 			TLSBlock	CreateBlock(unsigned dso);
 
@@ -53,6 +55,7 @@ private:
 	static	TLSBlockTemplates*	fInstance;
 
 			unsigned	fGeneration;
+				// read without the lock by get_tls_address()'s fast path
 
 			utility::vector<TLSBlockTemplate>	fTemplates;
 			utility::vector<unsigned>	fFreeDSOs;
@@ -69,8 +72,9 @@ TLSBlockTemplate::TLSBlockTemplate(void* address, size_t fileSize,
 }
 
 
-void*	get_tls_address(unsigned dso, addr_t offset);
-void	destroy_thread_tls();
+void*		get_tls_address(unsigned dso, addr_t offset);
+void		destroy_thread_tls();
+status_t	tls_reinit_after_fork();
 
 
 #endif	// ELF_TLS_H

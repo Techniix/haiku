@@ -53,6 +53,8 @@ reinit_after_fork()
 		returnstatus = status;
 	if (status_t status = heap_reinit_after_fork())
 		returnstatus = status;
+	if (status_t status = tls_reinit_after_fork())
+		returnstatus = status;
 	if (status_t status = commpage_reinit_after_fork())
 		returnstatus = status;
 	return returnstatus;
