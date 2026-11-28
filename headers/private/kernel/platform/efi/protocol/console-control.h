@@ -29,6 +29,6 @@ typedef struct efi_console_control_protocol {
 		efi_console_control_screen_mode mode) EFIAPI;
 
 	efi_status (*LockStdIn) (struct efi_console_control_protocol* self,
-		uint16_t* password);
+		uint16_t* password) EFIAPI;
 
 } efi_console_control_protocol;
