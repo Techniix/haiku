@@ -15,8 +15,11 @@
  *            names version 3; a NULL data pointer only asks for it
  *  get       capget() for this process (pid 0 and its own pid): none for
  *            a normal user, the full set for root
- *  drop      capset() to the empty set succeeds, and so does setting the
- *            set capget() reported
+ *  drop      capset() to the set capget() reported succeeds, also with
+ *            bits above CAP_LAST_CAP set (ignored, as Linux masks them);
+ *            then to the empty set, after which capget() reports none
+ *            (also for root: the drop is remembered) and raising
+ *            CAP_SYS_ADMIN again is EPERM
  *  raise     a normal user cannot raise CAP_SYS_ADMIN (EPERM)
  *  other     capset() for another process is EPERM; capget() for a
  *            process that does not exist is ESRCH
@@ -129,10 +132,26 @@ test_drop(void)
 	struct data data[2];
 	CHECK(capget(&header, data) == 0, "capget");
 	CHECK(capset(&header, data) == 0, "capset to the reported set");
+	// bits above CAP_LAST_CAP (40): masked, not refused
+	data[1].effective |= 0x80000000u;
+	data[1].permitted |= 0x80000000u;
+	CHECK(capset(&header, data) == 0, "capset with bit 63");
 	memset(data, 0, sizeof(data));
 	header.version = VERSION_3;
 	header.pid = 0;
 	CHECK(capset(&header, data) == 0, "capset to nothing");
+	memset(data, 0xa5, sizeof(data));
+	CHECK(capget(&header, data) == 0, "capget after the drop");
+	CHECK(data[0].effective == 0 && data[0].permitted == 0
+		&& data[1].effective == 0 && data[1].permitted == 0,
+		"after dropping all: effective 0x%x/0x%x permitted 0x%x/0x%x",
+		data[0].effective, data[1].effective, data[0].permitted,
+		data[1].permitted);
+	memset(data, 0, sizeof(data));
+	data[0].effective = data[0].permitted = 1u << CAP_SYS_ADMIN;
+	errno = 0;
+	CHECK(capset(&header, data) == -1 && errno == EPERM,
+		"raised CAP_SYS_ADMIN after dropping it");
 	printf("drop\n");
 }
 

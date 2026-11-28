@@ -36,6 +36,7 @@
 #include <syscall_process_info.h>
 #include <team.h>
 #include <thread.h>
+#include <util/AutoLock.h>
 
 #include <signal.h>
 #include <sys/resource.h>
@@ -233,12 +234,23 @@ renguin_host_id(uint32 linuxID)
 /*!	Batch 16: capget() and capset(). Haiku has no capabilities: what a
 	Linux program has is what its user may do, so a normal user (as the
 	program sees its effective uid) has none and root has all (up to
-	CAP_LAST_CAP 40). capset() may keep or drop them, never raise them;
-	a drop is not remembered (Haiku enforces nothing by capabilities, so
-	there is nothing to take away), which is enough for programs that drop
-	them all before running untrusted code: Linux Chromium's zygote does,
-	for every child (sandbox::Credentials::ForkAndDropCapabilitiesInChild(),
-	with or without --no-sandbox), and CHECKs the result.
+	CAP_LAST_CAP 40). capset() may keep or drop them, never raise them
+	above what is left. What a team dropped is remembered (renguin_team's
+	capabilities_dropped and effective_dropped, inherited on fork(),
+	cleared on exec as Linux gives root its capabilities again then) and
+	capget() leaves it out, so a root program that dropped everything
+	sees none (Chromium's DropAllCapabilities() CHECKs
+	!HasAnyCapability(); capsh --drop, dumpcap and chronyd check too).
+	This is bookkeeping only: Haiku enforces nothing by capabilities, so
+	a dropped one takes nothing away. Linux Chromium's zygote drops them
+	all for every child (sandbox::Credentials::
+	ForkAndDropCapabilitiesInChild(), with or without --no-sandbox) and
+	CHECKs the result.
+
+	Not modelled: another process's capabilities (capget() for another pid)
+	are computed from its effective uid with the caller's linux_user view
+	and without its drops; and capget() checks the pid only after the
+	version (a NULL-data probe of a missing pid answers 0, Linux ESRCH).
 */
 static const uint32 kLinuxCapabilityVersion1 = 0x19980330;
 static const uint32 kLinuxCapabilityVersion2 = 0x20071026;
@@ -271,8 +283,9 @@ capability_words(uint32 version)
 }
 
 
-/*!	The capabilities of the process or thread  pid (0: the caller's), as
-	Linux would report them; B_BAD_VALUE if there is no such process.
+/*!	The capabilities of the process or thread \a pid (0: the caller's), as
+	Linux would report them, before drops; B_BAD_VALUE if there is no such
+	process.
 */
 static status_t
 capabilities_of(int32 pid, uint64* _capabilities)
@@ -319,11 +332,23 @@ renguin_sys_capget(uint64 userHeader, uint64 userData)
 	if (userData == 0)
 		return 0;
 
+	uint64 effective = capabilities;
+	Thread* current = thread_get_current_thread();
+	if (header.pid == 0 || header.pid == current->team->id
+		|| header.pid == current->id) {
+		renguin_team* team = renguin_current_team();
+		if (team != NULL) {
+			MutexLocker locker(team->lock);
+			capabilities &= ~team->capabilities_dropped;
+			effective &= ~team->effective_dropped & capabilities;
+		}
+	}
+
 	linux_cap_data data[2];
 	memset(data, 0, sizeof(data));
 	for (int i = 0; i < words; i++) {
-		data[i].effective = data[i].permitted
-			= (uint32)(capabilities >> (32 * i));
+		data[i].permitted = (uint32)(capabilities >> (32 * i));
+		data[i].effective = (uint32)(effective >> (32 * i));
 	}
 	if (renguin_copy_out(userData, data, sizeof(linux_cap_data) * words)
 			!= B_OK) {
@@ -365,13 +390,25 @@ renguin_sys_capset(uint64 userHeader, uint64 userData)
 		permitted |= (uint64)data[i].permitted << (32 * i);
 		inheritable |= (uint64)data[i].inheritable << (32 * i);
 	}
-	uint64 current_capabilities;
-	capabilities_of(0, &current_capabilities);
-	if ((permitted & ~current_capabilities) != 0
-		|| (inheritable & ~current_capabilities) != 0
+	// bits above CAP_LAST_CAP are ignored, as Linux masks them
+	// (CAP_VALID_MASK)
+	effective &= kLinuxAllCapabilities;
+	permitted &= kLinuxAllCapabilities;
+	inheritable &= kLinuxAllCapabilities;
+
+	uint64 base;
+	capabilities_of(0, &base);
+	renguin_team* team = renguin_current_team();
+	if (team == NULL)
+		return -LX_EPERM;
+	MutexLocker locker(team->lock);
+	uint64 current = base & ~team->capabilities_dropped;
+	if ((permitted & ~current) != 0 || (inheritable & ~current) != 0
 		|| (effective & ~permitted) != 0) {
 		return -LX_EPERM;
 	}
+	team->capabilities_dropped = base & ~permitted;
+	team->effective_dropped = base & ~effective;
 	return 0;
 }
 
