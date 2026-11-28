@@ -230,6 +230,152 @@ renguin_host_id(uint32 linuxID)
 }
 
 
+/*!	Batch 16: capget() and capset(). Haiku has no capabilities: what a
+	Linux program has is what its user may do, so a normal user (as the
+	program sees its effective uid) has none and root has all (up to
+	CAP_LAST_CAP 40). capset() may keep or drop them, never raise them;
+	a drop is not remembered (Haiku enforces nothing by capabilities, so
+	there is nothing to take away), which is enough for programs that drop
+	them all before running untrusted code: Linux Chromium's zygote does,
+	for every child (sandbox::Credentials::ForkAndDropCapabilitiesInChild(),
+	with or without --no-sandbox), and CHECKs the result.
+*/
+static const uint32 kLinuxCapabilityVersion1 = 0x19980330;
+static const uint32 kLinuxCapabilityVersion2 = 0x20071026;
+static const uint32 kLinuxCapabilityVersion3 = 0x20080522;
+static const uint64 kLinuxAllCapabilities = (1ULL << 41) - 1;
+
+struct linux_cap_header {
+	uint32	version;
+	int32	pid;
+};
+
+struct linux_cap_data {
+	uint32	effective;
+	uint32	permitted;
+	uint32	inheritable;
+};
+
+
+//! The words of a version (1 or 2), or 0 for a version Linux does not know.
+static int
+capability_words(uint32 version)
+{
+	if (version == kLinuxCapabilityVersion1)
+		return 1;
+	if (version == kLinuxCapabilityVersion2
+		|| version == kLinuxCapabilityVersion3) {
+		return 2;
+	}
+	return 0;
+}
+
+
+/*!	The capabilities of the process or thread  pid (0: the caller's), as
+	Linux would report them; B_BAD_VALUE if there is no such process.
+*/
+static status_t
+capabilities_of(int32 pid, uint64* _capabilities)
+{
+	Thread* current = thread_get_current_thread();
+	uid_t uid;
+	if (pid == 0 || pid == current->team->id || pid == current->id)
+		uid = current->team->effective_uid;
+	else {
+		team_id team = pid;
+		thread_info threadInfo;
+		if (get_thread_info(pid, &threadInfo) == B_OK)
+			team = threadInfo.team;
+		team_info info;
+		if (get_team_info(team, &info) != B_OK)
+			return B_BAD_VALUE;
+		uid = info.uid;
+	}
+	*_capabilities = renguin_linux_id(uid) == 0 ? kLinuxAllCapabilities : 0;
+	return B_OK;
+}
+
+
+int64
+renguin_sys_capget(uint64 userHeader, uint64 userData)
+{
+	linux_cap_header header;
+	if (renguin_copy_in(&header, userHeader, sizeof(header)) != B_OK)
+		return -LX_EFAULT;
+	int words = capability_words(header.version);
+	if (words == 0) {
+		// tell the program the version to use; a NULL data pointer only
+		// asks for it
+		header.version = kLinuxCapabilityVersion3;
+		if (renguin_copy_out(userHeader, &header, sizeof(header)) != B_OK)
+			return -LX_EFAULT;
+		return userData == 0 ? 0 : -LX_EINVAL;
+	}
+	if (header.pid < 0)
+		return -LX_EINVAL;
+	uint64 capabilities;
+	if (capabilities_of(header.pid, &capabilities) != B_OK)
+		return -LX_ESRCH;
+	if (userData == 0)
+		return 0;
+
+	linux_cap_data data[2];
+	memset(data, 0, sizeof(data));
+	for (int i = 0; i < words; i++) {
+		data[i].effective = data[i].permitted
+			= (uint32)(capabilities >> (32 * i));
+	}
+	if (renguin_copy_out(userData, data, sizeof(linux_cap_data) * words)
+			!= B_OK) {
+		return -LX_EFAULT;
+	}
+	return 0;
+}
+
+
+int64
+renguin_sys_capset(uint64 userHeader, uint64 userData)
+{
+	linux_cap_header header;
+	if (renguin_copy_in(&header, userHeader, sizeof(header)) != B_OK)
+		return -LX_EFAULT;
+	int words = capability_words(header.version);
+	if (words == 0) {
+		header.version = kLinuxCapabilityVersion3;
+		if (renguin_copy_out(userHeader, &header, sizeof(header)) != B_OK)
+			return -LX_EFAULT;
+		return -LX_EINVAL;
+	}
+	Thread* current = thread_get_current_thread();
+	// only one's own (Linux: "may only affect current now")
+	if (header.pid != 0 && header.pid != current->team->id
+		&& header.pid != current->id) {
+		return -LX_EPERM;
+	}
+
+	linux_cap_data data[2];
+	memset(data, 0, sizeof(data));
+	if (renguin_copy_in(data, userData, sizeof(linux_cap_data) * words)
+			!= B_OK) {
+		return -LX_EFAULT;
+	}
+	uint64 effective = 0, permitted = 0, inheritable = 0;
+	for (int i = 0; i < words; i++) {
+		effective |= (uint64)data[i].effective << (32 * i);
+		permitted |= (uint64)data[i].permitted << (32 * i);
+		inheritable |= (uint64)data[i].inheritable << (32 * i);
+	}
+	uint64 current_capabilities;
+	capabilities_of(0, &current_capabilities);
+	if ((permitted & ~current_capabilities) != 0
+		|| (inheritable & ~current_capabilities) != 0
+		|| (effective & ~permitted) != 0) {
+		return -LX_EPERM;
+	}
+	return 0;
+}
+
+
 int64
 renguin_sys_getuid()
 {
