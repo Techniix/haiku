@@ -1897,9 +1897,21 @@ fill_stat(const proc_node& node, struct stat* st)
 	st->st_ino = (ino_t)(hash & 0x7fffffffffffffffULL);
 	switch (node.type) {
 		case PROC_DIR:
+		{
 			st->st_mode = S_IFDIR | 0555;
 			st->st_nlink = 2;
+			// batch 16: a task directory links each thread's directory,
+			// as on Linux; Chromium's child processes check this count
+			// (sandbox::ThreadHelpers::IsSingleThreaded() CHECKs that it
+			// is at least 3, and the GPU process crashed on 2)
+			team_info teamInfo;
+			if (node.kind == KIND_PID_TASK_DIR && node.pid > 0
+				&& get_team_info(node.pid, &teamInfo) == B_OK
+				&& teamInfo.thread_count > 0) {
+				st->st_nlink = 2 + teamInfo.thread_count;
+			}
 			break;
+		}
 		case PROC_LINK:
 			st->st_mode = S_IFLNK | 0777;
 			st->st_nlink = 1;
