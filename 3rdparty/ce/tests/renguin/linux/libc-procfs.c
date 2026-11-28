@@ -4,9 +4,16 @@
  * uptime, loadavg, mounts, sys/kernel/ostype), directory listings,
  * relative lookups from a /proc directory descriptor, and the errors for
  * writing and for missing entries. Prints one line per part, then "ok".
+ *
+ * tasklinks (batch 16): the link count of /proc/self/task is 2 plus the
+ * number of threads, as on Linux; Chromium's GPU and other child
+ * processes check it (sandbox::ThreadHelpers::IsSingleThreaded:
+ * fstatat(proc_fd, "self/task/") with CHECK(st_nlink >= 3)), and crashed
+ * on the 2 Renguin reported for every directory.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -64,6 +71,17 @@ static int dir_has(const char* path, const char* name)
 	}
 	closedir(dir);
 	return found;
+}
+
+static int sTaskRelease[2];
+
+static void* task_thread(void* cookie)
+{
+	char byte;
+	// waits until main() closes the pipe
+	while (read(sTaskRelease[0], &byte, 1) > 0)
+		;
+	return cookie;
 }
 
 int main(int argc, char** argv)
@@ -241,6 +259,36 @@ int main(int argc, char** argv)
 	CHECK(geteuid() == 0 || (access("/proc/self/status", W_OK) == -1
 		&& errno == EACCES), "access W_OK");
 	printf("errors\n");
+
+	// tasklinks
+	{
+		int proc = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		CHECK(proc >= 0, "open /proc");
+		struct stat st;
+		CHECK(fstatat(proc, "self/task/", &st, 0) == 0, "fstatat self/task/");
+		if (st.st_nlink != 3) {
+			printf("FAIL: one thread: self/task/ st_nlink %lu, want 3\n",
+				(unsigned long)st.st_nlink);
+			exit(1);
+		}
+		CHECK(pipe(sTaskRelease) == 0, "pipe");
+		pthread_t threads[2];
+		for (int i = 0; i < 2; i++)
+			CHECK(pthread_create(&threads[i], NULL, task_thread, NULL) == 0,
+				"pthread_create");
+		CHECK(stat("/proc/self/task", &st) == 0, "stat /proc/self/task");
+		if (st.st_nlink != 5) {
+			printf("FAIL: three threads: /proc/self/task st_nlink %lu, "
+				"want 5\n", (unsigned long)st.st_nlink);
+			exit(1);
+		}
+		close(sTaskRelease[1]);
+		for (int i = 0; i < 2; i++)
+			pthread_join(threads[i], NULL);
+		close(sTaskRelease[0]);
+		close(proc);
+	}
+	printf("tasklinks\n");
 
 	printf("ok\n");
 	return 0;
