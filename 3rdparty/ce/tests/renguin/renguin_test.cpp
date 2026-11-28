@@ -325,6 +325,11 @@ static const RootCheck kRootChecks[] = {
 		"http://127.0.0.1:8088/index.html\nstatus=$?\nkill $server "
 		"2>/dev/null\nwait $server 2>/dev/null\nrm -f /tmp/rg-response\n"
 		"exit $status", 0, "renguin-www" },
+	// batch 16 (review of PR 61): libc-caps as root (RENGUIN_ROOT=1): all
+	// capabilities, and a drop is remembered (capget() reports none after
+	// dropping everything; Chromium's DropAllCapabilities() CHECKs that)
+	{ "libc-caps_root", "RENGUIN_ROOT=1 /tmp/renguin-tests/libc-caps", 0,
+		"version\nget\ndrop\nraise\nother\nfork\nok" },
 	{ "dyn.ip", BB " sh -c 'ip -o addr show lo | grep -c \"inet 127.0.0.1/8\"; "
 		"ip route | grep -c \" dev \" | grep -qv \"^0$\" && echo routes; "
 		"ifconfig lo | grep -c \"127.0.0.1\"'", 0, "1\nroutes\n1" },

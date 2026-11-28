@@ -272,6 +272,15 @@ UnixDatagramEndpoint::Send(const iovec* vecs, size_t vecCount,
 		}
 	}
 
+	// Renga (batch 16): the sender's credentials, when the receiver asked
+	// for them (SO_PASSCRED_PRIVATE)
+	bool createdCredentials = false;
+	if (targetEndpoint->PassCredentials()) {
+		status = AttachCredentials(ancillaryData, createdCredentials);
+		if (status != B_OK)
+			RETURN_ERROR(status);
+	}
+
 	UnixFifo* targetFifo = targetEndpoint->fReceiveFifo;
 	BReference<UnixFifo> targetFifoReference(targetFifo);
 	UnixFifoLocker fifoLocker(targetFifo);
@@ -280,6 +289,11 @@ UnixDatagramEndpoint::Send(const iovec* vecs, size_t vecCount,
 
 	ssize_t result = targetFifo->Write(vecs, vecCount, ancillaryData, &sourceAddress,
 		timeout);
+	if (createdCredentials && result <= 0) {
+		// the FIFO took the container only when it wrote something
+		gStackModule->delete_ancillary_data_container(ancillaryData);
+		ancillaryData = NULL;
+	}
 
 	// Notify select()ing readers, if we successfully wrote anything.
 	size_t readable = targetFifo->Readable();

@@ -22,10 +22,12 @@ libc-syncobj||0|create\ntimeline\nsync_file\neventfd\nwait\nok
 libc-wait||0|exited\nkilled\nclose_range\nok
 libc-ipc||0|timer_signal\ntimer_thread\ntimer_abstime\nshm\nsem\nmsg\nok
 libc-unix||0|stream\ninuse\nmissing\nnulls\nautobind\ndgram\nok
+libc-passcred||0|option\nseqpacket\noff\nrights\nstream\ndgram\npeercred\nexplicit\nctrunc\nok
 libc-vdso||0|auxv\nmonotonic\nrealtime\ngetcpu\nfaster\nok
 libc-pshared||0|futex\nmutex\nsemaphore\nshm\nmemfd\nok
 libc-evdev||0|uinput\nevdev\nevents\ngrab\nok
 libc-xattr||0|set_get\nlist\nflags\nfd\nremove\nerrors\nnative\nok
+libc-caps||0|version\nget\ndrop\nraise\nother\nfork\nok
 libc-dualstack||0|tcp_connect\ntcp_listen\nudp\nsame_fd\nipv6_still\nok
 libc-link||0|link\nlinkat\ntimes\nexists\nln\nok
 libc-memgrow||0|grow_mapped\nremap\nsteps\nmincore\nok

@@ -410,6 +410,15 @@ UnixStreamEndpoint::Send(const iovec* vecs, size_t vecCount,
 	UnixStreamEndpoint* peerEndpoint = fPeerEndpoint;
 	peerReference.SetTo(peerEndpoint);
 
+	// Renga (batch 16): the sender's credentials, when the receiver asked
+	// for them (SO_PASSCRED_PRIVATE)
+	bool createdCredentials = false;
+	if (peerEndpoint->PassCredentials()) {
+		error = AttachCredentials(ancillaryData, createdCredentials);
+		if (error != B_OK)
+			RETURN_ERROR(error);
+	}
+
 	// lock the peer's FIFO
 	UnixFifo* peerFifo = peerEndpoint->fReceiveFifo;
 	BReference<UnixFifo> _(peerFifo);
@@ -420,6 +429,11 @@ UnixStreamEndpoint::Send(const iovec* vecs, size_t vecCount,
 	peerLocker.Unlock();
 
 	ssize_t result = peerFifo->Write(vecs, vecCount, ancillaryData, NULL, timeout);
+	if (createdCredentials && result <= 0) {
+		// the FIFO took the container only when it wrote something
+		gStackModule->delete_ancillary_data_container(ancillaryData);
+		ancillaryData = NULL;
+	}
 
 	// Notify select()ing readers, if we successfully wrote anything.
 	size_t readable = peerFifo->Readable();
@@ -732,6 +746,7 @@ UnixStreamEndpoint::_Spawn(UnixStreamEndpoint* connectingEndpoint,
 	PeerAddress().SetTo(&connectingEndpoint->socket->address);
 
 	fCredentials = listeningEndpoint->fCredentials;
+	SetPassCredentials(listeningEndpoint->PassCredentials());
 
 	fState = unix_stream_endpoint_state::Connected;
 

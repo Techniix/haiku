@@ -24,6 +24,10 @@
 	  SOCK_DGRAM and when the receiver shrinks its buffer (SO_RCVBUF)
 	  while a sender waits; a message that fits but has no room yet still
 	  waits (EAGAIN with MSG_DONTWAIT). Before, such a send waited forever.
+	- batch 16 (review of PR 59): the control data a receive returns has
+	  no stale bytes: the gap after each header and the padding after an
+	  odd number of descriptors or the sender's credentials
+	  (SO_PASSCRED_PRIVATE, unix_credentials.h) are zero.
 
 	Output format: see 3rdparty/ce/README.md.
 */
@@ -32,6 +36,8 @@
 #include <sys/mman.h>
 
 #include <OS.h>
+
+#include <unix_credentials.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -510,6 +516,91 @@ test_too_large()
 }
 
 
+/*!	Receives one message on \a socket into a control buffer filled with
+	0xa5 first; returns the number of control bytes that should be zero
+	(the gap between each header and its data, the padding after the data
+	up to CMSG_SPACE()) but are not, or -1 if nothing came. \a _types
+	gets the control message types seen, as a bit mask (1 rights, 2
+	credentials).
+*/
+static int
+stale_control_bytes(int socket, int* _types)
+{
+	char buffer[16];
+	union {
+		char space[256];
+		cmsghdr align;
+	} control;
+	memset(control.space, 0xa5, sizeof(control.space));
+	iovec vector = { buffer, sizeof(buffer) };
+	msghdr message;
+	memset(&message, 0, sizeof(message));
+	message.msg_iov = &vector;
+	message.msg_iovlen = 1;
+	message.msg_control = control.space;
+	message.msg_controllen = sizeof(control.space);
+	*_types = 0;
+	if (recvmsg(socket, &message, 0) < 0)
+		return -1;
+	int stale = 0;
+	const unsigned char* bytes = (const unsigned char*)control.space;
+	for (cmsghdr* header = CMSG_FIRSTHDR(&message); header != NULL;
+			header = CMSG_NXTHDR(&message, header)) {
+		size_t offset = (const char*)header - control.space;
+		size_t dataLength = header->cmsg_len - CMSG_LEN(0);
+		for (size_t i = sizeof(cmsghdr); i < CMSG_LEN(0); i++)
+			stale += bytes[offset + i] != 0;
+		for (size_t i = header->cmsg_len; i < CMSG_SPACE(dataLength)
+				&& offset + i < message.msg_controllen; i++) {
+			stale += bytes[offset + i] != 0;
+		}
+		if (header->cmsg_type == SCM_RIGHTS) {
+			*_types |= 1;
+			for (size_t i = 0; i + sizeof(int) <= dataLength;
+					i += sizeof(int)) {
+				int fd;
+				memcpy(&fd, CMSG_DATA(header) + i, sizeof(fd));
+				close(fd);
+			}
+		} else if (header->cmsg_type == SCM_CREDENTIALS_PRIVATE)
+			*_types |= 2;
+	}
+	return stale;
+}
+
+
+static void
+test_padding()
+{
+	int pair[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) != 0) {
+		report("cmsg_padding_rights", false, "socketpair: %s",
+			strerror(errno));
+		return;
+	}
+	// one descriptor: 4 bytes of data, 4 of padding (and the header gap)
+	int fds[1] = { pair[0] };
+	int types;
+	send_with_fds(pair[0], "x", 1, fds, 1);
+	int stale = stale_control_bytes(pair[1], &types);
+	report("cmsg_padding_rights", stale == 0 && types == 1,
+		"one descriptor: %d stale control bytes (want 0), types %d", stale,
+		types);
+
+	// the sender's credentials: 12 bytes of data, 4 of padding
+	int on = 1;
+	int set = setsockopt(pair[1], SOL_SOCKET, SO_PASSCRED_PRIVATE, &on,
+		sizeof(on));
+	send_with_fds(pair[0], "y", 1, fds, 1);
+	stale = stale_control_bytes(pair[1], &types);
+	report("cmsg_padding_credentials", set == 0 && stale == 0 && types == 3,
+		"credentials and one descriptor: setsockopt %d, %d stale control "
+		"bytes (want 0), types %d (want 3)", set, stale, types);
+	close(pair[0]);
+	close(pair[1]);
+}
+
+
 int
 main()
 {
@@ -519,6 +610,7 @@ main()
 	test_rights();
 	test_listen();
 	test_too_large();
+	test_padding();
 	printf("CE-SUITE " SUITE " DONE failures=%d\n", sFailures);
 	fflush(stdout);
 	return sFailures == 0 ? 0 : 1;

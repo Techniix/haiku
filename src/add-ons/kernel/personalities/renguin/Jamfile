@@ -1,7 +1,7 @@
 SubDir HAIKU_TOP src add-ons kernel personalities renguin ;
 
 UsePrivateKernelHeaders ;
-UsePrivateHeaders system drivers ;
+UsePrivateHeaders system drivers net ;
 
 # The vDSO: a freestanding shared object built with the target compiler and
 # embedded in the module (vdso.cpp maps it into every Linux process).
