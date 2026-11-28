@@ -165,6 +165,8 @@ enum {
 	LINUX_setfsuid			= 122,
 	LINUX_setfsgid			= 123,
 	LINUX_getsid			= 124,
+	LINUX_capget			= 125,
+	LINUX_capset			= 126,
 	LINUX_rt_sigpending		= 127,
 	LINUX_rt_sigtimedwait	= 128,
 	LINUX_rt_sigqueueinfo	= 129,
@@ -1158,6 +1160,12 @@ renguin_syscall(struct iframe* frame)
 			break;
 		case LINUX_getuid:
 			result = renguin_sys_getuid();
+			break;
+		case LINUX_capget:
+			result = renguin_sys_capget(a1, a2);
+			break;
+		case LINUX_capset:
+			result = renguin_sys_capset(a1, a2);
 			break;
 		case LINUX_geteuid:
 			result = renguin_sys_geteuid();

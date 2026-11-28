@@ -668,6 +668,10 @@ build_stack(Thread* thread, const foreign_exec_args* args,
 	data->env_end = envEnd;
 	// batch 11: a normal user unless RENGUIN_ROOT=1 asks for root
 	data->as_user = renguin_user_default();
+	// batch 16: a new program has its user's capabilities again (as on
+	// Linux, where root regains them at exec)
+	data->capabilities_dropped = 0;
+	data->effective_dropped = 0;
 	for (uint32 i = 0; i < envCount; i++) {
 		if (strcmp(envp[i], "RENGUIN_ROOT=1") == 0)
 			data->as_user = false;

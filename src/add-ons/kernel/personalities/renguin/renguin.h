@@ -172,6 +172,10 @@ struct renguin_team {
 	bool	as_user;			// batch 11: uid/gid 0 shown as 1000 (the Renga
 								// user as a normal Linux user; switch
 								// "linux_user", RENGUIN_ROOT=1 keeps root)
+	uint64	capabilities_dropped;	// batch 16: capset() bookkeeping
+	uint64	effective_dropped;		// (process.cpp): what was dropped from
+									// the permitted and effective sets;
+									// inherited on fork(), cleared on exec
 	uint32	umask;				// file creation mask. Haiku's kernel does not
 								// apply one (libroot does, in userland), so
 								// Renguin applies it for Linux programs
@@ -721,6 +725,8 @@ int64		renguin_sys_getsid(int64 pid);
 int64		renguin_sys_setpgid(int64 pid, int64 pgid);
 int64		renguin_sys_setsid();
 int64		renguin_sys_getuid();
+int64		renguin_sys_capget(uint64 header, uint64 data);
+int64		renguin_sys_capset(uint64 header, uint64 data);
 int64		renguin_sys_geteuid();
 int64		renguin_sys_getgid();
 int64		renguin_sys_getegid();

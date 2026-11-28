@@ -7,7 +7,7 @@ names are those of `abi/linux_syscall_names.h` (FreeBSD's `syscalls.master`,
 `syscall.cpp`. Roadmap F-27 keeps the plan; the harness's `renguin` suite
 tests what is listed as implemented (3rdparty/ce/README.md).
 
-- **Implemented** (238): handled, mostly on Haiku's own calls with Linux
+- **Implemented** (240): handled, mostly on Haiku's own calls with Linux
   structures, flags and errno values translated; event and memory
   descriptors (epoll, eventfd, timerfd, signalfd, inotify, memfd with
   seals) are Renga's own implementations (`fds.cpp`); sockets are Haiku's
@@ -18,7 +18,7 @@ tests what is listed as implemented (3rdparty/ce/README.md).
   attributes (`xattr.cpp`).
 - **Stubbed** (8): accepted without effect, or refused with a fixed error
   that Linux programs handle (in brackets).
-- **Missing** (104): -ENOSYS, logged once per program in the syslog
+- **Missing** (102): -ENOSYS, logged once per program in the syslog
   ("unimplemented Linux syscall").
 
 ## Implemented
@@ -44,7 +44,8 @@ tests what is listed as implemented (3rdparty/ce/README.md).
 `109 setpgid`, `110 getppid`, `111 getpgrp`, `112 setsid`, `113 setreuid`
 `114 setregid`, `115 getgroups`, `116 setgroups`, `117 setresuid`
 `118 getresuid`, `119 setresgid`, `120 getresgid`, `121 getpgid`
-`122 setfsuid`, `123 setfsgid`, `124 getsid`, `127 rt_sigpending`
+`122 setfsuid`, `123 setfsgid`, `124 getsid`, `125 capget` and `126 capset`
+(batch 16: none for a normal user, all for root), `127 rt_sigpending`
 `128 rt_sigtimedwait`, `129 rt_sigqueueinfo`, `130 rt_sigsuspend`
 `131 sigaltstack`, `132 utime`, `133 mknod`, `135 personality`
 `137 statfs`, `138 fstatfs`, `140 getpriority`, `141 setpriority`
@@ -91,8 +92,7 @@ tests what is listed as implemented (3rdparty/ce/README.md).
 
 ## Missing
 
-`78 getdents`, `101 ptrace`, `103 syslog`, `125 capget`
-`126 capset`, `136 ustat`, `139 sysfs`, `153 vhangup`, `154 modify_ldt`
+`78 getdents`, `101 ptrace`, `103 syslog`, `136 ustat`, `139 sysfs`, `153 vhangup`, `154 modify_ldt`
 `155 pivot_root`, `156 sysctl`, `159 adjtimex`, `163 acct`
 `164 settimeofday`, `165 mount`, `166 umount`, `167 swapon`, `168 swapoff`
 `169 reboot`, `170 sethostname`, `171 setdomainname`, `172 iopl`
