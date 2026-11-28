@@ -44,3 +44,15 @@ Linux Chromium's sandbox. Chromium runs under Renguin with --no-sandbox today (r
 Options: A) plan the real sandbox (namespaces + seccomp-bpf) as its own item for batch 17 or later / B) keep --no-sandbox indefinitely and document it / C) something else.
 Recommendation: A, scheduled after batch 16's Wi-Fi piece, since it also unblocks sandboxed Flatpak.
 If no answer by: the end of batch 16, it stays listed as an open item (A, unscheduled).
+
+## Q-6 (2026-11-29 00:40 UTC)
+Renguin completion plan for batches 17-18 (M-2, A-5): docs/design/renguin-completion.md (on ce/main, PR #64). "Full featured" = 20 checklist items (R1-R20), each with an acceptance test; QEMU Tested and Hardware Tested kept apart.
+Batch 17, foundations (about 25-38 sessions): a security model note; the kernel's 32-bit compatibility mode built in early (boot-risk step, all four profiles boot); seccomp-bpf with SIGSYS (3 steps); user and mount namespaces; PID/net/UTS/IPC namespaces; real bubblewrap and sandboxed Flatpak with Flathub; the Chromium sandbox on by default; ptrace (gdb, strace); /sys and udev with SDL gamepads. Hardware list: Chromium with its sandbox, a Flathub app, gdb, a real gamepad.
+Batch 18, features (about 36-54 sessions): XWayland, a PipeWire/Pulse server, V4L2 webcams, the rest of the i386 personality, the multilib root, the Steam client and a game, Wine then Proton, native feel (file panel portal, tray, notifications, live themes), Renguin Manager switches for everything, LTP-measured syscall coverage, benchmarks against Linux. Hardware list: Steam, a Proton game, webcam and microphone, audio.
+Each kernel step is its own reviewed PR with a regression test and a boot run. Out of scope: anti-cheat, eBPF, io_uring, Snap, systemd.
+Options: A) this plan and order / B) features first (Steam, Wine, devices in 17, sandbox in 18) / C) a different cut (say which items to drop or move).
+Recommendation: A. Chromium, Flatpak and Steam's pressure-vessel all use the sandbox pieces, so they come first. If batch 18 runs long, the Proton part, coverage and performance move to batch 19.
+Second question, GPU for Linux programs: without it Chromium stays on --disable-gpu (WebGL and video in software), Steam games pass only as 2D or light 3D titles, and Proton on lavapipe makes most games unplayable.
+Options: a) accept software rendering for batches 17-18 / b) a GPU item (DRM render node plus Vulkan through Quasar, F-35/F-47) in batch 18 or 19.
+Recommendation: b in batch 19, once R13-R16 make a game launchable at all; batches 17-18 run on software rendering meanwhile.
+If no answer by: the end of batch 16, the session starts batch 17 with A's first steps (the security model note, the 32-bit compatibility mode and seccomp-bpf), waits before the namespace steps, and plans for (b) in batch 19.
