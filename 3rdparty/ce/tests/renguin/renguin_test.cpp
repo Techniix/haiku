@@ -114,6 +114,7 @@
 #include <debugger.h>
 #include <image.h>
 
+#include <Application.h>
 #include <WindowInfo.h>
 
 #include <errno.h>
@@ -819,6 +820,9 @@ run_chromium_usable()
 	// window is measured here, on Renga's side, and the size handed back
 	static volatile bool sUsableDone;
 	sUsableDone = false;
+	// get_token_list() and get_window_info() need an app_server connection
+	BApplication* application = be_app == NULL
+		? new BApplication("application/x-vnd.Renga-renguin_test") : NULL;
 	unlink("/tmp/rg-chrome-use.ready");
 	unlink("/tmp/rg-chrome-use.window");
 	pthread_t measurer;
@@ -844,6 +848,7 @@ run_chromium_usable()
 	bigtime_t took = system_time() - started;
 	sUsableDone = true;
 	pthread_join(measurer, NULL);
+	delete application;
 	int faults = chromium_faults_logged() - faultsBefore;
 
 	std::string processes = result_value(output, "processes");
