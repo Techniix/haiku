@@ -30,7 +30,11 @@ struct efi_block_io_protocol {
     efi_status (*WriteBlocks)(efi_block_io_protocol* self,
                               uint32_t MediaId, uint64_t LBA,
                               size_t BufferSize, const void* Buffer) EFIAPI;
-    efi_status (*FlushBlocks)(efi_block_io_protocol* self);
+    // Renga: EFIAPI was missing here, so on x86_64 the loader called
+    // FlushBlocks() with the System V convention (self in RDI) while the
+    // firmware reads it from RCX. Drivers whose FlushBlocks() ignores self
+    // (IDE, USB) did not notice; OVMF's virtio-blk dereferenced garbage.
+    efi_status (*FlushBlocks)(efi_block_io_protocol* self) EFIAPI;
 
 
 };

@@ -218,13 +218,14 @@ write (`loader write: ... offset N size M`, whole-disk offsets).
 | Case | Disk | Expected |
 | --- | --- | --- |
 | `lw-disk`, `lw-usb` | hard disk, USB stick | one 4 KiB write, inside the file |
+| `lw-virtio` | virtio-blk disk | one 4 KiB write, inside the file (under UEFI the loader crashed here while `FlushBlocks` lacked `EFIAPI`) |
 | `lw-cdrom` | CD | nothing written (CD boot or read-only medium) |
 | `lw-off` | `boot_state false` | nothing written (Boot menu preferences switch) |
 | `lw-free-run` | file's run moved to free blocks | refused by the bitmap check |
 | `lw-superblock-run` | file's run moved to block 0 | refused (not our data, or the file system's own area) |
 | `lw-foreign-data` | slot 1 holds other data | refused, the file is left alone |
 
-Checks per case: `stopped_in_loader`, `nothing_outside_file`,
+Checks per case: `stopped_in_loader`, `no_firmware_exception`, `nothing_outside_file`,
 `foreign_unchanged`, `logged_writes_inside_file`, and `written_and_counted`
 or `nothing_written` (with the loader's reason logged).
 `--loader-writes-cases lw-disk,...` runs some of them. With the batch 5
