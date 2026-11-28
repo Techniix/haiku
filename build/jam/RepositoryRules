@@ -240,6 +240,84 @@ rule RemotePackageRepository repository : architecture : repositoryUrl
 # A package listed here wins over one of the same name in a repository
 # included after it (FetchPackage takes a family's first version):
 # Jamrules includes these definitions before HaikuPorts'.
+#
+# The pinned files are mirrored (batch 16): when the repository's URL fails
+# (a 404 once a newer build replaced the file), DownloadPinnedPackage takes
+# the same file from the mirror, release assets on Techniix/RengaPorts that
+# tools/renga/mirror-pins uploads. The mirror holds the unmodified files;
+# the SHA-256 check stays the authority, so a file from the mirror that is
+# not the pinned one fails the build like one from the repository.
+
+
+# The mirror's base URL: "<mirror URL>/<file name>". Override it to use
+# another mirror.
+HAIKU_PINNED_PACKAGE_MIRROR_URL
+	?= https://github.com/Techniix/RengaPorts/releases/download/pinned-packages-mirror ;
+
+
+rule DownloadPinnedPackage fileName : url
+{
+	# DownloadPinnedPackage <file name> : <URL> ;
+	#
+	# Downloads a pinned package file into the download directory from
+	# <URL>, or from the mirror when that fails; returns its target. The
+	# caller checks the file's SHA-256.
+	#
+	# For tests, per package name (the part of the file name before its
+	# first "-"): HAIKU_PINNED_PACKAGE_PRIMARY_URL_<name> replaces <URL>,
+	# HAIKU_PINNED_PACKAGE_MIRROR_URL_<name> the file's mirror URL (both
+	# whole URLs). tools/renga/mirror-pins documents the test.
+
+	local file = $(fileName:G=download) ;
+	if [ on $(file) return $(HAIKU_FILE_DOWNLOAD) ] {
+		return $(file) ;
+	}
+	HAIKU_FILE_DOWNLOAD on $(file) = 1 ;
+
+	local name = [ Match "([^-]*)-.*" : $(fileName) ] ;
+	url = $(HAIKU_PINNED_PACKAGE_PRIMARY_URL_$(name)) $(url) ;
+	local mirrorUrl = $(HAIKU_PINNED_PACKAGE_MIRROR_URL_$(name))
+		$(HAIKU_PINNED_PACKAGE_MIRROR_URL)/$(fileName) ;
+
+	MakeLocate $(file) : $(HAIKU_DOWNLOAD_DIR) ;
+	URL on $(file) = $(url[1]) ;
+	MIRROR_URL on $(file) = $(mirrorUrl[1]) ;
+	if $(HOST_WGET_RETRY_ON_HOST_ERROR) {
+		WGET_RETRY_FLAGS on $(file)
+			= "--retry-connrefused --retry-on-host-error" ;
+	} else {
+		WGET_RETRY_FLAGS on $(file) = "--retry-connrefused" ;
+	}
+	DownloadPinnedPackage1 $(file) ;
+	return $(file) ;
+}
+
+
+if $(HAIKU_NO_DOWNLOADS) = 1 {
+	actions DownloadPinnedPackage1
+	{
+		echo "ERROR: Would need to download $(URL), but HAIKU_NO_DOWNLOADS is set!"
+		exit 1
+	}
+} else {
+	actions DownloadPinnedPackage1
+	{
+		if wget $(WGET_RETRY_FLAGS) --timeout 30 -O "$(1)" "$(URL)"; then
+			:
+		else
+			echo "$(1:BS): $(URL) failed; trying the mirror," \
+				"$(MIRROR_URL)" >&2
+			if wget $(WGET_RETRY_FLAGS) --timeout 30 -O "$(1)" \
+					"$(MIRROR_URL)"; then
+				:
+			else
+				rm -f "$(1)"
+				exit 1
+			fi
+		fi
+		touch "$(1)"
+	}
+}
 
 
 rule CurrentLayoutRepositoryFetchPackage repository : package : fileName
@@ -249,7 +327,7 @@ rule CurrentLayoutRepositoryFetchPackage repository : package : fileName
 		= [ on $(repository) return $(HAIKU_REPOSITORY_ARCHITECTURE) ] ;
 	local url = $(baseUrl)/$(architecture)/current/packages/$(fileName) ;
 
-	local downloadedFile = [ DownloadFile $(fileName) : $(url) ] ;
+	local downloadedFile = [ DownloadPinnedPackage $(fileName) : $(url) ] ;
 	NoUpdate $(downloadedFile) ;
 		# Don't download the file again when something in the repository
 		# changes: the checksum below says whether it is still the one.
@@ -270,7 +348,9 @@ rule CurrentLayoutRepositoryFetchPackage repository : package : fileName
 	Depends $(checkedFile) : $(downloadedFile) $(definitionFile) ;
 	HAIKU_PACKAGE_SHA256 on $(checkedFile)
 		= [ on $(package) return $(HAIKU_PACKAGE_SHA256) ] ;
-	URL on $(checkedFile) = $(url) ;
+	URL on $(checkedFile) = [ on $(downloadedFile) return $(URL) ] ;
+	MIRROR_URL on $(checkedFile)
+		= [ on $(downloadedFile) return $(MIRROR_URL) ] ;
 	HAIKU_REPOSITORY_DEFINITION_FILE on $(checkedFile) = $(definitionFile) ;
 	CurrentLayoutRepositoryCheckPackage $(checkedFile) : $(downloadedFile) ;
 	return $(checkedFile) ;
@@ -282,8 +362,8 @@ actions CurrentLayoutRepositoryCheckPackage
 	sum=`$(HOST_SHA256) "$(2)" \
 		| $(HOST_EXTENDED_REGEX_SED) 's,([^[:space:]]*).*,\1,'`
 	if [ "$sum" != "$(HAIKU_PACKAGE_SHA256)" ]; then
-		echo "ERROR: $(2) (from $(URL)): SHA-256 $sum," \
-			"pinned $(HAIKU_PACKAGE_SHA256) in" \
+		echo "ERROR: $(2) (from $(URL) or its mirror $(MIRROR_URL)):" \
+			"SHA-256 $sum, pinned $(HAIKU_PACKAGE_SHA256) in" \
 			"$(HAIKU_REPOSITORY_DEFINITION_FILE). The repository replaced" \
 			"the file: check its new build, pin that version and checksum," \
 			"and remove the downloaded file." >&2

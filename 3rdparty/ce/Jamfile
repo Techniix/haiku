@@ -171,7 +171,10 @@ if $(HAIKU_RENGA_IMAGE) {
 		if $(local) {
 			source = $(local:G=renga-package-local) ;
 		} else {
-			source = [ DownloadFile $(file)
+			# From the Renga repository, or from the mirror of the pinned
+			# files when it no longer has this build (DownloadPinnedPackage,
+			# build/jam/RepositoryRules).
+			source = [ DownloadPinnedPackage $(file)
 				: https://raw.githubusercontent.com/Techniix/RengaPorts/packages/x86_64/current/packages/$(file) ] ;
 		}
 		MakeLocate $(target) : [ FDirName $(HAIKU_OBJECT_DIR) renga-packages ] ;
