@@ -801,6 +801,10 @@ def boot_drive(args, image, decoy=None):
 		return ["-device", "qemu-xhci,id=bootusb",
 			"-drive", "file=%s,format=raw,if=none,id=boot" % image,
 			"-device", "usb-storage,bus=bootusb.0,drive=boot,bootindex=0"]
+	if attachment == "virtio":
+		# --loader-writes: the image as a virtio-blk disk
+		return ["-drive", "file=%s,format=raw,if=none,id=boot" % image,
+			"-device", "virtio-blk-pci,drive=boot,bootindex=0"]
 	if args.media == "cdrom" or attachment == "cdrom":
 		return ["-drive",
 			"file=%s,format=raw,if=ide,media=cdrom,readonly=on" % image]
@@ -2121,6 +2125,9 @@ LOADER_WRITES_STOP = (r"boot state: (start \d+ of .* recorded|cannot write"
 LOADER_WRITES_CASES = (
 	("lw-disk", "disk", "valid", True),
 	("lw-usb", "usb", "valid", True),
+	# virtio-blk: OVMF's driver uses FlushBlocks()'s "self", so a calling
+	# convention mismatch there crashed the EFI loader (invalid opcode)
+	("lw-virtio", "virtio", "valid", True),
 	("lw-cdrom", "cdrom", "valid", False),
 	("lw-off", "disk", "off", False),
 	("lw-free-run", "disk", "free-run", False),
@@ -2412,6 +2419,12 @@ def check_loader_write_boots(args, results_dir, report):
 		checks.append({"name": name + ".stopped_in_loader",
 			"pass": stopped == "stopped",
 			"detail": "boot status %s" % stopped})
+		# OVMF prints "!!!! X64 Exception Type - 06(#UD ..." and its RIP
+		# when the loader (or a driver it called) faults
+		fault = re.search(r"!!!! \S+ Exception Type - [^\n]*", text)
+		checks.append({"name": name + ".no_firmware_exception",
+			"pass": fault is None,
+			"detail": fault.group(0).strip(" !") if fault else "none"})
 		checks.append({"name": name + ".nothing_outside_file",
 			"pass": not outside,
 			"detail": "%d changed range(s), outside the file: %s" % (
