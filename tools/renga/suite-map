@@ -87,10 +87,10 @@ src/kits/shared/                      @full largefont
 3rdparty/ce/tests/packagefs/          packagefs
 3rdparty/ce/tests/pointer/            pointer
 3rdparty/ce/tests/posix_compat/       posix_compat
-3rdparty/ce/tests/runtime_loader/     runtime_loader
 3rdparty/ce/tests/rengadoctor/        rengadoctor
 3rdparty/ce/tests/renguin/            renguin
 3rdparty/ce/tests/renguinmanager/     renguinmanager
+3rdparty/ce/tests/runtime_loader/     runtime_loader
 3rdparty/ce/tests/shortcut_keys/      shortcut_keys
 3rdparty/ce/tests/storage/            storage
 3rdparty/ce/tests/stress/             @full
