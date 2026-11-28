@@ -1998,7 +1998,7 @@ for kind, label in (
 # stream below is the one of 20261128-132738: OVMF silent from 1.1 s to
 # 93.2 s, which --stall (90 s) used to take for a hang.
 def stall_run(events, stall=90, firmware="uefi", firmware_stall=None,
-		end=None, on_nudge=None):
+		end=None, on_nudge=None, firmware_nudge=None):
 	"""Feeds a synthetic timed serial stream, [(seconds, bytes)], to the
 	stall rule and checks it once a second like boot()'s loop: returns
 	(phase, seconds) of the first stall, or None. A nudge (the harness's
@@ -2017,7 +2017,8 @@ def stall_run(events, stall=90, firmware="uefi", firmware_stall=None,
 		while index < len(events) and events[index][0] <= now:
 			watch.output(*events[index])
 			index += 1
-		stalled = watch.check(now, stall, limit)
+		stalled = watch.check(now, stall, limit, firmware_nudge
+			if firmware_nudge is not None else ce_test.FIRMWARE_NUDGE)
 		if stalled is not None and stalled[0] == "nudge":
 			if on_nudge is not None:
 				events = events[:index] + sorted(events[index:]
@@ -2067,9 +2068,11 @@ stall_case("a reboot (OVMF's boot line again) is firmware time again",
 	None, FIRMWARE_LINES + booted(121.1, 200) + [(201.0, FIRMWARE_LINES[0][1])]
 		+ booted(400.0, 600))
 
-# The nudge: OVMF on this host waits for an input event (every such boot
-# resumed 1-3 s after the harness's key). At the --stall mark of the
-# firmware phase one Shift, once per silence; never in the boot phase.
+# The nudge: OVMF on this host spins until an input event arrives (every
+# such boot resumed 1-3 s after the harness's key; believed to be the
+# host's nested KVM). After --firmware-nudge seconds (default 20) of
+# firmware-phase silence one Shift, once per silence; never in the boot
+# phase, and --stall does not move it.
 def nudge_case(name, want, want_nudges, *a, **k):
 	try:
 		got = stall_run(*a, **k)
@@ -2085,18 +2088,20 @@ def nudge_case(name, want, want_nudges, *a, **k):
 		% (got, nudges, want, want_nudges))
 
 answers = lambda now: booted(now + 2.0, now + 300)
-nudge_case("a waiting firmware answers the nudge: one Shift at --stall, "
-	"no stall", None, [(92, 2.0)], FIRMWARE_LINES, end=400, on_nudge=answers)
-nudge_case("--stall 45: the nudge comes at 45 s", None, [(47, 2.0)],
+nudge_case("a waiting firmware answers the nudge: one Shift after 20 s, "
+	"no stall", None, [(22, 2.0)], FIRMWARE_LINES, end=300, on_nudge=answers)
+nudge_case("--firmware-nudge 45: the nudge comes at 45 s", None, [(47, 2.0)],
+	FIRMWARE_LINES, firmware_nudge=45, end=300, on_nudge=answers)
+nudge_case("--stall 45 does not move the nudge", None, [(22, 2.0)],
 	FIRMWARE_LINES, stall=45, end=300, on_nudge=answers)
 nudge_case("no answer: one Shift only, then the firmware stall at 600 s",
-	("firmware", 602), [(92, None)], FIRMWARE_LINES, end=900)
+	("firmware", 602), [(22, None)], FIRMWARE_LINES, end=900)
 nudge_case("BIOS without an answer: one Shift, firmware stall at 180 s",
-	("firmware", 181), [(91, None)], [], firmware="bios", end=400)
+	("firmware", 181), [(21, None)], [], firmware="bios", end=400)
 nudge_case("output resumes without an answer to it: still one nudge",
-	None, [(92, 28.1)], FIRMWARE_LINES + booted(120.1, 300))
+	None, [(22, 98.1)], FIRMWARE_LINES + booted(120.1, 300))
 nudge_case("each silence of the firmware phase gets its own nudge (reboot)",
-	None, [(92, 2.0), (341, 2.0)], FIRMWARE_LINES
+	None, [(22, 2.0), (271, 2.0)], FIRMWARE_LINES
 		+ [(250.0, FIRMWARE_LINES[0][1])], end=600,
 	on_nudge=lambda now: booted(now + 2.0, now + 150) if now < 200
 		else booted(now + 2.0, 600))

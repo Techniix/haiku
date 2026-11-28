@@ -598,6 +598,11 @@ EXPECTED_KDL_STALL = 240
 # Boot0002" and "BdsDxe: starting Boot0002" (20261127-224444, -233341,
 # 20261128-045929, 20261128-132738), which --stall (90 s) took for a hang.
 FIRMWARE_STALL = {"uefi": 600, "bios": 180}
+# --firmware-nudge default: seconds of firmware-phase silence before the
+# harness presses Shift once (see StallWatch). The spin it ends shows in
+# 11 of 32 UEFI boots from IDE, never from virtio: believed to be this
+# host's nested KVM, so QEMU-only, not a Renga bug.
+FIRMWARE_NUDGE = 20
 # The boot loader's welcome line ends the firmware phase; OVMF's boot
 # option line starts it again (a reboot without restarting QEMU).
 LOADER_WELCOME = re.compile(rb"Welcome to the [^\r\n]* boot loader!")
@@ -2797,8 +2802,10 @@ class StallWatch:
 	boot resumed 1-3 s after the harness pressed a key, at 93 s, 242 s,
 	301 s or 601 s, whatever its --stall was; with OVMF alone, Shift ended
 	3 of 3 such silences at once. The OVMF variables are a fresh copy of
-	the template and there is no -boot menu: no boot timeout causes it. So at the --stall mark of the firmware phase the caller
-	sends one harmless key (Shift: neither OVMF nor the boot loader acts
+	the template and there is no -boot menu: no boot timeout causes it;
+	the cause is believed to be this host's nested KVM (QEMU-only, not a
+	Renga bug). So after --firmware-nudge seconds (default 20) of silence
+	in the firmware phase the caller sends one harmless key (Shift: neither OVMF nor the boot loader acts
 	on it), the "nudge", once per silence, and only --firmware-stall
 	seconds of silence count as a stall. Pure: the caller passes the
 	time, so selftest.py can feed it a synthetic timed serial stream."""
@@ -2828,18 +2835,18 @@ class StallWatch:
 	def phase(self):
 		return "boot" if self.loader_started else "firmware"
 
-	def check(self, now, stall, firmware_stall):
+	def check(self, now, stall, firmware_stall, firmware_nudge):
 		"""What the silence at \a now calls for: ("boot", silent seconds)
 		or ("firmware", silent seconds) when it is longer than the phase's
 		limit, ("nudge", silent seconds) once per silence when the firmware
-		phase passes the --stall mark (recorded in nudges), otherwise
+		phase passes \a firmware_nudge (recorded in nudges), otherwise
 		None."""
 		silent = now - self.last_output
 		if self.loader_started:
 			return ("boot", silent) if silent > stall else None
 		if silent > firmware_stall:
 			return "firmware", silent
-		if silent > stall and (self.nudged_at is None
+		if silent > firmware_nudge and (self.nudged_at is None
 				or self.nudged_at < self.last_output):
 			self.nudged_at = now
 			self.nudges.append({"at_seconds": round(now - self.started, 1),
@@ -3808,7 +3815,8 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 		stall = args.stall if not reader.expected_kdls \
 			else max(args.stall, EXPECTED_KDL_STALL)
 		stalled = reader.watch.check(time.time(), stall,
-			firmware_stall_limit(args))
+			firmware_stall_limit(args),
+			getattr(args, "firmware_nudge", FIRMWARE_NUDGE))
 		if stalled is not None and stalled[0] == "nudge":
 			# The firmware waits for an input event (see StallWatch): one
 			# Shift, then keep watching up to --firmware-stall.
@@ -5882,10 +5890,14 @@ def main():
 		help="seconds without serial output before the boot loader's "
 			"welcome line (the firmware phase) that count as a firmware "
 			"stall: QEMU is stopped and harness.firmware_stall fails, "
-			"without Alt+SysRq+D; at the --stall mark the harness presses "
-			"Shift once (firmware_nudge) (default %d with UEFI, %d with "
-			"BIOS)"
+			"without Alt+SysRq+D (default %d with UEFI, %d with BIOS)"
 			% (FIRMWARE_STALL["uefi"], FIRMWARE_STALL["bios"]))
+	parser.add_argument("--firmware-nudge", type=int, default=FIRMWARE_NUDGE,
+		metavar="SECONDS",
+		help="seconds without serial output in the firmware phase before "
+			"the harness presses Shift once per silence (firmware_nudge in "
+			"boot.json): OVMF under this host's KVM can spin until an input "
+			"event arrives (default %(default)s)")
 	parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
 	parser.add_argument("--cpu", default=None, metavar="MODEL",
 		help="QEMU CPU model without KVM (default QEMU's qemu64), e.g. max")

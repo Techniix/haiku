@@ -377,9 +377,10 @@ does this by itself after a restart (`<state>/<config>.running`).
   interrupts are off). Silence before the welcome line is the firmware
   phase; on BIOS it includes the loader's output before the welcome line,
   so a hang there is caught at 180 s. OVMF under KVM on some hosts spins
-  while loading the loader until an input event arrives, so at the
-  `--stall` mark the harness presses Shift once (`firmware_nudge`) and
-  keeps waiting, up to `--firmware-stall` (default 600 s with UEFI, 180 s
+  while loading the loader until an input event arrives (believed to be
+  the host's nested KVM: QEMU-only, not a Renga bug), so after
+  `--firmware-nudge` seconds (default 20) of silence the harness presses
+  Shift once (`firmware_nudge`) and keeps waiting, up to `--firmware-stall` (default 600 s with UEFI, 180 s
   with BIOS). Then QEMU is stopped without Alt+SysRq+D, the boot is
   reported as `firmware-stall` and `harness.firmware_stall` fails.
   `summary.md` names the phase that stalled.
