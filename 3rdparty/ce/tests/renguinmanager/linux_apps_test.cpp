@@ -513,18 +513,20 @@ main()
 		passwd.find("user:x:1000:1000:") != std::string::npos,
 		switchedOff.c_str());
 
-	// batch 11: Chromium's flags under Renguin (no sandbox, zygote or GPU
-	// process yet), for the root's Chromium launcher
+	// batch 11: Chromium's flags under Renguin, for the root's Chromium
+	// launcher (batch 16: --no-sandbox, --disable-gpu and the Wayland
+	// platform, no --no-zygote or --in-process-gpu; the note says that web
+	// content runs without Chromium's sandbox)
 	const char* chromiumDir
 		= "/boot/system/non-packaged/compat/linux/usr/lib/chromium";
 	bool madeDir = mkdir(chromiumDir, 0755) == 0;
 	run((std::string("rm -f ") + home.Path()
-		+ "/.config/renguin/chromium-noted").c_str());
+		+ "/.config/renguin/chromium-sandbox-noted").c_str());
 	run("/bin/linux true 2>&1");
 	// (the marker removed in the same Linux shell: a Chromium started by an
 	// earlier suite may still be leaving, run 20261121-203345)
 	std::string first = run("/bin/linux sh -c 'rm -f "
-		"\"$HOME/.config/renguin/chromium-noted\"; "
+		"\"$HOME/.config/renguin/chromium-sandbox-noted\"; "
 		". /etc/chromium/renguin.conf; echo $CHROMIUM_FLAGS' 2>&1");
 	std::string second = run("/bin/linux sh -c '. /etc/chromium/renguin.conf;"
 		" echo $CHROMIUM_FLAGS' 2>&1");
@@ -538,10 +540,13 @@ main()
 		rmdir(chromiumDir);
 		run("/bin/linux true 2>&1");
 	}
-	bool flags = first.find("--no-sandbox --no-zygote --in-process-gpu "
-		"--disable-gpu --ozone-platform=wayland") != std::string::npos;
+	bool flags = first.find("--no-sandbox --disable-gpu "
+			"--ozone-platform=wayland") != std::string::npos
+		&& first.find("--no-zygote") == std::string::npos
+		&& first.find("--in-process-gpu") == std::string::npos;
 	report("chromium_flags", flags
-			&& first.find("Renguin: Chromium runs with") != std::string::npos
+			&& first.find("Renguin: Chromium runs with --no-sandbox: web "
+				"content runs without Chromium's sandbox") != std::string::npos
 			&& second.find("Renguin: Chromium runs") == std::string::npos
 			&& confGone,
 		"flags %d, note once %d/%d, switch off removes the file %d [%s]",
@@ -602,8 +607,8 @@ main()
 			unlink((root + "/usr/lib/chromium/chromium").c_str());
 			rmdir((root + "/usr/lib/chromium").c_str());
 		}
-		bool flagged = trace.find("--no-sandbox --no-zygote --in-process-gpu "
-			"--disable-gpu --ozone-platform=wayland") != std::string::npos;
+		bool flagged = trace.find("--no-sandbox --disable-gpu "
+			"--ozone-platform=wayland") != std::string::npos;
 		// the installed binary's "--version" answers "Chromium <digits>"
 		size_t version = trace.find("Chromium ");
 		while (version != std::string::npos

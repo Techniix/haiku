@@ -674,21 +674,39 @@ ensure_linux_user()
 	slow emulation; kept for slow machines. Caveat: Chromium takes only the
 	last --enable-features on its command line, so one passed in "$@"
 	replaces this one.
+
+	Batch 16: Chromium's own process model. Renguin now passes the
+	sender's credentials on AF_UNIX sockets (SO_PASSCRED; the zygote's
+	children ping the browser with them), has capget()/capset() (each
+	zygote child drops its capabilities) and the link count of
+	/proc/<pid>/task (the GPU process CHECKs it), so --no-zygote,
+	--in-process-gpu and the in-process network service are gone: the
+	zygote, renderers, the GPU process and the network service run as on
+	Linux. What stays: --no-sandbox, since the sandbox needs user, PID and
+	network namespaces and seccomp-bpf with SIGSYS (coordinator,
+	2026-11-28: off by default, said plainly in the note and in the
+	Renguin Manager; a separate item); --disable-gpu, since a Linux root
+	has no GL driver for Renga's GPUs (no DRM render node; Alpine's EGL
+	cannot load its gallium driver), so the GPU process exits during GL
+	initialisation and the window never gets a frame (run
+	20261128-174931); with it the GPU process composites in software, as
+	--in-process-gpu did in the browser; and --ozone-platform=wayland.
+	The note's marker file is new, so users who saw the old note see this
+	one once.
 */
 static const char* kChromiumConf =
 	"# Written by Renga's \"linux\" command (switch \"chromium_flags\" in the\n"
-	"# Renguin Manager). Renguin has no sandbox support yet, and Chromium's\n"
-	"# zygote and separate GPU process do not start under it yet.\n"
-	"if [ ! -e \"$HOME/.config/renguin/chromium-noted\" ]; then\n"
-	"	echo \"Renguin: Chromium runs with --no-sandbox --no-zygote "
-		"--in-process-gpu --disable-gpu (no sandbox, zygote or GPU process "
-		"under Renguin yet).\" >&2\n"
+	"# Renguin Manager). Renguin has no Linux namespaces or seccomp, which\n"
+	"# Chromium's sandbox needs, so web content runs without it.\n"
+	"if [ ! -e \"$HOME/.config/renguin/chromium-sandbox-noted\" ]; then\n"
+	"	echo \"Renguin: Chromium runs with --no-sandbox: web content runs "
+		"without Chromium's sandbox (Renguin has no Linux namespaces or "
+		"seccomp yet).\" >&2\n"
 	"	mkdir -p \"$HOME/.config/renguin\" && : > "
-		"\"$HOME/.config/renguin/chromium-noted\"\n"
+		"\"$HOME/.config/renguin/chromium-sandbox-noted\"\n"
 	"fi\n"
-	"CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --no-sandbox --no-zygote "
-		"--in-process-gpu --disable-gpu --ozone-platform=wayland "
-		"--enable-features=NetworkServiceInProcess\"\n";
+	"CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --no-sandbox --disable-gpu "
+		"--ozone-platform=wayland\"\n";
 
 
 static bool
