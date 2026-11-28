@@ -2789,17 +2789,34 @@ class StallWatch:
 	the silence is measured against the firmware limit (--firmware-stall).
 	From the welcome line on, it is the boot: --stall, as before. OVMF's
 	"BdsDxe: loading" line after the welcome line (a reboot) starts the
-	firmware phase again. Pure: the caller passes the time, so selftest.py
-	can feed it a synthetic timed serial stream."""
+	firmware phase again.
+
+	The firmware's silence is mostly not slowness: OVMF loading the boot
+	loader from the IDE disk under KVM on this host sometimes spins (the
+	vCPU at 100%, not halted) until an input event arrives. Every such
+	boot resumed 1-3 s after the harness pressed a key, at 93 s, 242 s,
+	301 s or 601 s, whatever its --stall was; with OVMF alone, Shift ended
+	3 of 3 such silences at once. The OVMF variables are a fresh copy of
+	the template and there is no -boot menu: no boot timeout causes it. So at the --stall mark of the firmware phase the caller
+	sends one harmless key (Shift: neither OVMF nor the boot loader acts
+	on it), the "nudge", once per silence, and only --firmware-stall
+	seconds of silence count as a stall. Pure: the caller passes the
+	time, so selftest.py can feed it a synthetic timed serial stream."""
 
 	def __init__(self, now):
+		self.started = now
 		self.last_output = now
 		self.loader_started = False
 		self.tail = b""		# the end of the previous chunk, for markers
 							# split between two chunks
+		self.nudged_at = None	# when the current silence was nudged
+		self.nudges = []		# firmware_nudge in boot.json
 
 	def output(self, now, chunk):
 		"""\a chunk (bytes) of serial output arrived at \a now."""
+		if self.nudges and self.nudges[-1]["output_after_seconds"] is None:
+			self.nudges[-1]["output_after_seconds"] = round(
+				now - self.nudged_at, 1)
 		self.last_output = now
 		text = self.tail + chunk
 		welcome = [m.end() for m in LOADER_WELCOME.finditer(text)]
@@ -2812,12 +2829,23 @@ class StallWatch:
 		return "boot" if self.loader_started else "firmware"
 
 	def check(self, now, stall, firmware_stall):
-		"""(phase, silent seconds) when the silence at \a now is longer
-		than the phase's limit, otherwise None."""
+		"""What the silence at \a now calls for: ("boot", silent seconds)
+		or ("firmware", silent seconds) when it is longer than the phase's
+		limit, ("nudge", silent seconds) once per silence when the firmware
+		phase passes the --stall mark (recorded in nudges), otherwise
+		None."""
 		silent = now - self.last_output
-		limit = stall if self.loader_started else firmware_stall
-		if silent > limit:
-			return self.phase(), silent
+		if self.loader_started:
+			return ("boot", silent) if silent > stall else None
+		if silent > firmware_stall:
+			return "firmware", silent
+		if silent > stall and (self.nudged_at is None
+				or self.nudged_at < self.last_output):
+			self.nudged_at = now
+			self.nudges.append({"at_seconds": round(now - self.started, 1),
+				"silent_seconds": round(silent, 1),
+				"output_after_seconds": None})
+			return "nudge", silent
 		return None
 
 
@@ -3781,6 +3809,14 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 			else max(args.stall, EXPECTED_KDL_STALL)
 		stalled = reader.watch.check(time.time(), stall,
 			firmware_stall_limit(args))
+		if stalled is not None and stalled[0] == "nudge":
+			# The firmware waits for an input event (see StallWatch): one
+			# Shift, then keep watching up to --firmware-stall.
+			log("no serial output for %.0fs before the boot loader started: "
+				"pressing Shift (firmware nudge)" % stalled[1])
+			if not monitor_command(monitor_path, "sendkey shift"):
+				reader.watch.nudges[-1]["error"] = "monitor did not answer"
+			stalled = None
 		if stalled_at is None and stalled is not None \
 				and not reader.finished.is_set():
 			phase, silent = stalled
@@ -3869,6 +3905,8 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 	bootReport["expected_kdl_unanswered"] = reader.kdl_expected
 	bootReport["status"] = status
 	bootReport["seconds"] = round(time.time() - started, 1)
+	if reader.watch.nudges:
+		bootReport["firmware_nudge"] = reader.watch.nudges
 	bootReport["host_load"] = loadSampler.result()
 	bootReport["runner_finished"] = reader.finished.is_set()
 	bootReport["host_requests"] = reader.host_requests
@@ -3927,9 +3965,12 @@ def firmware_stall_checks(report):
 		checks.append({"name": "harness.firmware_stall", "pass": False,
 			"detail": "%sserial output stopped at %ss, before the boot "
 				"loader's welcome line; the firmware was silent longer than "
-				"--firmware-stall (no kernel yet, no Alt+SysRq+D)"
+				"--firmware-stall%s (no kernel yet, no Alt+SysRq+D)"
 				% ("boot %s: " % tag if tag else "",
-					boot.get("stall_after_seconds"))})
+					boot.get("stall_after_seconds"),
+					", although the harness pressed Shift at %ss"
+						% boot["firmware_nudge"][-1]["at_seconds"]
+						if boot.get("firmware_nudge") else "")})
 	return checks
 
 
@@ -5626,6 +5667,13 @@ def write_report(results_dir, report):
 				len(part["finished"]), ", the runner ended"
 					if part["complete"] else ", then interrupted"
 					if part["part"] != "." else ""))
+		for nudge in boot.get("firmware_nudge", []):
+			lines.append("- firmware phase silent for %ss: the harness pressed "
+				"Shift at %ss (firmware_nudge); %s" % (nudge["silent_seconds"],
+				nudge["at_seconds"], "output resumed %ss later"
+					% nudge["output_after_seconds"]
+					if nudge.get("output_after_seconds") is not None
+					else "no output followed"))
 		if boot.get("stall_phase") == "firmware":
 			lines.append("- stalled in the firmware phase: serial output "
 				"stopped at %ss, before the boot loader's welcome line "
@@ -5834,7 +5882,9 @@ def main():
 		help="seconds without serial output before the boot loader's "
 			"welcome line (the firmware phase) that count as a firmware "
 			"stall: QEMU is stopped and harness.firmware_stall fails, "
-			"without Alt+SysRq+D (default %d with UEFI, %d with BIOS)"
+			"without Alt+SysRq+D; at the --stall mark the harness presses "
+			"Shift once (firmware_nudge) (default %d with UEFI, %d with "
+			"BIOS)"
 			% (FIRMWARE_STALL["uefi"], FIRMWARE_STALL["bios"]))
 	parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
 	parser.add_argument("--cpu", default=None, metavar="MODEL",

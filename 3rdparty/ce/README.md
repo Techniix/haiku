@@ -374,11 +374,15 @@ does this by itself after a restart (`<state>/<config>.running`).
   emergency key for the kernel debugger, and runs the same session, so a
   deadlock comes with every backtrace and lock holder. The run is reported
   as `stall-kernel-debugger` (or `stall` if KDL does not answer, which means
-  interrupts are off). Silence before the welcome line is the firmware's
-  (OVMF can be silent for minutes) and has its own limit, `--firmware-stall`
-  (default 600 s with UEFI, 180 s with BIOS): QEMU is stopped without
-  Alt+SysRq+D, the boot is reported as `firmware-stall` and
-  `harness.firmware_stall` fails. `summary.md` names the phase that stalled.
+  interrupts are off). Silence before the welcome line is the firmware
+  phase; on BIOS it includes the loader's output before the welcome line,
+  so a hang there is caught at 180 s. OVMF under KVM on some hosts spins
+  while loading the loader until an input event arrives, so at the
+  `--stall` mark the harness presses Shift once (`firmware_nudge`) and
+  keeps waiting, up to `--firmware-stall` (default 600 s with UEFI, 180 s
+  with BIOS). Then QEMU is stopped without Alt+SysRq+D, the boot is
+  reported as `firmware-stall` and `harness.firmware_stall` fails.
+  `summary.md` names the phase that stalled.
 - **Host load.** QEMU without KVM runs the guest at the host's mercy. The
   harness samples the host's one-minute load average every 10 s while the
   guest runs and `summary.md` shows the highest and the mean next to the

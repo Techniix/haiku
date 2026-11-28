@@ -1998,14 +1998,17 @@ for kind, label in (
 # stream below is the one of 20261128-132738: OVMF silent from 1.1 s to
 # 93.2 s, which --stall (90 s) used to take for a hang.
 def stall_run(events, stall=90, firmware="uefi", firmware_stall=None,
-		end=None):
+		end=None, on_nudge=None):
 	"""Feeds a synthetic timed serial stream, [(seconds, bytes)], to the
 	stall rule and checks it once a second like boot()'s loop: returns
-	(phase, seconds) of the first stall, or None."""
+	(phase, seconds) of the first stall, or None. A nudge (the harness's
+	Shift) is not a stall: \a on_nudge(seconds) gives the output the
+	guest prints in answer, if any. stall_run.watch is the StallWatch."""
 	args = argparse.Namespace(firmware=firmware,
 		firmware_stall=firmware_stall, stall=stall)
 	limit = ce_test.firmware_stall_limit(args)
 	watch = ce_test.StallWatch(0.0)
+	stall_run.watch = watch
 	events = sorted(events)
 	end = events[-1][0] + 1 if end is None else end
 	index = 0
@@ -2015,7 +2018,11 @@ def stall_run(events, stall=90, firmware="uefi", firmware_stall=None,
 			watch.output(*events[index])
 			index += 1
 		stalled = watch.check(now, stall, limit)
-		if stalled is not None:
+		if stalled is not None and stalled[0] == "nudge":
+			if on_nudge is not None:
+				events = events[:index] + sorted(events[index:]
+					+ on_nudge(now))
+		elif stalled is not None:
 			return stalled[0], now
 		now += 1.0
 	return None
@@ -2059,6 +2066,43 @@ stall_case("--firmware-stall 100: firmware phase at 100 s",
 stall_case("a reboot (OVMF's boot line again) is firmware time again",
 	None, FIRMWARE_LINES + booted(121.1, 200) + [(201.0, FIRMWARE_LINES[0][1])]
 		+ booted(400.0, 600))
+
+# The nudge: OVMF on this host waits for an input event (every such boot
+# resumed 1-3 s after the harness's key). At the --stall mark of the
+# firmware phase one Shift, once per silence; never in the boot phase.
+def nudge_case(name, want, want_nudges, *a, **k):
+	try:
+		got = stall_run(*a, **k)
+		nudges = stall_run.watch.nudges
+		ok = ((got is None) if want is None else (got is not None
+			and got[0] == want[0] and abs(got[1] - want[1]) <= 1.0)) \
+			and [(round(n["at_seconds"]), n["output_after_seconds"])
+				for n in nudges] == want_nudges
+	except BaseException as error:
+		got, nudges, ok = "raised %s: %s" % (type(error).__name__, error), \
+			None, False
+	expect("stall nudge: " + name, ok, "got %s, nudges %s, want %s, %s"
+		% (got, nudges, want, want_nudges))
+
+answers = lambda now: booted(now + 2.0, now + 300)
+nudge_case("a waiting firmware answers the nudge: one Shift at --stall, "
+	"no stall", None, [(92, 2.0)], FIRMWARE_LINES, end=400, on_nudge=answers)
+nudge_case("--stall 45: the nudge comes at 45 s", None, [(47, 2.0)],
+	FIRMWARE_LINES, stall=45, end=300, on_nudge=answers)
+nudge_case("no answer: one Shift only, then the firmware stall at 600 s",
+	("firmware", 602), [(92, None)], FIRMWARE_LINES, end=900)
+nudge_case("BIOS without an answer: one Shift, firmware stall at 180 s",
+	("firmware", 181), [(91, None)], [], firmware="bios", end=400)
+nudge_case("output resumes without an answer to it: still one nudge",
+	None, [(92, 28.1)], FIRMWARE_LINES + booted(120.1, 300))
+nudge_case("each silence of the firmware phase gets its own nudge (reboot)",
+	None, [(92, 2.0), (341, 2.0)], FIRMWARE_LINES
+		+ [(250.0, FIRMWARE_LINES[0][1])], end=600,
+	on_nudge=lambda now: booted(now + 2.0, now + 150) if now < 200
+		else booted(now + 2.0, 600))
+nudge_case("no nudge in the boot phase: Alt+SysRq+D at --stall as before",
+	("boot", 211.0), [], FIRMWARE_LINES + booted(10.0, 121.5), end=500)
+
 try:
 	stallChecks = ce_test.firmware_stall_checks({
 		"boot": {"stall_phase": "firmware", "stall_after_seconds": 1.1},
