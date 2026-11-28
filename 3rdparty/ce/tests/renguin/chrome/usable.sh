@@ -105,13 +105,47 @@ echo "INFO first browser: waited $seconds s"
 wait_for 20 '[ -s /tmp/rg-chrome-use.window ]' > /dev/null
 echo "RESULT window $(cat /tmp/rg-chrome-use.window 2>/dev/null)"
 
-# Chromium's processes by their --type, from /proc/<pid>/cmdline
+# Chromium's processes. Renguin's /proc/<pid>/cmdline of another process is
+# Haiku's 64-character copy of its arguments (the host path of the
+# binary already fills it), so the --type switches cannot be read there;
+# the process tree can (/proc/<pid>/status PPid): the browser's Chromium
+# children with Chromium children of their own are zygotes, the zygotes'
+# children renderers; the GPU process names itself in its log.
 processes=$(for entry in /proc/[0-9]*; do
 	line=$(tr '\0' ' ' < "$entry/cmdline" 2>/dev/null)
-	case $line in *chromium*|*/proc/self/exe*) echo "${entry#/proc/} $line" ;; esac
+	case $line in
+	*chrome_crashpad*) ;;
+	*usr/lib/chromium/chromium*)
+		echo "${entry#/proc/} $(sed -n 's/^PPid:[[:space:]]*//p' "$entry/status" 2>/dev/null)" ;;
+	esac
 done)
-echo "RESULT processes zygote=$(echo "$processes" | grep -c -- '--type=zygote') renderer=$(echo "$processes" | grep -c -- '--type=renderer') gpu=$(echo "$processes" | grep -c -- '--type=gpu-process') utility=$(echo "$processes" | grep -c -- '--type=utility')"
-echo "$processes" | cut -c 1-120 | head -n 12 | sed 's/^/INFO process: /'
+children() {
+	echo "$processes" | awk -v parent="$1" '$2 == parent { print $1 }'
+}
+zygotes=0
+renderers=0
+others=0
+for child in $(children "$browser"); do
+	grandchildren=$(children "$child" | wc -l)
+	if [ "$grandchildren" -gt 0 ]; then
+		zygotes=$((zygotes + 1))
+		# a zygote may fork a second one first; count the leaves below
+		for grandchild in $(children "$child"); do
+			nested=$(children "$grandchild" | wc -l)
+			if [ "$nested" -gt 0 ]; then
+				renderers=$((renderers + nested))
+			else
+				renderers=$((renderers + 1))
+			fi
+		done
+	else
+		others=$((others + 1))
+	fi
+done
+gpu=$(grep -c 'in process gpu-process' "$log")
+[ "$gpu" -gt 1 ] && gpu=1
+echo "RESULT processes zygote=$zygotes renderer=$renderers gpu=$gpu utility=$((others - gpu))"
+echo "$processes" | head -n 16 | sed 's/^/INFO process (pid ppid): /'
 echo "RESULT script $(console renguin-script-ok)"
 echo "RESULT size $(console renguin-size)"
 echo "RESULT video $(console renguin-video-ok)"
