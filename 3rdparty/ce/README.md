@@ -746,6 +746,14 @@ Host check: `mesa_upgrade.setup`.
   that is not an image, a step naming a missing partition), restoring a
   saved table, BFS format, detach. `rengadisk` is put into harness images
   by the test's Jamfile.
+- **rld_fini** (every image, `rld_fini_test`, suite directory
+  `runtime_loader`; fix/rld-fini-order): the runtime loader runs each
+  image's term functions once, also when one of them `dlclose()`s a library
+  while the program exits (sdl2-compat closing libSDL3, whose libglvnd
+  finalizers then ran twice). Three libraries: A, `dlopen()`ed, opens B in
+  its constructor and closes it in its destructor; B needs C. Each
+  destructor logs its letter; per child (`exit`, `dlclose`): exit status 0,
+  A, B and C once each, B before C.
 - **renga_depot** (renga-* images, `renga_depot_test`, suite directory
   `package_priority`; batch 12): Renga Depot's first part, through
   HaikuDepot's harness hook ('Trdp', harness images only): the window and
