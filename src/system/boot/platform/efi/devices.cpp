@@ -152,7 +152,13 @@ EfiDevice::WriteAt(void *cookie, off_t pos, const void *buffer,
 		dprintf("%s: blockIo error writing to device!\n", __func__);
 		return B_IO_ERROR;
 	}
-	fBlockIo->FlushBlocks(fBlockIo);
+	// Logged, not failed: the blocks are written, and some firmware
+	// answers EFI_UNSUPPORTED for media without a write cache.
+	efi_status status = fBlockIo->FlushBlocks(fBlockIo);
+	if (status != EFI_SUCCESS) {
+		dprintf("%s: flushing the write returned 0x%" B_PRIx64 "\n",
+			__func__, (uint64)status);
+	}
 
 	return bufferSize;
 }
