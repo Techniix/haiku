@@ -35,6 +35,16 @@
 #include "ImportContext.h"
 #include "expat.h"
 
+// Expat 2.11 deprecates the XML_Size position getters for their 64-bit
+// forms (Renga's image moved to expat 2.11 with Mesa 26, batch 15).
+#if XML_MAJOR_VERSION > 2 || (XML_MAJOR_VERSION == 2 && XML_MINOR_VERSION >= 11)
+#	define CURRENT_LINE(parser)		XML_GetCurrentLineNumber64(parser)
+#	define CURRENT_COLUMN(parser)	XML_GetCurrentColumnNumber64(parser)
+#else
+#	define CURRENT_LINE(parser)		XML_GetCurrentLineNumber(parser)
+#	define CURRENT_COLUMN(parser)	XML_GetCurrentColumnNumber(parser)
+#endif
+
 using namespace std;
 
 __USE_CORTEX_NAMESPACE
@@ -91,8 +101,8 @@ void ImportContext::reportWarning(
 	err << pText;
 	if(p) {
 		err << "\n         (line " <<
-			(uint32)XML_GetCurrentLineNumber(p) << ", column " <<
-			(uint32)XML_GetCurrentColumnNumber(p) << ", element '" <<
+			(uint32)CURRENT_LINE(p) << ", column " <<
+			(uint32)CURRENT_COLUMN(p) << ", element '" <<
 			(element() ? element() : "(none)") << "')\n";
 	} else
 		err << "\n";
@@ -110,8 +120,8 @@ void ImportContext::reportError(
 	err << pText;
 	if(p) {
 		err << "\n             (line " <<
-			(uint32)XML_GetCurrentLineNumber(p) << ", column " <<
-			(uint32)XML_GetCurrentColumnNumber(p) << ", element '" <<
+			(uint32)CURRENT_LINE(p) << ", column " <<
+			(uint32)CURRENT_COLUMN(p) << ", element '" <<
 			(element() ? element() : "(none)") << "')\n";
 	} else
 		err << "\n";

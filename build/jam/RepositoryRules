@@ -213,6 +213,144 @@ rule RemotePackageRepository repository : architecture : repositoryUrl
 }
 
 
+#pragma mark - Remote Repository, "current" layout
+
+
+# Renga (decisions log, 2026-11-27, option A for Mesa): package repositories
+# laid out as HaikuPorter's repository tools publish them,
+# "<base URL>/<architecture>/current/packages/<file>" next to the index
+# "<base URL>/<architecture>/current/repo". The Renga package repository
+# (Techniix/RengaPorts, its "packages" branch) has that layout, and so has
+# HaikuPorts' own repository. RemotePackageRepository above only knows
+# Haiku's build-packages service, which serves a package list only when it
+# is upstream's: a list that differs from upstream's in one version has no
+# directory there.
+#
+# Such a repository is used by the build only: it is not added to
+# HAIKU_REPOSITORIES, so images get neither its config nor its index (a
+# Renga image configures the Renga repository itself, 3rdparty/ce/Jamfile,
+# and HaikuPorts is configured once, by RemotePackageRepository), and
+# get_package_dependencies does not pick packages from it on its own: an
+# image adds what it needs from it by name.
+# Every package is pinned by version and by the SHA-256 of its file: a
+# "current" directory keeps only the newest build of each package, so a
+# pinned file can be replaced or disappear; the checksum makes that an
+# error instead of a different package in the image.
+#
+# A package listed here wins over one of the same name in a repository
+# included after it (FetchPackage takes a family's first version):
+# Jamrules includes these definitions before HaikuPorts'.
+
+
+rule CurrentLayoutRepositoryFetchPackage repository : package : fileName
+{
+	local baseUrl = [ on $(repository) return $(HAIKU_REPOSITORY_URL) ] ;
+	local architecture
+		= [ on $(repository) return $(HAIKU_REPOSITORY_ARCHITECTURE) ] ;
+	local url = $(baseUrl)/$(architecture)/current/packages/$(fileName) ;
+
+	local downloadedFile = [ DownloadFile $(fileName) : $(url) ] ;
+	NoUpdate $(downloadedFile) ;
+		# Don't download the file again when something in the repository
+		# changes: the checksum below says whether it is still the one.
+
+	# The checked copy the build uses (made once per package, however often
+	# it is fetched).
+	local checkedFile = $(fileName:G=checked-package-in-$(repository:G=)) ;
+	if [ on $(checkedFile) return $(HAIKU_CHECKED_PACKAGE) ] {
+		return $(checkedFile) ;
+	}
+	HAIKU_CHECKED_PACKAGE on $(checkedFile) = 1 ;
+	MakeLocate $(checkedFile) : [ FDirName
+		$(HAIKU_PACKAGE_REPOSITORIES_DIR_$(architecture))
+		$(repository:G=)-packages ] ;
+	Depends $(checkedFile) : $(downloadedFile) ;
+	HAIKU_PACKAGE_SHA256 on $(checkedFile)
+		= [ on $(package) return $(HAIKU_PACKAGE_SHA256) ] ;
+	URL on $(checkedFile) = $(url) ;
+	HAIKU_REPOSITORY_DEFINITION_FILE on $(checkedFile)
+		= [ on $(repository) return $(HAIKU_REPOSITORY_DEFINITION_FILE) ] ;
+	CurrentLayoutRepositoryCheckPackage $(checkedFile) : $(downloadedFile) ;
+	return $(checkedFile) ;
+}
+
+
+actions CurrentLayoutRepositoryCheckPackage
+{
+	sum=`$(HOST_SHA256) "$(2)" \
+		| $(HOST_EXTENDED_REGEX_SED) 's,([^[:space:]]*).*,\1,'`
+	if [ "$sum" != "$(HAIKU_PACKAGE_SHA256)" ]; then
+		echo "ERROR: $(2) (from $(URL)): SHA-256 $sum," \
+			"pinned $(HAIKU_PACKAGE_SHA256) in" \
+			"$(HAIKU_REPOSITORY_DEFINITION_FILE). The repository replaced" \
+			"the file: check its new build, pin that version and checksum," \
+			"and remove the downloaded file." >&2
+		exit 1
+	fi
+	cp "$(2)" "$(1)"
+}
+
+
+rule CurrentLayoutRepositoryAddPackages repository : architecture : entries
+{
+	# entries: "<name>-<version> <sha256>" pairs
+	local packageTargets ;
+	while $(entries) {
+		local entry = $(entries[1]) ;
+		local sha256 = $(entries[2]) ;
+		entries = $(entries[3-]) ;
+		if ! [ Match "^([0-9a-f]+)$" : $(sha256:E=) ] {
+			Exit "CurrentLayoutPackageRepository" $(repository:G=) ": package"
+				$(entry) "needs its SHA-256 after it" ;
+		}
+		local splitName = [ Match "([^-]*)-(.*)" : $(entry) ] ;
+		if ! $(splitName[2]) {
+			Exit "CurrentLayoutPackageRepository" $(repository:G=) ": package"
+				$(entry) "has no version" ;
+		}
+		local package = [ AddRepositoryPackage $(repository) : $(architecture)
+			: $(splitName[1]) : $(splitName[2]) ] ;
+		if $(package) {
+			HAIKU_PACKAGE_SHA256 on $(package) = $(sha256) ;
+			packageTargets += $(package) ;
+		}
+	}
+	return $(packageTargets) ;
+}
+
+
+rule CurrentLayoutPackageRepository repository : architecture : baseUrl
+	: anyPackages : packages
+{
+	# CurrentLayoutPackageRepository <repository> : <architecture>
+	#	: <base URL> : <"any" packages> : <packages> ;
+	#
+	# Each package is "<name>-<version> <sha256>"; <base URL> is the part
+	# before "/<architecture>/current".
+
+	repository = $(repository:G=repository) ;
+
+	if $(architecture) != $(HAIKU_PACKAGING_ARCHS[1]) {
+		return ;
+	}
+
+	SetRepositoryMethod $(repository) : PackageFamily
+		: RemoteRepositoryPackageFamily ;
+	SetRepositoryMethod $(repository) : FetchPackage
+		: CurrentLayoutRepositoryFetchPackage ;
+
+	HAIKU_REPOSITORY_URL on $(repository) = $(baseUrl) ;
+	HAIKU_REPOSITORY_ARCHITECTURE on $(repository) = $(architecture) ;
+	HAIKU_REPOSITORY_DEFINITION_FILE on $(repository)
+		= $(HAIKU_REPOSITORY_JAMFILE) ;
+
+	return [ CurrentLayoutRepositoryAddPackages $(repository) : any
+			: $(anyPackages) ]
+		[ CurrentLayoutRepositoryAddPackages $(repository) : $(architecture)
+			: $(packages) ] ;
+}
+
+
 rule GeneratedRepositoryPackageList target : repository
 {
 	repository = $(repository:G=repository) ;
