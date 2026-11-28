@@ -106,7 +106,7 @@ Open, queued by the coordinator in batch 11 and not done: the large-font UI audi
   - #46 ESP: declared once, copied without host attributes, loader checked (`harness.esp_loader`)
   - #47 kernel: low page reserve keeps memory below 16 MiB under memory pressure (F-61)
 - **RengaPorts:** haikuwebkit 1.10.0-102 is published.
-- **Rule:** a package built in the build VM requires `haiku>=` the build VM image's haiku version (-102 requires `hrev60381_519`). Publish such a package only once a released image satisfies that.
+- **Rule:** a package built in the build VM requires the build VM image's haiku version (`haiku>=`; -102 requires `hrev60381_519`) and its system libraries (gcc_syslibs 15's `lib:libstdc++>=6.0.34` and others). Publish it only together with, or after, a released image that has them (libsdl3 3.4.16-106 goes out with the option A image).
 
 Batch 15 is next. Decided:
 - gcc_syslibs 15, LLVM 21 and the Vulkan loader from current HaikuPorts
