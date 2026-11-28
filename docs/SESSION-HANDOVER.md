@@ -152,7 +152,7 @@ Hardware tests asked of the maintainer (relay `status.md`, 2026-11-28):
 - freezes under heavy disk copying
 
 Open follow-ups:
-- OVMF on this host can stay silent for over 90 s, so UEFI wizard runs need `--stall 600`.
+- OVMF on this host can stay silent for over 90 s: firmware time, covered by `--firmware-stall` (infra/firmware-stall); `--stall 600` is no longer needed.
 - The sweep does not cover the UEFI wizard install.
 - libbe `Delegate::Uninitialize` crash.
 - Spare-disk space leak.
