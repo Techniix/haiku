@@ -364,9 +364,10 @@ def spare_disk_wanted(args, plain_image=False, tag="", persist=False):
 WIZARD_DISK = ("wizard", 4 * 1024 * 1024 * 1024,
 	b"CE-WIZARD-DISK installer_wizard\n")
 WIZARD_DISK_TEST = "installer_wizard_test"
-# seconds without serial output before the wizard disk's boot counts as
-# stalled: OVMF is silent while it loads the boot loader from the IDE
-# disk, which took 92 s and 241 s in two runs (20261127-224444, -233341)
+# seconds without serial output before the boot loader of the wizard
+# disk's boot counts as a firmware stall (--firmware-stall): OVMF is silent
+# while it loads the boot loader from the IDE disk, which took 92 s and
+# 241 s in two runs (20261127-224444, -233341)
 WIZARD_BOOT_STALL = 600
 
 
@@ -434,18 +435,20 @@ def run_wizard_boot(args, results_dir, report, disk):
 		report["wizard_setup"] = "installed"
 		# The disk as the run attaches its image (IDE by default). OVMF
 		# took up to 241 s to load the loader from the IDE disk, silent all
-		# the while, which the stall rule took for a hang:
-		# WIZARD_BOOT_STALL. (From a virtio disk the loader stopped with
+		# the while, which the stall rule took for a hang. That silence is
+		# the firmware phase: WIZARD_BOOT_STALL is its least limit. (From a virtio disk the loader stopped with
 		# an invalid opcode at its first boot-state write, 20261127-225541:
 		# a boot loader finding, not this test's.)
-		saved = (getattr(args, "boot_attachment", None), args.stall)
+		saved = (getattr(args, "boot_attachment", None),
+			getattr(args, "firmware_stall", None))
 		args.boot_attachment = None
-		args.stall = max(args.stall, WIZARD_BOOT_STALL)
+		args.firmware_stall = max(firmware_stall_limit(args),
+			WIZARD_BOOT_STALL)
 		try:
 			if not boot(args, results_dir, report, image=disk, tag="wizard"):
 				log("booting the wizard's installation failed")
 		finally:
-			args.boot_attachment, args.stall = saved
+			args.boot_attachment, args.firmware_stall = saved
 		for name in ("serial.log", "serial.timed.log"):
 			try:
 				with open(os.path.join(results_dir, "wizard", name),
@@ -589,6 +592,16 @@ EXPECTED_KDL_PROMPT_TIMEOUT = 30
 EXPECTED_KDL_QUIET_SECONDS = 10
 # --stall for the boots after such a reboot (see boot()).
 EXPECTED_KDL_STALL = 240
+# --firmware-stall defaults: seconds of serial silence before the boot
+# loader's welcome line that count as a stall of the firmware phase. OVMF
+# on this host was silent for 92 s to 241 s between "BdsDxe: loading
+# Boot0002" and "BdsDxe: starting Boot0002" (20261127-224444, -233341,
+# 20261128-045929, 20261128-132738), which --stall (90 s) took for a hang.
+FIRMWARE_STALL = {"uefi": 600, "bios": 180}
+# The boot loader's welcome line ends the firmware phase; OVMF's boot
+# option line starts it again (a reboot without restarting QEMU).
+LOADER_WELCOME = re.compile(rb"Welcome to the [^\r\n]* boot loader!")
+FIRMWARE_RESTART = re.compile(rb"BdsDxe: loading ")
 # batch 14 (maintainer's hardware: two USB keyboards typed nothing in the
 # debugger): runs with the crashlog suite get two USB keyboards on an xHCI
 # controller, and the first announced debugger entry is answered by typing
@@ -2759,6 +2772,55 @@ class Progress:
 		write_json_atomically(self.path, self.data)
 
 
+def firmware_stall_limit(args):
+	"""--firmware-stall, or its default for the firmware the run boots."""
+	limit = getattr(args, "firmware_stall", None)
+	if limit is None:
+		limit = FIRMWARE_STALL.get(getattr(args, "firmware", "bios"),
+			FIRMWARE_STALL["bios"])
+	return limit
+
+
+class StallWatch:
+	"""Decides when a boot's serial silence is a stall, and in which phase.
+
+	Until the boot loader's welcome line the firmware runs: there is no
+	kernel to enter the debugger, and OVMF can be silent for minutes, so
+	the silence is measured against the firmware limit (--firmware-stall).
+	From the welcome line on, it is the boot: --stall, as before. OVMF's
+	"BdsDxe: loading" line after the welcome line (a reboot) starts the
+	firmware phase again. Pure: the caller passes the time, so selftest.py
+	can feed it a synthetic timed serial stream."""
+
+	def __init__(self, now):
+		self.last_output = now
+		self.loader_started = False
+		self.tail = b""		# the end of the previous chunk, for markers
+							# split between two chunks
+
+	def output(self, now, chunk):
+		"""\a chunk (bytes) of serial output arrived at \a now."""
+		self.last_output = now
+		text = self.tail + chunk
+		welcome = [m.end() for m in LOADER_WELCOME.finditer(text)]
+		restart = [m.end() for m in FIRMWARE_RESTART.finditer(text)]
+		if welcome or restart:
+			self.loader_started = max(welcome or [-1]) > max(restart or [-1])
+		self.tail = text[-160:]
+
+	def phase(self):
+		return "boot" if self.loader_started else "firmware"
+
+	def check(self, now, stall, firmware_stall):
+		"""(phase, silent seconds) when the silence at \a now is longer
+		than the phase's limit, otherwise None."""
+		silent = now - self.last_output
+		limit = stall if self.loader_started else firmware_stall
+		if silent > limit:
+			return self.phase(), silent
+		return None
+
+
 class SerialReader(threading.Thread):
 	"""Copies the guest's serial output to a file and watches it.
 
@@ -2790,7 +2852,7 @@ class SerialReader(threading.Thread):
 		self.kdl = threading.Event()
 		self.finished = threading.Event()
 		self.debug_done = threading.Event()
-		self.last_output = time.time()
+		self.watch = StallWatch(time.time())
 		self.lock = threading.Lock()
 		self.kdl_text = ""	# everything printed since KDL was entered
 		# Debugger entries a test announced (CE-HOST kdl_reboot): how many
@@ -2800,6 +2862,14 @@ class SerialReader(threading.Thread):
 		self.kdl_answering = False
 		self.expected_kdls = []
 		self.expected_kdl_text = ""
+
+	@property
+	def last_output(self):
+		return self.watch.last_output
+
+	@last_output.setter
+	def last_output(self, now):
+		self.watch.last_output = now
 
 	def run(self):
 		buffer = b""
@@ -2823,7 +2893,7 @@ class SerialReader(threading.Thread):
 					timedFile.write(piece)
 					at_line_start = piece.endswith(b"\n")
 				timedFile.flush()
-				self.last_output = time.time()
+				self.watch.output(time.time(), chunk)
 				self._host_requests(chunk)
 				buffer = (buffer + chunk)[-8192:]
 				text = buffer.decode("latin-1")
@@ -3703,22 +3773,32 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 			status = "stall-kernel-debugger" if stalled_at else \
 				"kernel-debugger"
 			break
-		silent = time.time() - reader.last_output
 		# The boots after an announced debugger entry (crashlog_test) are
 		# slow in QEMU (up to two minutes to the runner, with long quiet
 		# stretches while the boot volume is read); give them more time
 		# before calling it a hang.
 		stall = args.stall if not reader.expected_kdls \
 			else max(args.stall, EXPECTED_KDL_STALL)
-		if stalled_at is None and silent > stall \
+		stalled = reader.watch.check(time.time(), stall,
+			firmware_stall_limit(args))
+		if stalled_at is None and stalled is not None \
 				and not reader.finished.is_set():
+			phase, silent = stalled
+			bootReport["stall_phase"] = phase
+			bootReport["stall_after_seconds"] = round(elapsed - silent, 1)
+			if phase == "firmware":
+				# Before the boot loader's welcome line there is no kernel
+				# to enter the debugger: stop, and report the firmware.
+				log("no serial output for %.0fs before the boot loader "
+					"started: the firmware phase stalled" % silent)
+				status = "firmware-stall"
+				break
 			# No serial output for a long time: press Alt+SysRq+D, Haiku's
 			# emergency key for the kernel debugger, so that the session
 			# above records where every thread is stuck.
 			stalled_at = elapsed
 			log("no serial output for %.0fs: entering the kernel debugger"
 				% silent)
-			bootReport["stall_after_seconds"] = round(elapsed - silent, 1)
 			if not monitor_command(monitor_path, "sendkey alt-sysrq-d"):
 				status = "stall"
 				break
@@ -3832,6 +3912,25 @@ def serial_segments(results_dir, name, parts=()):
 	except OSError:
 		segments.append("")
 	return segments
+
+
+def firmware_stall_checks(report):
+	"""harness.firmware_stall, failing, for each boot of the run whose
+	firmware phase stalled (no boot loader welcome line within
+	--firmware-stall seconds of silence); none otherwise."""
+	boots = [("", report.get("boot") or {})] \
+		+ sorted((report.get("boots") or {}).items())
+	checks = []
+	for tag, boot in boots:
+		if boot.get("stall_phase") != "firmware":
+			continue
+		checks.append({"name": "harness.firmware_stall", "pass": False,
+			"detail": "%sserial output stopped at %ss, before the boot "
+				"loader's welcome line; the firmware was silent longer than "
+				"--firmware-stall (no kernel yet, no Alt+SysRq+D)"
+				% ("boot %s: " % tag if tag else "",
+					boot.get("stall_after_seconds"))})
+	return checks
 
 
 def parse_serial(results_dir, report, parts=()):
@@ -3977,6 +4076,8 @@ def parse_serial(results_dir, report, parts=()):
 				"; missing: " + ", ".join(missing) if missing else "",
 				"; not selected but ran: " + ", ".join(extra)
 					if extra else "")})
+
+	tests += firmware_stall_checks(report)
 
 	report["tests"] = tests
 	report["suites"] = suites
@@ -5525,9 +5626,15 @@ def write_report(results_dir, report):
 				len(part["finished"]), ", the runner ended"
 					if part["complete"] else ", then interrupted"
 					if part["part"] != "." else ""))
-		if "stall_after_seconds" in boot:
-			lines.append("- serial output stopped at %ss; the harness pressed "
-				"Alt+SysRq+D" % boot["stall_after_seconds"])
+		if boot.get("stall_phase") == "firmware":
+			lines.append("- stalled in the firmware phase: serial output "
+				"stopped at %ss, before the boot loader's welcome line "
+				"(--firmware-stall); no kernel yet, so no Alt+SysRq+D"
+				% boot["stall_after_seconds"])
+		elif "stall_after_seconds" in boot:
+			lines.append("- stalled in the boot phase: serial output stopped "
+				"at %ss; the harness pressed Alt+SysRq+D"
+				% boot["stall_after_seconds"])
 		load = boot.get("host_load")
 		if load:
 			lines.append("- host load while the guest ran: highest %s, mean "
@@ -5719,8 +5826,16 @@ def main():
 		help="comma-separated seconds after QEMU starts at which to save "
 			"screen-<t>s.png (e.g. 2,4,8 for the boot splash)")
 	parser.add_argument("--stall", type=int, default=90,
-		help="seconds without serial output before the harness enters the "
-			"kernel debugger to record backtraces")
+		help="seconds without serial output, from the boot loader's welcome "
+			"line on, before the harness enters the kernel debugger to "
+			"record backtraces")
+	parser.add_argument("--firmware-stall", type=int, default=None,
+		metavar="SECONDS",
+		help="seconds without serial output before the boot loader's "
+			"welcome line (the firmware phase) that count as a firmware "
+			"stall: QEMU is stopped and harness.firmware_stall fails, "
+			"without Alt+SysRq+D (default %d with UEFI, %d with BIOS)"
+			% (FIRMWARE_STALL["uefi"], FIRMWARE_STALL["bios"]))
 	parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
 	parser.add_argument("--cpu", default=None, metavar="MODEL",
 		help="QEMU CPU model without KVM (default QEMU's qemu64), e.g. max")

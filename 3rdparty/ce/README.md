@@ -369,12 +369,16 @@ does this by itself after a restart (`<state>/<config>.running`).
   mutex a thread waits on (it names the holder), `bt` for every waiting,
   running or ready thread and every mutex holder, and `running`. The whole
   session is saved as `kdl.log`; `summary.md` shows its start.
-- **Hangs.** With no serial output for `--stall` seconds (default 90), the
-  harness presses Alt+SysRq+D through the QEMU monitor socket, Haiku's
+- **Hangs.** With no serial output for `--stall` seconds (default 90) from
+  the boot loader's welcome line on, the harness presses Alt+SysRq+D through the QEMU monitor socket, Haiku's
   emergency key for the kernel debugger, and runs the same session, so a
   deadlock comes with every backtrace and lock holder. The run is reported
   as `stall-kernel-debugger` (or `stall` if KDL does not answer, which means
-  interrupts are off).
+  interrupts are off). Silence before the welcome line is the firmware's
+  (OVMF can be silent for minutes) and has its own limit, `--firmware-stall`
+  (default 600 s with UEFI, 180 s with BIOS): QEMU is stopped without
+  Alt+SysRq+D, the boot is reported as `firmware-stall` and
+  `harness.firmware_stall` fails. `summary.md` names the phase that stalled.
 - **Host load.** QEMU without KVM runs the guest at the host's mercy. The
   harness samples the host's one-minute load average every 10 s while the
   guest runs and `summary.md` shows the highest and the mean next to the

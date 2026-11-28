@@ -59,7 +59,14 @@ each. Run it for any change under `src/apps`, `src/preferences`, `src/kits/track
   `--media cdrom`), `renga-raw` (full Renga desktop; needed for media, GUI and Renga programs),
   `renga-anyboot`. Definitions: [3rdparty/ce/build/RengaBuildProfiles](../../3rdparty/ce/build/RengaBuildProfiles).
 - Other switches: `--smp N`, `--firmware bios|uefi`, `--media disk|cdrom`, `--disk-bus ide|virtio`,
-  `--two-installs`, `--other-systems`, `--displays N`, `--screenshots`, `--stall`, `--timeout`.
+  `--two-installs`, `--other-systems`, `--displays N`, `--screenshots`, `--stall`, `--firmware-stall`,
+  `--timeout`.
+- **Stalls, two phases.** Serial silence before the boot loader's welcome line ("Welcome to the Renga boot
+  loader!") is the firmware phase, limited by `--firmware-stall` (default 600 s with UEFI, 180 s with BIOS):
+  on this host OVMF can stay silent for 90-241 s before it starts the loader. A firmware-phase stall stops
+  QEMU without Alt+SysRq+D (there is no kernel yet) and fails `harness.firmware_stall`. From the welcome
+  line on, `--stall` (default 90 s) applies as before: Alt+SysRq+D and a debugger session. `summary.md`
+  names the phase ("stalled in the firmware phase" or "in the boot phase"). UEFI runs need no `--stall 600`.
 - **Four-way set:** default, `--smp 2`, `--firmware uefi`, `--profile renga-raw`, plus `selftest.py` once
   per tree: `tools/renga/renga-gate` (wraps `ce-gates.sh`). Resumable: configurations that passed on the
   exact same tree are skipped. Notes-only changes (the roadmap, `docs/partners/`) keep the tree key.
@@ -68,8 +75,9 @@ each. Run it for any change under `src/apps`, `src/preferences`, `src/kits/track
 - **Known gap, the Installer wizard (F-23):** the four-way set does not cover the wizard's UEFI erase
   install and its boot (the `--firmware uefi` leg is the default profile, without the wizard disk; the
   renga-raw leg is BIOS, where erase is refused and checked as such). Run it separately:
-  `tools/renga/renga-test installer_wizard --profile renga-anyboot --firmware uefi --stall 600`. On this
-  host OVMF can stay silent for over 90 s loading the loader from the IDE disk, hence `--stall 600`.
+  `tools/renga/renga-test installer_wizard --profile renga-anyboot --firmware uefi`. OVMF's silence while
+  it loads the loader from the IDE disk is firmware time (`--firmware-stall`, at least 600 s for the wizard
+  disk's boot).
 
 ## Which tests when (roadmap 1.2; standing rules)
 
