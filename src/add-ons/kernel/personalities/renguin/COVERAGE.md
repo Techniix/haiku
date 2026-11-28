@@ -1,13 +1,14 @@
 # Renguin: Linux system call coverage
 
 What the renguin personality (`src/add-ons/kernel/personalities/renguin`)
-does with each x86-64 Linux system call, as of 2026-11-21 (batch 10). The numbers and
-names are those of `abi/linux_syscall_names.h` (FreeBSD's `syscalls.master`,
+does with each x86-64 Linux system call, as of 2026-11-21 (batch 10;
+counts and `chroot` corrected 2026-11-28). The numbers and names are
+those of `abi/linux_syscall_names.h` (FreeBSD's `syscalls.master`,
 350 named entries, up to `map_shadow_stack`); the table comes from the dispatch in
 `syscall.cpp`. Roadmap F-27 keeps the plan; the harness's `renguin` suite
 tests what is listed as implemented (3rdparty/ce/README.md).
 
-- **Implemented** (240): handled, mostly on Haiku's own calls with Linux
+- **Implemented** (242): handled, mostly on Haiku's own calls with Linux
   structures, flags and errno values translated; event and memory
   descriptors (epoll, eventfd, timerfd, signalfd, inotify, memfd with
   seals) are Renga's own implementations (`fds.cpp`); sockets are Haiku's
@@ -16,9 +17,9 @@ tests what is listed as implemented (3rdparty/ce/README.md).
   memory, semaphores and message queues on Haiku's XSI IPC (`ipc.cpp`,
   shared with native programs), extended attributes on Haiku's file
   attributes (`xattr.cpp`).
-- **Stubbed** (8): accepted without effect, or refused with a fixed error
+- **Stubbed** (7): accepted without effect, or refused with a fixed error
   that Linux programs handle (in brackets).
-- **Missing** (102): -ENOSYS, logged once per program in the syslog
+- **Missing** (101): -ENOSYS, logged once per program in the syslog
   ("unimplemented Linux syscall").
 
 ## Implemented
@@ -83,11 +84,13 @@ tests what is listed as implemented (3rdparty/ce/README.md).
 `192 lgetxattr`, `193 fgetxattr`, `194 listxattr`, `195 llistxattr`
 `196 flistxattr`, `197 removexattr`, `198 lremovexattr`
 `199 fremovexattr`
+`161 chroot` (batch 14: a per-team root, kept on fork and exec; no
+privilege check and no mount table, see `docs/design/flatpak-and-steam-under-renguin.md`)
 
 ## Stubbed
 
 `149 mlock (0)`, `150 munlock (0)`, `151 mlockall (0)`
-`152 munlockall (0)`, `161 chroot (EPERM)`, `325 mlock2 (0)`
+`152 munlockall (0)`, `325 mlock2 (0)`
 `326 copy_file_range (ENOSYS)`, `334 rseq (ENOSYS)`
 
 ## Missing
@@ -121,7 +124,7 @@ tests what is listed as implemented (3rdparty/ce/README.md).
 `448 process_mrelease`, `449 futex_waitv`, `450 set_mempolicy_home_node`
 `451 cachestat`, `453 map_shadow_stack`
 
-Next, by use in the application ladder (F-27): `execveat`, `restart_syscall`, `mincore`; the POSIX
+Next, by use in the application ladder (F-27): `execveat`, `restart_syscall`; the POSIX
 message queues (`mq_*`), which Renga has natively and only need mapping; `copy_file_range` and
 `splice`/`tee` (coreutils, cat and cp fall back today); `pidfd_open`,
 `pidfd_send_signal`, `pidfd_getfd` (with F-52); `getdents` (old ABI);
