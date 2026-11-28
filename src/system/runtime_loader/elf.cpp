@@ -54,6 +54,13 @@ static uint32 sPreloadedAddonCount = 0;
 
 static recursive_lock sLock = RECURSIVE_LOCK_INITIALIZER(kLockName);
 
+// Set while terminate_program() runs the images' term functions. A term
+// function may dlclose() a library then (sdl2-compat closes libSDL3 in its
+// destructor): unload_library() runs the term functions of the images that
+// become disposable, but leaves them mapped, since terminate_program()'s
+// list still points to them.
+static bool sTerminatingProgram = false;
+
 
 static const char *
 find_dt_string(image_t *image, int32 d_tag)
@@ -796,6 +803,12 @@ unload_library(void* handle, image_id imageID, bool addOn)
 		dequeue_disposable_image(image);
 
 		if ((image->flags & RFLAG_INITIALIZED) != 0) {
+			// Term functions run once per image: terminate_program() skips
+			// an image whose flag is cleared here, and the other way round
+			// (glibc runs each object's finalizers once, too; libglvnd's
+			// libGLdispatch counts on that).
+			image->flags &= ~RFLAG_INITIALIZED;
+
 			// Call the exit hooks that live in this image.
 			// Note: With the Itanium ABI this shouldn't really be done this
 			// way anymore, since global destructors are registered via
@@ -818,6 +831,12 @@ unload_library(void* handle, image_id imageID, bool addOn)
 			image_event(image, IMAGE_EVENT_UNINITIALIZING);
 
 			call_term_functions(image);
+		}
+
+		if (sTerminatingProgram) {
+			// The process ends: terminate_program() still holds this image
+			// in its list, so it is neither unmapped nor deleted.
+			continue;
 		}
 
 		TLSBlockTemplates::Get().Unregister(image->dso_tls_id);
@@ -1218,9 +1237,17 @@ terminate_program(void)
 		update_image_ids();
 	}
 
+	sTerminatingProgram = true;
+
 	TRACE(("%ld: terminate dependencies\n", find_thread(NULL)));
 	for (i = count; i-- > 0;) {
 		image_t *image = termList[i];
+
+		// An image whose term functions already ran: unloaded by a
+		// dlclose() from an earlier image's term function.
+		if ((image->flags & RFLAG_INITIALIZED) == 0)
+			continue;
+		image->flags &= ~RFLAG_INITIALIZED;
 
 		TRACE(("%ld:  term: %s\n", find_thread(NULL), image->name));
 
