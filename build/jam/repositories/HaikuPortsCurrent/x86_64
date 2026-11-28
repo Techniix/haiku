@@ -1,0 +1,44 @@
+# Renga: newer HaikuPorts packages than upstream's package list (../HaikuPorts)
+# has, from HaikuPorts' current repository (the "current" layout,
+# CurrentLayoutPackageRepository in build/jam/RepositoryRules). The list in
+# ../HaikuPorts stays upstream's: Haiku's build-packages service serves only
+# upstream's lists. Listed here, a package wins over its entry there.
+#
+# Mesa option A (decisions log, 2026-11-27): the image moves to gcc_syslibs
+# 15 (libstdc++ 6.0.34, which libglvnd and Mesa 26.3 need), llvm21_libs
+# (llvmpipe and lavapipe) and the Vulkan loader (Mesa's EGL driver and
+# lavapipe). With them: expat 2.11 (Mesa needs libexpat 1.14) with its devel
+# package, so the expat build feature's files match; gcc 15, the image's
+# compiler, which needs exactly its own gcc_syslibs; mpfr 4.2.2, which gcc 15
+# needs. The top Jamfile adds gcc_syslibs to every image and the OpenGL
+# packages to regular ones; gcc and mpfr come with the renga-* profiles.
+# gcc_syslibs_devel stays upstream's (13.3): its C++ headers and the
+# kernel's and boot loader's static libraries pair with the cross-compiler
+# (buildtools, gcc 13), and libraries built with it run on libstdc++ 6.0.34.
+#
+# A "current" directory keeps the newest build of each package only: when
+# HaikuPorts publishes a new revision, a pinned file disappears and a fresh
+# build directory fails to download it (one that has it in download/ keeps
+# working). Update a version from the index then, with its checksum:
+#   <base URL>/x86_64/current/repo ("package_repo list -v"; "checksum:").
+CurrentLayoutPackageRepository HaikuPortsCurrent
+	: x86_64
+	: https://eu.hpkg.haiku-os.org/haikuports/master
+	:
+	# architecture "any" packages
+	:
+	expat-2.11.0-1
+		53f7e8c4c899dd6b4fc53e0546e497aa7a9513e40df841b5c68eacf54b880a83
+	expat_devel-2.11.0-1
+		6ba6d160e37ea6ce1b6551ccbfc32b655df626592bbaec1d184fb22211907f20
+	gcc-15.3.0_2026_10_11-2
+		3dcfcc0026558cfcab293e218b73c2f168e13f5a8c2482f137b883ae278338be
+	gcc_syslibs-15.3.0_2026_10_11-2
+		94264ecb38af2403a4ad5db31f84ae98ee92e669cc564bfbe6fd49f4204b2e8f
+	llvm21_libs-21.1.8-4
+		da1f92f62cae3741c8b811ba27139b613433135338e866f76a9fab75301bfeb0
+	mpfr-4.2.2-1
+		0b060915bccdf9b4e1d5c549640a77184e6a210c3a56c19aabd98bb683cc51a2
+	vulkan_loader-1.4.367-1
+		99cf3507de32353752a2afad5b8a4cc23319eac028c7ee39867baeb7d4233df1
+	;

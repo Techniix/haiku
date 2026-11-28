@@ -154,7 +154,8 @@ if $(HAIKU_RENGA_IMAGE) {
 	# the SHA-256 recorded here, and added as a package file. When the
 	# recipe is rebuilt, the file name and checksum here change with it.
 	# For a local build, HAIKU_RENGA_PACKAGE_FILE_<name> (in UserBuildConfig)
-	# names a package file to use instead of the download.
+	# names a package file to use instead of the download; it must match the
+	# pinned SHA-256 unless HAIKU_RENGA_PACKAGE_UNPINNED_<name> = 1.
 	#
 	# libsdl3 (2026-11-14): SDL3 with SDL's Linux evdev joystick back end on
 	# /dev/input and HIDAPI on /dev/hidraw, so SDL_GetGamepads() lists the
@@ -175,10 +176,13 @@ if $(HAIKU_RENGA_IMAGE) {
 		}
 		MakeLocate $(target) : [ FDirName $(HAIKU_OBJECT_DIR) renga-packages ] ;
 		Depends $(target) : $(source) ;
-		# A local file is a package being tested: no checksum for it. (Never
-		# leave the variable empty: jam drops action words that use an empty
-		# variable.)
-		if $(local) {
+		# A local file is checked against the pin as well, so a sweep or an
+		# image built from a local copy has the pinned package. Only a
+		# package being tested that has no pin yet skips the check, and only
+		# when that is asked for: HAIKU_RENGA_PACKAGE_UNPINNED_<name> = 1.
+		# (Never leave the variable empty: jam drops action words that use an
+		# empty variable.)
+		if $(local) && $(HAIKU_RENGA_PACKAGE_UNPINNED_$(name)) = 1 {
 			RENGA_PACKAGE_SHA256 on $(target) = none ;
 		} else {
 			RENGA_PACKAGE_SHA256 on $(target) = $(sha256) ;
@@ -203,9 +207,12 @@ if $(HAIKU_RENGA_IMAGE) {
 	# 103: SDL's BApplication only quits when SDL says so (OpenCE crashed
 	# in BWindow with 100 to 102); 104: logs who sends it a quit request;
 	# 105: Xbox and 8BitDo pads stay on evdev (SDL_Init took 35 s while
-	# SDL's HIDAPI drivers probed an 8BitDo pad's hidraw node).
-	RengaPortsPackage libsdl3 : libsdl3-3.4.16-105-x86_64.hpkg
-		: 61135b70c88e4493233c16d6db12cf9539988e3406bb82ffd7daa8adbb5c5b19 ;
+	# SDL's HIDAPI drivers probed an 8BitDo pad's hidraw node); 106:
+	# SDL_GL_DestroyContext() deletes the BGLView on a window too (one leaked
+	# per context; with libglvnd's GL Kit, batch 15, the leaked views'
+	# display references stopped programs in the debugger at exit).
+	RengaPortsPackage libsdl3 : libsdl3-3.4.16-106-x86_64.hpkg
+		: 140fc0becbd2a0c0a9c6ab0762599c73c6d75fdda887b66a8eb59c775ba59c22 ;
 
 	# libsdl2 (2026-11-15): sdl2-compat 2.32.74 (SDL2's ABI, every call run
 	# on the libsdl3 above), so SDL2 programs see the same evdev gamepads

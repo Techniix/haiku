@@ -18,6 +18,21 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 }
 
 # Include required packages:
+# Renga (decisions log, 2026-11-27, Mesa option A): with libglvnd available
+# (build/jam/repositories/RengaPorts) the OpenGL packages are libglvnd and
+# Mesa 26 with its EGL driver (llvmpipe, Zink with a GPU Vulkan driver) and
+# lavapipe, and the libraries they need, which the image build cannot pick
+# on its own from HaikuPorts' current repository
+# (build/jam/repositories/HaikuPortsCurrent, a build-only repository):
+# LLVM 21, the Vulkan loader and expat 2.11. Otherwise upstream's mesa 22
+# with mesa_swpipe.
+if [ IsPackageAvailable libglvnd_devel ] {
+	HAIKU_IMAGE_GL_PACKAGES = libglvnd libglvnd_devel mesa mesa_devel
+		mesa_eglvnd mesa_lavapipe llvm21_libs vulkan_loader expat ;
+} else {
+	HAIKU_IMAGE_GL_PACKAGES = mesa mesa_devel mesa_swpipe@!gcc2 ;
+}
+
 # primary architecture
 AddHaikuImageSystemPackages [ FFilterByBuildFeatures
 	bash bc freetype zlib
@@ -41,9 +56,7 @@ AddHaikuImageSystemPackages [ FFilterByBuildFeatures
 		gutenprint9
 		lame
 		less
-		mesa
-		mesa_devel
-		mesa_swpipe@!gcc2
+		$(HAIKU_IMAGE_GL_PACKAGES)
 		mesa_swrast@gcc2
 		netcat
 		sed

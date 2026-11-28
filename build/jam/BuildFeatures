@@ -182,7 +182,23 @@ if [ IsPackageAvailable glu_devel ] {
 
 
 # GL (GL Kit, Mesa3D)
-if [ IsPackageAvailable mesa_devel ] {
+# Renga (decisions log, 2026-11-27, Mesa option A): with libglvnd (the
+# Renga package repository, build/jam/repositories/RengaPorts) the GL Kit is
+# libglvnd's: libGL.so with BGLView and the GL headers are in libglvnd_devel,
+# and Mesa 26 only adds the drivers behind it. Without libglvnd (the other
+# architectures) the feature stays mesa_devel's.
+if [ IsPackageAvailable libglvnd_devel ] {
+	ExtractBuildFeatureArchives mesa :
+		file: base libglvnd
+			runtime: lib
+		file: devel libglvnd_devel
+			depends: base
+			library: $(developLibDir)/libGL.so
+			headers: $(developHeadersDir)/os/opengl
+		;
+
+	EnableBuildFeatures mesa ;
+} else if [ IsPackageAvailable mesa_devel ] {
 	ExtractBuildFeatureArchives mesa :
 		file: base mesa
 			runtime: lib

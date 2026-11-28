@@ -80,7 +80,11 @@
 #include <GL/gl.h>
 
 
+// mesa_image_test (mesa_image_test.cpp) builds this file with its own
+// suite name and main part.
+#ifndef SUITE
 #define SUITE "mesa_upgrade"
+#endif
 
 static const char* kFlagFile
 	= "/boot/system/non-packaged/data/ce-harness/mesa-upgrade";
@@ -847,6 +851,9 @@ main(int argc, char** argv)
 		sPrefix = std::string(argc >= 4 ? argv[3] : "") + argv[2] + ".";
 		return gl_child(argv[2]);
 	}
+#ifdef MESA_IMAGE_TEST
+	return image_main(argv[0]);
+#endif
 
 	struct stat st;
 	if (stat(kFlagFile, &st) != 0) {

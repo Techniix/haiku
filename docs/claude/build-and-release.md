@@ -68,6 +68,14 @@ Locally, an image can be built and tested without delivering it: `renga-build --
   publishes it as a single commit on the `packages` branch, which GitHub Pages serves.
 - Renga builds of packages HaikuPorts also has keep HaikuPorts' version with a revision from 100 up;
   every RengaPorts package requires `renga >= 1`.
+- The build takes packages from RengaPorts and from HaikuPorts' current repository through
+  `CurrentLayoutPackageRepository` (`build/jam/RepositoryRules`, the `<base>/x86_64/current/packages/` layout),
+  each pinned by version and SHA-256 in `build/jam/repositories/RengaPorts/x86_64` and
+  `build/jam/repositories/HaikuPortsCurrent/x86_64`; a pinned package wins over upstream's list
+  (`build/jam/repositories/HaikuPorts`, which stays upstream's). Batch 15 pins libglvnd and Mesa 26.3 there, with
+  gcc_syslibs 15, LLVM 21, the Vulkan loader, expat, gcc and mpfr. HaikuPorts' `current` keeps only the newest
+  build of a package: when one is replaced, a fresh build fails its download; pin the new version and checksum
+  from the index (`package_repo list -v <base>/x86_64/current/repo`).
 - Outstanding maintainer builds (hand-over batch 8): `mesa-26.3.0` revision 100 and `haikuwebkit-1.10.0`
   revision 101; then `media_html5_test` (renga-raw) with the new haikuwebkit.
 

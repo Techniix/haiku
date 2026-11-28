@@ -102,7 +102,7 @@ start=$(date +%s)
 echo "renga-build: done in $(( $(date +%s) - start )) s"
 for t in $targets; do
 	case $t in
-	@*) sed -n "s/^[[:space:]]*DefineBuildProfile ${t#@} : [a-z-]* : \"\(.*\)\" ;$/  image: $RENGA_OUTPUT\/\1/p" \
+	@*) sed -n "s|^[[:space:]]*DefineBuildProfile ${t#@} : [a-z-]* : \"\(.*\)\" ;$|  image: $RENGA_OUTPUT/\1|p" \
 		3rdparty/ce/build/RengaBuildProfiles ;;
 	esac
 done

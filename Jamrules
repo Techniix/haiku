@@ -96,7 +96,10 @@ include [ FDirName $(HAIKU_BUILD_RULES_DIR) DefaultBuildProfiles ] ;
 # Include the repositories for this architecture.
 local repositoriesDirectory
 	= [ FDirName $(HAIKU_BUILD_RULES_DIR) repositories ] ;
-local repositories = HaikuPorts ;
+# Renga: RengaPorts and HaikuPortsCurrent (CurrentLayoutPackageRepository,
+# build/jam/RepositoryRules) come first, so a package they pin wins over
+# HaikuPorts' package of the same name (FetchPackage takes the first).
+local repositories = RengaPorts HaikuPortsCurrent HaikuPorts ;
 if $(HAIKU_BUILD_TYPE) = bootstrap {
 	repositories = HaikuPortsCross ;
 }

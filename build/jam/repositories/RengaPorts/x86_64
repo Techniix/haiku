@@ -1,0 +1,35 @@
+# Renga: packages the build takes from the Renga package repository
+# (Techniix/RengaPorts, the "packages" branch, published by its
+# tools/update-repo.sh), in the "current" layout (CurrentLayoutPackageRepository
+# in build/jam/RepositoryRules). Each package is pinned by version and by the
+# SHA-256 of its file. Listed here, a package wins over HaikuPorts' package of
+# the same name; regular images add them by name (the top Jamfile).
+#
+# Mesa option A (decisions log, 2026-11-27): libglvnd 1.7.0-100 (the GL Kit:
+# libGL with BGLView, libEGL, the GLES libraries; its devel package is the
+# "mesa" build feature) and mesa 26.3.0-101 (llvmpipe and softpipe through
+# EGL, Zink only with a non-CPU Vulkan device, lavapipe). Mesa 26.3.0-101
+# needs llvm21_libs, vulkan_loader, expat >= 2.11 and gcc_syslibs 15: those
+# come from HaikuPorts' current repository (../HaikuPortsCurrent).
+#
+# The raw.githubusercontent.com address serves the branch as committed;
+# GitHub Pages (the repository's baseurl for pkgman) can lag behind a push.
+CurrentLayoutPackageRepository RengaPorts
+	: x86_64
+	: https://raw.githubusercontent.com/Techniix/RengaPorts/packages
+	:
+	# architecture "any" packages
+	:
+	libglvnd-1.7.0-100
+		a6bc9435d739f1cc325e28bc11a88e30f506a3fe64b9ea3fb5f4df97f510d693
+	libglvnd_devel-1.7.0-100
+		b1c99d4a1e366d4737561507806b03302748202fe30bded046abbb3b523a78d9
+	mesa-26.3.0-101
+		c3575490236f68ab03ecc417559c489af202741fcdc45affb4014cd938639416
+	mesa_devel-26.3.0-101
+		e9644a2e0b1a417512d512d3f146d51746d28825bd7a2a5ab2bdd59a2a5eb848
+	mesa_eglvnd-26.3.0-101
+		d387769fd09f29ea50ab89aaf9d1428d8d4e881a9cf5321e75b774e7fbb51b46
+	mesa_lavapipe-26.3.0-101
+		1d5ecdfe162b536a8a86ca04cb86238e0998247866c1d105bf9f84b51f67e2fc
+	;
