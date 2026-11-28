@@ -264,12 +264,14 @@ rule CurrentLayoutRepositoryFetchPackage repository : package : fileName
 	MakeLocate $(checkedFile) : [ FDirName
 		$(HAIKU_PACKAGE_REPOSITORIES_DIR_$(architecture))
 		$(repository:G=)-packages ] ;
-	Depends $(checkedFile) : $(downloadedFile) ;
+	# The pins: a changed version or checksum checks the file again.
+	local definitionFile
+		= [ on $(repository) return $(HAIKU_REPOSITORY_DEFINITION_FILE) ] ;
+	Depends $(checkedFile) : $(downloadedFile) $(definitionFile) ;
 	HAIKU_PACKAGE_SHA256 on $(checkedFile)
 		= [ on $(package) return $(HAIKU_PACKAGE_SHA256) ] ;
 	URL on $(checkedFile) = $(url) ;
-	HAIKU_REPOSITORY_DEFINITION_FILE on $(checkedFile)
-		= [ on $(repository) return $(HAIKU_REPOSITORY_DEFINITION_FILE) ] ;
+	HAIKU_REPOSITORY_DEFINITION_FILE on $(checkedFile) = $(definitionFile) ;
 	CurrentLayoutRepositoryCheckPackage $(checkedFile) : $(downloadedFile) ;
 	return $(checkedFile) ;
 }
@@ -307,6 +309,17 @@ rule CurrentLayoutRepositoryAddPackages repository : architecture : entries
 		if ! $(splitName[2]) {
 			Exit "CurrentLayoutPackageRepository" $(repository:G=) ": package"
 				$(entry) "has no version" ;
+		}
+		# Without downloads AddRepositoryPackage leaves out a package that
+		# is not in the download directory, and FetchPackage would take
+		# another repository's (older) package of the same name instead.
+		if $(HAIKU_NO_DOWNLOADS) = 1 && $(HAIKU_IS_BOOTSTRAP) != 1 {
+			local fileName = $(entry)-$(architecture).hpkg ;
+			if ! [ Glob $(HAIKU_DOWNLOAD_DIR) : $(fileName) ] {
+				Exit "CurrentLayoutPackageRepository" $(repository:G=) ":"
+					$(fileName) "is pinned but not in" $(HAIKU_DOWNLOAD_DIR)
+					"and HAIKU_NO_DOWNLOADS is set: put the file there" ;
+			}
 		}
 		local package = [ AddRepositoryPackage $(repository) : $(architecture)
 			: $(splitName[1]) : $(splitName[2]) ] ;

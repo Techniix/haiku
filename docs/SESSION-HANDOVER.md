@@ -107,6 +107,7 @@ Open, queued by the coordinator in batch 11 and not done: the large-font UI audi
   - #47 kernel: low page reserve keeps memory below 16 MiB under memory pressure (F-61)
 - **RengaPorts:** haikuwebkit 1.10.0-102 is published.
 - **Rule:** a package built in the build VM requires the build VM image's haiku version (`haiku>=`; -102 requires `hrev60381_519`) and its system libraries (gcc_syslibs 15's `lib:libstdc++>=6.0.34` and others). Publish it only together with, or after, a released image that has them (libsdl3 3.4.16-106 goes out with the option A image).
+- **libsdl3 override:** from the Mesa option A merge until libsdl3 3.4.16-106 is published with the batch 15 image, `ce/main` builds Renga images only with `HAIKU_RENGA_PACKAGE_FILE_libsdl3` (UserBuildConfig) naming the build VM's file (`/home/Techniix/renga/buildvm/libsdl3-106/`); it is checked against the pin (SHA-256 `140fc0be…`).
 
 Batch 15 is next. Decided:
 - gcc_syslibs 15, LLVM 21 and the Vulkan loader from current HaikuPorts
