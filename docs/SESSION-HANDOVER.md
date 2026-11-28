@@ -135,7 +135,7 @@ Open follow-ups:
 - Wi-Fi MT7922 (needs hardware).
 - The 8BitDo syslog (waiting on the maintainer).
 - The build output keeps stale host-emulated attributes (`generated.x86_64/attributes/<inode>`, `HAIKU_HOST_USE_XATTR=0`), so other files copied with attributes can inherit wrong ones; PR #46 fixed only the ESP.
-- Tone detector: candidates more than 5 kHz apart overlap within 1 %; cap each candidate's upper bound.
+- Tone detector: above 5 kHz, 1 % exceeds the 50 Hz candidate spacing, so neighbouring search ranges overlap (a 5020 Hz tone 30 ppm flat reads as 4970); cap each candidate's upper end about a bin below the next candidate.
 - `vm_semantics.lomem_under_pressure`: the watchdog comment wrongly says `_exit` frees the memory (a thread in "waiting for pages" cannot be killed).
 - The MixerInput comment says "ten times"; the measured figure is 27x.
 
