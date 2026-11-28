@@ -10,6 +10,13 @@
 
 #include "UnixEndpoint.h"
 
+#include <unistd.h>
+
+#include <net_stack.h>
+#include <unix_credentials.h>
+
+#include "unix.h"
+
 #include "UnixAddressManager.h"
 #include "UnixDatagramEndpoint.h"
 #include "UnixStreamEndpoint.h"
@@ -51,12 +58,50 @@ UnixEndpoint::UnixEndpoint(net_socket* socket)
 	:
 	ProtocolSocket(socket),
 	fAddress(),
+	fPassCredentials(0),
 	fAddressHashLink()
 {
 	TRACE("[%" B_PRId32 "] %p->UnixEndpoint::UnixEndpoint()\n",
 		find_thread(NULL), this);
 
 	mutex_init(&fLock, "unix endpoint");
+}
+
+
+/*!	Renga (batch 16): adds the current team's credentials to \a container
+	as a SCM_CREDENTIALS_PRIVATE entry (unix_credentials.h), creating the
+	container when it is \c NULL (then \a created is set, and the caller
+	deletes it unless the receiving FIFO took it).
+*/
+/*static*/ status_t
+UnixEndpoint::AttachCredentials(ancillary_data_container*& container,
+	bool& created)
+{
+	created = false;
+	if (container == NULL) {
+		container = gStackModule->create_ancillary_data_container();
+		if (container == NULL)
+			return B_NO_MEMORY;
+		created = true;
+	}
+
+	ucred credentials;
+	credentials.pid = getpid();
+	credentials.uid = geteuid();
+	credentials.gid = getegid();
+
+	ancillary_data_header header;
+	header.level = SOL_SOCKET;
+	header.type = SCM_CREDENTIALS_PRIVATE;
+	header.len = sizeof(credentials);
+	status_t error = gStackModule->add_ancillary_data(container, &header,
+		&credentials, NULL, NULL, NULL);
+	if (error != B_OK && created) {
+		gStackModule->delete_ancillary_data_container(container);
+		container = NULL;
+		created = false;
+	}
+	return error;
 }
 
 

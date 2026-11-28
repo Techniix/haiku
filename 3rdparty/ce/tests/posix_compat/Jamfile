@@ -47,6 +47,8 @@ Application memfd_test :
 ;
 
 # SOCK_SEQPACKET UNIX sockets with SCM_RIGHTS (F-58, OBS Studio's O-13).
+# (batch 16: unix_credentials.h for SO_PASSCRED_PRIVATE)
+UsePrivateHeaders net ;
 Application seqpacket_test :
 	seqpacket_test.cpp
 	: libgnu.so network

@@ -22,6 +22,7 @@ libc-syncobj||0|create\ntimeline\nsync_file\neventfd\nwait\nok
 libc-wait||0|exited\nkilled\nclose_range\nok
 libc-ipc||0|timer_signal\ntimer_thread\ntimer_abstime\nshm\nsem\nmsg\nok
 libc-unix||0|stream\ninuse\nmissing\nnulls\nautobind\ndgram\nok
+libc-passcred||0|option\nseqpacket\noff\nrights\nstream\ndgram\npeercred\nexplicit\nctrunc\nok
 libc-vdso||0|auxv\nmonotonic\nrealtime\ngetcpu\nfaster\nok
 libc-pshared||0|futex\nmutex\nsemaphore\nshm\nmemfd\nok
 libc-evdev||0|uinput\nevdev\nevents\ngrab\nok
