@@ -203,9 +203,12 @@ if $(HAIKU_RENGA_IMAGE) {
 	# 103: SDL's BApplication only quits when SDL says so (OpenCE crashed
 	# in BWindow with 100 to 102); 104: logs who sends it a quit request;
 	# 105: Xbox and 8BitDo pads stay on evdev (SDL_Init took 35 s while
-	# SDL's HIDAPI drivers probed an 8BitDo pad's hidraw node).
-	RengaPortsPackage libsdl3 : libsdl3-3.4.16-105-x86_64.hpkg
-		: 61135b70c88e4493233c16d6db12cf9539988e3406bb82ffd7daa8adbb5c5b19 ;
+	# SDL's HIDAPI drivers probed an 8BitDo pad's hidraw node); 106:
+	# SDL_GL_DestroyContext() deletes the BGLView on a window too (one leaked
+	# per context; with libglvnd's GL Kit, batch 15, the leaked views'
+	# display references stopped programs in the debugger at exit).
+	RengaPortsPackage libsdl3 : libsdl3-3.4.16-106-x86_64.hpkg
+		: 140fc0becbd2a0c0a9c6ab0762599c73c6d75fdda887b66a8eb59c775ba59c22 ;
 
 	# libsdl2 (2026-11-15): sdl2-compat 2.32.74 (SDL2's ABI, every call run
 	# on the libsdl3 above), so SDL2 programs see the same evdev gamepads
