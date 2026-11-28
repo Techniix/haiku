@@ -10,6 +10,9 @@
 	   dlclose()s B (as sdl2-compat does with libSDL3)
 	B  needs C (DT_NEEDED)
 	C  a dependency only
+	D  needs E; its destructor first calls a hook the test sets (the test
+	   waits, forks or starts a thread there), then logs
+	E  a dependency only
 
 	Each destructor appends its letter to the file named by RLD_FINI_LOG.
 */
@@ -24,6 +27,10 @@
 #	define RLD_FINI_LIB 'A'
 #elif defined(RLD_FINI_LIB_B)
 #	define RLD_FINI_LIB 'B'
+#elif defined(RLD_FINI_LIB_D)
+#	define RLD_FINI_LIB 'D'
+#elif defined(RLD_FINI_LIB_E)
+#	define RLD_FINI_LIB 'E'
 #else
 #	define RLD_FINI_LIB 'C'
 #endif
@@ -81,12 +88,44 @@ rld_fini_a_value(void)
 	return value != NULL ? value() + 1 : -2;
 }
 
+#elif RLD_FINI_LIB == 'E'
+
+int
+rld_fini_e_value(void)
+{
+	return 5;
+}
+
+#elif RLD_FINI_LIB == 'D'
+
+extern int rld_fini_e_value(void);
+
+static void (*sHook)(void) = NULL;
+
+
+void
+rld_fini_d_set_hook(void (*hook)(void))
+{
+	sHook = hook;
+}
+
+
+int
+rld_fini_d_value(void)
+{
+	return rld_fini_e_value() + 4;
+}
+
 #endif
 
 
 __attribute__((destructor)) static void
 rld_fini_destructor(void)
 {
+#if RLD_FINI_LIB == 'D'
+	if (sHook != NULL)
+		sHook();
+#endif
 	log_letter(RLD_FINI_LIB);
 #if RLD_FINI_LIB == 'A'
 	if (sLibraryB != NULL)

@@ -7,6 +7,9 @@ SubDir HAIKU_TOP 3rdparty ce tests runtime_loader ;
 SharedLibrary librld_fini_c.so : rld_fini_lib_c.c ;
 SharedLibrary librld_fini_b.so : rld_fini_lib_b.c : librld_fini_c.so ;
 SharedLibrary librld_fini_a.so : rld_fini_lib_a.c ;
+# fix/rld-tls-hardening: D needs E; D's destructor calls a hook of the test.
+SharedLibrary librld_fini_e.so : rld_fini_lib_e.c ;
+SharedLibrary librld_fini_d.so : rld_fini_lib_d.c : librld_fini_e.so ;
 
 Application rld_fini_test :
 	rld_fini_test.c
@@ -14,6 +17,7 @@ Application rld_fini_test :
 
 if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged lib
-		: librld_fini_a.so librld_fini_b.so librld_fini_c.so ;
+		: librld_fini_a.so librld_fini_b.so librld_fini_c.so
+		librld_fini_d.so librld_fini_e.so ;
 	AddFilesToHaikuImage system non-packaged bin ce-tests : rld_fini_test ;
 }
