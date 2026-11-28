@@ -38,3 +38,9 @@ Later: F-44 bundled apps batch 1, F-24 GUI part 2.
 Options: A) this order / B) features first (4-8, then 1-3) / C) another order or other pieces (say which).
 Recommendation: A. Pieces 1-3 take about a day in QEMU and make every later gate more reliable; 4 and 5 share the boot page and disk layout; 7 can move to batch 17 if the batch runs long.
 If no answer by: 2026-11-29 12:00 UTC, the session does 1-3 (maintenance, within its remit) and waits for an answer before 4-8.
+
+## Q-5 (2026-11-28 22:30 UTC)
+Linux Chromium's sandbox. Chromium runs under Renguin with --no-sandbox today (renderer, GPU and utility processes are separate, but web content has no syscall filter). Its sandbox needs user/PID/net namespaces and seccomp-bpf with SIGSYS delivery in the Renguin kernel module, which Flatpak's bwrap also needs. That is a multi-week, security-critical kernel project; a partial version would give false assurance. Batch 16 keeps --no-sandbox as the default (unchanged), with a clear note in Renguin Manager.
+Options: A) plan the real sandbox (namespaces + seccomp-bpf) as its own item for batch 17 or later / B) keep --no-sandbox indefinitely and document it / C) something else.
+Recommendation: A, scheduled after batch 16's Wi-Fi piece, since it also unblocks sandboxed Flatpak.
+If no answer by: the end of batch 16, it stays listed as an open item (A, unscheduled).
