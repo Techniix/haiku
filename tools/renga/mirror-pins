@@ -1,0 +1,194 @@
+#!/bin/sh
+# mirror-pins: keep the mirror of the build's pinned package files.
+#
+# Usage: tools/renga/mirror-pins [--check | --list] [--download-dir <dir>]
+#                                [--repo <owner/name>] [--tag <release>]
+#
+# The build pins packages by version and SHA-256 that it downloads from
+# repositories which keep only the newest build of a package (HaikuPorts'
+# x86_64/current and the Renga repository): once a newer build replaces a
+# file, a fresh build directory could not download it any more. The build
+# then takes the same file from the mirror, the assets of one GitHub release
+# (DownloadPinnedPackage in build/jam/RepositoryRules). The SHA-256 check
+# stays the authority: a wrong file on the mirror fails the build.
+#
+# The pins are read from build/jam/repositories/HaikuPortsCurrent/x86_64,
+# build/jam/repositories/RengaPorts/x86_64 and the RengaPortsPackage lines
+# of 3rdparty/ce/Jamfile.
+#
+# With no option every pinned file missing from the release is uploaded
+# (gh release upload) from the download directory (default
+# <output>/download), or, when it is not there, downloaded from its
+# repository first; a file whose SHA-256 is not the pin's is never
+# uploaded. Files already on the release are not uploaded again. Every
+# asset is then checked against its pin (GitHub's SHA-256 digest of the
+# asset). The release is created when it does not exist yet. Run it after
+# changing a pin.
+#
+#   --check             Only check: every pin has an asset with its SHA-256.
+#   --list              Print the pins: "<file> <sha256> <URL>", one a line.
+#   --download-dir <d>  Where the pinned files are (default <output>/download).
+#   --repo <owner/name> The mirror repository (default Techniix/RengaPorts).
+#   --tag <release>     The mirror release (default pinned-packages-mirror).
+#
+# The mirror holds unmodified upstream package files, which their licences
+# allow to redistribute. It never changes what is built.
+#
+# Test of the build's fallback (build only): with a pinned file moved out
+# of the download directory, build its checked copy with the primary URL
+# pointing nowhere, for example
+#   jam -q -sHAIKU_PINNED_PACKAGE_PRIMARY_URL_vulkan_loader=<URL that 404s> \
+#     '<checked-package-in-HaikuPortsCurrent>vulkan_loader-<version>-x86_64.hpkg'
+# and HAIKU_PINNED_PACKAGE_MIRROR_URL_<name>=<URL of another file> on top
+# to see a wrong mirror file fail the checksum.
+#
+# Exit status: 0 when every pin is on the mirror with its checksum, 1 otherwise.
+set -eu
+# shellcheck source=tools/renga/lib.sh
+. "$(dirname "$0")/lib.sh"
+
+mode=sync
+download_dir=$RENGA_OUTPUT/download
+repo=Techniix/RengaPorts
+tag=pinned-packages-mirror
+while [ $# -gt 0 ]; do
+	case $1 in
+	-h|--help) renga_usage; exit 0 ;;
+	--check) mode=check ;;
+	--list) mode=list ;;
+	--download-dir) [ $# -ge 2 ] || renga_die "--download-dir needs a directory"; download_dir=$2; shift ;;
+	--repo) [ $# -ge 2 ] || renga_die "--repo needs owner/name"; repo=$2; shift ;;
+	--tag) [ $# -ge 2 ] || renga_die "--tag needs a release tag"; tag=$2; shift ;;
+	*) renga_die "unknown argument $1 (see --help)" ;;
+	esac
+	shift
+done
+
+# The pins of one CurrentLayoutPackageRepository definition: the ":" lines
+# are the architecture, the base URL, the start of the "any" packages and
+# the start of the architecture's packages.
+current_layout_pins() {
+	awk '
+	{ sub(/#.*/, "") }
+	/^[[:space:]]*:/ {
+		colons++
+		v = $0; sub(/^[[:space:]]*:[[:space:]]*/, "", v)
+		if (colons == 1) arch = v
+		if (colons == 2) url = v
+		next
+	}
+	colons >= 3 && NF == 1 && $1 != ";" {
+		if (entry == "") { entry = $1; next }
+		suffix = colons == 3 ? "any" : arch
+		file = entry "-" suffix ".hpkg"
+		print file, $1, url "/" arch "/current/packages/" file
+		entry = ""
+	}' "$1"
+}
+
+pins() {
+	current_layout_pins build/jam/repositories/HaikuPortsCurrent/x86_64
+	current_layout_pins build/jam/repositories/RengaPorts/x86_64
+	# RengaPortsPackage <name> : <file>
+	#	: <sha256> ;
+	awk '
+	/^[[:space:]]*RengaPortsPackage [a-z0-9_]+ : / { file = $4; next }
+	file != "" && /^[[:space:]]*: [0-9a-f]+ ;/ {
+		print file, $2, "https://raw.githubusercontent.com/Techniix/RengaPorts/packages/x86_64/current/packages/" file
+	}
+	{ file = "" }' 3rdparty/ce/Jamfile
+}
+
+pin_list=$(pins)
+[ -n "$pin_list" ] || renga_die "no pins found"
+echo "$pin_list" | awk 'length($2) != 64 || $2 ~ /[^0-9a-f]/ { bad = 1; print "mirror-pins: bad pin: " $0 > "/dev/stderr" } END { exit bad }' \
+	|| exit 1
+if [ $mode = list ]; then
+	echo "$pin_list"
+	exit 0
+fi
+
+command -v gh >/dev/null 2>&1 || renga_die "needs the GitHub CLI (gh)"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# "<name> <digest>" of the release's assets; empty when there is no release.
+assets() {
+	gh api "repos/$repo/releases/tags/$tag" \
+		--jq '.assets[] | "\(.name) \(.digest // "none")"' 2>/dev/null || true
+}
+
+if ! gh api "repos/$repo/releases/tags/$tag" --jq .id >/dev/null 2>&1; then
+	[ $mode = sync ] || renga_die "$repo has no release $tag"
+	echo "mirror-pins: creating the release $tag on $repo"
+	gh release create "$tag" -R "$repo" --title "Mirror of the Renga build's pinned packages" \
+		--notes "Unmodified copies of the package files the Renga build (Techniix/haiku, ce/main) pins by version and SHA-256, from HaikuPorts' x86_64/current repository and the Renga package repository. Those repositories keep only the newest build of a package; the build falls back to these files when its primary URL fails and checks each against its pinned SHA-256, so the mirror never changes what is built. Uploaded by tools/renga/mirror-pins. Each package's own licence applies (it is in the package)." \
+		>/dev/null
+fi
+
+sha_of() {
+	sha256sum "$1" | cut -d' ' -f1
+}
+
+failures=0
+uploaded=0
+present=$(assets)
+echo "$pin_list" > "$tmp/pins"
+while read -r file sha url; do
+	if echo "$present" | grep -q "^$file "; then
+		continue
+	fi
+	if [ $mode = check ]; then
+		echo "MISSING $file"
+		failures=$((failures + 1))
+		continue
+	fi
+	src=$download_dir/$file
+	if [ ! -f "$src" ]; then
+		echo "mirror-pins: $file is not in $download_dir; downloading $url"
+		src=$tmp/$file
+		if ! wget -q --timeout 30 -O "$src" "$url"; then
+			echo "FAIL $file: not in $download_dir and $url failed"
+			rm -f "$src"
+			failures=$((failures + 1))
+			continue
+		fi
+	fi
+	got=$(sha_of "$src")
+	if [ "$got" != "$sha" ]; then
+		echo "FAIL $file: $src has SHA-256 $got, pinned $sha; not uploaded"
+		failures=$((failures + 1))
+		continue
+	fi
+	echo "mirror-pins: uploading $file"
+	gh release upload "$tag" "$src" -R "$repo" </dev/null
+	uploaded=$((uploaded + 1))
+done < "$tmp/pins"
+
+# Check every pin against what the release now has.
+present=$(assets)
+total=0
+while read -r file sha url; do
+	total=$((total + 1))
+	digest=$(echo "$present" | awk -v f="$file" '$1 == f { print $2 }')
+	case $digest in
+	"") [ $mode = check ] || { echo "MISSING $file"; failures=$((failures + 1)); } ;;
+	none)
+		# No digest from GitHub: download the asset and check it.
+		gh release download "$tag" -R "$repo" -p "$file" -D "$tmp/check" --clobber </dev/null
+		if [ "$(sha_of "$tmp/check/$file")" = "$sha" ]; then
+			echo "OK $file"
+		else
+			echo "MISMATCH $file: the asset is not the pinned file"
+			failures=$((failures + 1))
+		fi
+		rm -f "$tmp/check/$file" ;;
+	"sha256:$sha") echo "OK $file" ;;
+	*)
+		echo "MISMATCH $file: asset $digest, pinned sha256:$sha"
+		failures=$((failures + 1)) ;;
+	esac
+done < "$tmp/pins"
+
+echo "mirror-pins: $total pins, $uploaded uploaded, $failures failed ($repo release $tag)"
+[ $failures = 0 ]

@@ -74,8 +74,10 @@ Locally, an image can be built and tested without delivering it: `renga-build --
   `build/jam/repositories/HaikuPortsCurrent/x86_64`; a pinned package wins over upstream's list
   (`build/jam/repositories/HaikuPorts`, which stays upstream's). Batch 15 pins libglvnd and Mesa 26.3 there, with
   gcc_syslibs 15, LLVM 21, the Vulkan loader, expat, gcc and mpfr. HaikuPorts' `current` keeps only the newest
-  build of a package: when one is replaced, a fresh build fails its download; pin the new version and checksum
-  from the index (`package_repo list -v <base>/x86_64/current/repo`).
+  build of a package; when one is replaced, the build takes the pinned file from the mirror, the release
+  `pinned-packages-mirror` on `Techniix/RengaPorts` (unmodified files, still checked by SHA-256). After changing
+  a pin (version and checksum from `package_repo list -v <base>/x86_64/current/repo`), run
+  `tools/renga/mirror-pins` to upload the new file; `--check` only checks the mirror.
 - Outstanding maintainer builds (hand-over batch 8): `mesa-26.3.0` revision 100 and `haikuwebkit-1.10.0`
   revision 101; then `media_html5_test` (renga-raw) with the new haikuwebkit.
 

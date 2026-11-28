@@ -17,10 +17,12 @@
 # (buildtools, gcc 13), and libraries built with it run on libstdc++ 6.0.34.
 #
 # A "current" directory keeps the newest build of each package only: when
-# HaikuPorts publishes a new revision, a pinned file disappears and a fresh
-# build directory fails to download it (one that has it in download/ keeps
-# working). Update a version from the index then, with its checksum:
-#   <base URL>/x86_64/current/repo ("package_repo list -v"; "checksum:").
+# HaikuPorts publishes a new revision, a pinned file disappears from it, and
+# the build takes the file from the mirror of the pinned files instead
+# (DownloadPinnedPackage in build/jam/RepositoryRules; still checked by its
+# SHA-256). Update a version from the index, with its checksum:
+#   <base URL>/x86_64/current/repo ("package_repo list -v"; "checksum:"),
+# then upload the new file to the mirror: tools/renga/mirror-pins.
 CurrentLayoutPackageRepository HaikuPortsCurrent
 	: x86_64
 	: https://eu.hpkg.haiku-os.org/haikuports/master

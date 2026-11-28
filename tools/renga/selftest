@@ -19,6 +19,10 @@
 # 4. image-revision: build.txt's revision line names "(Renga <commit>
 #    <date>)" once, whether the revision file already ends in it (the
 #    normal case, which gave it twice before) or not.
+# 5. mirror-pins-list: mirror-pins --list finds every pinned package (one
+#    per SHA-256 in the pin definitions and in 3rdparty/ce/Jamfile's
+#    RengaPortsPackage lines), each with its file name and download URL, so
+#    no pinned file is left out of the mirror.
 #
 # Creates a temporary detached worktree of HEAD (or of RENGA_SELFTEST_REV,
 # to show a check failing on older scripts) and removes it again.
@@ -118,5 +122,18 @@ for case in "with:hrev60381+604 (Renga cc8f520b 2026-11-28)" "without:hrev60381+
 	esac
 done
 check image-revision "$status" "${detail:-}"
+
+# 5. mirror-pins-list
+want=$(cd "$dir/wt" && { grep -hE '^[[:space:]]+[0-9a-f]{64}$' \
+		build/jam/repositories/HaikuPortsCurrent/x86_64 \
+		build/jam/repositories/RengaPorts/x86_64
+	grep -hE '^[[:space:]]+: [0-9a-f]{64} ;' 3rdparty/ce/Jamfile; } | wc -l)
+out=$(cd "$dir/wt" && tools/renga/mirror-pins --list 2>&1) && status=0 || status=$?
+got=$(echo "$out" | awk 'NF == 3 && $1 ~ /\.hpkg$/ && length($2) == 64 && $3 ~ ("^https://.*/" $1 "$")' | wc -l)
+if [ "$status" = 0 ] && [ "$want" -gt 0 ] && [ "$got" = "$want" ]; then
+	check mirror-pins-list 0 ""
+else
+	check mirror-pins-list 1 "mirror-pins --list (exit $status) gave $got well-formed pins, the definitions have $want"
+fi
 
 [ $failures = 0 ]
