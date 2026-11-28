@@ -35,6 +35,13 @@
 #	define RLD_FINI_LIB 'C'
 #endif
 
+int rld_fini_a_value(void);
+int rld_fini_b_value(void);
+int rld_fini_c_value(void);
+int rld_fini_d_value(void);
+int rld_fini_e_value(void);
+void rld_fini_d_set_hook(void (*hook)(void));
+
 
 static void
 log_letter(char letter)
@@ -59,8 +66,6 @@ rld_fini_c_value(void)
 }
 
 #elif RLD_FINI_LIB == 'B'
-
-extern int rld_fini_c_value(void);
 
 int
 rld_fini_b_value(void)
@@ -97,8 +102,6 @@ rld_fini_e_value(void)
 }
 
 #elif RLD_FINI_LIB == 'D'
-
-extern int rld_fini_e_value(void);
 
 static void (*sHook)(void) = NULL;
 

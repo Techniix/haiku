@@ -54,13 +54,6 @@ static uint32 sPreloadedAddonCount = 0;
 
 static recursive_lock sLock = RECURSIVE_LOCK_INITIALIZER(kLockName);
 
-// Set while terminate_program() runs the images' term functions. A term
-// function may dlclose() a library then (sdl2-compat closes libSDL3 in its
-// destructor): unload_library() runs the term functions of the images that
-// become disposable, but leaves them mapped, since terminate_program()'s
-// list still points to them.
-static bool sTerminatingProgram = false;
-
 
 static const char *
 find_dt_string(image_t *image, int32 d_tag)
@@ -833,9 +826,17 @@ unload_library(void* handle, image_id imageID, bool addOn)
 			call_term_functions(image);
 		}
 
-		if (sTerminatingProgram) {
-			// The process ends: terminate_program() still holds this image
-			// in its list, so it is neither unmapped nor deleted.
+		if ((image->flags & RFLAG_TERMINATED) != 0) {
+			// terminate_program() put this image in its list (the sort set
+			// the flag, under this lock): a term function or another thread
+			// dlclose()d it while the program exits (sdl2-compat closes
+			// libSDL3 in its destructor). Its term functions ran above; it
+			// stays mapped and allocated, since the list still points to it.
+			// Images loaded after the list was made are unloaded normally.
+			// This used to be a global flag, which a child fork()ed from a
+			// term function kept: it never unmapped anything on dlclose().
+			// The per-image flag is right in such a child as well, whose
+			// copy of the list still points to the marked images.
 			continue;
 		}
 
@@ -1228,26 +1229,49 @@ terminate_program(void)
 	image_t **termList;
 	ssize_t count, i;
 
-	count = get_sorted_image_list(NULL, &termList, RFLAG_TERMINATED);
+	// The list is made, and its images marked with RFLAG_TERMINATED (by the
+	// sort), under the lock. Before, it was made without it: a dlclose() on
+	// another thread could change the image lists meanwhile, or unload an
+	// image the list then pointed to; and exit() did not wait for a
+	// dlclose() in progress on another thread, so that library's term
+	// functions were cut off by the end of the team, and those of the
+	// libraries it needed never ran. Now it waits, as glibc's _dl_fini()
+	// does for dl_load_lock.
+	{
+		RecursiveLocker locker(sLock);
+
+		if (gInvalidImageIDs) {
+			// After fork, we lazily rebuild the image IDs of all loaded
+			// images
+			update_image_ids();
+		}
+
+		count = get_sorted_image_list(NULL, &termList, RFLAG_TERMINATED);
+	}
 	if (count < B_OK)
 		return;
 
-	if (gInvalidImageIDs) {
-		// After fork, we lazily rebuild the image IDs of all loaded images
-		update_image_ids();
-	}
-
-	sTerminatingProgram = true;
-
+	// The term functions themselves run without the lock, as before (and as
+	// in glibc): a term function may wait for another thread that is
+	// blocked in the runtime_loader (it joins a thread that calls dlopen()
+	// or dlsym()); holding the lock across them would deadlock the exit.
+	// Only the test and clear of RFLAG_INITIALIZED is done under the lock,
+	// so that this loop and a dlclose() on another thread run an image's
+	// term functions once between them.
 	TRACE(("%ld: terminate dependencies\n", find_thread(NULL)));
 	for (i = count; i-- > 0;) {
 		image_t *image = termList[i];
 
-		// An image whose term functions already ran: unloaded by a
-		// dlclose() from an earlier image's term function.
-		if ((image->flags & RFLAG_INITIALIZED) == 0)
-			continue;
-		image->flags &= ~RFLAG_INITIALIZED;
+		{
+			RecursiveLocker locker(sLock);
+
+			// An image whose term functions already ran: unloaded by a
+			// dlclose() from an earlier image's term function or from
+			// another thread.
+			if ((image->flags & RFLAG_INITIALIZED) == 0)
+				continue;
+			image->flags &= ~RFLAG_INITIALIZED;
+		}
 
 		TRACE(("%ld:  term: %s\n", find_thread(NULL), image->name));
 
@@ -1299,6 +1323,10 @@ status_t
 elf_reinit_after_fork(void)
 {
 	recursive_lock_init(&sLock, kLockName);
+
+	// Nothing of terminate_program() is reset here: a child fork()ed from a
+	// term function still has its copy of the list, and RFLAG_TERMINATED
+	// marks exactly the images it points to (see unload_library()).
 
 	// We also need to update the IDs of our images. We are the child and
 	// and have cloned images with different IDs. Since in most cases (fork()

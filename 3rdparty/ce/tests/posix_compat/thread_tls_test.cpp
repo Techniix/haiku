@@ -45,6 +45,12 @@
 	  tls.signal_slow_path   a SIGUSR1 handler that uses the TLS of the 28
 	                         modules, sent to new threads in the middle of
 	                         their first accesses (the slow path)
+	  tls.fresh_many_modules a new team loads the 28 modules, then new
+	                         threads make their first accesses: the
+	                         runtime_loader heap's realloc() never grew the
+	                         heap, so a thread's vector stopped growing and
+	                         get_tls_address() returned NULL (found by the
+	                         first version of signal_slow_path)
 	A CE-INFO line gives the cost of the fast and the slow path.
 */
 
@@ -1001,15 +1007,30 @@ static ChurnHandle sHeld[kChurnModules];
 static __thread int sSignalIndex = -1;
 static int32 sSignalsHandled;
 static thread_id sSignalTarget = -1;
+static int32 sWorkerStage;
+static int32* volatile sWorkerUserThread;
+	// the current worker's user_thread (private user_thread_defs.h: the
+	// pthread pointer, flags, wait_status, then defer_signals)
+static int sSignalFD = -1;
+static thread_id sLastSignalled = -1;
 
 
 static void
 signal_tls_handler(int)
 {
 	atomic_add(&sSignalsHandled, 1);
+	atomic_set(&sLastSignalled, find_thread(NULL));
 	int index = sSignalIndex;
 	for (int m = 0; m < kChurnModules; m++) {
-		unsigned value = *sHeld[m].value();
+		unsigned* address = sHeld[m].value();
+		if (address == NULL || area_for(address) < 0) {
+			// a failure, not a crash: get_tls_address() gave no block
+			churn_fail("handler: module %d TLS address %p (thread index %d, "
+				"%d signals so far)", m, address, index,
+				(int)atomic_get(&sSignalsHandled));
+			return;
+		}
+		unsigned value = *address;
 		if (value != kChurnInitial && value != churn_tag(index & 0xff, m, 0))
 			churn_fail("handler: module %d value 0x%x", m, value);
 	}
@@ -1020,10 +1041,23 @@ static void*
 signal_worker(void* data)
 {
 	int index = (int)(addr_t)data;
+	sWorkerUserThread = (int32*)tls_get(4);
+		// TLS_USER_THREAD_SLOT
 	sSignalIndex = index;
 	for (int m = 0; m < kChurnModules; m++) {
+		unsigned* address = sHeld[m].value();
+		if (address == NULL || area_for(address) < 0) {
+			void** vector = (void**)tls_get(5);
+				// TLS_DYNAMIC_THREAD_VECTOR
+			churn_fail("thread %d: module %d TLS address %p; vector %p, "
+				"[0] %p, signalled %d", index, m, address, vector,
+				vector != NULL ? vector[0] : NULL,
+				atomic_get(&sLastSignalled) == find_thread(NULL));
+			return NULL;
+		}
 		churn_check(sHeld[m], m, 0, "signalled thread");
 		*sHeld[m].value() = churn_tag(index & 0xff, m, 0);
+		atomic_set(&sWorkerStage, m + 1);
 	}
 	for (int m = 0; m < kChurnModules; m++) {
 		if (*sHeld[m].value() != churn_tag(index & 0xff, m, 0))
@@ -1037,21 +1071,64 @@ signal_worker(void* data)
 static void*
 signal_sender(void*)
 {
-	set_thread_priority(find_thread(NULL), B_URGENT_DISPLAY_PRIORITY);
+	// The signals come in at any point of the thread's work, at the
+	// scheduler's preemptions.
 	while (!sChurnStop) {
 		thread_id target = atomic_get(&sSignalTarget);
 		if (target >= 0)
 			send_signal(target, SIGUSR1);
-		snooze(50);
+		snooze(100);
 	}
 	return NULL;
 }
 
 
-static int
-signal_child(int fd)
+/*!	SIGALRM in the signal child: a hang. Reports where the current thread
+	was instead of only dying.
+*/
+static void
+signal_alarm_handler(int)
 {
-	alarm(30);
+	thread_id target = atomic_get(&sSignalTarget);
+	thread_info info;
+	memset(&info, 0, sizeof(info));
+	if (target >= 0)
+		get_thread_info(target, &info);
+	int32* userThread = sWorkerUserThread;
+	int defer = -1;
+	unsigned long long pending = 0;
+	if (userThread != NULL) {
+		defer = userThread[4];
+		pending = *(uint64*)(userThread + 6);
+	}
+	snooze(200000);
+	int32 stageLater = sWorkerStage;
+	thread_info infoLater;
+	memset(&infoLater, 0, sizeof(infoLater));
+	if (target >= 0)
+		get_thread_info(target, &infoLater);
+	dprintf(sSignalFD, "%d 1 %d %d hang: thread %d at stage %d (state %d, "
+		"sem %d, user time %lld, kernel time %lld; 200 ms later stage %d, "
+		"user %lld, kernel %lld), defer_signals %d, pending 0x%llx, %d "
+		"signals handled, alarm in thread %d\n", (int)sChurnChecks,
+		(int)sSignalsHandled, (int)sChurnFresh, (int)target,
+		(int)sWorkerStage, (int)info.state, (int)info.sem,
+		(long long)info.user_time, (long long)info.kernel_time,
+		(int)stageLater, (long long)infoLater.user_time,
+		(long long)infoLater.kernel_time, defer, pending,
+		(int)sSignalsHandled, (int)find_thread(NULL));
+	_exit(3);
+}
+
+
+static int
+signal_child(int fd, bool withSignals)
+{
+	sSignalFD = fd;
+	struct sigaction alarmAction = {};
+	alarmAction.sa_handler = signal_alarm_handler;
+	sigaction(SIGALRM, &alarmAction, NULL);
+	alarm(20);
 	for (int m = 0; m < kChurnModules; m++) {
 		if (!churn_open(m, sHeld[m])) {
 			dprintf(fd, "0 1 0 0 dlopen(%s) failed\n", sChurnPaths[m]);
@@ -1063,6 +1140,22 @@ signal_child(int fd)
 	action.sa_flags = SA_RESTART;
 	sigaction(SIGUSR1, &action, NULL);
 
+	if (!withSignals) {
+		// The threads alone: a fresh team, 28 modules loaded by the main
+		// thread, new threads make their first accesses.
+		for (int i = 0; i < 20; i++) {
+			pthread_t thread;
+			if (pthread_create(&thread, NULL, signal_worker,
+					(void*)(addr_t)(1000 + i)) == 0) {
+				pthread_join(thread, NULL);
+			}
+		}
+		dprintf(fd, "%d %d 0 %d %s\n", (int)sChurnChecks,
+			(int)sChurnFailures, (int)sChurnFresh,
+			sChurnFailures ? sChurnError : "-");
+		return 0;
+	}
+
 	sChurnStop = false;
 	Thread sender;
 	start_thread(sender, KIND_KERNEL_STACK, signal_sender, NULL);
@@ -1073,6 +1166,7 @@ signal_child(int fd)
 		pthread_t thread;
 		if (pthread_create(&thread, &attributes, signal_worker,
 				(void*)(addr_t)i) == 0) {
+			atomic_set(&sWorkerStage, 0);
 			atomic_set(&sSignalTarget, get_pthread_thread_id(thread));
 			pthread_join(thread, NULL);
 			atomic_set(&sSignalTarget, -1);
@@ -1175,13 +1269,29 @@ check_concurrent_churn(const char* self)
 
 
 static void
+check_fresh_many_modules(const char* self)
+{
+	ChildResult result;
+	run_child(self, "--fresh", result);
+	report("fresh_many_modules", result.exited && result.failures == 0
+			&& result.threads == 20,
+		"a new team dlopen()s %d TLS modules, then 20 new threads make their "
+		"first accesses to them (each thread's vector grows to %d entries): "
+		"%d threads done, %d checks, %d wrong, child status %d%s%s",
+		kChurnModules, kChurnModules + 4, result.threads, result.checks,
+		result.failures, result.status, result.failures ? "; first: " : "",
+		result.failures ? result.error : "");
+}
+
+
+static void
 check_signal_slow_path(const char* self)
 {
 	ChildResult result;
 	run_child(self, "--signal", result);
 	report("signal_slow_path", result.exited && result.failures == 0
 			&& result.count > 0 && result.threads > 0,
-		"a SIGUSR1 handler using the TLS of %d modules, sent every 50 us to "
+		"a SIGUSR1 handler using the TLS of %d modules, sent every 100 us to "
 		"new threads making their first accesses to them: %d threads, %d "
 		"signals handled, %d checks, %d wrong, child status %d%s%s",
 		kChurnModules, result.threads, result.count, result.checks,
@@ -1250,11 +1360,13 @@ int
 main(int argc, char** argv)
 {
 	if (argc == 4 && (strcmp(argv[1], "--churn") == 0
-			|| strcmp(argv[1], "--signal") == 0)) {
+			|| strcmp(argv[1], "--signal") == 0
+			|| strcmp(argv[1], "--fresh") == 0)) {
 		churn_paths(argv[2]);
 		int fd = atoi(argv[3]);
-		return strcmp(argv[1], "--churn") == 0
-			? churn_child(fd) : signal_child(fd);
+		if (strcmp(argv[1], "--churn") == 0)
+			return churn_child(fd);
+		return signal_child(fd, strcmp(argv[1], "--signal") == 0);
 	}
 
 	sToThread = create_sem(0, "thread_tls to thread");
@@ -1272,6 +1384,7 @@ main(int argc, char** argv)
 
 	if (make_churn_copies()) {
 		check_concurrent_churn(argv[0]);
+		check_fresh_many_modules(argv[0]);
 		check_signal_slow_path(argv[0]);
 		measure_paths();
 	} else

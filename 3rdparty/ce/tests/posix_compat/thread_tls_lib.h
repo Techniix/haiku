@@ -16,6 +16,10 @@
 	__thread unsigned name##_value = (initialValue); \
 	__thread unsigned char name##_zeroes[bssSize]; \
 	\
+	unsigned* name##_value_address(void); \
+	unsigned char* name##_zeroes_address(void); \
+	unsigned name##_zeroes_size(void); \
+	\
 	__attribute__((visibility("default"))) unsigned* \
 	name##_value_address(void) \
 	{ \
