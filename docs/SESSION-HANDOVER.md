@@ -86,6 +86,34 @@ Batch 11 (2026-11-21) is finished. Commits: Renga Depot decision (`f3b1ae0c`), b
 
 Open, queued by the coordinator in batch 11 and not done: the large-font UI audit of every Renga window with a harness mode (Control Panel sidebar width, resizable window, minimum size; only the Windows page menus done); Linux Chromium zygote and separate GPU process (flags work around it); the initial-size mismatch of Linux Chromium's window (needs a hardware retest with the scale fix); several inputs at once (no buffers reach the mixer); AppImage through the roster; Open with copy flaky; ptrace, sysfs/udev, V4L2, Debian/Arch roots, Renguin badge on window tab/list; Chrome 10 of 10; system bus socket in the Linux root.
 
+## Batch 15: continue from here
+
+**Local session, 2026-11-28.** Batch 15 is done. QEMU Tested unless marked.
+
+- **Image:** `2026.11.28-batch15` on renga-builds, Renga `01fb9f8f`.
+- **Sweep:** default 1480, `--smp 2` 1480, `--firmware uefi` 1477 and renga-raw 2137 checks, all pass. The UEFI leg ran with `--stall 600` after a first run was lost to OVMF's 92 s of silence. The installer wizard under UEFI: 30/30.
+- **Merged this batch:** #50-#53:
+  - #50 efi loader: `FlushBlocks()` with `EFIAPI` (virtio-blk boot-state crash under OVMF)
+  - #51 runtime_loader: run each image's term functions once, also at exit
+  - #52 runtime_loader, kernel: dynamic TLS after `dlclose()`, and a lock for it
+  - #53 Mesa option A: libglvnd 1.7.0-100 and Mesa 26.3.0-101 in the image
+- **RengaPorts:** PR #2 merged; libsdl3 3.4.16-106 published on 2026-11-28 together with the image. `ce/main` builds without the `HAIKU_RENGA_PACKAGE_FILE_libsdl3` override.
+
+Hardware tests asked of the maintainer (relay `status.md`, 2026-11-28, 19:50 UTC):
+- GLInfo and GLTeapot
+- OpenCE and one other SDL game: start, play, quit
+- UEFI boot from NVMe
+- the batch 14 list below
+
+New follow-ups:
+- Harness: start the stall timer only after the boot loader's welcome line, so firmware silence (OVMF up to 241 s on this host) is not a stall.
+- runtime_loader (#51 review): `terminate_program()` runs term functions without `sLock` (the same race is upstream), and `sTerminatingProgram` is never reset after `fork()`.
+- TLS (#52 review): a signal handler during the slow path can see a half-updated vector (the lock is not async-signal-safe); OOM in `_ResizeVector` leaves entry 0 unset; `concurrent_dlopen` barely exercises the lock.
+- `tools/renga/suite-map`: the runtime_loader line is out of alphabetical order.
+- RengaPorts libsdl3 patchset entry: regenerate it with `git format-patch`, with a "Renga:" subject.
+- Mirror the pinned HaikuPorts current files (#53).
+- #50 review (minor): no selftest unit for the OVMF exception-banner regex.
+
 ## Batch 14/15: continue from here
 
 **Local session, 2026-11-28.** Batch 14 is done. QEMU Tested unless marked.
@@ -107,7 +135,7 @@ Open, queued by the coordinator in batch 11 and not done: the large-font UI audi
   - #47 kernel: low page reserve keeps memory below 16 MiB under memory pressure (F-61)
 - **RengaPorts:** haikuwebkit 1.10.0-102 is published.
 - **Rule:** a package built in the build VM requires the build VM image's haiku version (`haiku>=`; -102 requires `hrev60381_519`) and its system libraries (gcc_syslibs 15's `lib:libstdc++>=6.0.34` and others). Publish it only together with, or after, a released image that has them (libsdl3 3.4.16-106 goes out with the option A image).
-- **libsdl3 override:** from the Mesa option A merge until libsdl3 3.4.16-106 is published with the batch 15 image, `ce/main` builds Renga images only with `HAIKU_RENGA_PACKAGE_FILE_libsdl3` (UserBuildConfig) naming the build VM's file (`/home/Techniix/renga/buildvm/libsdl3-106/`); it is checked against the pin (SHA-256 `140fc0be…`).
+- **libsdl3 override (no longer needed):** from the Mesa option A merge (#53) until libsdl3 3.4.16-106 was published (2026-11-28, with the batch 15 image), `ce/main` built Renga images only with `HAIKU_RENGA_PACKAGE_FILE_libsdl3` (UserBuildConfig) naming the build VM's file, checked against the pin (SHA-256 `140fc0be…`). `ce/main` now builds without it; remove it from UserBuildConfig.
 
 Batch 15 is next. Decided:
 - gcc_syslibs 15, LLVM 21 and the Vulkan loader from current HaikuPorts
