@@ -431,6 +431,12 @@ unix_process_ancillary_data(net_protocol *self,
 	if (neededBufferSpace == 0)
 		return 0;
 
+	// Renga (batch 16, review of PR 59): all of it is copied to the
+	// receiver, so the padding after each message's data (CMSG_SPACE()
+	// rounds up: the credentials' 12 bytes, an odd number of descriptors)
+	// and after the headers must not be left as it was in the heap
+	memset(buffer, 0, neededBufferSpace);
+
 	// the credentials first, as Linux orders them
 	if (credentials != NULL) {
 		cmsghdr* credentialsHeader = (cmsghdr*)buffer;

@@ -2354,6 +2354,33 @@ control_to_haiku(renguin_scratch* scratch, uint64 control,
 			&& header->cmsg_type == LX_SCM_RIGHTS) {
 			level = SOL_SOCKET;
 			type = SCM_RIGHTS;
+		} else if (header->cmsg_level == LX_SOL_SOCKET
+			&& header->cmsg_type == LX_SCM_CREDENTIALS) {
+			// batch 16 (review of PR 59): a sender's own credentials, as
+			// Linux allows them without privileges: its own pid, and a
+			// uid and gid it has (real, effective or saved). Others are
+			// EPERM, also for root (Linux lets CAP_SYS_ADMIN and
+			// CAP_SETUID send any; nothing here needs that). They are
+			// not passed on: the unix module attaches the sender's
+			// credentials itself when the receiver asked (SO_PASSCRED),
+			// which are these same values.
+			if (dataLength < sizeof(linux_ucred))
+				return -LX_EINVAL;
+			linux_ucred credentials;
+			memcpy(&credentials, data, sizeof(credentials));
+			Team* team = thread_get_current_thread()->team;
+			uint32 uids[] = { team->real_uid, team->effective_uid,
+				team->saved_set_uid };
+			uint32 gids[] = { team->real_gid, team->effective_gid,
+				team->saved_set_gid };
+			bool uidOK = false, gidOK = false;
+			for (int i = 0; i < 3; i++) {
+				uidOK |= credentials.uid == renguin_linux_id(uids[i]);
+				gidOK |= credentials.gid == renguin_linux_id(gids[i]);
+			}
+			if (credentials.pid != team->id || !uidOK || !gidOK)
+				return -LX_EPERM;
+			mapped = false;
 		} else if (header->cmsg_level == LX_SOL_IP
 			&& header->cmsg_type == LX_IP_TOS) {
 			level = IPPROTO_IP;
@@ -2364,8 +2391,8 @@ control_to_haiku(renguin_scratch* scratch, uint64 control,
 			type = IPV6_TCLASS;
 		} else
 			mapped = false;
-		// Others (SCM_CREDENTIALS, IP_PKTINFO for sending) are dropped:
-		// Haiku's stack has no use for them; the defaults apply.
+		// Others (IP_PKTINFO for sending) are dropped: Haiku's stack has no
+		// use for them; the defaults apply.
 
 		if (mapped) {
 			size_t space = CMSG_SPACE(dataLength);

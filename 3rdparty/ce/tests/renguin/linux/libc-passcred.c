@@ -23,6 +23,11 @@
  *  dgram       a SOCK_DGRAM pair carries them as well
  *  peercred    SO_PEERCRED's uid and gid are the ones getuid()/getgid()
  *              report (Renga's user is 1000 to Linux programs)
+ *  explicit    a sender may pass SCM_CREDENTIALS with its own pid, uid
+ *              and gid (they arrive); another pid is EPERM, unless the
+ *              program runs as root (Linux lets CAP_SYS_ADMIN send any)
+ *  ctrunc      a receiver whose control buffer has no room for the
+ *              credentials gets the data with MSG_CTRUNC
  */
 
 #define _GNU_SOURCE
@@ -313,6 +318,92 @@ test_peercred(void)
 }
 
 
+static ssize_t
+send_credentials(int fd, pid_t pid, uid_t uid, gid_t gid)
+{
+	union {
+		char space[CMSG_SPACE(sizeof(struct ucred))];
+		struct cmsghdr align;
+	} control;
+	memset(&control, 0, sizeof(control));
+	struct iovec vector = { (void*)"cred", 4 };
+	struct msghdr message;
+	memset(&message, 0, sizeof(message));
+	message.msg_iov = &vector;
+	message.msg_iovlen = 1;
+	message.msg_control = control.space;
+	message.msg_controllen = sizeof(control.space);
+	struct cmsghdr* header = CMSG_FIRSTHDR(&message);
+	header->cmsg_level = SOL_SOCKET;
+	header->cmsg_type = SCM_CREDENTIALS;
+	header->cmsg_len = CMSG_LEN(sizeof(struct ucred));
+	struct ucred credentials = { pid, uid, gid };
+	memcpy(CMSG_DATA(header), &credentials, sizeof(credentials));
+	return sendmsg(fd, &message, 0);
+}
+
+
+static void
+test_explicit(void)
+{
+	int pair[2];
+	CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0, "socketpair");
+	enable(pair[0]);
+	CHECK(send_credentials(pair[1], getpid(), getuid(), getgid()) == 4,
+		"sendmsg with its own credentials");
+	char buffer[8];
+	pid_t pid;
+	uid_t uid;
+	gid_t gid;
+	int fd;
+	CHECK(receive(pair[0], buffer, sizeof(buffer), &pid, &uid, &gid, &fd,
+		NULL) == 4 && pid == getpid() && uid == getuid() && gid == getgid(),
+		"received pid %d uid %d gid %d", (int)pid, (int)uid, (int)gid);
+	if (geteuid() != 0) {
+		errno = 0;
+		CHECK(send_credentials(pair[1], getpid() + 1, getuid(), getgid())
+			== -1 && errno == EPERM, "a forged pid was sent");
+		errno = 0;
+		CHECK(send_credentials(pair[1], getpid(), getuid() + 1, getgid())
+			== -1 && errno == EPERM, "a forged uid was sent");
+	}
+	close(pair[0]);
+	close(pair[1]);
+	printf("explicit\n");
+}
+
+
+static void
+test_ctrunc(void)
+{
+	int pair[2];
+	CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0, "socketpair");
+	enable(pair[0]);
+	CHECK(send(pair[1], "short", 5, 0) == 5, "send");
+	union {
+		char space[sizeof(struct cmsghdr)];
+		struct cmsghdr align;
+	} control;
+	char buffer[8];
+	struct iovec vector = { buffer, sizeof(buffer) };
+	struct msghdr message;
+	memset(&message, 0, sizeof(message));
+	message.msg_iov = &vector;
+	message.msg_iovlen = 1;
+	message.msg_control = control.space;
+	message.msg_controllen = sizeof(control.space);
+	ssize_t length = recvmsg(pair[0], &message, 0);
+	CHECK(length == 5 && memcmp(buffer, "short", 5) == 0, "data %zd",
+		length);
+	CHECK((message.msg_flags & MSG_CTRUNC) != 0, "no MSG_CTRUNC (flags "
+		"0x%x, control length %zu)", message.msg_flags,
+		(size_t)message.msg_controllen);
+	close(pair[0]);
+	close(pair[1]);
+	printf("ctrunc\n");
+}
+
+
 int
 main(void)
 {
@@ -324,6 +415,8 @@ main(void)
 	test_stream();
 	test_dgram();
 	test_peercred();
+	test_explicit();
+	test_ctrunc();
 	printf("ok\n");
 	return 0;
 }
