@@ -402,8 +402,8 @@ renguin_sys_capset(uint64 userHeader, uint64 userData)
 	if (team == NULL)
 		return -LX_EPERM;
 	MutexLocker locker(team->lock);
-	uint64 current = base & ~team->capabilities_dropped;
-	if ((permitted & ~current) != 0 || (inheritable & ~current) != 0
+	uint64 remaining = base & ~team->capabilities_dropped;
+	if ((permitted & ~remaining) != 0 || (inheritable & ~remaining) != 0
 		|| (effective & ~permitted) != 0) {
 		return -LX_EPERM;
 	}
