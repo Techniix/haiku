@@ -34,6 +34,17 @@
 	                      server_side, the frame stays
 	  decoration_client   with the switch off, set_mode(client_side):
 	                      configure client_side, the window has no frame
+	  decoration_unset    (A-9) unset_mode: configure server_side (the
+	                      compositor's preference), the frame is back
+	  decoration_kde_gone (A-9) KDE's org_kde_kwin_server_decoration_manager
+	                      (LGPL protocol file) is no longer offered;
+	                      xdg-decoration is the only decoration protocol
+	  decoration_none     (A-9) a toplevel without a decoration object (a
+	                      client that knows neither protocol, or only the
+	                      KDE one) has no frame: it draws its own
+	  decoration_twice    (A-9) a second get_toplevel_decoration for the
+	                      same toplevel is the already_constructed error,
+	                      posted on the manager (as in wlroots)
 	  fractional_scale    preferred_scale is 120 (1.0) unless fractional
 	                      scaling is on (batch 11)
 	  resize_*            (batch 11) a toplevel without window geometry
@@ -274,6 +285,17 @@ test_globals(Connection& connection)
 	report("globals", missing.empty(), "%zu globals%s%s",
 		connection.globals.size(), missing.empty() ? "" : "; missing: ",
 		missing.c_str());
+
+	// A-9 (2026-11-29): KDE's server-decoration protocol was replaced by
+	// xdg-decoration; its manager must not be offered any more.
+	report("decoration_kde_gone",
+		!connection.Has("org_kde_kwin_server_decoration_manager")
+			&& connection.Has("zxdg_decoration_manager_v1"),
+		"org_kde_kwin_server_decoration_manager %s, "
+		"zxdg_decoration_manager_v1 %s",
+		connection.Has("org_kde_kwin_server_decoration_manager")
+			? "offered" : "absent",
+		connection.Has("zxdg_decoration_manager_v1") ? "offered" : "absent");
 
 	uint32 wmBase = connection.Version("xdg_wm_base");
 	uint32 seat = connection.Version("wl_seat");
@@ -598,9 +620,9 @@ static void wm_ping(void*, xdg_wm_base* base, uint32_t serial)
 static const xdg_wm_base_listener kWmBaseListener = { wm_ping };
 
 
-//! The compositor's window with our title: its tab height, or -1.
+//! The compositor's window with \a title: its tab height, or -1.
 static float
-window_tab_height()
+window_tab_height(const char* title = kTitle)
 {
 	team_id team = be_roster->TeamFor(kCompositorSignature);
 	int32 count = 0;
@@ -610,7 +632,7 @@ window_tab_height()
 		client_window_info* info = get_window_info(tokens[i]);
 		if (info == NULL)
 			continue;
-		if (strcmp(info->name, kTitle) == 0 && !info->is_mini
+		if (strcmp(info->name, title) == 0 && !info->is_mini
 			&& info->show_hide_level <= 0)
 			tab = info->tab_height;
 		free(info);
@@ -785,6 +807,25 @@ test_window(Connection& connection)
 		"configure mode %u (%d configures), window tab height %.0f",
 		state.decorationMode, state.decorationConfigures, noTab);
 
+	// A-9: unset_mode leaves the choice to the compositor: Renga's frame.
+	state.configured = false;
+	int configuresBefore = state.decorationConfigures;
+	zxdg_toplevel_decoration_v1_unset_mode(decoration);
+	dispatch_until(connection.display, 3000000, &state.configured);
+	xdg_surface_ack_configure(xdgSurface, state.serial);
+	wl_surface_commit(surface);
+	float unsetTab = -1;
+	for (int i = 0; i < 20 && unsetTab <= 0; i++) {
+		dispatch_until(connection.display, 100000, NULL);
+		unsetTab = window_tab_height();
+	}
+	report("decoration_unset", state.decorationMode
+			== ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
+			&& state.decorationConfigures > configuresBefore && unsetTab > 0,
+		"unset_mode: configure mode %u (%d configures), window tab height "
+		"%.0f", state.decorationMode,
+		state.decorationConfigures - configuresBefore, unsetTab);
+
 	// batch 11: 1.0 unless fractional scaling is switched on (a large
 	// system font made Linux Chromium draw at 1.5x into a window sized at
 	// 1x on the maintainer's machine)
@@ -949,6 +990,115 @@ struct GrowingPool {
 			WL_SHM_FORMAT_XRGB8888);
 	}
 };
+
+
+// #pragma mark - decoration without the protocol, twice
+
+
+static const char* kPlainTitle = "Renga Wayland undecorated test";
+
+
+/*!	A-9: what a client gets that binds no decoration protocol (one that
+	knows neither, or only KDE's server-decoration, which the compositor
+	no longer offers): no frame, the client draws its own. Before A-9 a
+	KDE client got Renga's frame through that protocol; with
+	xdg-decoration it still does.
+*/
+static void
+test_decoration_none()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("decoration_none", false, "wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	wl_shm* shm = (wl_shm*)connection.Bind("wl_shm", &wl_shm_interface, 1);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	if (compositor == NULL || shm == NULL || wmBase == NULL) {
+		report("decoration_none", false, "missing globals");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	xdg_wm_base_add_listener(wmBase, &kWmBaseListener, NULL);
+
+	WindowState state;
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_surface_add_listener(xdgSurface, &kXdgSurfaceListener, &state);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	xdg_toplevel_add_listener(toplevel, &kToplevelListener, &state);
+	xdg_toplevel_set_title(toplevel, kPlainTitle);
+	wl_surface_commit(surface);
+	dispatch_until(connection.display, 10000000, &state.configured);
+
+	wl_buffer* buffer = create_buffer(shm);
+	xdg_surface_ack_configure(xdgSurface, state.serial);
+	wl_surface_attach(surface, buffer, 0, 0);
+	wl_surface_damage(surface, 0, 0, kWidth, kHeight);
+	wl_surface_commit(surface);
+	float tab = -1;
+	for (int i = 0; i < 40 && tab < 0; i++) {
+		dispatch_until(connection.display, 100000, NULL);
+		tab = window_tab_height(kPlainTitle);
+	}
+	report("decoration_none", state.configured && tab == 0
+			&& connection_ok(connection),
+		"no decoration object: window tab height %.0f (-1: not shown), "
+		"decoration configures %d", tab, state.decorationConfigures);
+
+	xdg_toplevel_destroy(toplevel);
+	xdg_surface_destroy(xdgSurface);
+	wl_surface_destroy(surface);
+	wl_buffer_destroy(buffer);
+	wl_display_roundtrip(connection.display);
+	wl_display_disconnect(connection.display);
+}
+
+
+//! A-9: a second decoration object for one toplevel is a protocol error.
+static void
+test_decoration_twice()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("decoration_twice", false, "wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	zxdg_decoration_manager_v1* decorations = (zxdg_decoration_manager_v1*)
+		connection.Bind("zxdg_decoration_manager_v1",
+			&zxdg_decoration_manager_v1_interface, 1);
+	if (compositor == NULL || wmBase == NULL || decorations == NULL) {
+		report("decoration_twice", false, "missing globals");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	zxdg_decoration_manager_v1_get_toplevel_decoration(decorations, toplevel);
+	zxdg_decoration_manager_v1_get_toplevel_decoration(decorations, toplevel);
+	wl_display_roundtrip(connection.display);
+
+	const wl_interface* interface = NULL;
+	uint32_t id = 0;
+	uint32_t code = wl_display_get_protocol_error(connection.display,
+		&interface, &id);
+	const char* name = interface != NULL ? interface->name : "(none)";
+	report("decoration_twice", interface != NULL
+			&& strcmp(name, "zxdg_decoration_manager_v1") == 0
+			&& code == ZXDG_TOPLEVEL_DECORATION_V1_ERROR_ALREADY_CONSTRUCTED,
+		"protocol error on %s, code %u (want zxdg_decoration_manager_v1, "
+		"already_constructed %u)", name, code,
+		(uint32_t)ZXDG_TOPLEVEL_DECORATION_V1_ERROR_ALREADY_CONSTRUCTED);
+	wl_display_disconnect(connection.display);
+}
 
 
 static const char* kResizeTitle = "Renga Wayland resize test";
@@ -2051,6 +2201,8 @@ main()
 	test_fixes(a);
 	test_fixes_v2(a, b);
 	test_window(a);
+	test_decoration_none();
+	test_decoration_twice();
 	test_resize(a);
 	test_display_scale();
 	test_seat(a);
