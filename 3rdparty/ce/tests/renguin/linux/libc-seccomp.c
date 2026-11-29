@@ -2,7 +2,7 @@
  * Copyright 2026, Renga contributors.
  * Distributed under the terms of the MIT License.
  *
- * seccomp part R1a (batch 17; docs/design/renguin-security-model.md
+ * seccomp part R1a (batch 17, with R1b's filter_mode; docs/design/renguin-security-model.md
  * sections 3.1, 3.2, 3.4, 6.2 and 6.3): no_new_privs, strict mode, the
  * seccomp() entry, the call number's low 32 bits, the exec rule for native
  * programs and a single step. Static glibc program. One line per part, then
@@ -60,10 +60,13 @@
  *                /proc/self/task/<tid>/status says "Seccomp:\t1" while the
  *                main thread's says 0; its getpid ends it alone, and the
  *                main thread joins it and goes on
- *  filter_einval seccomp(SECCOMP_SET_MODE_FILTER) and PR_SET_SECCOMP with
- *                SECCOMP_MODE_FILTER fail with EINVAL, with and without
- *                no_new_privs (the filter mode is R1b), as do
- *                SECCOMP_GET_ACTION_AVAIL and SECCOMP_GET_NOTIF_SIZES
+ *  filter_mode   (R1b; it was filter_einval) without no_new_privs and
+ *                with the capabilities dropped, seccomp(SECCOMP_SET_MODE_
+ *                FILTER) and PR_SET_SECCOMP with SECCOMP_MODE_FILTER fail
+ *                with EACCES; with no_new_privs both install the filter and
+ *                PR_GET_SECCOMP is 2; SECCOMP_GET_ACTION_AVAIL and
+ *                SECCOMP_GET_NOTIF_SIZES answer. libc-seccomp-filter tests
+ *                the filter mode itself
  *  high_bits     a call number with junk in the upper half of rax runs the
  *                call its low 32 bits name (0x100000027 and
  *                0xffffffff00000027 are getpid), as Linux's
@@ -769,6 +772,13 @@ child_filter(void* argument)
 	int withFlag = (int)(intptr_t)argument;
 	if (withFlag && set_nnp() != 0)
 		return 2;
+	// capset(): without the flag, no CAP_SYS_ADMIN either (a root view
+	// would have it)
+	struct { uint32_t version; int pid; } header = { 0x20080522, 0 };
+	uint32_t capabilities[6] = { 0 };
+	if (!withFlag && syscall(SYS_capset, &header, capabilities) != 0)
+		return 8;
+	const int want = withFlag ? 0 : EACCES;
 	// a valid program: "return SECCOMP_RET_ALLOW"
 	struct {
 		uint16_t code;
@@ -780,24 +790,22 @@ child_filter(void* argument)
 		void* filter;
 	} program = { 1, &instruction };
 	errno = 0;
-	if (syscall(SYS_seccomp, LX_SECCOMP_SET_MODE_FILTER, 0, &program) != -1
-		|| errno != EINVAL)
+	long result = syscall(SYS_seccomp, LX_SECCOMP_SET_MODE_FILTER, 0, &program);
+	if (want == 0 ? result != 0 : result != -1 || errno != want)
 		return 3;
 	errno = 0;
-	if (syscall(SYS_prctl, LX_PR_SET_SECCOMP, LX_SECCOMP_MODE_FILTER,
-			&program, 0, 0) != -1 || errno != EINVAL)
+	result = syscall(SYS_prctl, LX_PR_SET_SECCOMP, LX_SECCOMP_MODE_FILTER,
+		&program, 0, 0);
+	if (want == 0 ? result != 0 : result != -1 || errno != want)
 		return 4;
 	uint32_t action = 0x7fff0000;
-	errno = 0;
-	if (syscall(SYS_seccomp, LX_SECCOMP_GET_ACTION_AVAIL, 0, &action) != -1
-		|| errno != EINVAL)
+	if (syscall(SYS_seccomp, LX_SECCOMP_GET_ACTION_AVAIL, 0, &action) != 0)
 		return 5;
-	uint16_t sizes[3];
-	errno = 0;
-	if (syscall(SYS_seccomp, LX_SECCOMP_GET_NOTIF_SIZES, 0, sizes) != -1
-		|| errno != EINVAL)
+	uint16_t sizes[3] = { 0, 0, 0 };
+	if (syscall(SYS_seccomp, LX_SECCOMP_GET_NOTIF_SIZES, 0, sizes) != 0
+		|| sizes[2] != 64)
 		return 6;
-	if (syscall(SYS_prctl, LX_PR_GET_SECCOMP, 0, 0, 0, 0) != 0)
+	if (syscall(SYS_prctl, LX_PR_GET_SECCOMP, 0, 0, 0, 0) != (withFlag ? 2 : 0))
 		return 7;
 	return 0;
 }
@@ -1036,10 +1044,10 @@ main(int argc, char** argv)
 
 	begin_part();
 	status = in_child(child_filter, (void*)0);
-	expect_exit("filter_einval", status, 0, "without no_new_privs");
+	expect_exit("filter_mode", status, 0, "without no_new_privs");
 	status = in_child(child_filter, (void*)1);
-	expect_exit("filter_einval", status, 0, "with no_new_privs");
-	end_part("filter_einval");
+	expect_exit("filter_mode", status, 0, "with no_new_privs");
+	end_part("filter_mode");
 
 	begin_part();
 	long pid = getpid();

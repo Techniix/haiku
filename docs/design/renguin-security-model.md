@@ -151,9 +151,14 @@ check itself. This covers devices, `/proc` of other processes, and attributes (s
 
   Otherwise the call fails with `EACCES`.
 - **Flags.**
-  - Accepted: `TSYNC`, `TSYNC_ESRCH`, `LOG`, `SPEC_ALLOW`.
+  - Accepted: `TSYNC`, `TSYNC_ESRCH`, `LOG`, `SPEC_ALLOW`. `TSYNC` and `TSYNC_ESRCH` come with R1c;
+    until then (R1b) they fail with `EINVAL`, as on a kernel without `TSYNC`. `SPEC_ALLOW` changes
+    nothing: Haiku's mitigations are not per thread.
   - Refused with `EINVAL`: `NEW_LISTENER`, `WAIT_KILLABLE_RECV`, and any unknown flag. Programs
     written for older kernels then fall back.
+- **Order of the checks**, as Linux's: the flags; the program header (`EFAULT`); the length
+  (`EINVAL`); the install rule (`EACCES`); a NULL program (`EINVAL`); the instructions (`EFAULT`);
+  the checker (`EINVAL`); the mode (`EINVAL`); the chain limit (`ENOMEM`).
 - **Mode changes.** Installing a filter over strict mode fails with `EINVAL`, and so does the reverse.
 
 **Strict mode:** `SECCOMP_SET_MODE_STRICT` and `prctl(PR_SET_SECCOMP, 1)`.
@@ -174,8 +179,9 @@ check itself. This covers devices, `/proc` of other processes, and attributes (s
   `EOPNOTSUPP`. libseccomp probes with this operation.
 - `SECCOMP_GET_NOTIF_SIZES` returns the sizes, even though no listener can be created.
 - `PR_GET_SECCOMP` returns the mode.
-- Until R1b, `SECCOMP_GET_ACTION_AVAIL` and `SECCOMP_GET_NOTIF_SIZES` fail with `EINVAL`, as on a
-  kernel without them.
+- Before R1b, `SECCOMP_GET_ACTION_AVAIL` and `SECCOMP_GET_NOTIF_SIZES` failed with `EINVAL`, as on a
+  kernel without them. Both reject non-zero flags with `EINVAL`; `GET_ACTION_AVAIL` compares the
+  whole 32-bit value, so an action with data is `EOPNOTSUPP`.
 - `/proc/<pid>/status` shows the `NoNewPrivs:`, `Seccomp:` and `Seccomp_filters:` lines.
   **Deviation:** Renguin shows them only for the reader's own team. Another team's per-thread data
   can be freed by its exec or exit while it is read. On Linux these lines are not ptrace-gated.
@@ -191,9 +197,16 @@ accepts exactly the programs Linux accepts.
 **Length:**
 
 - A program has from 1 to 4096 instructions.
-- The thread's chain may total at most 32768 instructions: the new program's length, plus 4 for each
-  filter already on the chain (Linux's `MAX_INSNS_PER_PATH`). Past that, the install fails with
-  `ENOMEM`.
+- The thread's chain may total at most 32768 instructions (Linux's `MAX_INSNS_PER_PATH`): the new
+  program's length, plus, for each filter already on the chain, its length and 4. Past that, the
+  install fails with `ENOMEM`.
+- **Correction (R1b):** the lengths in that sum are those of the programs Linux runs, which
+  `bpf_convert_filter()` makes of the classic ones (`seccomp_attach_filter()` adds up `prog->len`,
+  which `bpf_migrate_filter()` sets to the converted length). The conversion adds a 3-instruction
+  prologue; a return of a constant becomes 2 instructions, a division by `X` 5, and a conditional
+  jump 1 or 2, plus 1 for a constant that is negative as an `int`. Seven programs of 4096 classic
+  instructions (4100 converted each) leave room for one of 4036, not 4068. Renguin counts the same
+  way, and the test checks the exact boundary on a Linux host.
 
 **Jumps:**
 
@@ -233,6 +246,10 @@ A program that breaks any of these rules is refused with `EINVAL`.
 
 The interpreter keeps bounds assertions, even where the checker has already proved them.
 
+Further run-time rules of the converted program, kept: comparisons are unsigned 32-bit (a constant
+that is negative as an `int` is compared zero-extended), `BPF_LEN` loads 64, and `RET A` returns the
+whole of `A`.
+
 ### 3.4 The data a filter sees
 
 | Field of `struct seccomp_data` | Value |
@@ -264,6 +281,9 @@ x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kerne
   8. `ALLOW`
 - An unknown action value is ranked by its signed value, like any other. If it wins, it acts as
   `KILL_PROCESS` (Linux's `default:` case).
+- `KILL_*` and `LOG` are logged (rate-limited, rule 2.6), as Linux's default `actions_logged`; the
+  other actions only when the filter that gave the result was installed with
+  `SECCOMP_FILTER_FLAG_LOG`.
 
 **The actions:**
 
@@ -278,7 +298,7 @@ x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kerne
 | `LOG` | The call runs and is logged to syslog, rate-limited |
 | `ALLOW` | The call runs |
 
-**`TRAP`.** The call does not run.
+**`TRAP`** (R1b; planned for R1c, done earlier because it is small). The call does not run.
 
 - A `SIGSYS` is forced on the thread. If the signal is blocked or ignored, it is reset to its
   default action, which ends the whole team with a core dump, as Linux's `force_sig_seccomp()` does.

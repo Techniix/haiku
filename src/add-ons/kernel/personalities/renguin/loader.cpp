@@ -845,6 +845,16 @@ renguin_load(foreign_exec_args* args)
 		return B_NO_MEMORY;
 	memset(data, 0, sizeof(*data));
 	MemoryDeleter dataDeleter(data);
+	// R1b: a failed load gives up the chain reference that
+	// renguin_exec_take() moves into the data, with the data.
+	struct ConfinementPutter {
+		renguin_team* data;
+		~ConfinementPutter()
+		{
+			if (data != NULL)
+				renguin_confinement_put(&data->initial_confinement);
+		}
+	} confinementPutter = { data };
 	data->brk_area = -1;
 	data->app_image = -1;
 	strlcpy(data->exe_path, args->path, sizeof(data->exe_path));
@@ -936,6 +946,7 @@ renguin_load(foreign_exec_args* args)
 		B_APP_IMAGE, &executable);
 
 	renguin_team_threads_init(data);
+	confinementPutter.data = NULL;
 	team->personality_data = dataDeleter.Detach();
 	TRACE("loaded \"%s\": entry %#" B_PRIxADDR ", sp %#" B_PRIxADDR
 		", interpreter base %#" B_PRIxADDR "\n", args->path, args->entry,
@@ -1003,6 +1014,7 @@ renguin_team_released(Team* team)
 	if (data != NULL) {
 		renguin_trace_team_released(data);
 		renguin_team_threads_free(data);
+		renguin_confinement_put(&data->initial_confinement);
 		free(data);
 		team->personality_data = NULL;
 	}

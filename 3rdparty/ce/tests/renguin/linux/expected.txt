@@ -33,5 +33,6 @@ libc-link||0|link\nlinkat\ntimes\nexists\nln\nok
 libc-memgrow||0|grow_mapped\nremap\nsteps\nmincore\nok
 libc-madvise||0|anon_zero\npartial\nfile_private\nshared\nfork\nfree\nhints\nerrors\nok
 libc-chroot||0|errors\ncreate\nroot\nlink\ndotdot\nsymlinks\nfchdir\nfork\nexec\nnative\nnative_live\nthread_exec\nok
-libc-seccomp||0|nnp_args\nnnp_sticky\nnnp_thread\nnnp_fork\nnnp_exec\nnative_plain\nnative_nnp\nnative_script\nnative_fd\nnoexec\nnative_race\nstrict_args\nstrict_allowed\nstrict_kill\nstrict_thread\nfilter_einval\nhigh_bits\ntrap_flag\nok
+libc-seccomp-filter||0|avail\ninstall\nflags\nchecker\nactions\ntrap\ndata\nnr_bits\nsemantics\nprecedence\nlimit\ninherit\nproc\nok
+libc-seccomp||0|nnp_args\nnnp_sticky\nnnp_thread\nnnp_fork\nnnp_exec\nnative_plain\nnative_nnp\nnative_script\nnative_fd\nnoexec\nnative_race\nstrict_args\nstrict_allowed\nstrict_kill\nstrict_thread\nfilter_mode\nhigh_bits\ntrap_flag\nok
 libc-ia32||0|compat\nint80_exit fault\nint80_write fault\nint80_mkdir fault\nint80_haiku_exit fault\nint80_32 fault\nsysenter_64 fault\nsysenter_32 fault\nsyscall32_exit fault\nsyscall32_write fault\nsyscall32_mkdir fault\nsyscall32_haiku_exit fault\nhandler32\nsigreturn_cs\nno_side_effects\nok

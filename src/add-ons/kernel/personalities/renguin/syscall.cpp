@@ -633,12 +633,15 @@ renguin_syscall(struct iframe* frame)
 	// argument is read and before a handler is chosen. (R7's ptrace
 	// syscall-entry stop will come before it.) With no seccomp mode this
 	// is a load and a branch; a thread without data of its own has its
-	// team's initial confinement (seccomp.cpp).
+	// team's initial confinement (seccomp.cpp). The mode is read with
+	// acquire ordering, the filter chain after it (section 3.6; a plain
+	// load on x86).
 	{
 		uint8 mode;
-		if (threadData != NULL)
-			mode = threadData->confinement.seccomp_mode;
-		else {
+		if (threadData != NULL) {
+			mode = __atomic_load_n(&threadData->confinement.seccomp_mode,
+				__ATOMIC_ACQUIRE);
+		} else {
 			renguin_team* teamData
 				= (renguin_team*)thread->team->personality_data;
 			// No team data: a state Renguin cannot represent, so the
@@ -647,9 +650,10 @@ renguin_syscall(struct iframe* frame)
 				? teamData->initial_confinement.seccomp_mode
 				: RENGUIN_SECCOMP_MODE_DEAD;
 		}
+		// When the call does not run, the check has set rax (an errno,
+		// or the number for TRAP) or is ending the thread.
 		if (mode != RENGUIN_SECCOMP_MODE_DISABLED
 			&& !renguin_seccomp_check(thread, frame, number, mode)) {
-			frame->ax = (uint64)-LX_ENOSYS;
 			return;
 		}
 	}

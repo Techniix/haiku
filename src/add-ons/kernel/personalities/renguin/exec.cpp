@@ -144,8 +144,13 @@ renguin_team_forked(Team* parent, Team* child)
 	data->fork_unmapped_blocked
 		= threadData != NULL ? threadData->unmapped_blocked : 0;
 	// batch 17 (R1a): the child's main thread has the forking thread's
-	// seccomp mode and no_new_privs (rule 2.5), from its first instruction.
-	data->initial_confinement = renguin_current_confinement();
+	// seccomp mode and no_new_privs (rule 2.5), from its first instruction;
+	// R1b: and its filter chain, shared with a reference (the memcpy()
+	// above copied the parent's pointer without one).
+	{
+		const renguin_confinement forking = renguin_current_confinement();
+		renguin_confinement_copy(&data->initial_confinement, &forking);
+	}
 	if (request != NULL) {
 		if ((request->flags & LX_CLONE_CHILD_SETTID) != 0)
 			data->fork_set_child_tid = request->child_tid;

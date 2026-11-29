@@ -145,9 +145,20 @@ struct renguin_timer_slot {
 #define RENGUIN_SECCOMP_MODE_STRICT		1	// SECCOMP_MODE_STRICT
 #define RENGUIN_SECCOMP_MODE_FILTER		2	// SECCOMP_MODE_FILTER (R1b)
 
+// R1b (section 3.6): a filter chain is an immutable list of
+// reference-counted filters, newest first (seccomp.cpp). Every stored
+// renguin_confinement (a thread's, a team's initial one, a pending exec's)
+// holds one reference to its chain; a copy is stored only through
+// renguin_confinement_copy() and given up with renguin_confinement_put().
+struct renguin_seccomp_filter;
+
 struct renguin_confinement {
-	uint8	seccomp_mode;		// RENGUIN_SECCOMP_MODE_*
+	uint8	seccomp_mode;		// RENGUIN_SECCOMP_MODE_*; written with
+								// release ordering after filter, read with
+								// acquire ordering (renguin_syscall())
 	bool	no_new_privs;		// PR_SET_NO_NEW_PRIVS
+	struct renguin_seccomp_filter* filter;
+		// R1b: the newest filter of the chain (filter mode), else NULL
 };
 
 /*!	Whether a thread with \a confinement may exec only Linux programs
@@ -274,9 +285,10 @@ struct renguin_thread {
 	int8		nice;				// setpriority() value (sysinfo.cpp), when
 	bool		nice_set;			// nice_set
 	struct renguin_confinement confinement;
-		// batch 17 (R1a): this thread's seccomp mode and no_new_privs.
-		// Changed only by the thread itself (TSYNC, R1b, will be the one
-		// exception); read by the system call entry without a lock.
+		// batch 17 (R1a): this thread's seccomp mode and no_new_privs; R1b:
+		// its filter chain. Changed only by the thread itself (TSYNC, R1c,
+		// will be the one exception); read by the system call entry
+		// without a lock.
 };
 
 
@@ -450,14 +462,24 @@ int64		renguin_sys_msgctl(uint64 id, uint64 command, uint64 buffer);
 struct renguin_confinement renguin_current_confinement();
 	// the calling thread's
 bool		renguin_thread_confinement(team_id team, thread_id thread,
-				struct renguin_confinement* confinement);
+				struct renguin_confinement* confinement,
+				uint32* filterCount);
 	// a thread of the calling team (thread <= 0: its main thread), for
-	// /proc; false for other teams
+	// /proc; false for other teams. The returned confinement's filter is
+	// NULL (the chain may go away once the lock is dropped); filterCount
+	// is the chain's length
+void		renguin_confinement_copy(struct renguin_confinement* to,
+				const struct renguin_confinement* from);
+	// stores a copy of \a from in \a to, which holds no chain, with a
+	// reference to the chain
+void		renguin_confinement_put(struct renguin_confinement* confinement);
+	// gives up \a confinement's chain reference (NULL afterwards)
 bool		renguin_seccomp_check(Thread* thread, struct iframe* frame,
 				int number, uint8 mode);
 	// the seccomp check of the system call entry (rule 2.2) for a thread
-	// in a seccomp mode: false if the call must not run (the thread is
-	// being killed)
+	// in a seccomp mode: false if the call must not run; rax then holds
+	// what the thread sees (the errno, or the call number for TRAP), or
+	// the thread is being killed
 int64		renguin_seccomp_prctl(int option, uint64 arg2, uint64 arg3,
 				uint64 arg4, uint64 arg5);
 	// PR_SET/GET_NO_NEW_PRIVS, PR_SET/GET_SECCOMP
@@ -468,6 +490,10 @@ void		renguin_exec_refused(Team* team, const char* why);
 	// a confined exec refused past its point of no return: the team ends
 	// as by SIGSEGV
 #define RENGUIN_SECCOMP_MODE_DEAD	0xff
+#define RENGUIN_SI_SECCOMP			0x5ecc
+	// R1b: the Haiku si_code of a SIGSYS from a seccomp TRAP; its siginfo
+	// becomes Linux's SYS_SECCOMP one (signal.cpp): si_errno the data,
+	// si_addr the call address, si_status the number, si_value the arch
 	// the entry check's value for a Linux thread without team data: the
 	// thread is killed (fail closed)
 
@@ -805,6 +831,9 @@ int64		renguin_sys_setsid();
 int64		renguin_sys_getuid();
 int64		renguin_sys_capget(uint64 header, uint64 data);
 int64		renguin_sys_capset(uint64 header, uint64 data);
+bool		renguin_capable(int capability);
+	// batch 17 (R1b): whether the calling team has \a capability
+	// (CAP_SYS_ADMIN is 21) in its effective set, as capget() reports it
 int64		renguin_sys_geteuid();
 int64		renguin_sys_getgid();
 int64		renguin_sys_getegid();
