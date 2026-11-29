@@ -1,5 +1,5 @@
 /* Haiku overlay: extends compat/sys/_types.h with the FreeBSD base types the
- * imported sys/rtprio.h needs. Copyright 2026, LinuxKPI_HaikuOS contributors. MIT. */
+ * LinuxKPI headers need. Copyright 2026, LinuxKPI_HaikuOS contributors. MIT. */
 #ifndef _LKPI_HAIKU_SYS__TYPES_H_
 #define _LKPI_HAIKU_SYS__TYPES_H_
 #include_next <sys/_types.h>
