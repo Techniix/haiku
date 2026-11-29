@@ -388,13 +388,17 @@ arch_setup_signal_frame(Thread* thread, struct sigaction* action,
 	if (frame->fpu != nullptr) {
 		memcpy((void*)&signalFrameData->context.uc_mcontext.fpu, frame->fpu,
 			userFPUSaveLength);
+		// the x87/SSE parts XSAVEC skipped, so that sigreturn loads the real
+		// state (it marks them present)
+		x86_complete_user_fpu_state(
+			&signalFrameData->context.uc_mcontext.fpu);
 	} else {
-		memcpy((void*)&signalFrameData->context.uc_mcontext.fpu,
-			gInitialState.user_fpu_state, userFPUSaveLength);
+		// A system call frame: no state was saved, but the program's x87
+		// and SSE control words are live (Renga; the initial state's made
+		// sigreturn reset the rounding mode and FTZ/DAZ).
+		x86_syscall_user_fpu_state(&signalFrameData->context.uc_mcontext.fpu,
+			userFPUSaveLength);
 	}
-	// the x87/SSE parts XSAVEC skipped, so that sigreturn loads the real
-	// state (it marks them present)
-	x86_complete_user_fpu_state(&signalFrameData->context.uc_mcontext.fpu);
 
 	signalFrameData->context.uc_mcontext.fpu.fp_fxsave.fault_address = x86_read_cr2();
 	signalFrameData->context.uc_mcontext.fpu.fp_fxsave.error_code = frame->error_code;
@@ -483,6 +487,32 @@ x86_complete_user_fpu_state(void* _state)
 		memcpy(state + 160, initial + 160, 256);	// XMM0-15
 	xstateBV |= 3;
 	memcpy(state + kHeaderOffset, &xstateBV, sizeof(xstateBV));
+}
+
+
+void
+x86_syscall_user_fpu_state(void* state, size_t size)
+{
+	// A native system call saves no FPU state (the frame's fpu is NULL), and
+	// the registers can't be saved now: the kernel is built with SSE and
+	// uses the vector registers, and its context switches end in FNINIT, so
+	// the data registers hold kernel data, which must not reach userland.
+	// The system call ABI clobbers them anyway (its return clears the vector
+	// registers; the x87 stack is empty at a call). The control words are
+	// the program's: they are callee-saved in the SysV ABI, the kernel never
+	// changes them, and x86_context_switch() keeps them per thread. So: the
+	// initial state with the live FCW and MXCSR. Only for the current thread.
+	memcpy(state, gInitialState.user_fpu_state,
+		min_c(size, sizeof(gInitialState.user_fpu_state)));
+	x86_complete_user_fpu_state(state);
+
+	uint16 control;
+	uint32 mxcsr;
+	asm volatile("fnstcw %0" : "=m"(control));
+	asm volatile("stmxcsr %0" : "=m"(mxcsr));
+	savefpu* fpu = (savefpu*)state;
+	fpu->fp_fxsave.control = control;
+	fpu->fp_fxsave.mxcsr = mxcsr;
 }
 
 

@@ -226,15 +226,16 @@ get_cpu_state(Thread* thread, iframe* frame, debug_cpu_state* cpuState)
 			memcpy(&cpuState->extended_registers, frame->fpu,
 				sizeof(cpuState->extended_registers.fp_fxsave));
 		}
+	} else if (thread == thread_get_current_thread()) {
+		// No saved state (a system call frame): the initial state with the
+		// live x87 control word and MXCSR, which the system call keeps. A
+		// debugger's write to such a frame sets frame->fpu, which the system
+		// call's way back loads (Renga): a get/set must keep them.
+		x86_syscall_user_fpu_state(&cpuState->extended_registers,
+			sizeof(cpuState->extended_registers));
 	} else {
-		// No saved state (a system call frame): report the initial state
-		// rather than zeros. It is right for the vector registers, which
-		// the system call return clears; the x87 registers and MXCSR keep
-		// their values across a system call and are not saved, so the
-		// debugger sees FNINIT's values for them. (A debugger's FPU write
-		// to such a frame takes effect only for a thread stopped in
-		// restore_signal_frame, the one system call that returns through
-		// frame->fpu.)
+		// Another thread's system call frame: its control words are on its
+		// kernel stack (x86_context_switch()); report the initial state.
 		memcpy(&cpuState->extended_registers, gInitialState.user_fpu_state,
 			min_c(sizeof(cpuState->extended_registers),
 				sizeof(gInitialState.user_fpu_state)));
