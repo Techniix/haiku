@@ -385,6 +385,7 @@ The full entries are in the [Feature register](#feature-register). This table is
 | F-66 | Tracker modernisation | Designed | None |
 | F-67 | Quality engineering: Test Station, bisect, warnings, fuzzing, stress tests | Designed | None |
 | F-68 | First public release readiness: README, polish pass, licence audit, names and trademarks, release engineering | Planned | None |
+| F-69 | Native Linux/BSD-style system APIs for Renga programs (evidence-first survey, shared with Renguin) | Investigating | None |
 | F-45 | RengaPorts (separate ports and package repository) | In Development (repository published; Renga image side pending) | None |
 
 ---
@@ -860,7 +861,7 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 
 - [x] **Integration:** the per-team ABI personality hook becomes a proper Renga kernel feature (FreeBSD `sysentvec` model: per-team syscall table and signal translation chosen at exec), not an external patch; Renguin builds in-tree as a kernel module plus tools, packaged with Renga; Renguin's test series runs in the harness against static and dynamic glibc and musl programs. **Done:** per-team dispatch in the kernel (`9e1e5fa1`), module and harness series in-tree (`ee4a05a7`, `3f1e180a`).
 - [ ] **Map onto Renga's own kernel facilities** instead of emulating them in the module: `epoll`, `eventfd`, `timerfd`, `signalfd`, `inotify`, `memfd` with sealing, `futex` (`F-49`, shared between native ports and Renguin), affinity, `getdents64`, pidfds, `close_range`, `copy_file_range`, `renameat2`, `statx`, `openat2`, `prctl`, abstract Unix sockets, `SCM_CREDENTIALS` (`F-52`), POSIX AIO. **Status (2026-11-21):** partly: epoll, eventfd, timerfd, signalfd, inotify, memfd on Renga's own (`3f1e180a`), PI futexes (`d08b600e`), `waitid` and `close_range` (`30c66719`), shared futexes, abstract Unix sockets in Renga's stack, POSIX timers and System V IPC on Renga's own (`d7aa83f6`); pidfds, `openat2`, `SCM_CREDENTIALS`, POSIX AIO open.
-- [ ] **New Renga kernel APIs Renguin needs** (each added once, usable by native code too where it makes sense): per-team ABI personality and syscall dispatch; Linux signal numbering and frame layout per team; `ptrace` (for `gdb`, `strace` and Wine-style tools); process groups, sessions and controlling terminals with Linux semantics; `SCM_RIGHTS` across the boundary; minimal `netlink` (`NETLINK_ROUTE` for addresses, routes and links, which `ip`, glibc and many programs query); `seccomp` filters later for sandboxed programs (Chromium, Steam); `io_uring` only if the end-of-roadmap investigation (`F-52`) adds it. **Status (2026-11-20):** partly: per-team ABI personality and dispatch (`9e1e5fa1`), Linux pseudo-terminals (`7b2c3135`), read-only `NETLINK_ROUTE` (`3f1e180a`); `ptrace`, sessions with Linux semantics, netlink notifications and `seccomp` open.
+- [ ] **New Renga kernel APIs Renguin needs** (each added once, usable by native code too where it makes sense): per-team ABI personality and syscall dispatch; Linux signal numbering and frame layout per team; `ptrace` (for `gdb`, `strace` and Wine-style tools); process groups, sessions and controlling terminals with Linux semantics; `SCM_RIGHTS` across the boundary; minimal `netlink` (`NETLINK_ROUTE` for addresses, routes and links, which `ip`, glibc and many programs query); `seccomp` filters later for sandboxed programs (Chromium, Steam); `io_uring` only if the end-of-roadmap investigation (`F-52`) adds it. **Status (2026-11-20):** partly: per-team ABI personality and dispatch (`9e1e5fa1`), Linux pseudo-terminals (`7b2c3135`), read-only `NETLINK_ROUTE` (`3f1e180a`); `ptrace`, sessions with Linux semantics, netlink notifications and `seccomp` open. **Batch 17 (R1a, R1b):** `no_new_privs`, seccomp strict mode and filter mode (Linux's BPF checker, all actions but TRACE, TRAP with SIGSYS siginfo, inheritance), QEMU Tested (`renguin.libc-seccomp`, `renguin.libc-seccomp-filter`); `TSYNC` is R1c.
 - [ ] **Finish the syscall coverage** in priority order from the research report's matrix: terminal programs (busybox, coreutils, bash, git), then networking (sockets, netlink, DNS), then graphical programs. **Status (2026-11-21):** partly: 238 of 350 calls (`COVERAGE.md`, `d7aa83f6`); IPv4-mapped IPv6 open (needs dual-stack lookups in Haiku's TCP/UDP), `ptrace` open; busybox, GNU coreutils, sockets and `wget` from an Alpine root (`3f1e180a`), single-process Linux Chrome (`d08b600e`); graphical programs beyond Chrome open. **Batch 11:** IPv4-mapped IPv6 (dual-stack client, listener on a mapped address, UDP) by replacing the socket in place, QEMU Tested (`libc-dualstack`, `de1f4da4`); a [::] listener taking IPv4 too, ptrace, sysfs/udev, V4L2: not done.
 - [ ] **Linux Chromium (2026-11-21):** first hardware result: Alpine's Chromium 158 under Renguin opened a window through Renga's Wayland compositor and browsed real sites with `--no-sandbox --no-zygote --single-process --in-process-gpu --disable-gpu --ozone-platform=wayland` (maintainer, batch 10 image). Batch 11: normal user instead of root, `/etc/chromium/renguin.conf` with `--no-sandbox --no-zygote --in-process-gpu --disable-gpu --ozone-platform=wayland` (switch "chromium_flags"), mincore, hard links as copies (`fba02669`); resize/maximize and scale 1.0 in the compositor (`238208d5`). Batch 12: flags written before Chromium is installed (`02a7d936`); windowed multi-process Chromium works in QEMU (`02f9edc2`); D-Bus as the normal user and one bus for session and system (`20d215eb`); Renga's title bar (`23dcea60`). Open: zygote child never pings, GPU process launch error 1002 (not reproduced in QEMU; retest on hardware), shared mappings beyond a file's end, a libxkbcommon crash (once in QEMU), the content-smaller-than-window report (retest). **Batch 16 (QEMU Tested):** zygote, renderers and the GPU process run as on Linux (SCM_CREDENTIALS #59, `/proc/<pid>/task` links #60, capget/capset #61); `renguin.conf` is `--no-sandbox --disable-gpu --ozone-platform=wayland` (no GL driver in the root); `chrome.usable_*` checks script, window size, video, downloads and a clean quit. Chromium sandbox: needs user/PID/net namespaces and seccomp-bpf with SIGSYS; also needed by Flatpak's bwrap; separate item.
 - [ ] **Linux GUI programs:** through the Wayland compatibility layer (`F-43` phase C; Linux Wayland clients connect to the same server native Wayland ports use) and XWayland for X11 programs; D-Bus session bus and portals (`F-43` phase D); audio through a PipeWire/PulseAudio-protocol server on the Media Kit (`pipewire-pulse` compatible); GPU through the drivers' Linux-facing interfaces later (`F-35`, LinuxKPI DRM). **Status (2026-11-20):** partly: Linux Wayland clients on Renga's compositor (`ebbeb2d9`), D-Bus session bus (`90c0defc`), Linux Chrome in a window (`9c7c3479`); XWayland, portals, PipeWire/Pulse and GPU open.
@@ -894,6 +895,24 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 - [ ] Source: driver packages from RengaPorts (`F-45`); firmware from the upstream `linux-firmware` collection, fetched per device instead of shipped in the image, which keeps the image small and leaves non-redistributable files out of it.
 - [ ] Chicken-and-egg: the image carries offline the drivers needed to get online in the first place (common wired Ethernet and the most common Wi-Fi chips, such as the maintainer's MediaTek MT7921/MT7922); if no network is available, the Installer offers the same lookup later from the Control Panel's Hardware page (`F-28`).
 - [ ] Fetched drivers are ordinary packages, so they update with the system and are part of package states (`F-44` backup and restore).
+
+#### F-69 Native Linux/BSD-style system APIs for Renga programs
+
+| Field | Value |
+| --- | --- |
+| Upstream maturity | Haiku has none of the Linux-style calls beyond POSIX; ports patch them out or emulate them |
+| Renga maturity | The calls in PORTING.md (epoll, inotify, signalfd, eventfd, timerfd, memfd, `F-06` to `F-15`); `F-52` designed |
+| Status | **Investigating** (maintainer, 2026-11-29, relay M-5) |
+| Completed | None |
+| Remaining | Survey HaikuPorts patches and key ports (Chromium, OBS, WebKit, Mesa, SDL, ffmpeg, Wine) for the most-patched-out Linux/BSD APIs and rank them; build the pieces shared with Renguin (pidfd, namespaces, seccomp, /proc) in batches 17-18, the rest as a batch after 18 once the maintainer approves the ranking and schedule (relay question); reuse first (M-6) |
+| Known bugs/limitations | Not applicable |
+| Dependencies | `F-27` Renguin (shared kernel pieces); `F-52` and `F-49` (overlapping calls, merged into this ranking); `F-15` |
+| Difficulty | 2-5 per call |
+| Risk | Low to medium; add-only ABI, Renga headers behind feature macros so stock-Haiku builds are unaffected, Renga-only parts kept clearly separate |
+| Testing status | None; each API gets a harness test |
+| Next milestone | Ranked list and proposed schedule (relay question) |
+| Recommended next action | Run the survey; post the ranking and schedule |
+| Links | Each API documented in [3rdparty/ce/PORTING.md](https://github.com/Techniix/haiku/blob/ce/main/3rdparty/ce/PORTING.md); decisions log 2026-11-29 (M-5, M-6); imports listed in [docs/THIRD-PARTY-IMPORTS.md](https://github.com/Techniix/haiku/blob/ce/main/docs/THIRD-PARTY-IMPORTS.md) |
 
 ### Boot and installation
 
@@ -1401,7 +1420,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Testing status | None; fully harness-testable |
 | Next milestone | Port-performance batch (section 5.1) |
 | Recommended next action | Implement with `F-48` (a) and `F-50` |
-| Links | Motivation: the maintainer's Eglantine port (Eden-based Nintendo Switch 2 emulator, Djihads80/Eglantine 0.1.0-rc3, RengaPorts), requirements of 2026-11-09. Useful to other ports: Chromium, Wine (its esync/fsync paths), Mesa. Port-visible: PORTING.md "Planned" |
+| Links | Motivation: the maintainer's Eglantine port (Eden-based Nintendo Switch 2 emulator, Djihads80/Eglantine 0.1.0-rc3, RengaPorts), requirements of 2026-11-09. Useful to other ports: Chromium, Wine (its esync/fsync paths), Mesa. Port-visible: PORTING.md "Planned". Calls superseded into `F-69`'s ranking (2026-11-29) |
 
 #### F-50 Game mode
 
@@ -1454,7 +1473,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Testing status | None; fully harness-testable |
 | Next milestone | Work order item 11, with the port-performance batch |
 | Recommended next action | Implement together with `F-48` (a), `F-49`, `F-50` |
-| Links | Proposed by the main session and approved by the maintainer, 2026-11-10. An io_uring-style asynchronous I/O interface is to be investigated towards the end of the roadmap (not scheduled) |
+| Links | Proposed by the main session and approved by the maintainer, 2026-11-10. An io_uring-style asynchronous I/O interface is to be investigated towards the end of the roadmap (not scheduled). Calls superseded into `F-69`'s ranking (2026-11-29) |
 
 #### F-53 Secure Boot
 
@@ -2944,6 +2963,8 @@ Upstream behaviours observed and changed for Renga only: upstream adds WebPositi
 | 2026-11-29 | Renguin completion plan (maintainer, 00:20 UTC): option A, the plan and order in `docs/design/renguin-completion.md` (batch 17 foundations, batch 18 features; Proton, coverage and performance may move to batch 19 if 18 runs long). GPU for Linux programs: option b, in batch 19 (DRM render node plus Vulkan through Quasar, F-35/F-47), batches 17-18 on software rendering meanwhile. All steps proceed, the namespace steps included, with no further approval needed | Batches 17-19; relay A-6 |
 | 2026-11-29 | Architect under maintainer direction M-3: Renga images ship without Haiku's package repository (`pkgman update` replaced Renga's haiku_loader, haiku_datatranslators and webpositive with upstream builds); `HAIKU_RENGA_HAIKU_REPOSITORY = 1` restores it; stale Renga-repo system packages removed (RengaPorts `update-repo.sh --remove`, copies kept); system packages come only with images (A-7, next row) | `batch/17-package-integrity` (PR #75), `F-45` |
 | 2026-11-29 | A-7 (maintainer, relay, 17:00 UTC), answering Q-7: option A, the system is updated only by installing a new image, and the Renga repository carries no system packages; option B later, with Renga Depot's "Update all with restore points" and a harness check that updates the previous image to the new one | `F-45`; RengaPorts carries ports only |
+| 2026-11-29 | Native Linux/BSD-style system APIs for Renga programs become roadmap item `F-69` (maintainer, 18:35 UTC): evidence-first survey of ports, shared implementation with Renguin where kernel work overlaps, add-only ABI, Renga headers behind feature macros, a PORTING.md entry and test per API, Renga-only parts kept clear; the ranked list and schedule go to him as a relay question before the non-overlapping part | `F-69`; relay M-5 |
+| 2026-11-29 | Standing rule (maintainer, 18:45 UTC): build on existing open-source code before writing system features from scratch, stating what was reused (repository, commit, path) and why; kernel and system libraries stay MIT-compatible (MIT/BSD/ISC preferred, CDDL file by file, GPL only in separate modules where already allowed), original headers kept, each import listed; unclear licences asked first | Hand-over and `CLAUDE.md` rules; `docs/THIRD-PARTY-IMPORTS.md`; relay M-6 |
 
 ---
 

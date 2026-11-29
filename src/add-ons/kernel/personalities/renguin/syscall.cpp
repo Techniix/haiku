@@ -271,6 +271,7 @@ enum {
 	LINUX_sendmmsg			= 307,
 	LINUX_getcpu			= 309,
 	LINUX_renameat2			= 316,
+	LINUX_seccomp			= 317,
 	LINUX_getrandom			= 318,
 	LINUX_memfd_create		= 319,
 	LINUX_membarrier		= 324,
@@ -617,25 +618,61 @@ trace_call(uint64 number, uint64 a1, uint64 a2, uint64 a3, int64 result,
 void
 renguin_syscall(struct iframe* frame)
 {
-	uint64 number = frame->orig_rax;
+	// batch 17 (R1a): the call number is (int)orig_rax, the low 32 bits,
+	// as Linux's do_syscall_64(struct pt_regs*, int nr) reads it (6.1,
+	// the version Renguin reports; security model section 3.4):
+	// 0x100000027 is getpid. Dispatch, the seccomp check and the filters
+	// (R1b) all use this one value.
+	// Numbers outside the table (negative ones, x32's 0x40000000 bit)
+	// fall to the default case: ENOSYS, as on a kernel without x32.
+	const int number = (int)frame->orig_rax;
+	Thread* thread = thread_get_current_thread();
+	renguin_thread* threadData = (renguin_thread*)thread->personality_data;
+
+	// Rule 2.2 of the security model: the seccomp check comes before any
+	// argument is read and before a handler is chosen. (R7's ptrace
+	// syscall-entry stop will come before it.) With no seccomp mode this
+	// is a load and a branch; a thread without data of its own has its
+	// team's initial confinement (seccomp.cpp). The mode is read with
+	// acquire ordering, the filter chain after it (section 3.6; a plain
+	// load on x86).
+	{
+		uint8 mode;
+		if (threadData != NULL) {
+			mode = __atomic_load_n(&threadData->confinement.seccomp_mode,
+				__ATOMIC_ACQUIRE);
+		} else {
+			renguin_team* teamData
+				= (renguin_team*)thread->team->personality_data;
+			// No team data: a state Renguin cannot represent, so the
+			// call does not run (fail closed, rule 2.1).
+			mode = teamData != NULL
+				? teamData->initial_confinement.seccomp_mode
+				: RENGUIN_SECCOMP_MODE_DEAD;
+		}
+		// When the call does not run, the check has set rax (an errno,
+		// or the number for TRAP) or is ending the thread.
+		if (mode != RENGUIN_SECCOMP_MODE_DISABLED
+			&& !renguin_seccomp_check(thread, frame, number, mode)) {
+			return;
+		}
+	}
+
 	uint64 a1 = frame->di, a2 = frame->si, a3 = frame->dx;
 	uint64 a4 = frame->r10, a5 = frame->r8, a6 = frame->r9;
 	int64 result;
 
-	TRACE("team %" B_PRId32 " call %" B_PRIu64 "\n",
-		thread_get_current_thread()->team->id, number);
+	TRACE("team %" B_PRId32 " call %d\n", thread->team->id, number);
 
 	// Restart state belongs to one call. Haiku never clears "always
 	// restart" once a call (sigwait) has set it, and the policy may be left
 	// from a call that was restarted without a handler running.
-	Thread* thread = thread_get_current_thread();
 	if ((thread->flags & THREAD_FLAGS_ALWAYS_RESTART_SYSCALL) != 0)
 		atomic_and(&thread->flags, ~THREAD_FLAGS_ALWAYS_RESTART_SYSCALL);
-	renguin_thread* threadData = (renguin_thread*)thread->personality_data;
 	if (threadData != NULL)
 		threadData->restart_policy = RENGUIN_RESTART_SYS;
 
-	trace_call(number, a1, a2, a3, 0, true);
+	trace_call((uint32)number, a1, a2, a3, 0, true);
 
 	switch (number) {
 		// --- I/O (file.cpp) ---
@@ -1100,7 +1137,10 @@ renguin_syscall(struct iframe* frame)
 			result = renguin_sys_arch_prctl(a1, a2);
 			break;
 		case LINUX_prctl:
-			result = renguin_sys_prctl(a1, a2);
+			result = renguin_sys_prctl((int)a1, a2, a3, a4, a5);
+			break;
+		case LINUX_seccomp:
+			result = renguin_sys_seccomp((uint32)a1, (uint32)a2, a3);
 			break;
 		case LINUX_set_tid_address:
 			result = renguin_sys_set_tid_address(a1);
@@ -1455,7 +1495,7 @@ renguin_syscall(struct iframe* frame)
 			break;
 
 		default:
-			log_unimplemented(number);
+			log_unimplemented((uint32)number);
 			result = -LX_ENOSYS;
 			break;
 	}
@@ -1488,6 +1528,6 @@ renguin_syscall(struct iframe* frame)
 		}
 	}
 
-	trace_call(number, a1, a2, a3, result);
+	trace_call((uint32)number, a1, a2, a3, result);
 	frame->ax = (uint64)result;
 }

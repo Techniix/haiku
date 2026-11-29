@@ -329,16 +329,37 @@ probe_executable(const foreign_exec_args* args)
 
 /*!	Batch 14: a claimed program is loaded next, so its team's pending
 	chroot() root must survive the release that comes before the load
-	(path.cpp, renguin_exec_claim_root()). That is the only state the
+	(path.cpp, renguin_exec_claim()). That is the only state the
 	probe changes, and only Renguin's own.
+
+	batch 17 (R1a, security model section 6.2): the exec of a thread with
+	a seccomp mode or no_new_privs claims every image, so that a native one
+	is never started by the kernel's native loader; renguin_load() refuses
+	it. This is the decision on the image the kernel maps, on its open
+	file, after the whole "#!" chain (execve() resolved that).
 */
 status_t
 renguin_probe(const foreign_exec_args* args)
 {
 	status_t status = probe_executable(args);
-	if (status == B_OK && args->team != NULL)
-		renguin_exec_claim_root(args->team->id);
+	if (args->team != NULL
+		&& renguin_exec_claim(args->team->id, status == B_OK)) {
+		return B_OK;
+	}
 	return status;
+}
+
+
+bool
+renguin_is_linux_image(int fd, const uint8* header, size_t headerSize,
+	Team* team)
+{
+	foreign_exec_args args = {};
+	args.team = team;
+	args.fd = fd;
+	args.header = header;
+	args.header_size = headerSize;
+	return probe_executable(&args) == B_OK;
 }
 
 
@@ -824,6 +845,16 @@ renguin_load(foreign_exec_args* args)
 		return B_NO_MEMORY;
 	memset(data, 0, sizeof(*data));
 	MemoryDeleter dataDeleter(data);
+	// R1b: a failed load gives up the chain reference that
+	// renguin_exec_take() moves into the data, with the data.
+	struct ConfinementPutter {
+		renguin_team* data;
+		~ConfinementPutter()
+		{
+			if (data != NULL)
+				renguin_confinement_put(&data->initial_confinement);
+		}
+	} confinementPutter = { data };
 	data->brk_area = -1;
 	data->app_image = -1;
 	strlcpy(data->exe_path, args->path, sizeof(data->exe_path));
@@ -831,8 +862,17 @@ renguin_load(foreign_exec_args* args)
 	renguin_proc_init_team(data);
 	renguin_timers_init(data);
 
-	// batch 14: the root a chroot()ed team had before execve()
-	renguin_exec_take_root(team->id, data->root, sizeof(data->root));
+	// batch 14: the root a chroot()ed team had before execve(); batch 17
+	// (R1a): the exec'ing thread's confinement, which the new program's
+	// main thread keeps (section 3.1), and the refusal of a native image
+	// that a confined exec claimed (renguin_probe()): such an image is
+	// never started, the team ends here as by SIGSEGV (the exec is past its
+	// point of no return; execve() refuses it with EACCES first).
+	if (renguin_exec_take(team->id, data->root, sizeof(data->root),
+			&data->initial_confinement) == B_NOT_ALLOWED) {
+		renguin_exec_refused(team, "a confined thread");
+		return B_NOT_ALLOWED;
+	}
 	struct stat rootStat;
 	data->have_linux_root = vfs_read_stat(-1, data->root[0] != '\0'
 			? data->root : RENGUIN_LINUX_ROOT, true, &rootStat, true) == B_OK
@@ -906,6 +946,7 @@ renguin_load(foreign_exec_args* args)
 		B_APP_IMAGE, &executable);
 
 	renguin_team_threads_init(data);
+	confinementPutter.data = NULL;
 	team->personality_data = dataDeleter.Detach();
 	TRACE("loaded \"%s\": entry %#" B_PRIxADDR ", sp %#" B_PRIxADDR
 		", interpreter base %#" B_PRIxADDR "\n", args->path, args->entry,
@@ -963,7 +1004,7 @@ void
 renguin_team_released(Team* team)
 {
 	// batch 14: the team's pending chroot() root, unless this release
-	// comes before the load of a Linux program (renguin_exec_claim_root()).
+	// comes before the load of a Linux program (renguin_exec_claim()).
 	// A native exec releases the personality here for good: ~Team will
 	// not call this again, so its entry must go now (path.cpp).
 	renguin_exec_release_root(team->id,
@@ -973,6 +1014,7 @@ renguin_team_released(Team* team)
 	if (data != NULL) {
 		renguin_trace_team_released(data);
 		renguin_team_threads_free(data);
+		renguin_confinement_put(&data->initial_confinement);
 		free(data);
 		team->personality_data = NULL;
 	}

@@ -151,9 +151,14 @@ check itself. This covers devices, `/proc` of other processes, and attributes (s
 
   Otherwise the call fails with `EACCES`.
 - **Flags.**
-  - Accepted: `TSYNC`, `TSYNC_ESRCH`, `LOG`, `SPEC_ALLOW`.
+  - Accepted: `TSYNC`, `TSYNC_ESRCH`, `LOG`, `SPEC_ALLOW`. `TSYNC` and `TSYNC_ESRCH` come with R1c;
+    until then (R1b) they fail with `EINVAL`, as on a kernel without `TSYNC`. `SPEC_ALLOW` changes
+    nothing: Haiku's mitigations are not per thread.
   - Refused with `EINVAL`: `NEW_LISTENER`, `WAIT_KILLABLE_RECV`, and any unknown flag. Programs
     written for older kernels then fall back.
+- **Order of the checks**, as Linux's: the flags; the program header (`EFAULT`); the length
+  (`EINVAL`); the install rule (`EACCES`); a NULL program (`EINVAL`); the instructions (`EFAULT`);
+  the checker (`EINVAL`); the mode (`EINVAL`); the chain limit (`ENOMEM`).
 - **Mode changes.** Installing a filter over strict mode fails with `EINVAL`, and so does the reverse.
 
 **Strict mode:** `SECCOMP_SET_MODE_STRICT` and `prctl(PR_SET_SECCOMP, 1)`.
@@ -161,6 +166,12 @@ check itself. This covers devices, `/proc` of other processes, and attributes (s
 - It needs no privilege.
 - Only `read`, `write`, `exit` and `rt_sigreturn` are allowed.
 - Any other call kills the thread with `SIGKILL`.
+- **Deviation:** a strict-mode kill of the team's main thread ends the whole team, because Haiku
+  ends a team when its main thread ends. Linux ends only that thread. The parent sees `SIGKILL`
+  either way.
+- **Deviation:** Linux also disables `RDTSC` for the thread (`disable_TSC()`, `TIF_NOTSC`), so
+  `RDTSC` raises `SIGSEGV`. Renguin does not; that needs per-thread `CR4.TSD` switching in the
+  kernel. No target uses strict mode.
 
 **Other operations, as on Linux:**
 
@@ -168,7 +179,12 @@ check itself. This covers devices, `/proc` of other processes, and attributes (s
   `EOPNOTSUPP`. libseccomp probes with this operation.
 - `SECCOMP_GET_NOTIF_SIZES` returns the sizes, even though no listener can be created.
 - `PR_GET_SECCOMP` returns the mode.
-- `/proc/<pid>/status` shows the `Seccomp:` and `Seccomp_filters:` lines.
+- Before R1b, `SECCOMP_GET_ACTION_AVAIL` and `SECCOMP_GET_NOTIF_SIZES` failed with `EINVAL`, as on a
+  kernel without them. Both reject non-zero flags with `EINVAL`; `GET_ACTION_AVAIL` compares the
+  whole 32-bit value, so an action with data is `EOPNOTSUPP`.
+- `/proc/<pid>/status` shows the `NoNewPrivs:`, `Seccomp:` and `Seccomp_filters:` lines.
+  **Deviation:** Renguin shows them only for the reader's own team. Another team's per-thread data
+  can be freed by its exec or exit while it is read. On Linux these lines are not ptrace-gated.
 - `PTRACE_O_SUSPEND_SECCOMP` and `PTRACE_SECCOMP_GET_FILTER` are refused with `EINVAL`. On Linux they
   need `CAP_SYS_ADMIN` in the initial namespace, and no target uses them.
 
@@ -181,9 +197,16 @@ accepts exactly the programs Linux accepts.
 **Length:**
 
 - A program has from 1 to 4096 instructions.
-- The thread's chain may total at most 32768 instructions: the new program's length, plus 4 for each
-  filter already on the chain (Linux's `MAX_INSNS_PER_PATH`). Past that, the install fails with
-  `ENOMEM`.
+- The thread's chain may total at most 32768 instructions (Linux's `MAX_INSNS_PER_PATH`): the new
+  program's length, plus, for each filter already on the chain, its length and 4. Past that, the
+  install fails with `ENOMEM`.
+- **Correction (R1b):** the lengths in that sum are those of the programs Linux runs, which
+  `bpf_convert_filter()` makes of the classic ones (`seccomp_attach_filter()` adds up `prog->len`,
+  which `bpf_migrate_filter()` sets to the converted length). The conversion adds a 3-instruction
+  prologue; a return of a constant becomes 2 instructions, a division by `X` 5, and a conditional
+  jump 1 or 2, plus 1 for a constant that is negative as an `int`. Seven programs of 4096 classic
+  instructions (4100 converted each) leave room for one of 4036, not 4068. Renguin counts the same
+  way, and the test checks the exact boundary on a Linux host.
 
 **Jumps:**
 
@@ -223,11 +246,15 @@ A program that breaks any of these rules is refused with `EINVAL`.
 
 The interpreter keeps bounds assertions, even where the checker has already proved them.
 
+Further run-time rules of the converted program, kept: comparisons are unsigned 32-bit (a constant
+that is negative as an `int` is compared zero-extended), `BPF_LEN` loads 64, and `RET A` returns the
+whole of `A`.
+
 ### 3.4 The data a filter sees
 
 | Field of `struct seccomp_data` | Value |
 | --- | --- |
-| `nr` | `(int)orig_rax`: the low 32 bits. This is how Linux's `do_syscall_64(int nr)` reads it, since the entry change that ignores the upper half of `rax` (check the version while implementing). Dispatch uses the same value. Today `renguin_syscall()` switches on the full 64-bit value; R1a changes that |
+| `nr` | `(int)orig_rax`: the low 32 bits. This is how Linux 6.1, the version Renguin reports, reads it: `do_syscall_64(struct pt_regs *regs, int nr)` (checked). Dispatch uses the same value (R1a) |
 | `arch` | `AUDIT_ARCH_X86_64` (`0xc000003e`). R13b adds `AUDIT_ARCH_I386` (`0x40000003`) for 32-bit entries |
 | `instruction_pointer` | The address after the `syscall` instruction |
 | `args[0..5]` | `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, all 64 bits |
@@ -254,6 +281,9 @@ x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kerne
   8. `ALLOW`
 - An unknown action value is ranked by its signed value, like any other. If it wins, it acts as
   `KILL_PROCESS` (Linux's `default:` case).
+- `KILL_*` and `LOG` are logged (rate-limited, rule 2.6), as Linux's default `actions_logged`; the
+  other actions only when the filter that gave the result was installed with
+  `SECCOMP_FILTER_FLAG_LOG`.
 
 **The actions:**
 
@@ -268,7 +298,7 @@ x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kerne
 | `LOG` | The call runs and is logged to syslog, rate-limited |
 | `ALLOW` | The call runs |
 
-**`TRAP`.** The call does not run.
+**`TRAP`** (R1b; planned for R1c, done earlier because it is small). The call does not run.
 
 - A `SIGSYS` is forced on the thread. If the signal is blocked or ignored, it is reset to its
   default action, which ends the whole team with a core dump, as Linux's `force_sig_seccomp()` does.
@@ -764,6 +794,20 @@ therefore runs again from user mode and goes through the filter again. Restartin
   - **Where the decision is made.** On the image the loader will map: the probe of the same open
     file, after the whole `#!` chain. The rule covers `execve`, `execveat`, `fexecve` and memfd
     programs.
+    - `execve()` checks the file the `#!` chain ends at first, and fails with `EACCES` for a native
+      ELF. A file that is neither ELF nor `#!` fails with `ENOEXEC`, confined or not, so shells run
+      it themselves.
+    - The kernel's exec then asks Renguin on every path that does not end in a Linux load. For a
+      confined team, `renguin_probe()` claims every image it is shown, and `renguin_load()` refuses
+      a native one. Every path of `foreign_personality_exec()` that would continue natively
+      (an empty or unreadable file, a failed open, an image no personality claims) asks the
+      personality's `native_exec_allowed()` hook first. Without it, the native runtime_loader opens
+      the path again by name, which a rename can point at a native program.
+    - Such a refusal comes after the exec's point of no return. The team ends as by `SIGSEGV`, as
+      Linux's exec does with `force_fatal_sig(SIGSEGV)`.
+    - Renguin has no `execveat` (`ENOSYS`). An exec through `/proc/self/fd/<n>` of a regular file
+      fails with `ENOENT`, because Renguin cannot name the file from its descriptor. Both refusals
+      sit where every exec passes, so an exec by descriptor added later is covered.
   - **Consequence.** A Linux program that sets `no_new_privs` can no longer start native Haiku
     programs.
     - Chromium and Flatpak never start them.
@@ -864,13 +908,20 @@ therefore runs again from user mode and goes through the filter again. Restartin
 ### 6.3 Crashes of confined teams
 
 - A crash of a confined team is handled inside Renguin, as Linux's default action.
-- Today a Linux team's fault may reach native crash handling (the `brand.debugger_fault` path). For a
-  confined team, that changes:
+- Faults and fatal signals of a Linux team reach native debugging only when a debugger is already
+  installed (`foreign_personality_fault()`, `notify_debugger()`). No debugger is started for them;
+  `brand.debugger_fault` tests that case.
+  - The exception was the debug exception (`#DB`). For a Linux thread's self-set trap flag, Haiku
+    read a stale saved DR6. The exception was then ignored, or, with a stale single-step bit, it
+    reached `user_debug_single_stepped()`, which installs the debug_server.
+  - R1a sends such a thread `SIGTRAP` instead, as Linux's `exc_debug_user()` does
+    (`arch_user_debugger.cpp`): `TRAP_TRACE` when DR6 says single step, `TRAP_BRKPT` otherwise.
+- For a confined team:
   - The team's memory is never handed to the native `debug_server`, to Debugger, or to the crash
     notification.
   - If `RLIMIT_CORE` allows a core file, it is written through the team's mount table into its
     working directory, as on Linux. Otherwise no core is written.
-- That native path is checked while implementing R1a, and the exact change is stated in its PR.
+- R1a checked that native path; PR #76 states the change. Core files are R1c.
 - A `#GP` reaches Linux programs as `SIGBUS` today, where Linux sends `SIGSEGV`. That predates batch
   17 and is fixed with R1c, because Chromium's crash handling reads the signal.
 
@@ -913,6 +964,9 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | `restart_syscall` number | The original number is reissued | Section 6.1; tested in R1c |
 | `personality()` with unsupported values | Refused (`EINVAL`) | Linux accepts them; section 7 above |
 | A confined team signalling a native team | Refused (`EPERM`) | A Renguin rule; Linux has no native teams (section 6.2) |
+| Strict mode and `RDTSC` | `RDTSC` keeps working | Linux disables it (`TIF_NOTSC`); needs per-thread `CR4.TSD` switching. Section 3.2 |
+| Strict-mode kill of the main thread | Ends the whole team | Haiku ends a team with its main thread; Linux ends that thread only. The parent sees `SIGKILL` either way. Section 3.2 |
+| `NoNewPrivs:`, `Seccomp:` lines of another team's `/proc/<pid>/status` | Left out | Another team's per-thread data can be freed while it is read. Linux does not gate these lines. Section 3.2 |
 
 ## 8. Review and testing obligations
 

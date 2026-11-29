@@ -36,6 +36,7 @@
 
 #ifdef __x86_64__
 extern bool gHasXsave;
+extern arch_thread gInitialState;
 #else
 extern bool gHasSSE;
 #endif
@@ -218,11 +219,26 @@ get_cpu_state(Thread* thread, iframe* frame, debug_cpu_state* cpuState)
 			// there is only the YMM AVX registers
 			memcpy(&cpuState->extended_registers, frame->fpu,
 				sizeof(cpuState->extended_registers));
+			// what XSAVEC skipped; set_cpu_state loads it back as given
+			x86_complete_user_fpu_state(&cpuState->extended_registers);
 		} else {
 			// Only the "legacy area" saved by fxsave is available
 			memcpy(&cpuState->extended_registers, frame->fpu,
 				sizeof(cpuState->extended_registers.fp_fxsave));
 		}
+	} else {
+		// No saved state (a system call frame): report the initial state
+		// rather than zeros. It is right for the vector registers, which
+		// the system call return clears; the x87 registers and MXCSR keep
+		// their values across a system call and are not saved, so the
+		// debugger sees FNINIT's values for them. (A debugger's FPU write
+		// to such a frame takes effect only for a thread stopped in
+		// restore_signal_frame, the one system call that returns through
+		// frame->fpu.)
+		memcpy(&cpuState->extended_registers, gInitialState.user_fpu_state,
+			min_c(sizeof(cpuState->extended_registers),
+				sizeof(gInitialState.user_fpu_state)));
+		x86_complete_user_fpu_state(&cpuState->extended_registers);
 	}
 #else
 	Thread* thisThread = thread_get_current_thread();
@@ -1005,6 +1021,39 @@ x86_handle_debug_exception(iframe* frame)
 	}
 
 	TRACE(("x86_handle_debug_exception(): DR6: %lx, DR7: %lx\n", dr6, dr7));
+
+	// Renga (batch 17, R1a; docs/design/renguin-security-model.md section
+	// 6.3): a debug exception of a foreign-ABI (Linux) thread with no
+	// debugger installed is one the program caused itself: a single step
+	// after it set the trap flag (popf), or int1. It gets its ABI's SIGTRAP,
+	// as Linux's exc_debug_user() sends it (TRAP_TRACE when DR6.BS says
+	// single step, TRAP_BRKPT otherwise: get_si_code()), and as its int3 does
+	// (x86_handle_breakpoint_exception()). Haiku saves DR6 at kernel entry
+	// only for threads with debugger breakpoints or single-stepping, so for
+	// these threads the saved value was stale: the exception was taken as
+	// spurious and ignored, the trap flag stayed set and the thread trapped
+	// after every instruction; and a stale single-step bit from another
+	// thread's debugging sent it to user_debug_single_stepped(), which
+	// installs the debug_server, which offers the team's memory to Debugger
+	// and the crash report. So DR6 is read here, while it is still the
+	// thread's, and cleared (its status bits are sticky), as Linux does.
+	// With a debugger installed, the native handling below stays.
+	if (IFRAME_IS_USER(frame)
+		&& (thread->flags & THREAD_FLAGS_FOREIGN_ABI) != 0
+		&& (atomic_get(&thread->team->debug_info.flags)
+			& B_TEAM_DEBUG_DEBUGGER_INSTALLED) == 0) {
+		size_t status;
+		asm("mov %%dr6, %0" : "=r"(status));
+		size_t clear = 0xffff0ff0;	// DR6's reset value (Linux DR6_RESERVED)
+		asm volatile("mov %0, %%dr6" : : "r"(clear));
+		bool step = (status & (1 << X86_DR6_BS)) != 0;
+		enable_interrupts();
+		// (the exception type only matters to a debugger; there is none)
+		foreign_personality_fault(thread, SIGTRAP,
+			step ? TRAP_TRACE : TRAP_BRKPT, B_OK, (void*)frame->ip,
+			B_INVALID_OPCODE_EXCEPTION);
+		return;
+	}
 
 	// check, which exception condition applies
 	if (dr6 & X86_DR6_BREAKPOINT_MASK) {

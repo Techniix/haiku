@@ -143,6 +143,14 @@ renguin_team_forked(Team* parent, Team* child)
 		= threadData != NULL ? threadData->fork_request : NULL;
 	data->fork_unmapped_blocked
 		= threadData != NULL ? threadData->unmapped_blocked : 0;
+	// batch 17 (R1a): the child's main thread has the forking thread's
+	// seccomp mode and no_new_privs (rule 2.5), from its first instruction;
+	// R1b: and its filter chain, shared with a reference (the memcpy()
+	// above copied the parent's pointer without one).
+	{
+		const renguin_confinement forking = renguin_current_confinement();
+		renguin_confinement_copy(&data->initial_confinement, &forking);
+	}
 	if (request != NULL) {
 		if ((request->flags & LX_CLONE_CHILD_SETTID) != 0)
 			data->fork_set_child_tid = request->child_tid;
@@ -749,7 +757,7 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 {
 	// Haiku execs only from the team's main thread (exec_team() returns
 	// B_NOT_ALLOWED otherwise, before anything changes). Answer that here,
-	// before any work: above all before renguin_exec_keep_root(), which a
+	// before any work: above all before renguin_exec_keep(), which a
 	// second thread must never reach. Its keep and the failure cleanup
 	// below would replace and then free the root the main thread recorded
 	// for its own exec in progress, and the main thread's new program
@@ -840,6 +848,27 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 		}
 	}
 
+	// batch 17 (R1a, security model section 6.2): a thread with a seccomp
+	// mode or no_new_privs may exec only Linux programs: a native one
+	// would run outside Renguin, with no filter. Decided on the file the
+	// "#!" chain ended at, with the probe the kernel's load uses; the
+	// probe repeats it on the file the kernel opens (renguin_probe()), so
+	// a file replaced in between is still never started natively.
+	const renguin_confinement confinement = renguin_current_confinement();
+	if (renguin_confined(confinement)) {
+		int fd = _kern_open(-1, hostPath, O_RDONLY, 0);
+		if (fd < 0)
+			return renguin_encode(fd);
+		uint8 header[FOREIGN_PERSONALITY_HEADER_SIZE];
+		ssize_t headerSize = _kern_read(fd, 0, header, sizeof(header));
+		bool linuxImage = headerSize > 0
+			&& renguin_is_linux_image(fd, header, headerSize,
+				thread_get_current_thread()->team);
+		_kern_close(fd);
+		if (!linuxImage)
+			return -LX_EACCES;
+	}
+
 	// libroot's flat format (see copy_user_process_args() in team.cpp):
 	// argv pointers, NULL, envp pointers, NULL, then the strings. The
 	// pointers are user addresses inside the block.
@@ -893,6 +922,7 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 	mode_t umask = data != NULL ? data->umask : 022;
 	// batch 14: a chroot()ed team keeps its root in the new program;
 	// without memory for that, execve() fails rather than lose the root.
+	// batch 17: the same for the calling thread's confinement.
 	// The root is copied under the team lock, which chroot() writes it
 	// under, so another thread's chroot() cannot hand over a torn path.
 	// (hostPath is free again: the user area has its copy.)
@@ -902,7 +932,7 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 		MutexLocker locker(data->lock);
 		strlcpy(root, data->root, B_PATH_NAME_LENGTH);
 	}
-	if (renguin_exec_keep_root(team, root) != B_OK) {
+	if (renguin_exec_keep(team, root, &confinement) != B_OK) {
 		vm_delete_area(team, area, true);
 		return -LX_ENOMEM;
 	}
@@ -918,7 +948,7 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 		(const char* const*)base, flatSize, argCount, envCount, umask);
 
 	// Only reached on failure (the program keeps its own root).
-	renguin_exec_keep_root(team, NULL);
+	renguin_exec_keep(team, NULL, NULL);
 	vm_delete_area(team, area, true);
 	return renguin_encode(status);
 }

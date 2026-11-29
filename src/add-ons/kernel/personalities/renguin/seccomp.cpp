@@ -1,0 +1,1305 @@
+/*
+ * Copyright 2026, Renguin contributors.
+ * Distributed under the terms of the MIT License.
+ *
+ * seccomp (batch 17): no_new_privs, strict mode and the seccomp() entry
+ * (R1a), and filter mode (R1b). The specification is
+ * docs/design/renguin-security-model.md, sections 3.1 to 3.6, with rules
+ * 2.1 (fail closed), 2.2 (the check comes first), 2.5 (inheritance is
+ * one-way) and 2.6 (no unbounded logging).
+ *
+ * Linux counterparts (6.1, the version Renguin reports): kernel/seccomp.c
+ * (__secure_computing_strict(), __seccomp_filter(), seccomp_run_filters(),
+ * seccomp_set_mode_filter(), seccomp_prepare_filter(),
+ * seccomp_attach_filter(), seccomp_check_filter(), do_seccomp(),
+ * prctl_set_seccomp(), prctl_get_seccomp(), seccomp_get_action_avail(),
+ * seccomp_get_notif_sizes()), net/core/filter.c (bpf_check_classic(),
+ * chk_code_allowed(), check_load_and_stores(), bpf_convert_filter(), whose
+ * converted program gives the run-time semantics and the length the chain
+ * limit counts) and kernel/sys.c (prctl's PR_SET_NO_NEW_PRIVS and
+ * PR_GET_NO_NEW_PRIVS).
+ *
+ * All of it is per thread (renguin_thread::confinement). A thread that has
+ * no renguin_thread yet (its data is made on demand) has its team's
+ * initial_confinement: what the main thread got from the fork()ing or
+ * exec'ing thread. Threads made by clone() get their creator's. Nothing
+ * clears any of it.
+ *
+ * A filter chain is an immutable list of reference-counted filters, newest
+ * first; each filter holds a reference to the one before it. Threads and
+ * teams that inherited a chain share it (section 3.6). Each stored
+ * confinement holds one reference (renguin_confinement_copy() and
+ * renguin_confinement_put()); a chain is freed when its last holder goes.
+ *
+ * Not yet (R1c): SECCOMP_FILTER_FLAG_TSYNC and TSYNC_ESRCH fail with
+ * EINVAL, as on a kernel without TSYNC (what libseccomp and Chromium fall
+ * back from on a single-threaded process); core files. R7: TRACE with a
+ * tracer. USER_NOTIF is never offered (section 7).
+ */
+
+
+#include "renguin.h"
+#include "linux_defs.h"
+
+#include <KernelExport.h>
+#include <OS.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+#include <AutoDeleter.h>
+
+#include <arch/x86/64/iframe.h>
+#include <kernel.h>
+#include <ksignal.h>
+#include <team.h>
+#include <thread.h>
+#include <util/AutoLock.h>
+#include <util/ThreadAutoLock.h>
+
+#include <signal.h>
+#include <sys/wait.h>
+
+
+// prctl() options (include/uapi/linux/prctl.h)
+#define LX_PR_GET_SECCOMP			21
+#define LX_PR_SET_SECCOMP			22
+#define LX_PR_SET_NO_NEW_PRIVS		38
+#define LX_PR_GET_NO_NEW_PRIVS		39
+
+// seccomp() operations (include/uapi/linux/seccomp.h)
+#define LX_SECCOMP_SET_MODE_STRICT	0
+#define LX_SECCOMP_SET_MODE_FILTER	1
+#define LX_SECCOMP_GET_ACTION_AVAIL	2
+#define LX_SECCOMP_GET_NOTIF_SIZES	3
+
+// SECCOMP_SET_MODE_FILTER flags
+#define LX_SECCOMP_FILTER_FLAG_TSYNC				(1u << 0)
+#define LX_SECCOMP_FILTER_FLAG_LOG					(1u << 1)
+#define LX_SECCOMP_FILTER_FLAG_SPEC_ALLOW			(1u << 2)
+#define LX_SECCOMP_FILTER_FLAG_NEW_LISTENER			(1u << 3)
+#define LX_SECCOMP_FILTER_FLAG_TSYNC_ESRCH			(1u << 4)
+#define LX_SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV	(1u << 5)
+
+// Filter return values
+#define LX_SECCOMP_RET_KILL_PROCESS	0x80000000u
+#define LX_SECCOMP_RET_KILL_THREAD	0x00000000u
+#define LX_SECCOMP_RET_TRAP			0x00030000u
+#define LX_SECCOMP_RET_ERRNO		0x00050000u
+#define LX_SECCOMP_RET_USER_NOTIF	0x7fc00000u
+#define LX_SECCOMP_RET_TRACE		0x7ff00000u
+#define LX_SECCOMP_RET_LOG			0x7ffc0000u
+#define LX_SECCOMP_RET_ALLOW		0x7fff0000u
+#define LX_SECCOMP_RET_ACTION_FULL	0xffff0000u
+#define LX_SECCOMP_RET_DATA			0x0000ffffu
+
+#define LX_MAX_ERRNO				4095
+#define LX_AUDIT_ARCH_X86_64		0xc000003eu
+#define LX_CAP_SYS_ADMIN			21
+
+// classic BPF (include/uapi/linux/bpf_common.h, filter.h)
+#define BPF_LD		0x00
+#define BPF_LDX		0x01
+#define BPF_ST		0x02
+#define BPF_STX		0x03
+#define BPF_ALU		0x04
+#define BPF_JMP		0x05
+#define BPF_RET		0x06
+#define BPF_MISC	0x07
+#define BPF_W		0x00
+#define BPF_H		0x08
+#define BPF_B		0x10
+#define BPF_IMM		0x00
+#define BPF_ABS		0x20
+#define BPF_IND		0x40
+#define BPF_MEM		0x60
+#define BPF_LEN		0x80
+#define BPF_MSH		0xa0
+#define BPF_ADD		0x00
+#define BPF_SUB		0x10
+#define BPF_MUL		0x20
+#define BPF_DIV		0x30
+#define BPF_OR		0x40
+#define BPF_AND		0x50
+#define BPF_LSH		0x60
+#define BPF_RSH		0x70
+#define BPF_NEG		0x80
+#define BPF_MOD		0x90
+#define BPF_XOR		0xa0
+#define BPF_JA		0x00
+#define BPF_JEQ		0x10
+#define BPF_JGT		0x20
+#define BPF_JGE		0x30
+#define BPF_JSET	0x40
+#define BPF_K		0x00
+#define BPF_X		0x08
+#define BPF_A		0x10
+#define BPF_TAX		0x00
+#define BPF_TXA		0x80
+#define BPF_OP(code)	((code) & 0xf0)
+
+#define BPF_MAXINSNS		4096
+#define BPF_MEMWORDS		16
+#define MAX_INSNS_PER_PATH	32768
+	// Linux's (1 << 18) / sizeof(struct sock_filter)
+
+// The calls strict mode allows: Linux's mode1_syscalls for x86-64
+// (__NR_seccomp_read, _write, _exit, _sigreturn). exit_group is not one of
+// them.
+static const int kStrictModeCalls[] = {
+	0,		// read
+	1,		// write
+	60,		// exit
+	15,		// rt_sigreturn
+};
+
+
+struct linux_sock_filter {
+	uint16	code;
+	uint8	jt;
+	uint8	jf;
+	uint32	k;
+};
+static_assert(sizeof(linux_sock_filter) == 8, "Linux ABI");
+
+struct linux_sock_fprog {
+	uint16	len;
+	uint16	__pad[3];
+	uint64	filter;
+};
+static_assert(sizeof(linux_sock_fprog) == 16, "Linux ABI");
+
+// struct seccomp_data (section 3.4)
+struct linux_seccomp_data {
+	int32	nr;
+	uint32	arch;
+	uint64	instruction_pointer;
+	uint64	args[6];
+};
+static_assert(sizeof(linux_seccomp_data) == 64, "Linux ABI");
+
+struct linux_seccomp_notif_sizes {
+	uint16	seccomp_notif;
+	uint16	seccomp_notif_resp;
+	uint16	seccomp_data;
+};
+
+
+struct renguin_seccomp_filter {
+	int32		refs;
+	renguin_seccomp_filter* prev;	// the older filter (a reference), or NULL
+	uint32		count;				// filters on the chain, this one included
+	uint32		path_insns;			// Linux's chain length up to and with
+									// this filter: its converted length + 4,
+									// plus the older filters'
+	bool		log;				// SECCOMP_FILTER_FLAG_LOG
+	uint16		length;
+	linux_sock_filter insns[];		// as seccomp_check_filter() left them
+};
+
+
+// #pragma mark - chains
+
+
+static void
+filter_acquire(renguin_seccomp_filter* filter)
+{
+	if (filter != NULL)
+		atomic_add(&filter->refs, 1);
+}
+
+
+//! Releases a reference; frees the filters whose last one it was, without
+//! recursion (a chain may hold thousands).
+static void
+filter_put(renguin_seccomp_filter* filter)
+{
+	while (filter != NULL && atomic_add(&filter->refs, -1) == 1) {
+		renguin_seccomp_filter* prev = filter->prev;
+		free(filter);
+		filter = prev;
+	}
+}
+
+
+void
+renguin_confinement_copy(renguin_confinement* to,
+	const renguin_confinement* from)
+{
+	filter_acquire(from->filter);
+	*to = *from;
+}
+
+
+void
+renguin_confinement_put(renguin_confinement* confinement)
+{
+	renguin_seccomp_filter* filter = confinement->filter;
+	confinement->filter = NULL;
+	filter_put(filter);
+}
+
+
+static renguin_confinement
+no_confinement()
+{
+	renguin_confinement confinement;
+	confinement.seccomp_mode = RENGUIN_SECCOMP_MODE_DISABLED;
+	confinement.no_new_privs = false;
+	confinement.filter = NULL;
+	return confinement;
+}
+
+
+/*!	The calling thread's confinement. Its chain pointer is borrowed: only
+	the thread itself replaces its chain, and its team's initial one never
+	changes, so it stays valid while the thread runs; store it only with
+	renguin_confinement_copy().
+*/
+renguin_confinement
+renguin_current_confinement()
+{
+	Thread* thread = thread_get_current_thread();
+	renguin_thread* data = (renguin_thread*)thread->personality_data;
+	if (data != NULL)
+		return data->confinement;
+	renguin_team* teamData = (renguin_team*)thread->team->personality_data;
+	if (teamData != NULL)
+		return teamData->initial_confinement;
+	return no_confinement();
+}
+
+
+/*!	/proc/<pid>/status and /proc/<pid>/task/<tid>/status ("NoNewPrivs:",
+	"Seccomp:", "Seccomp_filters:"): a thread of the calling team only.
+	Another team's per-thread data can go away while it is read (its exec
+	or exit frees it without a lock a reader could take), so those lines
+	are left out for other teams until R7 brings the ptrace access check
+	that /proc of other teams needs anyway (section 6.2). The chain's
+	length is read under the team lock, which a thread's data is freed
+	under; the returned filter pointer is NULL.
+*/
+bool
+renguin_thread_confinement(team_id team, thread_id thread,
+	renguin_confinement* confinement, uint32* filterCount)
+{
+	Thread* current = thread_get_current_thread();
+	if (current->team->id != team)
+		return false;
+	renguin_team* teamData = (renguin_team*)current->team->personality_data;
+	if (teamData == NULL)
+		return false;
+	if (thread <= 0) {
+		// /proc/<pid>/status is the main thread's, as Linux's is the
+		// thread group leader's
+		if (current->team->main_thread == NULL)
+			return false;
+		thread = current->team->main_thread->id;
+	}
+
+	const renguin_confinement* found = NULL;
+	MutexLocker locker(teamData->lock);
+	if (thread == current->id) {
+		renguin_thread* data = (renguin_thread*)current->personality_data;
+		found = data != NULL ? &data->confinement
+			: &teamData->initial_confinement;
+	} else {
+		for (renguin_thread* data = teamData->threads; data != NULL;
+				data = data->next) {
+			if (data->id == thread) {
+				found = &data->confinement;
+				break;
+			}
+		}
+		// a thread without data of its own yet
+		if (found == NULL)
+			found = &teamData->initial_confinement;
+	}
+	*confinement = *found;
+	confinement->filter = NULL;
+	*filterCount = found->filter != NULL ? found->filter->count : 0;
+	return true;
+}
+
+
+// #pragma mark - logging
+
+
+/*!	Rule 2.6: at most 10 messages in 5 seconds, for all teams together, as
+	the kernel's printk_ratelimit() bounds Linux's audit_seccomp() output
+	when no audit daemon runs.
+*/
+static bool
+log_allowed()
+{
+	static int64 sWindowStart = 0;
+	static int32 sInWindow = 0;
+	bigtime_t now = system_time();
+	int64 start = atomic_get64(&sWindowStart);
+	if (now - start > 5000000
+		&& atomic_test_and_set64(&sWindowStart, now, start) == start) {
+		atomic_set(&sInWindow, 0);
+	}
+	return atomic_add(&sInWindow, 1) < 10;
+}
+
+
+static const char*
+action_name(uint32 action)
+{
+	switch (action) {
+		case LX_SECCOMP_RET_KILL_PROCESS:	return "kill_process";
+		case LX_SECCOMP_RET_KILL_THREAD:	return "kill_thread";
+		case LX_SECCOMP_RET_TRAP:			return "trap";
+		case LX_SECCOMP_RET_ERRNO:			return "errno";
+		case LX_SECCOMP_RET_USER_NOTIF:		return "user_notif";
+		case LX_SECCOMP_RET_TRACE:			return "trace";
+		case LX_SECCOMP_RET_LOG:			return "log";
+		case LX_SECCOMP_RET_ALLOW:			return "allow";
+	}
+	return "unknown (kill_process)";
+}
+
+
+//! Linux's audit_seccomp() line, to syslog, rate-limited.
+static void
+log_action(Thread* thread, const linux_seccomp_data& data, uint32 result)
+{
+	if (!log_allowed())
+		return;
+	dprintf("renguin: seccomp: team %" B_PRId32 " thread %" B_PRId32
+		" (%s): system call %" B_PRId32 " at %#" B_PRIx64 ": %s (%#"
+		B_PRIx32 ")\n", thread->team->id, thread->id, thread->team->Name(),
+		data.nr, data.instruction_pointer,
+		action_name(result & LX_SECCOMP_RET_ACTION_FULL), result);
+}
+
+
+// #pragma mark - ending threads and teams
+
+
+/*!	A call the thread's seccomp mode does not allow: the thread ends as if
+	by SIGKILL, before the call runs (Linux's do_exit(SIGKILL) in
+	__secure_computing_strict()). A thread other than the main thread ends
+	alone, as on Linux: its robust futexes and its clear-TID word are
+	released as for exit(). The main thread's end ends the team on Haiku,
+	so for it the team is killed with SIGKILL: its parent sees SIGKILL, as
+	a Linux parent does once the process is gone. (The other threads end
+	with it; Linux would let them run on. Renguin already has that
+	deviation for exit() of the main thread, see renguin_thread_exit().)
+*/
+static void
+seccomp_kill(Thread* thread, int number, const char* mode)
+{
+	// rule 2.6: rate-limited
+	if (log_allowed()) {
+		dprintf("renguin: team %" B_PRId32 " thread %" B_PRId32 ": seccomp "
+			"%s mode: system call %d is not allowed, the thread is killed\n",
+			thread->team->id, thread->id, mode, number);
+	}
+
+	Team* team = thread->team;
+	if (thread != team->main_thread) {
+		// The thread ends on its way back to userland (_user_exit_thread()
+		// returns, as for exit()), before any user instruction.
+		renguin_thread_exit(SIGKILL);
+		return;
+	}
+
+	Signal signal(SIGKILL, SI_USER, B_OK, team->id);
+	send_signal_to_team_id(team->id, signal, 0);
+		// handled on the way back to userland, before any user instruction
+}
+
+
+/*!	KILL_PROCESS (and an unknown action, and a filter mode without a
+	chain): every thread of the team ends, and the parent sees SIGSYS, as
+	after Linux's force_sig_seccomp(..., true). The exit status is set
+	first (the kernel keeps the first one set, see handle_signals()), then
+	a SIGKILL that nothing can catch ends the team on the way back to
+	userland, before any user instruction. No core file is written yet
+	(R1c, section 6.3), so the status has no core flag.
+*/
+static void
+kill_team_sigsys(Thread* thread)
+{
+	Team* team = thread->team;
+	team->Lock();
+	if (!team->exit.initialized) {
+		team->exit.reason = CLD_KILLED;
+		team->exit.signal = SIGSYS;
+		team->exit.signaling_user = team->real_uid;
+		team->exit.status = 0;
+		team->exit.initialized = true;
+	}
+	team->Unlock();
+
+	Signal signal(SIGKILL, SI_USER, B_OK, team->id);
+	send_signal_to_team_id(team->id, signal, 0);
+}
+
+
+/*!	KILL_THREAD: the calling thread ends as by SIGSYS (Linux's
+	do_exit(SIGSYS)). As for strict mode, the main thread's end ends the
+	team on Haiku, so for it the team ends with SIGSYS, which is what Linux
+	does when the thread is the last one.
+*/
+static void
+kill_thread_sigsys(Thread* thread)
+{
+	if (thread != thread->team->main_thread) {
+		renguin_thread_exit(SIGSYS);
+			// frees the thread's data: nothing may use it afterwards
+		return;
+	}
+	kill_team_sigsys(thread);
+}
+
+
+/*!	TRAP (section 3.5): the call does not run; rax is set back to the call
+	number (syscall_rollback()), and a SIGSYS is forced on the thread with
+	si_code SYS_SECCOMP, si_errno the action's data, si_call_addr the
+	address after the syscall instruction, si_syscall the number and
+	si_arch the arch (siginfo_from_haiku() turns RENGUIN_SI_SECCOMP into
+	them). As Linux's force_sig_info_to_task(..., HANDLER_CURRENT): if
+	SIGSYS is blocked or ignored, its action is reset to the default, and
+	it is unblocked, so it ends the team. The handler's changes to the
+	frame are what rt_sigreturn restores.
+*/
+static void
+force_sigsys(Thread* thread, iframe* frame, const linux_seccomp_data& data,
+	uint32 result)
+{
+	frame->ax = frame->orig_rax;
+
+	Team* team = thread->team;
+	{
+		TeamLocker teamLocker(team);
+		struct sigaction& action = team->SignalActionFor(SIGSYS);
+		InterruptsSpinLocker locker(team->signal_lock);
+		bool blocked = (thread->sig_block_mask & SIGNAL_TO_MASK(SIGSYS)) != 0;
+		if (blocked || action.sa_handler == SIG_IGN) {
+			action.sa_handler = SIG_DFL;
+			if (blocked)
+				thread->sig_block_mask &= ~SIGNAL_TO_MASK(SIGSYS);
+		}
+	}
+
+	Signal signal(SIGSYS, RENGUIN_SI_SECCOMP,
+		(int32)(result & LX_SECCOMP_RET_DATA), team->id);
+	signal.SetAddress((void*)(addr_t)data.instruction_pointer);
+	signal.SetStatus(data.nr);
+	union sigval value;
+	value.sival_ptr = (void*)(addr_t)data.arch;
+	signal.SetUserValue(value);
+	if (send_signal_to_thread(thread, signal,
+			SIGNAL_FLAG_QUEUING_REQUIRED | B_DO_NOT_RESCHEDULE) != B_OK) {
+		// No room for the signal's information: never let the program go
+		// on as if the call had run (rule 2.1).
+		kill_team_sigsys(thread);
+	}
+}
+
+
+// #pragma mark - the checker (install time, section 3.3)
+
+
+//! net/core/filter.c chk_code_allowed()
+static bool
+code_allowed(uint16 code)
+{
+	switch (code) {
+		case BPF_ALU | BPF_ADD | BPF_K: case BPF_ALU | BPF_ADD | BPF_X:
+		case BPF_ALU | BPF_SUB | BPF_K: case BPF_ALU | BPF_SUB | BPF_X:
+		case BPF_ALU | BPF_MUL | BPF_K: case BPF_ALU | BPF_MUL | BPF_X:
+		case BPF_ALU | BPF_DIV | BPF_K: case BPF_ALU | BPF_DIV | BPF_X:
+		case BPF_ALU | BPF_MOD | BPF_K: case BPF_ALU | BPF_MOD | BPF_X:
+		case BPF_ALU | BPF_AND | BPF_K: case BPF_ALU | BPF_AND | BPF_X:
+		case BPF_ALU | BPF_OR | BPF_K: case BPF_ALU | BPF_OR | BPF_X:
+		case BPF_ALU | BPF_XOR | BPF_K: case BPF_ALU | BPF_XOR | BPF_X:
+		case BPF_ALU | BPF_LSH | BPF_K: case BPF_ALU | BPF_LSH | BPF_X:
+		case BPF_ALU | BPF_RSH | BPF_K: case BPF_ALU | BPF_RSH | BPF_X:
+		case BPF_ALU | BPF_NEG:
+		case BPF_LD | BPF_W | BPF_ABS: case BPF_LD | BPF_H | BPF_ABS:
+		case BPF_LD | BPF_B | BPF_ABS: case BPF_LD | BPF_W | BPF_LEN:
+		case BPF_LD | BPF_W | BPF_IND: case BPF_LD | BPF_H | BPF_IND:
+		case BPF_LD | BPF_B | BPF_IND: case BPF_LD | BPF_IMM:
+		case BPF_LD | BPF_MEM:
+		case BPF_LDX | BPF_W | BPF_LEN: case BPF_LDX | BPF_B | BPF_MSH:
+		case BPF_LDX | BPF_IMM: case BPF_LDX | BPF_MEM:
+		case BPF_ST: case BPF_STX:
+		case BPF_MISC | BPF_TAX: case BPF_MISC | BPF_TXA:
+		case BPF_RET | BPF_K: case BPF_RET | BPF_A:
+		case BPF_JMP | BPF_JA:
+		case BPF_JMP | BPF_JEQ | BPF_K: case BPF_JMP | BPF_JEQ | BPF_X:
+		case BPF_JMP | BPF_JGE | BPF_K: case BPF_JMP | BPF_JGE | BPF_X:
+		case BPF_JMP | BPF_JGT | BPF_K: case BPF_JMP | BPF_JGT | BPF_X:
+		case BPF_JMP | BPF_JSET | BPF_K: case BPF_JMP | BPF_JSET | BPF_X:
+			return true;
+	}
+	return false;
+}
+
+
+static bool
+is_conditional_jump(uint16 code)
+{
+	switch (code) {
+		case BPF_JMP | BPF_JEQ | BPF_K: case BPF_JMP | BPF_JEQ | BPF_X:
+		case BPF_JMP | BPF_JGE | BPF_K: case BPF_JMP | BPF_JGE | BPF_X:
+		case BPF_JMP | BPF_JGT | BPF_K: case BPF_JMP | BPF_JGT | BPF_X:
+		case BPF_JMP | BPF_JSET | BPF_K: case BPF_JMP | BPF_JSET | BPF_X:
+			return true;
+	}
+	return false;
+}
+
+
+/*!	net/core/filter.c check_load_and_stores(): every read of M[k] follows
+	a write of it on every path. Linux's algorithm, unchanged: a linear
+	walk that carries the cells known to be written, intersected at each
+	jump target with what every jump to it carried (a jump resets the
+	walk's set, a return does not).
+*/
+static status_t
+check_load_and_stores(const linux_sock_filter* filter, int length)
+{
+	uint16* masks = (uint16*)malloc(length * sizeof(uint16));
+	if (masks == NULL)
+		return B_NO_MEMORY;
+	memset(masks, 0xff, length * sizeof(uint16));
+
+	status_t status = B_OK;
+	uint16 memvalid = 0;
+	for (int pc = 0; pc < length && status == B_OK; pc++) {
+		memvalid &= masks[pc];
+		const linux_sock_filter& insn = filter[pc];
+		switch (insn.code) {
+			case BPF_ST:
+			case BPF_STX:
+				memvalid |= (uint16)(1 << insn.k);
+				break;
+			case BPF_LD | BPF_MEM:
+			case BPF_LDX | BPF_MEM:
+				if ((memvalid & (1 << insn.k)) == 0)
+					status = B_BAD_VALUE;
+				break;
+			case BPF_JMP | BPF_JA:
+				masks[pc + 1 + insn.k] &= memvalid;
+				memvalid = 0xffff;
+				break;
+			default:
+				if (is_conditional_jump(insn.code)) {
+					masks[pc + 1 + insn.jt] &= memvalid;
+					masks[pc + 1 + insn.jf] &= memvalid;
+					memvalid = 0xffff;
+				}
+				break;
+		}
+	}
+	free(masks);
+	return status;
+}
+
+
+/*!	net/core/filter.c bpf_check_classic(), for a program of 1 to 4096
+	instructions. Linux's check of ancillary loads (k >= SKF_AD_OFF) is
+	left out: seccomp_check_filter() refuses every such load anyway, with
+	the same EINVAL.
+*/
+static status_t
+check_classic(const linux_sock_filter* filter, int length)
+{
+	for (int pc = 0; pc < length; pc++) {
+		const linux_sock_filter& insn = filter[pc];
+		if (!code_allowed(insn.code))
+			return B_BAD_VALUE;
+		switch (insn.code) {
+			case BPF_ALU | BPF_DIV | BPF_K:
+			case BPF_ALU | BPF_MOD | BPF_K:
+				if (insn.k == 0)
+					return B_BAD_VALUE;
+				break;
+			case BPF_ALU | BPF_LSH | BPF_K:
+			case BPF_ALU | BPF_RSH | BPF_K:
+				if (insn.k >= 32)
+					return B_BAD_VALUE;
+				break;
+			case BPF_LD | BPF_MEM:
+			case BPF_LDX | BPF_MEM:
+			case BPF_ST:
+			case BPF_STX:
+				if (insn.k >= BPF_MEMWORDS)
+					return B_BAD_VALUE;
+				break;
+			case BPF_JMP | BPF_JA:
+				if (insn.k >= (uint32)(length - pc - 1))
+					return B_BAD_VALUE;
+				break;
+			default:
+				if (is_conditional_jump(insn.code)
+					&& (pc + insn.jt + 1 >= length
+						|| pc + insn.jf + 1 >= length)) {
+					return B_BAD_VALUE;
+				}
+				break;
+		}
+	}
+
+	uint16 last = filter[length - 1].code;
+	if (last != (BPF_RET | BPF_K) && last != (BPF_RET | BPF_A))
+		return B_BAD_VALUE;
+	return check_load_and_stores(filter, length);
+}
+
+
+/*!	kernel/seccomp.c seccomp_check_filter(): the instructions seccomp
+	allows, with its rewrites. A word load from struct seccomp_data must be
+	aligned and inside it; it becomes BPF_LDX | BPF_W | BPF_ABS, which the
+	interpreter reads as "A = the word at k of the data" (as Linux's
+	converter does). The length loads become loads of 64. Everything else
+	(non-word and packet-relative loads, BPF_MOD) is refused.
+*/
+static status_t
+check_seccomp(linux_sock_filter* filter, int length)
+{
+	for (int pc = 0; pc < length; pc++) {
+		linux_sock_filter& insn = filter[pc];
+		switch (insn.code) {
+			case BPF_LD | BPF_W | BPF_ABS:
+				insn.code = BPF_LDX | BPF_W | BPF_ABS;
+				if (insn.k >= sizeof(linux_seccomp_data) || (insn.k & 3) != 0)
+					return B_BAD_VALUE;
+				continue;
+			case BPF_LD | BPF_W | BPF_LEN:
+				insn.code = BPF_LD | BPF_IMM;
+				insn.k = sizeof(linux_seccomp_data);
+				continue;
+			case BPF_LDX | BPF_W | BPF_LEN:
+				insn.code = BPF_LDX | BPF_IMM;
+				insn.k = sizeof(linux_seccomp_data);
+				continue;
+			case BPF_RET | BPF_K: case BPF_RET | BPF_A:
+			case BPF_ALU | BPF_ADD | BPF_K: case BPF_ALU | BPF_ADD | BPF_X:
+			case BPF_ALU | BPF_SUB | BPF_K: case BPF_ALU | BPF_SUB | BPF_X:
+			case BPF_ALU | BPF_MUL | BPF_K: case BPF_ALU | BPF_MUL | BPF_X:
+			case BPF_ALU | BPF_DIV | BPF_K: case BPF_ALU | BPF_DIV | BPF_X:
+			case BPF_ALU | BPF_AND | BPF_K: case BPF_ALU | BPF_AND | BPF_X:
+			case BPF_ALU | BPF_OR | BPF_K: case BPF_ALU | BPF_OR | BPF_X:
+			case BPF_ALU | BPF_XOR | BPF_K: case BPF_ALU | BPF_XOR | BPF_X:
+			case BPF_ALU | BPF_LSH | BPF_K: case BPF_ALU | BPF_LSH | BPF_X:
+			case BPF_ALU | BPF_RSH | BPF_K: case BPF_ALU | BPF_RSH | BPF_X:
+			case BPF_ALU | BPF_NEG:
+			case BPF_LD | BPF_IMM: case BPF_LDX | BPF_IMM:
+			case BPF_MISC | BPF_TAX: case BPF_MISC | BPF_TXA:
+			case BPF_LD | BPF_MEM: case BPF_LDX | BPF_MEM:
+			case BPF_ST: case BPF_STX:
+			case BPF_JMP | BPF_JA:
+			case BPF_JMP | BPF_JEQ | BPF_K: case BPF_JMP | BPF_JEQ | BPF_X:
+			case BPF_JMP | BPF_JGE | BPF_K: case BPF_JMP | BPF_JGE | BPF_X:
+			case BPF_JMP | BPF_JGT | BPF_K: case BPF_JMP | BPF_JGT | BPF_X:
+			case BPF_JMP | BPF_JSET | BPF_K: case BPF_JMP | BPF_JSET | BPF_X:
+				continue;
+			default:
+				return B_BAD_VALUE;
+		}
+	}
+	return B_OK;
+}
+
+
+/*!	The length Linux's chain limit counts for a checked program: that of
+	the program bpf_convert_filter() makes of it (seccomp_attach_filter()
+	adds up prog->len, which bpf_migrate_filter() set to the converted
+	length). That is a 3-instruction prologue (A = 0, X = 0, the context
+	register), then 1 per instruction, except a return of a constant (2),
+	a division by X (5: the check for X == 0 and its "return 0"), and a
+	conditional jump: 1 when its false branch is the next instruction (or,
+	for JEQ, JGT and JGE, its true branch), else 2, plus 1 when it compares
+	with a constant that is negative as an int.
+*/
+static uint32
+converted_length(const linux_sock_filter* filter, int length)
+{
+	uint32 total = 3;
+	for (int pc = 0; pc < length; pc++) {
+		const linux_sock_filter& insn = filter[pc];
+		if (insn.code == (BPF_RET | BPF_K))
+			total += 2;
+		else if (insn.code == (BPF_ALU | BPF_DIV | BPF_X))
+			total += 5;
+		else if (is_conditional_jump(insn.code)) {
+			if ((insn.code & BPF_X) == 0 && (int32)insn.k < 0)
+				total++;
+			if (insn.jf == 0
+				|| (insn.jt == 0 && BPF_OP(insn.code) != BPF_JSET)) {
+				total++;
+			} else
+				total += 2;
+		} else
+			total++;
+	}
+	return total;
+}
+
+
+// #pragma mark - the interpreter (run time, section 3.3)
+
+
+/*!	Runs one checked program on \a data, with the semantics of Linux's
+	converted program: A and X start at 0, arithmetic is 32-bit unsigned,
+	a shift by X shifts by X & 31, a division by X == 0 returns 0
+	(KILL_THREAD). The checker has proved every bound; the interpreter
+	checks them again and returns KILL_PROCESS if one fails (rule 2.1).
+	Jumps only go forward, so it ends after at most length steps.
+*/
+static uint32
+run_filter(const renguin_seccomp_filter* filter,
+	const linux_seccomp_data* data)
+{
+	const linux_sock_filter* insns = filter->insns;
+	const uint32 length = filter->length;
+	uint32 A = 0, X = 0;
+	uint32 M[BPF_MEMWORDS];
+	memset(M, 0, sizeof(M));
+	const uint8* bytes = (const uint8*)data;
+
+	for (uint32 pc = 0; pc < length; pc++) {
+		const linux_sock_filter& insn = insns[pc];
+		const uint32 k = insn.k;
+		switch (insn.code) {
+			case BPF_LDX | BPF_W | BPF_ABS:
+				// seccomp_check_filter()'s rewrite: A = the data's word at k
+				if (k > sizeof(*data) - 4 || (k & 3) != 0)
+					return LX_SECCOMP_RET_KILL_PROCESS;
+				memcpy(&A, bytes + k, 4);
+				break;
+			case BPF_LD | BPF_IMM:
+				A = k;
+				break;
+			case BPF_LDX | BPF_IMM:
+				X = k;
+				break;
+			case BPF_LD | BPF_MEM:
+				if (k >= BPF_MEMWORDS)
+					return LX_SECCOMP_RET_KILL_PROCESS;
+				A = M[k];
+				break;
+			case BPF_LDX | BPF_MEM:
+				if (k >= BPF_MEMWORDS)
+					return LX_SECCOMP_RET_KILL_PROCESS;
+				X = M[k];
+				break;
+			case BPF_ST:
+				if (k >= BPF_MEMWORDS)
+					return LX_SECCOMP_RET_KILL_PROCESS;
+				M[k] = A;
+				break;
+			case BPF_STX:
+				if (k >= BPF_MEMWORDS)
+					return LX_SECCOMP_RET_KILL_PROCESS;
+				M[k] = X;
+				break;
+			case BPF_MISC | BPF_TAX:
+				X = A;
+				break;
+			case BPF_MISC | BPF_TXA:
+				A = X;
+				break;
+
+			case BPF_ALU | BPF_ADD | BPF_K:	A += k; break;
+			case BPF_ALU | BPF_ADD | BPF_X:	A += X; break;
+			case BPF_ALU | BPF_SUB | BPF_K:	A -= k; break;
+			case BPF_ALU | BPF_SUB | BPF_X:	A -= X; break;
+			case BPF_ALU | BPF_MUL | BPF_K:	A *= k; break;
+			case BPF_ALU | BPF_MUL | BPF_X:	A *= X; break;
+			case BPF_ALU | BPF_DIV | BPF_K:
+				if (k == 0)
+					return LX_SECCOMP_RET_KILL_PROCESS;
+				A /= k;
+				break;
+			case BPF_ALU | BPF_DIV | BPF_X:
+				if (X == 0)
+					return 0;
+				A /= X;
+				break;
+			case BPF_ALU | BPF_AND | BPF_K:	A &= k; break;
+			case BPF_ALU | BPF_AND | BPF_X:	A &= X; break;
+			case BPF_ALU | BPF_OR | BPF_K:	A |= k; break;
+			case BPF_ALU | BPF_OR | BPF_X:	A |= X; break;
+			case BPF_ALU | BPF_XOR | BPF_K:	A ^= k; break;
+			case BPF_ALU | BPF_XOR | BPF_X:	A ^= X; break;
+			case BPF_ALU | BPF_LSH | BPF_K:
+				if (k >= 32)
+					return LX_SECCOMP_RET_KILL_PROCESS;
+				A <<= k;
+				break;
+			case BPF_ALU | BPF_LSH | BPF_X:	A <<= (X & 31); break;
+			case BPF_ALU | BPF_RSH | BPF_K:
+				if (k >= 32)
+					return LX_SECCOMP_RET_KILL_PROCESS;
+				A >>= k;
+				break;
+			case BPF_ALU | BPF_RSH | BPF_X:	A >>= (X & 31); break;
+			case BPF_ALU | BPF_NEG:			A = 0u - A; break;
+
+			case BPF_JMP | BPF_JA:
+				if (k >= length - pc - 1)
+					return LX_SECCOMP_RET_KILL_PROCESS;
+				pc += k;
+				break;
+			case BPF_JMP | BPF_JEQ | BPF_K:
+			case BPF_JMP | BPF_JEQ | BPF_X:
+			case BPF_JMP | BPF_JGT | BPF_K:
+			case BPF_JMP | BPF_JGT | BPF_X:
+			case BPF_JMP | BPF_JGE | BPF_K:
+			case BPF_JMP | BPF_JGE | BPF_X:
+			case BPF_JMP | BPF_JSET | BPF_K:
+			case BPF_JMP | BPF_JSET | BPF_X:
+			{
+				const uint32 operand = (insn.code & BPF_X) != 0 ? X : k;
+				bool taken;
+				switch (BPF_OP(insn.code)) {
+					case BPF_JEQ:	taken = A == operand; break;
+					case BPF_JGT:	taken = A > operand; break;
+					case BPF_JGE:	taken = A >= operand; break;
+					default:		taken = (A & operand) != 0; break;
+				}
+				const uint32 offset = taken ? insn.jt : insn.jf;
+				if (offset >= length - pc - 1)
+					return LX_SECCOMP_RET_KILL_PROCESS;
+				pc += offset;
+				break;
+			}
+
+			case BPF_RET | BPF_K:
+				return k;
+			case BPF_RET | BPF_A:
+				return A;
+
+			default:
+				// not a checked program (rule 2.1)
+				return LX_SECCOMP_RET_KILL_PROCESS;
+		}
+	}
+	// The checker requires a return as the last instruction.
+	return LX_SECCOMP_RET_KILL_PROCESS;
+}
+
+
+/*!	seccomp_run_filters(): every filter, newest first; the lowest action,
+	compared as a signed 32-bit value (ACTION_ONLY()), wins, and on a tie
+	the first one found (the newest) gives the data. \a _match is the
+	filter that gave the result, or NULL for ALLOW.
+*/
+static uint32
+run_filters(const renguin_seccomp_filter* chain,
+	const linux_seccomp_data* data, const renguin_seccomp_filter** _match)
+{
+	uint32 result = LX_SECCOMP_RET_ALLOW;
+	*_match = NULL;
+	for (const renguin_seccomp_filter* filter = chain; filter != NULL;
+			filter = filter->prev) {
+		uint32 current = run_filter(filter, data);
+		if ((int32)(current & LX_SECCOMP_RET_ACTION_FULL)
+				< (int32)(result & LX_SECCOMP_RET_ACTION_FULL)) {
+			result = current;
+			*_match = filter;
+		}
+	}
+	return result;
+}
+
+
+// #pragma mark - the entry check
+
+
+/*!	The filter mode part of the entry check (__seccomp_filter()). Returns
+	whether the call runs; when it does not, rax holds what the thread
+	sees, or the thread or its team is being killed.
+*/
+static bool
+filter_check(Thread* thread, iframe* frame, int number)
+{
+	// The chain, read after the mode (the caller's acquire load). A thread
+	// that sees the filter mode but no chain ends its team, as Linux's
+	// seccomp_run_filters() answers KILL_PROCESS then (section 3.6).
+	renguin_thread* threadData = (renguin_thread*)thread->personality_data;
+	const renguin_seccomp_filter* chain = NULL;
+	if (threadData != NULL) {
+		chain = __atomic_load_n(&threadData->confinement.filter,
+			__ATOMIC_ACQUIRE);
+	} else {
+		renguin_team* teamData = (renguin_team*)thread->team->personality_data;
+		if (teamData != NULL)
+			chain = teamData->initial_confinement.filter;
+	}
+
+	// section 3.4
+	linux_seccomp_data data;
+	data.nr = number;
+	data.arch = LX_AUDIT_ARCH_X86_64;
+	data.instruction_pointer = frame->ip;
+	data.args[0] = frame->di;
+	data.args[1] = frame->si;
+	data.args[2] = frame->dx;
+	data.args[3] = frame->r10;
+	data.args[4] = frame->r8;
+	data.args[5] = frame->r9;
+
+	if (chain == NULL) {
+		log_action(thread, data, LX_SECCOMP_RET_KILL_PROCESS);
+		frame->ax = (uint64)-LX_ENOSYS;
+		kill_team_sigsys(thread);
+		return false;
+	}
+
+	const renguin_seccomp_filter* match;
+	const uint32 result = run_filters(chain, &data, &match);
+	const bool requested = match != NULL && match->log;
+
+	switch (result & LX_SECCOMP_RET_ACTION_FULL) {
+		case LX_SECCOMP_RET_ALLOW:
+			return true;
+		case LX_SECCOMP_RET_LOG:
+			log_action(thread, data, result);
+			return true;
+
+		case LX_SECCOMP_RET_ERRNO:
+		{
+			uint32 error = result & LX_SECCOMP_RET_DATA;
+			if (error > LX_MAX_ERRNO)
+				error = LX_MAX_ERRNO;
+			frame->ax = (uint64)-(int64)error;
+			if (requested)
+				log_action(thread, data, result);
+			return false;
+		}
+
+		case LX_SECCOMP_RET_TRAP:
+			if (requested)
+				log_action(thread, data, result);
+			force_sigsys(thread, frame, data, result);
+			return false;
+
+		case LX_SECCOMP_RET_TRACE:
+			// No tracer can ask for it before R7: ENOSYS, as Linux answers
+			// without one (section 3.5).
+		case LX_SECCOMP_RET_USER_NOTIF:
+			// Never installed, as no listener can be made; a hand-made
+			// program that returns it gets what Linux answers without a
+			// listener.
+			frame->ax = (uint64)-LX_ENOSYS;
+			if (requested)
+				log_action(thread, data, result);
+			return false;
+
+		case LX_SECCOMP_RET_KILL_THREAD:
+			log_action(thread, data, result);
+			frame->ax = (uint64)-LX_ENOSYS;
+			kill_thread_sigsys(thread);
+			return false;
+
+		case LX_SECCOMP_RET_KILL_PROCESS:
+		default:
+			// an unknown action acts as KILL_PROCESS (Linux's default:)
+			log_action(thread, data, result);
+			frame->ax = (uint64)-LX_ENOSYS;
+			kill_team_sigsys(thread);
+			return false;
+	}
+}
+
+
+bool
+renguin_seccomp_check(Thread* thread, iframe* frame, int number, uint8 mode)
+{
+	if (mode == RENGUIN_SECCOMP_MODE_FILTER)
+		return filter_check(thread, frame, number);
+
+	frame->ax = (uint64)-LX_ENOSYS;
+	if (mode == RENGUIN_SECCOMP_MODE_STRICT) {
+		for (size_t i = 0; i < B_COUNT_OF(kStrictModeCalls); i++) {
+			if (number == kStrictModeCalls[i])
+				return true;
+		}
+		seccomp_kill(thread, number, "strict");
+		return false;
+	}
+
+	// Any other value is a state Renguin cannot represent: fail closed
+	// (rule 2.1).
+	seccomp_kill(thread, number, "unknown");
+	return false;
+}
+
+
+/*!	foreign_personality_module_info::native_exec_allowed(): the kernel is
+	about to start a program no personality claimed (a native one) in
+	\a team, a Linux team, from its exec'ing thread. A thread with a
+	seccomp mode or no_new_privs may exec only Linux programs (section
+	6.2), so for it the answer is no, and the exec fails: past its point of
+	no return, the team ends as by SIGSEGV (renguin_exec_refused()). This
+	covers every way foreign_personality_exec() can decide not to ask, or
+	not to be answered by, renguin_probe(): an empty or unreadable file, a
+	failed open, a path that no longer normalizes (review of PR 76: the
+	native runtime_loader then opened the path again by name, which a
+	rename could point at a native program). Fail closed: a Linux team
+	without its data, or a thread of another team, is refused too.
+*/
+bool
+renguin_native_exec_allowed(Team* team)
+{
+	Thread* thread = thread_get_current_thread();
+	if (thread->team != team || team->personality_data == NULL) {
+		renguin_exec_refused(team, "no Renguin data");
+		return false;
+	}
+	if (renguin_confined(renguin_current_confinement())) {
+		renguin_exec_refused(team, "a confined thread");
+		return false;
+	}
+	return true;
+}
+
+
+/*!	A confined exec is refused past its point of no return (the old program
+	is gone): the team ends as by SIGSEGV, as Linux's exec does with
+	force_fatal_sig(SIGSEGV) after its point of no return, so the parent
+	sees SIGSEGV. Rate-limited log (rule 2.6).
+*/
+void
+renguin_exec_refused(Team* team, const char* why)
+{
+	static int32 sLogged = 0;
+	if (atomic_add(&sLogged, 1) < 16) {
+		dprintf("renguin: team %" B_PRId32 ": exec of a program that is "
+			"not a Linux one refused (%s); the team ends with SIGSEGV\n",
+			team->id, why);
+	}
+	team->Lock();
+	if (!team->exit.initialized) {
+		team->exit.reason = CLD_KILLED;
+		team->exit.signal = SIGSEGV;
+		team->exit.signaling_user = team->real_uid;
+		team->exit.status = 0;
+		team->exit.initialized = true;
+	}
+	team->Unlock();
+}
+
+
+
+
+// #pragma mark - the operations (section 3.2)
+
+
+static int64
+set_mode_strict()
+{
+	renguin_thread* data = renguin_current_thread_data(true);
+	if (data == NULL)
+		return -LX_ENOMEM;
+	// seccomp_may_assign_mode(): no change from one mode to another
+	if (data->confinement.seccomp_mode != RENGUIN_SECCOMP_MODE_DISABLED
+		&& data->confinement.seccomp_mode != RENGUIN_SECCOMP_MODE_STRICT) {
+		return -LX_EINVAL;
+	}
+	data->confinement.seccomp_mode = RENGUIN_SECCOMP_MODE_STRICT;
+	return 0;
+}
+
+
+/*!	seccomp_set_mode_filter(), in Linux's order: the flags; the program's
+	header (EFAULT); its length, 1 to 4096 (EINVAL); the install rule,
+	no_new_privs or CAP_SYS_ADMIN (EACCES); a NULL program (EINVAL); the
+	instructions (EFAULT); the checker (EINVAL); the mode (EINVAL over
+	strict mode); the chain limit (ENOMEM). The new filter then becomes the
+	head of the calling thread's chain, which it holds a reference to.
+*/
+static int64
+set_mode_filter(uint32 flags, uint64 userProgram)
+{
+	const uint32 knownFlags = LX_SECCOMP_FILTER_FLAG_TSYNC
+		| LX_SECCOMP_FILTER_FLAG_LOG | LX_SECCOMP_FILTER_FLAG_SPEC_ALLOW
+		| LX_SECCOMP_FILTER_FLAG_NEW_LISTENER
+		| LX_SECCOMP_FILTER_FLAG_TSYNC_ESRCH
+		| LX_SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+	if ((flags & ~knownFlags) != 0)
+		return -LX_EINVAL;
+	// Section 3.2: no listener can be made (NEW_LISTENER, and
+	// WAIT_KILLABLE_RECV, which needs one). TSYNC and TSYNC_ESRCH: R1c;
+	// until then they fail as on a kernel without TSYNC.
+	if ((flags & (LX_SECCOMP_FILTER_FLAG_NEW_LISTENER
+			| LX_SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV
+			| LX_SECCOMP_FILTER_FLAG_TSYNC
+			| LX_SECCOMP_FILTER_FLAG_TSYNC_ESRCH)) != 0) {
+		return -LX_EINVAL;
+	}
+	// SPEC_ALLOW: nothing to leave out (Haiku's mitigations are not per
+	// thread); LOG: below.
+
+	linux_sock_fprog program;
+	if (renguin_copy_in(&program, userProgram, sizeof(program)) != B_OK)
+		return -LX_EFAULT;
+	if (program.len == 0 || program.len > BPF_MAXINSNS)
+		return -LX_EINVAL;
+
+	// seccomp_prepare_filter(): no_new_privs, or CAP_SYS_ADMIN in the
+	// caller's user namespace (Renguin's capability view)
+	if (!renguin_current_confinement().no_new_privs
+		&& !renguin_capable(LX_CAP_SYS_ADMIN)) {
+		return -LX_EACCES;
+	}
+	if (program.filter == 0)
+		return -LX_EINVAL;		// bpf_check_basics_ok()
+
+	const size_t size = program.len * sizeof(linux_sock_filter);
+	renguin_seccomp_filter* filter = (renguin_seccomp_filter*)malloc(
+		sizeof(renguin_seccomp_filter) + size);
+	if (filter == NULL)
+		return -LX_ENOMEM;
+	MemoryDeleter filterDeleter(filter);
+	if (renguin_copy_in(filter->insns, program.filter, size) != B_OK)
+		return -LX_EFAULT;
+
+	status_t status = check_classic(filter->insns, program.len);
+	if (status == B_OK)
+		status = check_seccomp(filter->insns, program.len);
+	if (status != B_OK)
+		return status == B_NO_MEMORY ? -LX_ENOMEM : -LX_EINVAL;
+
+	renguin_thread* data = renguin_current_thread_data(true);
+	if (data == NULL)
+		return -LX_ENOMEM;
+	// seccomp_may_assign_mode()
+	const uint8 mode = data->confinement.seccomp_mode;
+	if (mode != RENGUIN_SECCOMP_MODE_DISABLED
+		&& mode != RENGUIN_SECCOMP_MODE_FILTER) {
+		return -LX_EINVAL;
+	}
+	renguin_seccomp_filter* chain = data->confinement.filter;
+	if (mode == RENGUIN_SECCOMP_MODE_DISABLED && chain != NULL)
+		return -LX_EINVAL;		// a state Renguin cannot represent
+
+	// seccomp_attach_filter(): the converted length of the new program,
+	// plus that of each filter on the chain and 4 for each
+	const uint32 length = converted_length(filter->insns, program.len);
+	const uint32 older = chain != NULL ? chain->path_insns : 0;
+	if (length + older > MAX_INSNS_PER_PATH)
+		return -LX_ENOMEM;
+
+	filter->refs = 1;
+	filter->prev = chain;
+		// the thread's reference to the old head passes to the new one
+	filter->count = (chain != NULL ? chain->count : 0) + 1;
+	filter->path_insns = length + 4 + older;
+	filter->log = (flags & LX_SECCOMP_FILTER_FLAG_LOG) != 0;
+	filter->length = program.len;
+	filterDeleter.Detach();
+
+	// Section 3.6: the chain is published before the mode, and the entry
+	// check reads them in the other order.
+	__atomic_store_n(&data->confinement.filter, filter, __ATOMIC_RELEASE);
+	__atomic_store_n(&data->confinement.seccomp_mode,
+		(uint8)RENGUIN_SECCOMP_MODE_FILTER, __ATOMIC_RELEASE);
+	return 0;
+}
+
+
+//! seccomp_get_action_avail()
+static int64
+get_action_avail(uint64 userAction)
+{
+	uint32 action;
+	if (renguin_copy_in(&action, userAction, sizeof(action)) != B_OK)
+		return -LX_EFAULT;
+	switch (action) {
+		case LX_SECCOMP_RET_KILL_PROCESS:
+		case LX_SECCOMP_RET_KILL_THREAD:
+		case LX_SECCOMP_RET_TRAP:
+		case LX_SECCOMP_RET_ERRNO:
+		case LX_SECCOMP_RET_TRACE:
+		case LX_SECCOMP_RET_LOG:
+		case LX_SECCOMP_RET_ALLOW:
+			return 0;
+		case LX_SECCOMP_RET_USER_NOTIF:
+			// no listener can be made (section 3.2)
+		default:
+			return -LX_EOPNOTSUPP;
+	}
+}
+
+
+//! seccomp_get_notif_sizes(): Linux's sizes, though no listener exists
+static int64
+get_notif_sizes(uint64 userSizes)
+{
+	linux_seccomp_notif_sizes sizes;
+	sizes.seccomp_notif = 16 + sizeof(linux_seccomp_data);
+		// id, pid, flags, data
+	sizes.seccomp_notif_resp = 24;	// id, val, error, flags
+	sizes.seccomp_data = sizeof(linux_seccomp_data);
+	if (renguin_copy_out(userSizes, &sizes, sizeof(sizes)) != B_OK)
+		return -LX_EFAULT;
+	return 0;
+}
+
+
+int64
+renguin_seccomp_prctl(int option, uint64 arg2, uint64 arg3, uint64 arg4,
+	uint64 arg5)
+{
+	switch (option) {
+		case LX_PR_SET_NO_NEW_PRIVS:
+		{
+			if (arg2 != 1 || arg3 != 0 || arg4 != 0 || arg5 != 0)
+				return -LX_EINVAL;
+			renguin_thread* data = renguin_current_thread_data(true);
+			if (data == NULL)
+				return -LX_ENOMEM;
+			data->confinement.no_new_privs = true;
+			return 0;
+		}
+		case LX_PR_GET_NO_NEW_PRIVS:
+			if (arg2 != 0 || arg3 != 0 || arg4 != 0 || arg5 != 0)
+				return -LX_EINVAL;
+			return renguin_current_confinement().no_new_privs ? 1 : 0;
+
+		case LX_PR_GET_SECCOMP:
+			return renguin_current_confinement().seccomp_mode;
+		case LX_PR_SET_SECCOMP:
+			// prctl_set_seccomp(): strict mode ignores the third argument,
+			// and prctl has no flags
+			if (arg2 == RENGUIN_SECCOMP_MODE_STRICT)
+				return set_mode_strict();
+			if (arg2 == RENGUIN_SECCOMP_MODE_FILTER)
+				return set_mode_filter(0, arg3);
+			return -LX_EINVAL;
+	}
+	return -LX_EINVAL;
+}
+
+
+//! seccomp(unsigned int operation, unsigned int flags, void* args)
+int64
+renguin_sys_seccomp(uint32 operation, uint32 flags, uint64 args)
+{
+	switch (operation) {
+		case LX_SECCOMP_SET_MODE_STRICT:
+			if (flags != 0 || args != 0)
+				return -LX_EINVAL;
+			return set_mode_strict();
+		case LX_SECCOMP_SET_MODE_FILTER:
+			return set_mode_filter(flags, args);
+		case LX_SECCOMP_GET_ACTION_AVAIL:
+			if (flags != 0)
+				return -LX_EINVAL;
+			return get_action_avail(args);
+		case LX_SECCOMP_GET_NOTIF_SIZES:
+			if (flags != 0)
+				return -LX_EINVAL;
+			return get_notif_sizes(args);
+	}
+	return -LX_EINVAL;
+}

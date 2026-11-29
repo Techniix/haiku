@@ -34,6 +34,10 @@ bool x86_is_valid_user_ip(addr_t ip, uint16 codeSelector);
 	// Renga (roadmap R13a): a user instruction pointer IRET can load from
 	// ring 0 without faulting: a user address, below 4 GiB for the 32-bit
 	// user code segment
+void x86_complete_user_fpu_state(void* state);
+	// fills the x87/SSE parts of saved FPU state that XSAVE(C) skipped
+	// (components in their initial state) and marks them present, so that
+	// the state shows and restores what the registers hold
 void x86_sanitize_user_fpu_state(void* state);
 	// makes FPU state from userland (the FXSAVE area and, with XSAVE, the
 	// header) safe for FXRSTOR/XRSTOR, which fault in the kernel on MXCSR

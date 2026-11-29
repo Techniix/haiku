@@ -141,6 +141,7 @@ renguin_team_threads_free(renguin_team* data)
 
 	while (thread != NULL) {
 		renguin_thread* next = thread->next;
+		renguin_confinement_put(&thread->confinement);
 		free(thread);
 		thread = next;
 	}
@@ -154,6 +155,12 @@ allocate_thread_data(renguin_team* teamData, thread_id id)
 	if (data == NULL)
 		return NULL;
 	data->id = id;
+	// batch 17 (R1a): a thread's data made on demand starts with the
+	// confinement it has had since the team's fork() or exec; a clone()d
+	// thread's is set from its creator's (renguin_create_thread()).
+	// R1b: with a reference to the chain.
+	renguin_confinement_copy(&data->confinement,
+		&teamData->initial_confinement);
 
 	MutexLocker locker(teamData->lock);
 	data->next = teamData->threads;
@@ -176,6 +183,7 @@ free_thread_data(renguin_team* teamData, renguin_thread* data)
 		}
 		*link = data->next;
 	}
+	renguin_confinement_put(&data->confinement);
 	free(data);
 }
 
@@ -248,6 +256,12 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 	renguin_thread* parentData = (renguin_thread*)parent->personality_data;
 	if (parentData != NULL)
 		data->unmapped_blocked = parentData->unmapped_blocked;
+	// batch 17 (R1a): the creator's seccomp mode and no_new_privs (rule
+	// 2.5), set before the thread exists; R1b: and its filter chain
+	// (section 3.6), shared with a reference.
+	renguin_confinement_put(&data->confinement);
+	const renguin_confinement creator = renguin_current_confinement();
+	renguin_confinement_copy(&data->confinement, &creator);
 
 	// The register state the thread starts with. Freed by the new thread in
 	// enter_userspace(), or below if it is never started.

@@ -19,6 +19,9 @@ files the brief names, and nothing else by default.
 5. **Constraints.** Add-only ABI; GUI and on/off setting for user-facing features; HVIF icon for new
    programs; protected paths the brief allows (the PR then carries `Architect-Approved: yes`) and those it
    does not; anything that must not change.
+   Reuse (M-6): the existing open-source code to build on (repository, commit, path) and
+   why, or why nothing suitable exists; its licence and that it is compatible with where it goes (MIT core
+   and headers: MIT/BSD/ISC, CDDL file by file, GPL only in separate modules where already allowed).
 6. **Tests.** Per piece: the suites to run (`renga-test <suites> --profile ...`), the new regression or
    feature checks to add and in which suite, the known-bad case for new host-side checks
    (`selftest.py`), and whether a boot run or the four-way set is needed.
@@ -56,6 +59,9 @@ The review answers, in a short PR comment:
 - **Rules:** ABI add-only; GUI and switch; icon; explicit-path commits with detailed messages and trailers;
   docs professional; roadmap status line; regression test named for fixes; QEMU Tested versus Hardware
   Tested stated correctly.
+- **Reuse and licences (M-6):** the PR or design note says what was reused, from where (repository,
+  commit, path) and why, or why nothing suitable existed; licences are compatible with the target paths;
+  original copyright headers kept; a notice added; `docs/THIRD-PARTY-IMPORTS.md` updated for every import.
 - **Tests:** the right suites ran and passed; flaky retries reported; nothing dropped silently.
 - **Risk:** what could break elsewhere, and whether the four-way set is needed before merging.
 - **Verdict:** approve (then merge with a merge commit), or the list of changes needed. Protected-path

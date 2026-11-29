@@ -1,25 +1,27 @@
 Renguin
 =======
 
-Renguin's own source code is licensed under the MIT License (see LICENSE).
+Renguin's own source code is licensed under the MIT License (the licence
+stated in each file's header; the text is Haiku's MIT License).
 
 This project includes material derived from third-party sources:
 
 1. FreeBSD Linuxulator (BSD-2-Clause)
    -----------------------------------
    The following generated headers are produced by tools/gen-abi.py from the
-   FreeBSD source tree (sys/compat/linux and sys/amd64/linux), and are
+   FreeBSD source tree (sys/compat/linux and sys/amd64/linux) at commit
+   c502df9eb19391c911e6fe930422aff8df926d9f, and are
    derivative works of BSD-2-Clause-licensed files. Their original copyright
    notices are preserved in the generated output:
 
-     haiku/src/add-ons/kernel/personalities/renguin/abi/linux_errno.h
+     src/add-ons/kernel/personalities/renguin/abi/linux_errno.h
          Copied unmodified from FreeBSD sys/compat/linux/linux_errno.h.
          Copyright (c) 2020 The FreeBSD Foundation.
 
-     haiku/src/add-ons/kernel/personalities/renguin/abi/linux_errno_table.h
+     src/add-ons/kernel/personalities/renguin/abi/linux_errno_table.h
          Derived from FreeBSD sys/compat/linux/linux_errno.inc.
 
-     haiku/src/add-ons/kernel/personalities/renguin/abi/linux_syscall_names.h
+     src/add-ons/kernel/personalities/renguin/abi/linux_syscall_names.h
          Derived from FreeBSD sys/amd64/linux/syscalls.master.
          Copyright (c) 1994-1996 Soren Schmidt.
 
@@ -43,7 +45,10 @@ This project includes material derived from third-party sources:
 
 2. Haiku (MIT)
    -----------
-   The kernel patch under patches/haiku/ modifies files from the Haiku source
-   tree, which is MIT-licensed. Those modifications are offered under MIT.
+   The kernel hook Renguin needs (src/system/kernel/foreign_personality.cpp,
+   headers/private/kernel/foreign_personality.h and the call sites, imported
+   from Renguin's patches/haiku/0001-kernel-foreign-ABI-personality-hooks.patch)
+   modifies files from the Haiku source tree, which is MIT-licensed. Those
+   modifications are offered under MIT.
 
 No GPL-licensed code is included in Renguin.

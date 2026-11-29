@@ -121,6 +121,15 @@ typedef struct foreign_personality_module_info {
 		// the personality's /proc generator. Returns a new file descriptor
 		// of the current team, a Haiku error, or B_ENTRY_NOT_FOUND for
 		// paths it does not offer to native programs. May be NULL.
+
+	bool			(*native_exec_allowed)(Team* team);
+		// Renga (batch 17, R1a): asked, in the team's exec'ing thread, before
+		// a team using this personality leaves it for a program no
+		// personality claims (a native one), on every such path of
+		// foreign_personality_exec(). false: the exec fails with
+		// B_NOT_ALLOWED and the native loader is never reached (a confined
+		// Linux thread; docs/design/renguin-security-model.md section 6.2).
+		// May be NULL: always allowed.
 } foreign_personality_module_info;
 
 
@@ -135,6 +144,8 @@ status_t	foreign_personality_exec(Team* team, Thread* thread,
 				addr_t* _entry, addr_t* _stackPointer);
 	// B_OK: a personality claimed and loaded the executable.
 	// B_NOT_SUPPORTED: no personality claimed it; continue natively.
+	// B_NOT_ALLOWED: no personality claimed it, and the team's current
+	// personality does not allow a native program (native_exec_allowed).
 	// Other errors: a personality claimed it but loading failed.
 
 void		foreign_personality_team_released(Team* team);

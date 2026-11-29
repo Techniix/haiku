@@ -74,8 +74,11 @@ renguin_sys_arch_prctl(uint64 code, uint64 addr)
 
 
 int64
-renguin_sys_prctl(uint64 option, uint64 arg2)
+renguin_sys_prctl(int option, uint64 arg2, uint64 arg3, uint64 arg4,
+	uint64 arg5)
 {
+	// The option is an int (SYSCALL_DEFINE5(prctl, int option, ...)): the
+	// low 32 bits, as rule 2.4 of the security model asks.
 	switch (option) {
 		case LX_PR_SET_NAME:
 		{
@@ -101,13 +104,17 @@ renguin_sys_prctl(uint64 option, uint64 arg2)
 
 		case 1:		// PR_SET_PDEATHSIG: accepted, not yet delivered
 		case 4:		// PR_SET_DUMPABLE
-		case 38:	// PR_SET_NO_NEW_PRIVS: Haiku has no setuid escalation
-					// paths this could restrict further
 			return 0;
 		case 3:		// PR_GET_DUMPABLE
 			return 1;
+
+		// batch 17 (R1a): no_new_privs and seccomp (seccomp.cpp). Option 38
+		// was accepted and ignored until then.
+		case 21:	// PR_GET_SECCOMP
+		case 22:	// PR_SET_SECCOMP
+		case 38:	// PR_SET_NO_NEW_PRIVS
 		case 39:	// PR_GET_NO_NEW_PRIVS
-			return 0;
+			return renguin_seccomp_prctl(option, arg2, arg3, arg4, arg5);
 
 		default:
 			return -LX_EINVAL;

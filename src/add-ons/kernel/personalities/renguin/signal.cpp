@@ -88,6 +88,7 @@
 #define LX_SI_MESGQ			(-3)
 #define LX_SI_ASYNCIO		(-4)
 #define LX_SI_TKILL			(-6)
+#define LX_SYS_SECCOMP		1		// SIGSYS's si_code
 
 // ucontext uc_flags
 #define LX_UC_SIGCONTEXT_SS		0x2
@@ -133,6 +134,11 @@ struct linux_siginfo {
 			int64	band;
 			int32	fd;
 		} poll;
+		struct {
+			uint64	call_addr;
+			int32	syscall;
+			uint32	arch;
+		} sys;					// SIGSYS from seccomp (batch 17, R1b)
 	};
 };
 static_assert(sizeof(linux_siginfo) == 128, "Linux ABI");
@@ -301,6 +307,18 @@ siginfo_from_haiku(const siginfo_t& info, int linuxSignal,
 {
 	memset(_info, 0, sizeof(*_info));
 	_info->si_signo = linuxSignal;
+
+	// batch 17 (R1b): a seccomp TRAP (seccomp.cpp, force_sigsys()): Linux's
+	// SYS_SECCOMP siginfo (security model section 3.5)
+	if (linuxSignal == LX_SIGSYS && info.si_code == RENGUIN_SI_SECCOMP) {
+		_info->si_code = LX_SYS_SECCOMP;
+		_info->si_errno = info.si_errno;
+		_info->sys.call_addr = (uint64)(addr_t)info.si_addr;
+		_info->sys.syscall = info.si_status;
+		_info->sys.arch = (uint32)(addr_t)info.si_value.sival_ptr;
+		return;
+	}
+
 	_info->si_code = code_from_haiku(info.si_code);
 	// si_errno stays 0: Linux doesn't set it for the signals Haiku sends
 	// (Haiku puts EFAULT into its SIGSEGV).

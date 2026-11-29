@@ -2,13 +2,13 @@
 
 What the renguin personality (`src/add-ons/kernel/personalities/renguin`)
 does with each x86-64 Linux system call, as of 2026-11-21 (batch 10;
-counts and `chroot` corrected 2026-11-28). The numbers and names are
+counts and `chroot` corrected 2026-11-28; `seccomp` added 2026-11-29). The numbers and names are
 those of `abi/linux_syscall_names.h` (FreeBSD's `syscalls.master`,
 350 named entries, up to `map_shadow_stack`); the table comes from the dispatch in
 `syscall.cpp`. Roadmap F-27 keeps the plan; the harness's `renguin` suite
 tests what is listed as implemented (3rdparty/ce/README.md).
 
-- **Implemented** (242): handled, mostly on Haiku's own calls with Linux
+- **Implemented** (243): handled, mostly on Haiku's own calls with Linux
   structures, flags and errno values translated; event and memory
   descriptors (epoll, eventfd, timerfd, signalfd, inotify, memfd with
   seals) are Renga's own implementations (`fds.cpp`); sockets are Haiku's
@@ -19,7 +19,7 @@ tests what is listed as implemented (3rdparty/ce/README.md).
   attributes (`xattr.cpp`).
 - **Stubbed** (7): accepted without effect, or refused with a fixed error
   that Linux programs handle (in brackets).
-- **Missing** (101): -ENOSYS, logged once per program in the syslog
+- **Missing** (100): -ENOSYS, logged once per program in the syslog
   ("unimplemented Linux syscall").
 
 ## Implemented
@@ -53,6 +53,7 @@ tests what is listed as implemented (3rdparty/ce/README.md).
 `142 sched_setparam`, `143 sched_getparam`, `144 sched_setscheduler`
 `145 sched_getscheduler`, `146 sched_get_priority_max`
 `147 sched_get_priority_min`, `148 sched_rr_get_interval`, `157 prctl`
+(batch 17: `PR_SET/GET_NO_NEW_PRIVS`, `PR_SET/GET_SECCOMP`)
 `158 arch_prctl`, `160 setrlimit`, `162 sync`, `186 gettid`
 `187 readahead`, `200 tkill`, `201 time`, `202 futex`
 `203 sched_setaffinity`, `204 sched_getaffinity`, `213 epoll_create`
@@ -71,7 +72,8 @@ tests what is listed as implemented (3rdparty/ce/README.md).
 `291 epoll_create1`, `292 dup3`, `293 pipe2`, `294 inotify_init1`
 `295 preadv`, `296 pwritev`, `297 rt_tgsigqueueinfo`, `299 recvmmsg`
 `302 prlimit64`, `306 syncfs`, `307 sendmmsg`, `309 getcpu`
-`316 renameat2`, `318 getrandom`, `319 memfd_create`, `324 membarrier`
+`316 renameat2`, `317 seccomp` (batch 17: strict mode R1a,
+filter mode R1b; `TSYNC` is EINVAL until R1c), `318 getrandom`, `319 memfd_create`, `324 membarrier`
 `327 preadv2`
 `247 waitid`, `328 pwritev2`, `332 statx`, `435 clone3`,
 `436 close_range`, `439 faccessat2`
@@ -112,7 +114,7 @@ privilege check and no mount table, see `docs/design/flatpak-and-steam-under-ren
 `303 name_to_handle_at`, `304 open_by_handle_at`, `305 clock_adjtime`
 `308 setns`, `310 process_vm_readv`, `311 process_vm_writev`, `312 kcmp`
 `313 finit_module`, `314 sched_setattr`, `315 sched_getattr`
-`317 seccomp`, `320 kexec_file_load`, `321 bpf`, `322 execveat`
+`320 kexec_file_load`, `321 bpf`, `322 execveat`
 `323 userfaultfd`, `329 pkey_mprotect`, `330 pkey_alloc`
 `331 pkey_free`, `333 io_pgetevents`, `424 pidfd_send_signal`
 `425 io_uring_setup`, `426 io_uring_enter`, `427 io_uring_register`
@@ -128,8 +130,8 @@ Next, by use in the application ladder (F-27): `execveat`, `restart_syscall`; th
 message queues (`mq_*`), which Renga has natively and only need mapping; `copy_file_range` and
 `splice`/`tee` (coreutils, cat and cp fall back today); `pidfd_open`,
 `pidfd_send_signal`, `pidfd_getfd` (with F-52); `getdents` (old ABI);
-`ptrace` (gdb, strace; a kernel addition); `seccomp` and `unshare`/`setns`
-(sandboxes, Flatpak; later); `io_uring` only if F-52 adds it.
+`ptrace` (gdb, strace; a kernel addition); `seccomp`'s `TSYNC` (R1c) and
+`unshare`/`setns` (sandboxes, Flatpak; docs/design/renguin-security-model.md); `io_uring` only if F-52 adds it.
 
 ## Beyond system calls
 
