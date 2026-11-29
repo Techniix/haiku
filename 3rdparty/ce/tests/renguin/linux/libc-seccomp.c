@@ -407,7 +407,8 @@ struct exec_request {
 };
 
 
-//! exec of request->path: 10 if it failed with EACCES, 11 for another error
+//! exec of request->path: 10 if it failed with EACCES, 100 + errno for
+//! another error
 static int
 child_exec(void* argument)
 {
@@ -416,7 +417,7 @@ child_exec(void* argument)
 		return 12;
 	char* args[] = { (char*)request->path, NULL };
 	execv(request->path, args);
-	return errno == EACCES ? 10 : 11;
+	return errno == EACCES ? 10 : 100 + (errno & 0x7f);
 }
 
 
@@ -445,7 +446,7 @@ child_exec_fd(void* unused)
 	snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
 	char* args[] = { (char*)kNative, NULL };
 	execv(path, args);
-	return errno == EACCES ? 10 : 11;
+	return errno == EACCES ? 10 : 100 + (errno & 0x7f);
 }
 
 
@@ -472,7 +473,7 @@ child_exec_memfd(void* unused)
 	snprintf(path, sizeof(path), "/proc/self/fd/%d", memfd);
 	char* args[] = { (char*)kNative, NULL };
 	execv(path, args);
-	return errno == EACCES ? 10 : 11;
+	return errno == EACCES ? 10 : 100 + (errno & 0x7f);
 }
 
 
