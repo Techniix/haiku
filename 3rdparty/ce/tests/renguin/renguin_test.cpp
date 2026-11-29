@@ -50,6 +50,23 @@
 	  brand.static_linux       static glibc programs (IFUNCs, EI_OSABI 3)
 	                           stay Linux programs
 	  brand.debugger_fault     a debugger on a Linux team gets its fault
+	  ia32.native_int80        (batch 17, roadmap R13a) int 0x80 from a
+	                           native program faults (handler told the
+	                           instruction), no Haiku call is made
+	  ia32.native_syscall32    SYSCALL from the 32-bit user code segment
+	                           faults; the handler runs as 64-bit code and
+	                           its return resumes the 32-bit code (on the
+	                           old kernel, IA32_MSR_CSTAR 0: a kernel crash)
+	  ia32.native_sigreturn_cs a signal context naming the kernel's code
+	                           and data segments returns to user mode (the
+	                           old kernel's IRET went to ring 0)
+	  ia32.native_sigreturn_rip, _mxcsr, _xstate
+	                           a context with a non-canonical instruction
+	                           pointer ends in SIGSEGV; bad MXCSR bits and
+	                           XSAVE header are made safe (each a kernel
+	                           panic before)
+	  ia32.native_debugger_state  the same values set by a debugger
+	  ia32.syscall32_path      which path libc-ia32's SYSCALL probes took
 	  linux_command            the linux command's clean environment: the
 	                           Linux PATH, apk found, Wayland variables
 	  dyn.apk_update           apk update from a local repository on a
@@ -123,8 +140,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <string>
@@ -1403,6 +1422,398 @@ run_brand_checks()
 }
 
 
+// #pragma mark - ia32 entries from native code (batch 17, roadmap R13a)
+
+
+extern "C" char renguin_ia32_int80_insn[];
+static char* sIa32Area;
+static volatile int sIa32Result;
+static volatile int sIa32Signal;
+
+
+static int
+in_child(void (*function)())
+{
+	fflush(stdout);
+	pid_t child = fork();
+	if (child < 0)
+		return -1;
+	if (child == 0) {
+		function();
+		_exit(0);
+	}
+	int status;
+	while (waitpid(child, &status, 0) < 0) {
+		if (errno != EINTR)
+			return -1;
+	}
+	return status;
+}
+
+
+static void
+install_fault_handler(void (*handler)(int, siginfo_t*, void*))
+{
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = handler;
+	action.sa_flags = SA_SIGINFO;
+	sigaction(SIGSEGV, &action, NULL);
+	sigaction(SIGBUS, &action, NULL);
+	sigaction(SIGILL, &action, NULL);
+}
+
+
+static unsigned short
+current_cs()
+{
+	unsigned short cs;
+	asm volatile("mov %%cs, %0" : "=r"(cs));
+	return cs;
+}
+
+
+static void
+int80_handler(int, siginfo_t* info, void*)
+{
+	_exit(info->si_addr == (void*)renguin_ia32_int80_insn ? 60 : 10);
+}
+
+
+static void
+int80_child()
+{
+	install_fault_handler(int80_handler);
+	// Haiku's exit_team(77) (SYSCALL_EXIT_TEAM, 62), in case it ran
+	asm volatile(".globl renguin_ia32_int80_insn\n"
+		"renguin_ia32_int80_insn:\n\tint $0x80"
+		: : "a"(62), "D"(77), "b"(77) : "memory");
+	_exit(3);
+}
+
+
+static void
+syscall32_handler(int signal, siginfo_t* info, void* _context)
+{
+	ucontext_t* context = (ucontext_t*)_context;
+	sIa32Signal = signal;
+	unsigned short savedCs = context->uc_mcontext.fpu.fp_fxsave.cs;
+	if (info->si_addr != (void*)sIa32Area
+		|| context->uc_mcontext.rip != (unsigned long)sIa32Area)
+		sIa32Result = 11;
+	else if (current_cs() != savedCs + 16)
+		sIa32Result = 12;
+	else
+		sIa32Result = 60;
+	// resume after the two-byte instruction, in the 32-bit code
+	context->uc_mcontext.rip += 2;
+}
+
+
+/*!	Runs, in an area below 4 GiB: SYSCALL (0F 05) and a 32-bit far return
+	(CB) as 32-bit code, then 64-bit code that jumps back here.
+*/
+static void
+syscall32_child()
+{
+	install_fault_handler(syscall32_handler);
+	area_id area = -1;
+	for (addr_t base = 0x20000000; area < 0 && base < 0xf0000000;
+			base += 0x10000000) {
+		void* address = (void*)base;
+		area = create_area("ia32 probe", &address, B_EXACT_ADDRESS,
+			64 * 1024, B_NO_LOCK,
+			B_READ_AREA | B_WRITE_AREA | B_EXECUTE_AREA);
+		if (area >= 0)
+			sIa32Area = (char*)address;
+	}
+	if (area < 0)
+		_exit(7);
+
+	extern char renguin_ia32_back[];
+	uint8 code[] = {
+		0x0f, 0x05,		// 0: syscall
+		0xcb,			// 2: lret (32-bit)
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0,	// 16: movabs $back, %rax
+		0xff, 0xe0							// jmp *%rax
+	};
+	addr_t back = (addr_t)renguin_ia32_back;
+	memcpy(code + 18, &back, sizeof(back));
+	memcpy(sIa32Area, code, sizeof(code));
+
+	unsigned short cs = current_cs();
+	uint32* stack = (uint32*)(sIa32Area + 64 * 1024 - 64);
+	stack[4] = (uint32)(addr_t)(sIa32Area + 16);	// lret: eip,
+	stack[5] = cs;									// 64-bit cs
+	uint64* frame = (uint64*)(stack + 0);
+	frame[0] = (addr_t)sIa32Area;					// lretq: rip,
+	frame[1] = cs - 16;								// 32-bit cs
+	sIa32Result = 0;
+	asm volatile(
+		"push %%rbx\n\tpush %%rbp\n"
+		"mov %%rsp, %%r12\n"
+		"mov %0, %%rsp\n"
+		"mov $62, %%eax\n\tmov $77, %%ebx\n\tmov $77, %%edi\n"
+		"lretq\n"
+		".globl renguin_ia32_back\nrenguin_ia32_back:\n"
+		"mov %%r12, %%rsp\n"
+		"pop %%rbp\n\tpop %%rbx\n"
+		: : "r"(frame) : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9",
+			"r10", "r11", "r12", "memory");
+	// 61: SIGBUS, the kernel's CSTAR stub; 71: SIGILL, the CPU raised #UD
+	// (Intel), the stub was not exercised
+	_exit(sIa32Result == 60 && current_cs() == cs
+			? (sIa32Signal == SIGILL ? 71 : sIa32Signal == SIGBUS ? 61 : 8)
+		: sIa32Result == 0 ? 5 : sIa32Result);
+}
+
+
+static void
+forge_handler(int, siginfo_t*, void* _context)
+{
+	ucontext_t* context = (ucontext_t*)_context;
+	context->uc_mcontext.fpu.fp_fxsave.cs = 0x08;	// the kernel's code
+	context->uc_mcontext.fpu.fp_fxsave.ss = 0x10;	// and data segments
+}
+
+
+static void
+sigreturn_cs_child()
+{
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = forge_handler;
+	action.sa_flags = SA_SIGINFO;
+	sigaction(SIGUSR1, &action, NULL);
+	unsigned short cs = current_cs();
+	raise(SIGUSR1);
+	_exit(current_cs() == cs ? 62 : 6);
+}
+
+
+// Signal contexts and debugger states the kernel must not load as they are
+// (Renga, roadmap R13a): before, each made IRET or FXRSTOR/XRSTOR fault in
+// ring 0, a kernel panic.
+
+static int sForgeKind;
+enum {
+	FORGE_RIP = 1,		// a non-canonical instruction pointer
+	FORGE_MXCSR,		// MXCSR with reserved bits set
+	FORGE_XSTATE		// an XSAVE header with every bit set
+};
+
+
+static void
+forge_state_handler(int, siginfo_t*, void* _context)
+{
+	ucontext_t* context = (ucontext_t*)_context;
+	switch (sForgeKind) {
+		case FORGE_RIP:
+			context->uc_mcontext.rip = 0x8000000000001000UL;
+			break;
+		case FORGE_MXCSR:
+			context->uc_mcontext.fpu.fp_fxsave.mxcsr = 0xffffffff;
+			break;
+		case FORGE_XSTATE:
+			memset(&context->uc_mcontext.fpu.fp_xstate, 0xff,
+				sizeof(context->uc_mcontext.fpu.fp_xstate));
+			break;
+	}
+}
+
+
+static void
+segv_exit_handler(int, siginfo_t*, void*)
+{
+	_exit(63);
+}
+
+
+static unsigned int
+current_mxcsr()
+{
+	unsigned int mxcsr;
+	asm volatile("stmxcsr %0" : "=m"(mxcsr));
+	return mxcsr;
+}
+
+
+static unsigned int
+mxcsr_mask()
+{
+	static uint8 area[512] __attribute__((aligned(16)));
+	asm volatile("fxsave64 %0" : "=m"(area));
+	unsigned int mask;
+	memcpy(&mask, area + 28, sizeof(mask));
+	return mask != 0 ? mask : 0xffbf;
+}
+
+
+static void
+forge_state_child()
+{
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = forge_state_handler;
+	action.sa_flags = SA_SIGINFO;
+	sigaction(SIGUSR1, &action, NULL);
+	action.sa_sigaction = segv_exit_handler;
+	sigaction(SIGSEGV, &action, NULL);
+	raise(SIGUSR1);
+	if (sForgeKind == FORGE_RIP)
+		_exit(9);		// the forged address was taken as is
+	// survived the FPU state: MXCSR holds only bits this CPU has
+	// (MXCSR_MASK; AMD's Zen has bit 17, so it is not just the low 16)
+	_exit((current_mxcsr() & ~mxcsr_mask()) == 0 ? 64 : 10);
+}
+
+
+static void
+forge_rip_child()
+{
+	sForgeKind = FORGE_RIP;
+	forge_state_child();
+}
+
+
+static void
+forge_mxcsr_child()
+{
+	sForgeKind = FORGE_MXCSR;
+	forge_state_child();
+}
+
+
+static void
+forge_xstate_child()
+{
+	sForgeKind = FORGE_XSTATE;
+	forge_state_child();
+}
+
+
+/*!	A debugger stops a thread that runs in userland, sets a non-canonical
+	instruction pointer and FPU state with bad MXCSR bits and XSAVE header,
+	and lets it run on. The thread must keep running (exit 66).
+*/
+static void
+debugger_state_check()
+{
+	pid_t child = fork();
+	if (child < 0) {
+		report("ia32.native_debugger_state", false, "fork: %s",
+			strerror(errno));
+		return;
+	}
+	if (child == 0) {
+		bigtime_t end = system_time() + 3000000;
+		volatile unsigned long spin = 0;
+		while (system_time() < end)
+			spin++;
+		_exit((current_mxcsr() & ~mxcsr_mask()) == 0 ? 66 : 9);
+	}
+
+	port_id port = create_port(10, "ia32 debugger");
+	port_id nub = install_team_debugger(child, port);
+	bool stopped = false, set = false;
+	if (nub >= 0 && debug_thread(child) == B_OK) {
+		bigtime_t end = system_time() + 2000000;
+		while (!stopped && system_time() < end) {
+			debug_debugger_message_data message;
+			int32 code;
+			if (read_port_etc(port, &code, &message, sizeof(message),
+					B_RELATIVE_TIMEOUT, end - system_time()) < 0)
+				break;
+			stopped = code == B_DEBUGGER_MESSAGE_THREAD_DEBUGGED;
+		}
+	}
+	if (stopped) {
+		port_id reply = create_port(1, "ia32 debugger reply");
+		debug_nub_get_cpu_state get = { reply, child };
+		debug_nub_get_cpu_state_reply state;
+		if (write_port(nub, B_DEBUG_MESSAGE_GET_CPU_STATE, &get,
+				sizeof(get)) == B_OK) {
+			int32 code;
+			set = read_port_etc(reply, &code, &state, sizeof(state),
+				B_RELATIVE_TIMEOUT, 2000000) >= 0 && state.error == B_OK;
+		}
+		delete_port(reply);
+		if (set) {
+			debug_nub_set_cpu_state change;
+			change.thread = child;
+			change.cpu_state = state.cpu_state;
+			change.cpu_state.rip = 0x8000000000001000UL;
+			change.cpu_state.extended_registers.fp_fxsave.mxcsr = 0xffffffff;
+			memset(&change.cpu_state.extended_registers.fp_xstate, 0xff,
+				sizeof(change.cpu_state.extended_registers.fp_xstate));
+			write_port(nub, B_DEBUG_MESSAGE_SET_CPU_STATE, &change,
+				sizeof(change));
+		}
+		debug_nub_continue_thread go = { child, B_THREAD_DEBUG_HANDLE_EVENT,
+			false };
+		write_port(nub, B_DEBUG_MESSAGE_CONTINUE_THREAD, &go, sizeof(go));
+	}
+	if (nub >= 0)
+		remove_team_debugger(child);
+	delete_port(port);
+
+	int status = -1;
+	while (waitpid(child, &status, 0) < 0 && errno == EINTR)
+		;
+	report("ia32.native_debugger_state", stopped && set
+			&& WIFEXITED(status) && WEXITSTATUS(status) == 66,
+		"stopped %d, state set %d, wait status %#x (want exit 66: the bad "
+		"instruction pointer ignored, the FPU state made safe)", stopped,
+		set, status);
+}
+
+
+static void
+run_ia32_native_checks()
+{
+	int status = in_child(int80_child);
+	report("ia32.native_int80", WIFEXITED(status) && WEXITSTATUS(status) == 60,
+		"wait status %#x (want exit 60: the fault handler was told the "
+		"int 0x80; 77 is Haiku's exit_team having run)", status);
+
+	status = in_child(syscall32_child);
+	int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+	report("ia32.native_syscall32", code == 61 || code == 71,
+		"%s; wait status %#x (want exit 61 or 71: fault at the SYSCALL, a "
+		"64-bit handler, the 32-bit code resumed and returned)",
+		code == 61 ? "SIGBUS: CSTAR stub reached"
+			: code == 71 ? "SIGILL: #UD, the CPU does not use CSTAR; stub "
+				"not exercised" : "no fault path", status);
+
+	status = in_child(sigreturn_cs_child);
+	report("ia32.native_sigreturn_cs",
+		WIFEXITED(status) && WEXITSTATUS(status) == 62,
+		"wait status %#x (want exit 62: back in the 64-bit user code "
+		"segment)", status);
+
+	status = in_child(forge_rip_child);
+	report("ia32.native_sigreturn_rip",
+		WIFEXITED(status) && WEXITSTATUS(status) == 63,
+		"wait status %#x (want exit 63: a non-canonical instruction pointer "
+		"in the context ends in SIGSEGV in userland)", status);
+
+	status = in_child(forge_mxcsr_child);
+	report("ia32.native_sigreturn_mxcsr",
+		WIFEXITED(status) && WEXITSTATUS(status) == 64,
+		"wait status %#x (want exit 64: MXCSR's reserved bits cleared, the "
+		"thread runs on)", status);
+
+	status = in_child(forge_xstate_child);
+	report("ia32.native_sigreturn_xstate",
+		WIFEXITED(status) && WEXITSTATUS(status) == 64,
+		"wait status %#x (want exit 64: the XSAVE header made valid, the "
+		"thread runs on)", status);
+
+	debugger_state_check();
+}
+
+
 int
 main()
 {
@@ -1513,7 +1924,17 @@ main()
 		"%s", one_line(attributes).c_str());
 	run("rm -f /tmp/renguin-xattr-native");
 
+	// batch 17 (R13a): which path libc-ia32's SYSCALL probes took
+	std::string path = run("cat /tmp/renguin-ia32-path 2>&1");
+	while (!path.empty() && path.back() == '\n')
+		path.pop_back();
+	report("ia32.syscall32_path", path.compare(0, 7, "SIGBUS:") == 0
+			|| path.compare(0, 7, "SIGILL:") == 0,
+		"%s", path.c_str());
+	run("rm -f /tmp/renguin-ia32-path");
+
 	run_brand_checks();
+	run_ia32_native_checks();
 	run_root_checks();
 	run_debian_checks();
 	run_chromium_check();

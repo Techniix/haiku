@@ -29,6 +29,17 @@ void x86_initial_return_to_userland(Thread* thread, struct iframe* iframe);
 void x86_restart_syscall(struct iframe* frame);
 void x86_set_tls_context(Thread* thread);
 
+#ifdef __x86_64__
+bool x86_is_valid_user_ip(addr_t ip, uint16 codeSelector);
+	// Renga (roadmap R13a): a user instruction pointer IRET can load from
+	// ring 0 without faulting: a user address, below 4 GiB for the 32-bit
+	// user code segment
+void x86_sanitize_user_fpu_state(void* state);
+	// makes FPU state from userland (the FXSAVE area and, with XSAVE, the
+	// header) safe for FXRSTOR/XRSTOR, which fault in the kernel on MXCSR
+	// bits the CPU lacks and on an invalid XSAVE header
+#endif
+
 
 static inline Thread*
 arch_thread_get_current_thread(void)

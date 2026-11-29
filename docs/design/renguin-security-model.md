@@ -674,7 +674,8 @@ therefore does not use it for Linux teams; it uses a copy-on-write path of its o
 
 - the instruction pointer is a user-mode address;
 - only user flags can be set;
-- `cs` and `ss` are fixed, and never the 32-bit selector;
+- `cs` is only one of the two user code segments, the 32-bit one with a 32-bit instruction
+  pointer, as Linux; `ss` is fixed;
 - addresses are canonical.
 
 The thread returns through IRET. If the tracer changes the call at the syscall-entry stop, the
@@ -716,11 +717,14 @@ changed call is what the filters see, since that stop comes before seccomp. Afte
   entry ends in a fault.
 - **Signal return.** R13a also found that native `sigreturn` accepted any `cs` and `ss` from the
   signal context, including the kernel's code segment: a return to ring 0. Now:
-  - native `sigreturn` and Renguin's `rt_sigreturn` accept only user segments;
-  - Renguin's always uses the 64-bit ones.
+  - native `sigreturn` and Renguin's `rt_sigreturn` accept only the two user code segments, the
+    32-bit one with a 32-bit instruction pointer, as Linux; `ss` is always the user data segment;
+  - both, and the native debugger's register writes, also check the instruction pointer (a
+    canonical user address) and make the FPU state safe to load (MXCSR, XSAVE header).
 
   Any later change to these paths must keep that.
-- **`modify_ldt`** stays refused. No register write ever sets `cs` to the 32-bit selector.
+- **`modify_ldt`** stays refused. A register write sets `cs` only to one of the two user code
+  segments, the 32-bit one with a 32-bit instruction pointer, as Linux.
 - **Tests.** R13a's regression tests try each entry, from a Linux team and from a native one.
 
 **Other traps** (`int3`, `ud2`, page faults, and `int` with any other vector) end in signals, or in

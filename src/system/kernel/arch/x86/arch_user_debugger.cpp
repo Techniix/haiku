@@ -135,7 +135,10 @@ set_iframe_registers(iframe* frame, const debug_cpu_state* cpuState)
 	frame->cx = cpuState->rcx;
 	frame->bx = cpuState->rbx;
 	frame->ax = cpuState->rax;
-	frame->ip = cpuState->rip;
+	// IRET from ring 0 faults in the kernel on an instruction pointer that
+	// is not a user address (Renga, roadmap R13a): such a value is ignored.
+	if (x86_is_valid_user_ip(cpuState->rip, frame->cs))
+		frame->ip = cpuState->rip;
 	frame->flags = (frame->flags & ~X86_EFLAGS_USER_SETTABLE_FLAGS)
 		| (cpuState->rflags & X86_EFLAGS_USER_SETTABLE_FLAGS);
 	frame->sp = cpuState->rsp;
@@ -751,6 +754,8 @@ arch_set_debug_cpu_state(const debug_cpu_state* cpuState)
 		Thread* thread = thread_get_current_thread();
 		memcpy(thread->arch_info.user_fpu_state, &cpuState->extended_registers,
 			sizeof(cpuState->extended_registers));
+		// loaded with FXRSTOR/XRSTOR on the way back (Renga, roadmap R13a)
+		x86_sanitize_user_fpu_state(thread->arch_info.user_fpu_state);
 		frame->fpu = &thread->arch_info.user_fpu_state;
 #else
 		if (gHasSSE) {
