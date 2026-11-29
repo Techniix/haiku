@@ -53,6 +53,14 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
 - Test-time downloads pinned in `*.pins` files (`3rdparty/ce/tests/renguin/root/alpine.pins`,
   `debian.pins`, `flatpak.pins`, `chromium.pins`, `3rdparty/ce/tests/toolchain/haikuports.pins`) are
   fetched by the harness when a test runs; they are not imported into the tree or shipped in images.
+  `3rdparty/ce/tests/renguin/root/libseccomp.pins` (batch 17, R1c) is one more: Debian 13's libseccomp
+  2.6.0 source tarball and `libseccomp-dev` (LGPL-2.1), from which `build-libseccomp-tests.sh` builds
+  libseccomp's live tests into harness images only; no libseccomp code enters the tree.
+- Batch 17 R1c (seccomp `TSYNC`): nothing imported. FreeBSD's Linuxulator has no seccomp
+  (`linux_prctl()` answers `PR_SET_SECCOMP` with `EINVAL`; FreeBSD `b0309200e007`,
+  `sys/compat/linux/linux_misc.c`), no BSD has `TSYNC`, and Linux's `kernel/seccomp.c` (GPL-2.0) was
+  used for semantics only. For the open Linux core files, FreeBSD's `sys/compat/linux/linux_elf.c`
+  (BSD-3-Clause) and `sys/kern/imgact_elf.c` are the candidates to adapt.
 
 Commit identifiers are abbreviated as the importing commits record them; the importing Renga commits
 (`8094426681` LinuxKPI, `9e1e5fa13b` and `ee4a05a795` Renguin, `18c31b13f1` Wayland, `f7e13ae851`
