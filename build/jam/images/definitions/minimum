@@ -454,8 +454,14 @@ SEARCH on $(bootStateFile) = [ FDirName $(HAIKU_TOP) data settings boot ] ;
 AddFilesToHaikuImage system settings boot : $(bootStateFile) ;
 
 # repository config and cache files
+# Renga: a repository can be left out of the image
+# (HAIKU_REPOSITORY_NOT_IN_IMAGE on it; 3rdparty/ce/build/RengaRepositories)
+# while the build still resolves dependencies with it.
 local repository ;
 for repository in $(HAIKU_REPOSITORIES) {
+	if [ on $(repository) return $(HAIKU_REPOSITORY_NOT_IN_IMAGE) ] {
+		continue ;
+	}
 	local config = [ on $(repository) return $(HAIKU_REPOSITORY_CONFIG_FILE) ] ;
 	local cache = [ on $(repository) return $(HAIKU_REPOSITORY_CACHE_FILE) ] ;
 	if $(HAIKU_UPDATE_ALL_PACKAGES) {

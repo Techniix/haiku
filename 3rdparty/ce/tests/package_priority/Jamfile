@@ -24,3 +24,18 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests-media
 		: renga_depot_test ;
 }
+
+# Package integrity (maintainer direction M-3, batch 17): the configured
+# priorities on every renga-* run; with "ce-test.py --package-integrity"
+# (network) also the plans of "pkgman full-sync" and "pkgman update" and an
+# install of a HaikuPorts package that needs a Techniix one, which must keep
+# Renga's system packages and its Techniix packages. Second phase.
+Application package_integrity_test :
+	package_integrity_test.cpp
+	: be package network [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests-media
+		: package_integrity_test ;
+}

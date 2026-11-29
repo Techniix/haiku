@@ -1,0 +1,2 @@
+This Renga image was built with HAIKU_RENGA_HAIKU_REPOSITORY = 1: it keeps
+Haiku's package repository (see /boot/system/boot/RengaRepositoryMigration).

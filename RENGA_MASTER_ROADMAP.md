@@ -385,6 +385,7 @@ The full entries are in the [Feature register](#feature-register). This table is
 | F-66 | Tracker modernisation | Designed | None |
 | F-67 | Quality engineering: Test Station, bisect, warnings, fuzzing, stress tests | Designed | None |
 | F-68 | First public release readiness: README, polish pass, licence audit, names and trademarks, release engineering | Planned | None |
+| F-69 | Native Linux/BSD-style system APIs for Renga programs (evidence-first survey, shared with Renguin) | Investigating | None |
 | F-45 | RengaPorts (separate ports and package repository) | In Development (repository published; Renga image side pending) | None |
 
 ---
@@ -496,7 +497,7 @@ Each entry is the single source of status for its component. Fields: Upstream ma
 | Status | **In Development** (Renga side configured 2026-11-13) |
 | Completed | 2026-11-13: `haiku` `PROVIDES renga`, `haiku_devel` `PROVIDES renga_devel` (system revision); Renga images configure the Renga repository at priority 1 with Haiku and HaikuPorts at 2 (replacing Techniix); `haiku_devel`, gcc and binutils active in renga-* images with the Installer's "Lean install" to leave them out; cross sysroot builds from the tree (PORTING.md); `devel` suite; RengaPorts gets `media-video/ffmpeg` (ffmpeg6 6.1.6 `--enable-vulkan`, `07b61ff`, not built: needs HaikuPorter on Renga). Design (maintainer's request, 2026-11-09): Techniix ports for stock Haiku stay in their project repositories and `Techniix/haiku-packages`; ports built for Renga (using Renga-only APIs, or Renga builds of programs that also exist for Haiku) go to `Techniix/RengaPorts`, so the two never mix. Every RengaPorts package `REQUIRES` `renga`, so stock Haiku refuses to install it. 2026-11-29 (M-3): the build VM's haikuports tree is synced from and checked against RengaPorts main (`tools/renga/buildvm-ports`; `/Ports/build.sh` refuses a mismatch); `update-repo.sh` refuses foreign vendors, non-newer versions and recipe-less packages, aborts on a failed fetch and pushes with a lease (RengaPorts PR #4) |
 | Remaining | Publishing Renga's system packages: unblocked 2026-11-14 (`c30df5d4`: vendor "Techniix" in non-official builds; `package_repo` accepts them); the maintainer enables GitHub Pages on RengaPorts' `packages` branch; build ffmpeg6 with HaikuPorter on Renga and publish it, then `vulkan_loader` and Renga's ffmpeg6 into renga-* images (the build's pinned HaikuPorts snapshot has no `vulkan_loader`: needs a Renga remote repository in the build or a newer snapshot); the Installer's lean option has no harness check yet; plain `gcc` misses `cc1` in the harness (full path works; check a Terminal). Earlier plan: enable GitHub Pages on the `packages` branch when the first package is published (the branch is created by `tools/update-repo.sh`). In the Renga tree: the `haiku` system package of Renga images `PROVIDES` `renga = <version>`; Renga images configure the Renga repository (priority 1) next to Haiku and HaikuPorts (priority 2), replacing the Techniix Haiku repository in `3rdparty/ce/repositories`; harness checks (`image.repository_priority` updated, a package requiring `renga` installs on Renga and is refused on a stock image). First ports: Renga builds that use `epoll`/`inotify`/`signalfd`/`memfd` (e.g. the Chromium port after `F-43` phase B) |
-| Known bugs/limitations | None yet |
+| Known bugs/limitations | Batch 17 (M-3, QEMU Tested, `pkg_integrity` with `--package-integrity`): `pkgman update` replaced haiku_loader, haiku_datatranslators and webpositive from Haiku's repository (fixed: Renga images no longer configure it, decisions log 2026-11-29); the stale haiku* `_273` and renga_wayland `_305` were removed from the Renga repository. System packages are image-only (A-7): haiku_extras, netfs, userland_fs, makefile_engine and haiku_devel are not offered through pkgman on Renga (haiku_devel ships active in the image). Images ship haikuwebkit 1.10.0-102 with sqlite 3.53.4 |
 | Dependencies | `F-13` (priority handling) |
 | Difficulty | 2 |
 | Risk | Low |
@@ -894,6 +895,24 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 - [ ] Source: driver packages from RengaPorts (`F-45`); firmware from the upstream `linux-firmware` collection, fetched per device instead of shipped in the image, which keeps the image small and leaves non-redistributable files out of it.
 - [ ] Chicken-and-egg: the image carries offline the drivers needed to get online in the first place (common wired Ethernet and the most common Wi-Fi chips, such as the maintainer's MediaTek MT7921/MT7922); if no network is available, the Installer offers the same lookup later from the Control Panel's Hardware page (`F-28`).
 - [ ] Fetched drivers are ordinary packages, so they update with the system and are part of package states (`F-44` backup and restore).
+
+#### F-69 Native Linux/BSD-style system APIs for Renga programs
+
+| Field | Value |
+| --- | --- |
+| Upstream maturity | Haiku has none of the Linux-style calls beyond POSIX; ports patch them out or emulate them |
+| Renga maturity | The calls in PORTING.md (epoll, inotify, signalfd, eventfd, timerfd, memfd, `F-06` to `F-15`); `F-52` designed |
+| Status | **Investigating** (maintainer, 2026-11-29, relay M-5) |
+| Completed | None |
+| Remaining | Survey HaikuPorts patches and key ports (Chromium, OBS, WebKit, Mesa, SDL, ffmpeg, Wine) for the most-patched-out Linux/BSD APIs and rank them; build the pieces shared with Renguin (pidfd, namespaces, seccomp, /proc) in batches 17-18, the rest as a batch after 18 once the maintainer approves the ranking and schedule (relay question); reuse first (M-6) |
+| Known bugs/limitations | Not applicable |
+| Dependencies | `F-27` Renguin (shared kernel pieces); `F-52` and `F-49` (overlapping calls, merged into this ranking); `F-15` |
+| Difficulty | 2-5 per call |
+| Risk | Low to medium; add-only ABI, Renga headers behind feature macros so stock-Haiku builds are unaffected, Renga-only parts kept clearly separate |
+| Testing status | None; each API gets a harness test |
+| Next milestone | Ranked list and proposed schedule (relay question) |
+| Recommended next action | Run the survey; post the ranking and schedule |
+| Links | Each API documented in [3rdparty/ce/PORTING.md](https://github.com/Techniix/haiku/blob/ce/main/3rdparty/ce/PORTING.md); decisions log 2026-11-29 (M-5, M-6); imports listed in [docs/THIRD-PARTY-IMPORTS.md](https://github.com/Techniix/haiku/blob/ce/main/docs/THIRD-PARTY-IMPORTS.md) |
 
 ### Boot and installation
 
@@ -1401,7 +1420,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Testing status | None; fully harness-testable |
 | Next milestone | Port-performance batch (section 5.1) |
 | Recommended next action | Implement with `F-48` (a) and `F-50` |
-| Links | Motivation: the maintainer's Eglantine port (Eden-based Nintendo Switch 2 emulator, Djihads80/Eglantine 0.1.0-rc3, RengaPorts), requirements of 2026-11-09. Useful to other ports: Chromium, Wine (its esync/fsync paths), Mesa. Port-visible: PORTING.md "Planned" |
+| Links | Motivation: the maintainer's Eglantine port (Eden-based Nintendo Switch 2 emulator, Djihads80/Eglantine 0.1.0-rc3, RengaPorts), requirements of 2026-11-09. Useful to other ports: Chromium, Wine (its esync/fsync paths), Mesa. Port-visible: PORTING.md "Planned". Calls superseded into `F-69`'s ranking (2026-11-29) |
 
 #### F-50 Game mode
 
@@ -1454,7 +1473,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Testing status | None; fully harness-testable |
 | Next milestone | Work order item 11, with the port-performance batch |
 | Recommended next action | Implement together with `F-48` (a), `F-49`, `F-50` |
-| Links | Proposed by the main session and approved by the maintainer, 2026-11-10. An io_uring-style asynchronous I/O interface is to be investigated towards the end of the roadmap (not scheduled) |
+| Links | Proposed by the main session and approved by the maintainer, 2026-11-10. An io_uring-style asynchronous I/O interface is to be investigated towards the end of the roadmap (not scheduled). Calls superseded into `F-69`'s ranking (2026-11-29) |
 
 #### F-53 Secure Boot
 
@@ -2942,6 +2961,10 @@ Upstream behaviours observed and changed for Renga only: upstream adds WebPositi
 | 2026-11-28 | Linux Chromium sandbox (maintainer, 23:18 UTC, option A): build the real sandbox in the Renguin module (user/PID/net namespaces, seccomp-bpf with SIGSYS), which also unblocks sandboxed Flatpak; until then Chromium keeps `--no-sandbox` by default with a clear note | Renguin plan; relay A-5 |
 | 2026-11-28 | A full-featured, polished Renguin (maintainer, 23:18 UTC): finish batch 16 as ordered, then batch 17 (and 18 if needed) Renguin-only. Before batch 17, a short completion plan in `docs/design/` (checklist with an acceptance test per item, order, rough size) goes to him as a question for his OK. It covers at least the sandbox and sandboxed Flatpak, Chromium with its sandbox, i386/multilib and Steam launching a game, Wine/Proton, ptrace, sysfs/udev, evdev gamepads, V4L2, PipeWire/Pulse, native-feeling Linux apps (themes, file dialogs, Open with, icons, Deskbar/Switcher, HiDPI), Renguin Manager polish, syscall coverage per COVERAGE.md and performance; kernel work in reviewed, separately tested steps with regression tests, QEMU and Hardware Tested kept apart, hardware test lists through status.md | Batches 17-18; relay M-2 |
 | 2026-11-29 | Renguin completion plan (maintainer, 00:20 UTC): option A, the plan and order in `docs/design/renguin-completion.md` (batch 17 foundations, batch 18 features; Proton, coverage and performance may move to batch 19 if 18 runs long). GPU for Linux programs: option b, in batch 19 (DRM render node plus Vulkan through Quasar, F-35/F-47), batches 17-18 on software rendering meanwhile. All steps proceed, the namespace steps included, with no further approval needed | Batches 17-19; relay A-6 |
+| 2026-11-29 | Architect under maintainer direction M-3: Renga images ship without Haiku's package repository (`pkgman update` replaced Renga's haiku_loader, haiku_datatranslators and webpositive with upstream builds); `HAIKU_RENGA_HAIKU_REPOSITORY = 1` restores it; stale Renga-repo system packages removed (RengaPorts `update-repo.sh --remove`, copies kept); system packages come only with images (A-7, next row) | `batch/17-package-integrity` (PR #75), `F-45` |
+| 2026-11-29 | A-7 (maintainer, relay, 17:00 UTC), answering Q-7: option A, the system is updated only by installing a new image, and the Renga repository carries no system packages; option B later, with Renga Depot's "Update all with restore points" and a harness check that updates the previous image to the new one | `F-45`; RengaPorts carries ports only |
+| 2026-11-29 | Native Linux/BSD-style system APIs for Renga programs become roadmap item `F-69` (maintainer, 18:35 UTC): evidence-first survey of ports, shared implementation with Renguin where kernel work overlaps, add-only ABI, Renga headers behind feature macros, a PORTING.md entry and test per API, Renga-only parts kept clear; the ranked list and schedule go to him as a relay question before the non-overlapping part | `F-69`; relay M-5 |
+| 2026-11-29 | Standing rule (maintainer, 18:45 UTC): build on existing open-source code before writing system features from scratch, stating what was reused (repository, commit, path) and why; kernel and system libraries stay MIT-compatible (MIT/BSD/ISC preferred, CDDL file by file, GPL only in separate modules where already allowed), original headers kept, each import listed; unclear licences asked first | Hand-over and `CLAUDE.md` rules; `docs/THIRD-PARTY-IMPORTS.md`; relay M-6 |
 
 ---
 

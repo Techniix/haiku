@@ -649,6 +649,33 @@ phase_booted(const BString& phase, bool oldState)
 	bool intact = user_data_intact("/boot", problem);
 	report(oldState ? "old_state_files" : "upgraded_files", intact, "%s",
 		problem.String());
+
+	if (!oldState) {
+		// Batch 17 (PR #75 review): OldHaiku counts as a Renga system from
+		// before the repository migration (the harness gave it a Renga
+		// repository config next to its Haiku one), and the source carries
+		// the migration's marker. The Installer must not copy that marker,
+		// so the boot job x-vnd.Renga-repository_migration removes Haiku's
+		// repository on the upgraded system's first boot.
+		struct stat st;
+		bool haikuGone = stat(
+			"/boot/system/settings/package-repositories/Haiku", &st) != 0;
+		bool rengaKept = stat(
+			"/boot/system/settings/package-repositories/Renga", &st) == 0;
+		BString marker = read_file(
+			"/boot/system/settings/renga/haiku-repository-migrated");
+		BString log = read_file(
+			"/boot/system/var/log/renga-repository-migration.log");
+		log.RemoveAll("\n");
+		bool copied = marker.FindFirst("migrated on the source") >= 0;
+		report("upgraded_repository_migration", haikuGone && rengaKept
+				&& !copied && log.FindFirst("removed Haiku's repository") >= 0,
+			"Haiku config %s, Renga config %s, marker %s; log: %s",
+			haikuGone ? "removed" : "still there",
+			rengaKept ? "kept" : "gone",
+			copied ? "copied from the source" : "the target's own",
+			log.IsEmpty() ? "(none)" : log.String());
+	}
 }
 
 
