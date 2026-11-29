@@ -43,6 +43,7 @@ From the root of the Haiku tree, after `configure` has created
 3rdparty/ce/harness/ce-test.py --loader-writes  # boot loader writes stay in the state file
 3rdparty/ce/harness/ce-test.py --displays 2 --only displays_multi_test  # several screens
 3rdparty/ce/harness/ce-test.py --profile renga-raw --mesa-upgrade --only mesa_upgrade  # network
+3rdparty/ce/harness/ce-test.py --profile renga-raw --package-integrity --only package_integrity  # network
 3rdparty/ce/harness/ce-test.py --usb-controller ohci    # USB tablet on OHCI
 3rdparty/ce/harness/ce-test.py --pointer-devices virtio # only the virtio tablet
 3rdparty/ce/harness/ce-test.py --only epoll,signalfd  # quick, PARTIAL run
@@ -257,7 +258,12 @@ snapshots), and the run boots three times:
    refused, nothing changed) and with the right one.
 2. OldHaiku itself (`upgraded/`): Renga's system package is the one in use
    (packagefs' `SYS:PACKAGE` attribute of `libroot.so`), the user package
-   is active, files, attributes and settings are there.
+   is active, files, attributes and settings are there. Since batch 17
+   OldHaiku also has a Renga repository config next to its Haiku one, and
+   the source carries the repository migration's marker
+   (`system/settings/renga/haiku-repository-migrated`): the Installer must
+   not copy it, so the upgraded system's boot job removes Haiku's config
+   (`installer.upgraded_repository_migration`).
 3. OldHaiku again (`oldstate/`; phase A set `boot_menu_timeout 5` in it,
    and the harness changed its phase file): a `BootMenuDriver` script chooses "Select boot
    volume/state", the volume, the state below "Latest state", Escape,
@@ -757,6 +763,60 @@ the same OpenGL, GLInfo and GLTeapot checks. Run it alone with
 `tools/renga/renga-test mesa_image --profile renga-raw` (`renga-test mesa`
 also selects `mesa_upgrade_test` and is refused, see above).
 
+### Package integrity (network)
+
+`--package-integrity` (renga-* images, hard disk; maintainer direction M-3,
+batch 17) checks that pkgman and the package repositories never replace
+Renga's own work: the system packages built from this tree (`haiku`,
+`haiku_devel`, `haiku_loader`, `renga_wayland`, ...: an `hrev` in the
+version) and Renga's builds of ports (vendor "Techniix": libsdl3, libsdl2,
+libglvnd, mesa, ...). Like `--mesa-upgrade` it gets QEMU's user-mode
+network and depends on GitHub Pages and HaikuPorts' servers, so it is never
+part of the normal runs or the sweep. One boot of a copy of the image with
+the flag file `data/ce-harness/package-integrity`; pass
+`--only package_integrity`. `package_integrity_test` (suite
+`pkg_integrity`, directory `package_priority`), once both servers resolve
+and after `pkgman refresh`:
+
+1. `full_sync.*`, `update.*`: the plans of `pkgman full-sync` and `pkgman
+   update`, answered `no` (nothing changes) and copied to the serial log
+   (`CE-INFO full_sync plan: ...`). `.system` and `.techniix`: such a
+   package may only be upgraded to a newer version from the Renga
+   repository; a downgrade, a replacement from HaikuPorts or Haiku, or an
+   uninstallation fails, and so does a solver problem (no plan to read).
+2. `install_plan`, `install`: `pkgman install sdl2_gfx` (HaikuPorts; needs
+   libSDL2, which Renga's libsdl2 provides) plans only sdl2_gfx, then is
+   applied.
+3. `update_named.*`: the plan of `pkgman update libsdl3 libsdl2`, checked
+   the same way.
+4. `kept`: afterwards every protected package is still active with its
+   vendor and its version or a newer one.
+
+Every renga-* run (also without the flag, no network) checks:
+
+- `priorities`: the configured priorities are Renga 1 and HaikuPorts 2;
+  Haiku's repository is not configured on Renga images since batch 17
+  (decisions log 2026-11-29; `HAIKU_RENGA_HAIKU_REPOSITORY = 1` ships it
+  again), and if it is there, it must have 2.
+- `image_pins`: the image ships Renga's haikuwebkit 1.10.0-102, libsdl3
+  3.4.16-106 and libsdl2 2.32.74-100 (vendor Techniix), and sqlite
+  3.53.4.0-1, lcms 2.20-1 and libpng16 1.6.59-1.
+- `migration`: the boot job `x-vnd.Renga-repository_migration` (the haiku
+  package's `/boot/system/boot/RengaRepositoryMigration`) has run: its
+  marker exists and Haiku's repository has no config or cache. For a
+  system installed from an older image it removes them once, logs it to
+  `/boot/system/var/log/renga-repository-migration.log`, and leaves every
+  other repository alone. In a `--package-integrity` run the harness plants
+  Haiku's config, a cache file and a user's repository (`CEUserRepository`)
+  in the image: the first two must be removed, the third kept (the test
+  removes it before the pkgman checks).
+
+The plan checks' details end with the repository caches they were made
+from (`<name>:<sha256 prefix>`), so a new build on a server can be told
+from a regression. A plan line that names a package but is not one of
+pkgman's three forms fails the check, and a pkgman that keeps asking (more
+than 256 KB of output) or runs longer than 300 s is stopped.
+
 ## Current suites
 
 - **disk_engine** (every image, `disk_engine_test`, suite directory
@@ -789,6 +849,10 @@ also selects `mesa_upgrade_test` and is refused, see above).
   Applications entry is "Renga Depot". Screenshot `renga_depot`.
 - **installer** (`installer_test`): see "Installing over an existing
   installation"; only with `--installer-upgrade`.
+- **pkg_integrity** (renga-* images, `package_integrity_test`, suite
+  directory `package_priority`; batch 17): `priorities` in every run; the
+  pkgman plan and install checks only with `--package-integrity`, see
+  "Package integrity (network)".
 - **mesa_upgrade** (renga-* images, `mesa_upgrade_test`, suite directory
   `mesa`; batch 14): see "The Mesa upgrade (network)"; only with
   `--mesa-upgrade`.

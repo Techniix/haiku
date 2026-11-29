@@ -134,6 +134,14 @@ public:
 			fIgnorePaths.insert("system/settings/ssh/ssh_host_ed25519_key.pub");
 			fIgnorePaths.insert("system/settings/ssh/ssh_host_rsa_key");
 			fIgnorePaths.insert("system/settings/ssh/ssh_host_rsa_key.pub");
+			// Renga (batch 17): the repository migration's state. Copied
+			// from a medium that ran it, the marker would make an upgraded
+			// older system skip removing Haiku's repository
+			// (data/system/boot/RengaRepositoryMigration).
+			fIgnorePaths.insert(
+				"system/settings/renga/haiku-repository-migrated");
+			fIgnorePaths.insert(
+				"system/var/log/renga-repository-migration.log");
 
 			fPackageFSRootPaths.insert("system");
 			fPackageFSRootPaths.insert("home/config");

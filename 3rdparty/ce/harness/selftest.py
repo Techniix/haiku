@@ -389,6 +389,9 @@ def repository_priority(priorities, noise=True):
 
 expect("identity: Renga 1 over Haiku 2 and HaikuPorts 2 passes",
 	repository_priority({"Haiku": 2, "HaikuPorts": 2, "Renga": 1}))
+# Since batch 17 Renga images do not configure Haiku's repository at all.
+expect("identity: Renga 1, HaikuPorts 2, no Haiku passes",
+	repository_priority({"HaikuPorts": 2, "Renga": 1}))
 expect("identity: Renga and HaikuPorts both 1 fails",
 	not repository_priority({"Haiku": 2, "HaikuPorts": 1, "Renga": 1}))
 expect("identity: Renga and Haiku both 1 fails (Haiku's nightly would "
@@ -398,6 +401,13 @@ expect("identity: HaikuPorts better than Renga fails",
 	not repository_priority({"Haiku": 2, "HaikuPorts": 1, "Renga": 3}))
 expect("identity: no Renga fails",
 	not repository_priority({"Haiku": 2, "HaikuPorts": 2}))
+expect("identity: a name line after package_daemon's prefix counts "
+	"(20261129-123406)",
+	ce_test.repository_priorities("CE-INFO pkgman list-repos:\r\n"
+		"package_daemon: [10236391:    72]         HaikuPorts\r\n"
+		"Doing first boot processing #64 for package zip.hpkg.\r\n"
+		"\t\tpriority:  2\r\n        Renga\r\n\t\tpriority:  1\r\n")
+		== {"HaikuPorts": 2, "Renga": 1})
 expect("identity: priority after the list (another CE- line) is ignored",
 	not repository_priority({"HaikuPorts": 2}, noise=False)
 	and ce_test.repository_priorities("CE-INFO pkgman list-repos:\r\n"
@@ -558,6 +568,13 @@ expect("no network when the option is absent (other callers)",
 expect("user networking with --mesa-upgrade",
 	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=True))
 		== ["-nic", "user,model=e1000"])
+# --package-integrity (batch 17, M-3) is the other run with a network.
+expect("user networking with --package-integrity",
+	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,
+		package_integrity=True)) == ["-nic", "user,model=e1000"])
+expect("no network without --package-integrity",
+	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,
+		package_integrity=False)) == ["-nic", "none"])
 # --only mesa_upgrade_test without --mesa-upgrade would pass with no checks
 # (renga-test mesa): refused
 for label, only, flag, refused in [
