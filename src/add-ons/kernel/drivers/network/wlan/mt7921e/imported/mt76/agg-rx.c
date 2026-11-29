@@ -4,6 +4,30 @@
  */
 #include "mt76.h"
 
+/*
+ * Renga: receive-reordering counters for "lkpictl wifi-stats" (LinuxKPI
+ * lkpi_control.c, keys wlan.reorder.*): why frames left the reorder buffer,
+ * how many sequence numbers were given up as lost and how long buffered
+ * frames waited. The unit test (3rdparty/ce/tests/linuxkpi/
+ * wlan_reorder_test.c) defines RENGA_REORDER itself.
+ */
+#define RENGA_REORDER_BUFFERED	0	/* stored out of order */
+#define RENGA_REORDER_IN_ORDER	1	/* released once the gap filled */
+#define RENGA_REORDER_TIMEOUT	2	/* released by the reorder timeout */
+#define RENGA_REORDER_WINDOW	3	/* pushed out by a window move */
+#define RENGA_REORDER_BAR	4	/* released by a block-ack request */
+#define RENGA_REORDER_LOST	5	/* sequence number given up, no frame */
+#define RENGA_REORDER_DROP_OLD	6	/* behind the window (duplicate) */
+#define RENGA_REORDER_DROP_DUP	7	/* slot already taken */
+#ifndef RENGA_REORDER
+#ifdef __HAIKU__
+void lkpi_perf_reorder(int event, unsigned int held_ms);
+#define RENGA_REORDER(event, held_ms)	lkpi_perf_reorder(event, held_ms)
+#else
+#define RENGA_REORDER(event, held_ms)	do { } while (0)
+#endif
+#endif
+
 static unsigned long mt76_aggr_tid_to_timeo(u8 tidno)
 {
 	/* Currently voice traffic (AC_VO) always runs without aggregation,
@@ -13,16 +37,23 @@ static unsigned long mt76_aggr_tid_to_timeo(u8 tidno)
 }
 
 static void
-mt76_aggr_release(struct mt76_rx_tid *tid, struct sk_buff_head *frames, int idx)
+mt76_aggr_release(struct mt76_rx_tid *tid, struct sk_buff_head *frames, int idx,
+		  int reason)
 {
 	struct sk_buff *skb;
 
 	tid->head = ieee80211_sn_inc(tid->head);
 
 	skb = tid->reorder_buf[idx];
-	if (!skb)
+	if (!skb) {
+		/* Renga: a sequence number given up without its frame */
+		if (reason != RENGA_REORDER_IN_ORDER)
+			RENGA_REORDER(RENGA_REORDER_LOST, 0);
 		return;
+	}
 
+	RENGA_REORDER(reason, (u32)jiffies -
+	    ((struct mt76_rx_status *)skb->cb)->reorder_time);
 	tid->reorder_buf[idx] = NULL;
 	tid->nframes--;
 	__skb_queue_tail(frames, skb);
@@ -31,23 +62,29 @@ mt76_aggr_release(struct mt76_rx_tid *tid, struct sk_buff_head *frames, int idx)
 static void
 mt76_rx_aggr_release_frames(struct mt76_rx_tid *tid,
 			    struct sk_buff_head *frames,
-			    u16 head)
+			    u16 head, int reason)
 {
 	int idx;
 
 	while (ieee80211_sn_less(tid->head, head)) {
 		idx = tid->head % tid->size;
-		mt76_aggr_release(tid, frames, idx);
+		mt76_aggr_release(tid, frames, idx, reason);
 	}
 }
 
+/*
+ * Renga: reason is what let these frames go (RENGA_REORDER_IN_ORDER when
+ * the gap before them was filled; the timeout, window move or block-ack
+ * request that gave the gap up otherwise), for the counters only.
+ */
 static void
-mt76_rx_aggr_release_head(struct mt76_rx_tid *tid, struct sk_buff_head *frames)
+mt76_rx_aggr_release_head(struct mt76_rx_tid *tid, struct sk_buff_head *frames,
+			  int reason)
 {
 	int idx = tid->head % tid->size;
 
 	while (tid->reorder_buf[idx]) {
-		mt76_aggr_release(tid, frames, idx);
+		mt76_aggr_release(tid, frames, idx, reason);
 		idx = tid->head % tid->size;
 	}
 }
@@ -58,11 +95,12 @@ mt76_rx_aggr_check_release(struct mt76_rx_tid *tid, struct sk_buff_head *frames)
 	struct mt76_rx_status *status;
 	struct sk_buff *skb;
 	int start, idx, nframes;
+	int reason = RENGA_REORDER_IN_ORDER;	/* Renga */
 
 	if (!tid->nframes)
 		return;
 
-	mt76_rx_aggr_release_head(tid, frames);
+	mt76_rx_aggr_release_head(tid, frames, RENGA_REORDER_IN_ORDER);
 
 	start = tid->head % tid->size;
 	nframes = tid->nframes;
@@ -81,10 +119,45 @@ mt76_rx_aggr_check_release(struct mt76_rx_tid *tid, struct sk_buff_head *frames)
 				  mt76_aggr_tid_to_timeo(tid->num)))
 			continue;
 
-		mt76_rx_aggr_release_frames(tid, frames, status->seqno);
+		mt76_rx_aggr_release_frames(tid, frames, status->seqno,
+					    RENGA_REORDER_TIMEOUT);
+		reason = RENGA_REORDER_TIMEOUT;
 	}
 
-	mt76_rx_aggr_release_head(tid, frames);
+	mt76_rx_aggr_release_head(tid, frames, reason);
+}
+
+/*
+ * Renga: the delay until the oldest frame still buffered is due, so the
+ * reorder work runs when that frame times out. Linux re-arms the work for
+ * a whole timeout after each run (and queue_delayed_work() does not move a
+ * pending work), so a frame buffered just after the work was queued waited
+ * nearly two timeouts (up to ~200 ms for best effort, the maintainer's
+ * "264 ms loaded ping"). A frame is due once time_after32(jiffies,
+ * reorder_time + timeout), as mt76_rx_aggr_check_release() tests.
+ */
+static unsigned long
+mt76_rx_aggr_next_timeout(struct mt76_rx_tid *tid)
+{
+	unsigned long timeo = mt76_aggr_tid_to_timeo(tid->num);
+	u32 now = jiffies, oldest = 0;
+	int idx, nframes = tid->nframes;
+
+	for (idx = 0; idx < tid->size && nframes; idx++) {
+		struct sk_buff *skb = tid->reorder_buf[idx];
+		u32 age;
+
+		if (!skb)
+			continue;
+		nframes--;
+		age = now - ((struct mt76_rx_status *)skb->cb)->reorder_time;
+		if (age > oldest)
+			oldest = age;
+	}
+
+	if (oldest >= timeo)
+		return 1;
+	return timeo + 1 - oldest;
 }
 
 static void
@@ -94,6 +167,7 @@ mt76_rx_aggr_reorder_work(struct work_struct *work)
 					       reorder_work.work);
 	struct mt76_dev *dev = tid->dev;
 	struct sk_buff_head frames;
+	unsigned long next = 0;	/* Renga */
 	int nframes;
 
 	__skb_queue_head_init(&frames);
@@ -104,11 +178,13 @@ mt76_rx_aggr_reorder_work(struct work_struct *work)
 	spin_lock(&tid->lock);
 	mt76_rx_aggr_check_release(tid, &frames);
 	nframes = tid->nframes;
+	if (nframes)
+		next = mt76_rx_aggr_next_timeout(tid);	/* Renga */
 	spin_unlock(&tid->lock);
 
 	if (nframes)
 		ieee80211_queue_delayed_work(tid->dev->hw, &tid->reorder_work,
-					     mt76_aggr_tid_to_timeo(tid->num));
+					     next);
 	mt76_rx_complete(dev, &frames, NULL);
 
 	rcu_read_unlock();
@@ -139,8 +215,9 @@ mt76_rx_aggr_check_ctl(struct sk_buff *skb, struct sk_buff_head *frames)
 
 	spin_lock_bh(&tid->lock);
 	if (!tid->stopped) {
-		mt76_rx_aggr_release_frames(tid, frames, seqno);
-		mt76_rx_aggr_release_head(tid, frames);
+		mt76_rx_aggr_release_frames(tid, frames, seqno,
+					    RENGA_REORDER_BAR);
+		mt76_rx_aggr_release_head(tid, frames, RENGA_REORDER_BAR);
 	}
 	spin_unlock_bh(&tid->lock);
 }
@@ -153,6 +230,7 @@ void mt76_rx_aggr_reorder(struct sk_buff *skb, struct sk_buff_head *frames)
 	struct mt76_rx_tid *tid;
 	bool sn_less;
 	u16 seqno, head, size, idx;
+	int reason = RENGA_REORDER_IN_ORDER;	/* Renga */
 	u8 tidno = status->qos_ctl & IEEE80211_QOS_CTL_TID_MASK;
 	u8 ackp;
 
@@ -198,6 +276,7 @@ void mt76_rx_aggr_reorder(struct sk_buff *skb, struct sk_buff_head *frames)
 	}
 
 	if (sn_less) {
+		RENGA_REORDER(RENGA_REORDER_DROP_OLD, 0);
 		__skb_unlink(skb, frames);
 		dev_kfree_skb(skb);
 		goto out;
@@ -206,7 +285,8 @@ void mt76_rx_aggr_reorder(struct sk_buff *skb, struct sk_buff_head *frames)
 	if (seqno == head) {
 		tid->head = ieee80211_sn_inc(head);
 		if (tid->nframes)
-			mt76_rx_aggr_release_head(tid, frames);
+			mt76_rx_aggr_release_head(tid, frames,
+						  RENGA_REORDER_IN_ORDER);
 		goto out;
 	}
 
@@ -218,13 +298,16 @@ void mt76_rx_aggr_reorder(struct sk_buff *skb, struct sk_buff_head *frames)
 	 */
 	if (!ieee80211_sn_less(seqno, head + size)) {
 		head = ieee80211_sn_inc(ieee80211_sn_sub(seqno, size));
-		mt76_rx_aggr_release_frames(tid, frames, head);
+		mt76_rx_aggr_release_frames(tid, frames, head,
+					    RENGA_REORDER_WINDOW);
+		reason = RENGA_REORDER_WINDOW;
 	}
 
 	idx = seqno % size;
 
 	/* Discard if the current slot is already in use */
 	if (tid->reorder_buf[idx]) {
+		RENGA_REORDER(RENGA_REORDER_DROP_DUP, 0);
 		dev_kfree_skb(skb);
 		goto out;
 	}
@@ -232,7 +315,8 @@ void mt76_rx_aggr_reorder(struct sk_buff *skb, struct sk_buff_head *frames)
 	status->reorder_time = jiffies;
 	tid->reorder_buf[idx] = skb;
 	tid->nframes++;
-	mt76_rx_aggr_release_head(tid, frames);
+	RENGA_REORDER(RENGA_REORDER_BUFFERED, 0);
+	mt76_rx_aggr_release_head(tid, frames, reason);
 
 	ieee80211_queue_delayed_work(tid->dev->hw, &tid->reorder_work,
 				     mt76_aggr_tid_to_timeo(tid->num));

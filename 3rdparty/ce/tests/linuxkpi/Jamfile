@@ -15,6 +15,12 @@ Application wlan_reload_test :
 	: [ TargetLibstdc++ ]
 ;
 
+# The mt7921e driver's A-MPDU receive reordering (mt76 agg-rx.c, included
+# by the test) on a simulated clock, without a Wi-Fi card.
+Application wlan_reorder_test :
+	wlan_reorder_test.c
+;
+
 # The choice between a system driver and an older non-packaged copy.
 UsePrivateHeaders shared ;
 Application driver_override_test :
@@ -23,7 +29,7 @@ Application driver_override_test :
 
 if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests : linuxkpi_test
-		wlan_reload_test driver_override_test ;
+		wlan_reload_test wlan_reorder_test driver_override_test ;
 }
 
 # lkpictl, LinuxKPI Manager and the System logs integration, with

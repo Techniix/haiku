@@ -240,6 +240,37 @@ KernelQuery::WifiReport(const char* interface, BString& out)
 	add_line(out, "To the network stack", per_event(value_of(keys, values,
 		"perf.rxq_us", "0"), value_of(keys, values, "perf.rxq_frames", "0"),
 		"frame"));
+	// Renga: the driver's A-MPDU receive reordering (mt76 agg-rx.c): a
+	// frame waits there for the gap before it; a lost frame costs the
+	// reorder timeout (100 ms for best effort).
+	out << "Receive reordering (A-MPDU)\n";
+	add_line(out, "Waited for a gap", value_of(keys, values,
+		"wlan.reorder.buffered", "0") << " frames, released "
+		<< value_of(keys, values, "wlan.reorder.in_order", "0")
+		<< " in order, " << value_of(keys, values, "wlan.reorder.timeout",
+			"0") << " by timeout, "
+		<< value_of(keys, values, "wlan.reorder.window", "0")
+		<< " by window move, " << value_of(keys, values,
+			"wlan.reorder.bar", "0") << " by block-ack request");
+	BString held;
+	long long heldFrames = strtoll(value_of(keys, values,
+		"wlan.reorder.held_frames", "0").String(), NULL, 10);
+	long long heldMs = strtoll(value_of(keys, values,
+		"wlan.reorder.held_ms", "0").String(), NULL, 10);
+	if (heldFrames > 0) {
+		held.SetToFormat("%.1f ms average, %s ms longest, %s over 50 ms",
+			(double)heldMs / heldFrames,
+			value_of(keys, values, "wlan.reorder.held_max_ms", "0").String(),
+			value_of(keys, values, "wlan.reorder.held_over_50ms",
+				"0").String());
+	} else
+		held = "none yet";
+	add_line(out, "Time in the buffer", held);
+	add_line(out, "Given up as lost", value_of(keys, values,
+		"wlan.reorder.lost", "0") << " sequence numbers, dropped "
+		<< value_of(keys, values, "wlan.reorder.drop_old", "0")
+		<< " old and " << value_of(keys, values, "wlan.reorder.drop_dup",
+			"0") << " duplicate frames");
 	out << "Health\n";
 	BString resets = value_of(keys, values, "device.resets", "0");
 	BString reason = value_of(keys, values, "device.last_reset_reason", "");

@@ -965,6 +965,13 @@ also selects `mesa_upgrade_test` and is refused, see above).
   gives way to the system's copy, with a syslog line, and a newer or
   user-only driver is still loaded; the crash report names the driver and
   hook a panic happened in (`driver: <path> (<hook>)`).
+- **wlan_reorder** (every image, `wlan_reorder_test`; roadmap F-34): the
+  mt7921e driver's A-MPDU receive reordering (mt76 `agg-rx.c`, compiled
+  into the test with stand-ins for lists, locks, jiffies and delayed work)
+  on a simulated clock: frames in order and swapped, a lost frame with
+  slow traffic and with none (released after the 100 ms timeout, at most
+  103 ms), a block-ack request, a window move, dropped duplicates, 3000
+  frames with 2 % loss, and the `wlan.reorder.*` counters.
 
 - **linuxkpi** (every image, `linuxkpi_test`): the LinuxKPI core
   (roadmap F-26), see "LinuxKPI" below. **linuxkpi_ui** (renga-* images,
