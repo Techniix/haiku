@@ -185,6 +185,7 @@ struct lkpi_txq {
 
 #ifdef __HAIKU__
 #include "lkpi_deferred.h"	/* Renga: deferred ADDBA */
+#include "lkpi_wifi_counters.h"	/* Renga: wifi-stats counters */
 #endif
 
 struct lkpi_sta {
@@ -216,6 +217,14 @@ struct lkpi_sta {
 	 * per-station ampdu work (see linuxkpi_ieee80211_start_tx_ba_session()).
 	 */
 	struct lkpi_deferred_bits addba;
+	/*
+	 * Renga: packets, bytes, signal and transmit status as mac80211 counts
+	 * them for sta_set_sinfo() (lkpi_wifi_counters.h); the receive and
+	 * transmit rates of unicast data frames.
+	 */
+	struct lkpi_wifi_counters wc;
+	struct rate_info	wc_tx_rate;
+	bool			wc_have_tx_rate;
 #endif
 
 	/* Must be last! */
@@ -255,6 +264,10 @@ struct lkpi_vif {
 	int			ic_unlocked;			/* Count of ic unlocks pending (*mo_set_key) */
 	int			nt_unlocked;			/* Count of nt unlocks pending (*mo_set_key) */
 	int			beacons;			/* # of beacons since assoc */
+#ifdef __HAIKU__
+	uint32_t		beacon_losses;		/* Renga: driver's beacon_loss() */
+	uint32_t		connection_losses;	/* Renga: connection_loss() */
+#endif
 	bool			lvif_bss_synched;
 	bool			added_to_drv;			/* Driver knows; i.e. we called add_interface(). */
 

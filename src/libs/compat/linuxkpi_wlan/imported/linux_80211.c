@@ -597,6 +597,34 @@ lkpi_80211_haiku_sta_stats(struct lkpi_reply *r, struct ieee80211vap *vap)
 			sinfo.rxrate = lsta->sinfo.rxrate;
 			sinfo.filled |= BIT_ULL(NL80211_STA_INFO_RX_BITRATE);
 		}
+		/*
+		 * Renga: what mac80211 would have filled in (sta_set_sinfo())
+		 * comes from LinuxKPI's own counters (lkpi_wifi_counters.h);
+		 * the driver's values win where it gives them. The transmit
+		 * rate is that of the last acknowledged unicast data frame when
+		 * there is one: the driver's is that of its last transmit
+		 * status, management frames at the basic rate included.
+		 */
+		if (lsta->wc_have_tx_rate) {
+			sinfo.txrate = lsta->wc_tx_rate;
+			sinfo.filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
+		}
+		if ((sinfo.filled & BIT_ULL(NL80211_STA_INFO_RX_PACKETS)) == 0)
+			sinfo.rx_packets = lsta->wc.rx_packets;
+		if ((sinfo.filled & (BIT_ULL(NL80211_STA_INFO_RX_BYTES) |
+		    BIT_ULL(NL80211_STA_INFO_RX_BYTES64))) == 0)
+			sinfo.rx_bytes = lsta->wc.rx_bytes;
+		if ((sinfo.filled & BIT_ULL(NL80211_STA_INFO_TX_PACKETS)) == 0)
+			sinfo.tx_packets = lsta->wc.tx_packets;
+		if ((sinfo.filled & (BIT_ULL(NL80211_STA_INFO_TX_BYTES) |
+		    BIT_ULL(NL80211_STA_INFO_TX_BYTES64))) == 0)
+			sinfo.tx_bytes = lsta->wc.tx_bytes;
+		if ((sinfo.filled & BIT_ULL(NL80211_STA_INFO_TX_FAILED)) == 0)
+			sinfo.tx_failed = lsta->wc.tx_failed;
+		if ((sinfo.filled & BIT_ULL(NL80211_STA_INFO_TX_RETRIES)) == 0)
+			sinfo.tx_retries = lsta->wc.tx_retries;
+		if ((sinfo.filled & BIT_ULL(NL80211_STA_INFO_SIGNAL)) == 0)
+			sinfo.signal = lkpi_wc_signal(&lsta->wc);
 		if (sinfo.filled & BIT_ULL(NL80211_STA_INFO_TX_BITRATE))
 			lkpi_haiku_add_rate(r, "wlan.tx_rate", &sinfo.txrate);
 		if (sinfo.filled & BIT_ULL(NL80211_STA_INFO_RX_BITRATE))
@@ -604,14 +632,25 @@ lkpi_80211_haiku_sta_stats(struct lkpi_reply *r, struct ieee80211vap *vap)
 		lkpi_control_add(r, "wlan.rx_packets", "%u", sinfo.rx_packets);
 		lkpi_control_add(r, "wlan.rx_bytes", "%llu",
 		    (unsigned long long)sinfo.rx_bytes);
-		lkpi_control_add(r, "wlan.rx_dropped", "%u",
-		    sinfo.rx_dropped_misc);
+		if (sinfo.filled & BIT_ULL(NL80211_STA_INFO_RX_DROP_MISC))
+			lkpi_control_add(r, "wlan.rx_dropped", "%u",
+			    sinfo.rx_dropped_misc);
 		lkpi_control_add(r, "wlan.tx_packets", "%u", sinfo.tx_packets);
 		lkpi_control_add(r, "wlan.tx_bytes", "%llu",
 		    (unsigned long long)sinfo.tx_bytes);
 		lkpi_control_add(r, "wlan.tx_failed", "%u", sinfo.tx_failed);
 		lkpi_control_add(r, "wlan.tx_retries", "%u", sinfo.tx_retries);
+		lkpi_control_add(r, "wlan.tx_acked", "%llu",
+		    (unsigned long long)lsta->wc.tx_acked);
 		lkpi_control_add(r, "wlan.signal_dbm", "%d", (int)sinfo.signal);
+		if (lsta->wc.have_signal)
+			lkpi_control_add(r, "wlan.signal_last_dbm", "%d",
+			    (int)lsta->wc.last_signal);
+		lkpi_control_add(r, "wlan.beacons", "%d", lvif->beacons);
+		lkpi_control_add(r, "wlan.beacon_losses", "%u",
+		    lvif->beacon_losses);
+		lkpi_control_add(r, "wlan.connection_losses", "%u",
+		    lvif->connection_losses);
 		lkpi_control_add(r, "wlan.frames_direct_tx", "%llu",
 		    (unsigned long long)lsta->frms_tx);
 		break;	/* the station (one BSS) */
@@ -6369,6 +6408,9 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
 		ac = ieee80211e_up_to_ac[tid & 7];
 	}
 	skb_set_queue_mapping(skb, ac);
+#ifdef __HAIKU__
+	lkpi_wc_tx(&lsta->wc, skb->data, skb->len);	/* Renga: wifi-stats */
+#endif
 
 	info = IEEE80211_SKB_CB(skb);
 	info->flags |= IEEE80211_TX_CTL_REQ_TX_STATUS;
@@ -8746,7 +8788,23 @@ no_trace_beacons:
 	}
 
 	rssi = 0;
+#ifdef __HAIKU__
+	/*
+	 * Renga: count the frame for wifi-stats, and keep its rate as the
+	 * link's receive rate only if it is unicast data (mac80211's
+	 * last_rate), not a beacon at the basic rate (lkpi_wifi_counters.h).
+	 */
+	if (lsta != NULL) {
+		lkpi_wc_rx(&lsta->wc, mtod(m, const uint8_t *), m->m_pkthdr.len,
+		    ieee80211_hw_check(hw, SIGNAL_DBM) &&
+		    !(rx_status->flag & RX_FLAG_NO_SIGNAL_VAL), rx_status->signal);
+	}
+	lkpi_convert_rx_status(hw, lsta != NULL &&
+	    lkpi_wc_rate_frame(mtod(m, const uint8_t *), m->m_pkthdr.len) ?
+	    lsta : NULL, rx_status, &rx_stats, &rssi);
+#else
 	lkpi_convert_rx_status(hw, lsta, rx_status, &rx_stats, &rssi);
+#endif
 
 	ok = ieee80211_add_rx_params(m, &rx_stats);
 	if (ok == 0) {
@@ -9536,6 +9594,26 @@ linuxkpi_ieee80211_tx_status_ext(struct ieee80211_hw *hw,
 		txs.status = IEEE80211_RATECTL_TX_FAIL_UNSPECIFIED;
 	}
 
+#ifdef __HAIKU__
+	/*
+	 * Renga: acknowledged and failed data frames, their retries, and the
+	 * rate of the last acknowledged one as the link's transmit rate
+	 * (lkpi_wifi_counters.h): the driver's own rate is that of its last
+	 * transmit status, a management frame's basic rate as often as not.
+	 */
+	if (ni != NULL && ni->ni_drv_data != NULL && skb->len >= 24) {
+		struct lkpi_sta *lsta = ni->ni_drv_data;
+
+		if (lkpi_wc_tx_status(&lsta->wc, skb->data, skb->len,
+		    (info->flags & IEEE80211_TX_STAT_ACK) != 0,
+		    info->status.rates[0].count) &&
+		    txstat->rates != NULL && txstat->n_rates > 0) {
+			lsta->wc_tx_rate = txstat->rates[0].rate_idx;
+			lsta->wc_have_tx_rate = true;
+		}
+	}
+#endif
+
 	if (ni != NULL) {
 		txs.pktlen = skb->len;
 		txs.flags |= IEEE80211_RATECTL_STATUS_PKTLEN;
@@ -9791,6 +9869,9 @@ linuxkpi_ieee80211_connection_loss(struct ieee80211_vif *vif)
 	 */
 	nstate = IEEE80211_S_INIT;
 	arg = 0;	/* Not a valid reason. */
+#ifdef __HAIKU__
+	lvif->connection_losses++;	/* Renga: wifi-stats */
+#endif
 
 	ic_printf(vap->iv_ic, "%s: vif %p vap %p state %s (synched %d, assoc %d "
 	    "beacons %d dtim_period %d)\n", __func__, vif, vap,
@@ -9814,6 +9895,9 @@ linuxkpi_ieee80211_beacon_loss(struct ieee80211_vif *vif)
 	    ieee80211_state_name[vap->iv_state],
 	    lvif->lvif_bss_synched, vif->cfg.assoc, lvif->beacons,
 	    vif->bss_conf.dtim_period);
+#ifdef __HAIKU__
+	lvif->beacon_losses++;	/* Renga: wifi-stats */
+#endif
 	ieee80211_beacon_miss(vap->iv_ic);
 }
 

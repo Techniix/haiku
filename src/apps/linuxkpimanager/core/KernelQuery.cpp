@@ -205,8 +205,10 @@ KernelQuery::WifiReport(const char* interface, BString& out)
 		<< value_of(keys, values, "wlan.width_mhz") << " MHz)";
 	add_line(out, "Channel", channel);
 	add_line(out, "Station flags", value_of(keys, values, "wlan.node_flags"));
-	add_line(out, "Signal (dBm)", value_of(keys, values, "wlan.signal_dbm"));
-	out << "Rates (from the driver)\n";
+	add_line(out, "Signal (dBm)", value_of(keys, values, "wlan.signal_dbm")
+		<< " average, " << value_of(keys, values, "wlan.signal_last_dbm")
+		<< " last frame");
+	out << "Rates (last unicast data frames)\n";
 	add_line(out, "Receive", value_of(keys, values, "wlan.rx_rate"));
 	add_line(out, "Send", value_of(keys, values, "wlan.tx_rate"));
 	out << "Aggregation and offloads\n";
@@ -239,13 +241,24 @@ KernelQuery::WifiReport(const char* interface, BString& out)
 	add_line(out, "DMA maps / bounces", value_of(keys, values, "dma.maps")
 		<< " / " << value_of(keys, values, "dma.bounces"));
 	out << "Traffic\n";
+	// Renga: packets and bytes of data frames (LinuxKPI's own counts where
+	// the driver has none), acknowledged sends, and beacon losses
 	add_line(out, "Received packets", value_of(keys, values,
-		"wlan.rx_packets") << ", dropped "
+		"wlan.rx_packets") << " (" << value_of(keys, values,
+		"wlan.rx_bytes") << " bytes), dropped "
 		<< value_of(keys, values, "wlan.rx_dropped") << ", errors "
 		<< value_of(keys, values, "wlan.ierrors"));
 	add_line(out, "Sent packets", value_of(keys, values, "wlan.tx_packets")
+		<< " (" << value_of(keys, values, "wlan.tx_bytes") << " bytes), "
+		<< "acknowledged " << value_of(keys, values, "wlan.tx_acked")
 		<< ", failed " << value_of(keys, values, "wlan.tx_failed")
 		<< ", retries " << value_of(keys, values, "wlan.tx_retries"));
+	add_line(out, "Beacons", value_of(keys, values, "wlan.beacons")
+		<< " received, lost " << value_of(keys, values,
+			"wlan.beacon_losses", "0") << " times (driver), "
+		<< value_of(keys, values, "wlan.beacon_miss", "0")
+		<< " (net80211), connection lost " << value_of(keys, values,
+			"wlan.connection_losses", "0"));
 	out << "Data path\n";
 	add_line(out, "Interrupts", per_event(value_of(keys, values,
 		"perf.irq_us", "0"), value_of(keys, values, "perf.irqs", "0"),
