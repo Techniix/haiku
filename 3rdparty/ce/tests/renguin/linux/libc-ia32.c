@@ -24,11 +24,18 @@
  *               user stack, a kernel crash)
  *  sysenter_*   SYSENTER from 64-bit and from 32-bit code
  *  handler32    a SIGSEGV/SIGBUS/SIGILL handler for a fault in 32-bit code
- *               runs as 64-bit code and is told the instruction's address
- *               and the 32-bit segment
- *  sigreturn_cs a handler that names the 32-bit code segment (or the
- *               kernel's) in its context returns to 64-bit user code:
- *               rt_sigreturn never sets another segment
+ *               runs as 64-bit code, is told the instruction's address and
+ *               the 32-bit segment, and its return (rt_sigreturn) resumes
+ *               the 32-bit code after the instruction, as on Linux
+ *  sigreturn_cs a context naming the 32-bit user code segment and a 32-bit
+ *               instruction pointer returns to 32-bit code; one naming the
+ *               kernel's code segment (8) or another selector (0x23, Linux's
+ *               own 32-bit one) returns to 64-bit user code; the 32-bit
+ *               segment with an instruction pointer above 4 GiB ends in
+ *               SIGSEGV
+ * The signal the SYSCALL probe died by goes to /tmp/renguin-ia32-path:
+ * SIGBUS means the kernel's CSTAR stub was reached, SIGILL that the CPU
+ * raised #UD and does not use CSTAR (renguin_test ia32.syscall32_path).
  *  no_side_effects  the directory the mkdir probes name does not exist
  */
 
@@ -44,6 +51,7 @@
 #include <unistd.h>
 
 static char sLeak[] = "LEAK\n";
+static int sSyscall32Signal;
 static char sLeakDir[] = "/tmp/renguin-ia32-leak";
 
 /* The 32-bit probes: probe32_<insn>(nr, a, b, c) loads eax = nr, ebx = a,
@@ -74,8 +82,17 @@ static char sLeakDir[] = "/tmp/renguin-ia32-leak";
 		"\tmov %eax, %eax\n" \
 		"\tpop %rbp\n\tpop %rbx\n\tret\n")
 
-__asm__(".bss\n.align 16\nsSavedSp:\n\t.skip 8\n.align 16\nsStack32:\n"
+/* For sigreturn_cs: 32-bit code that tells which mode runs it (0x48 is
+ * "dec %eax" in 32-bit code, a REX prefix of a nop in 64-bit code), then a
+ * far return to sig_back64, which exits with eax: 59 from 32-bit code. */
+__asm__(".text\n.globl sig32_land\n.code32\nsig32_land:\n"
+	"\tmovl $60, %eax\n\t.byte 0x48, 0x90\n\tlret\n.code64\n"
+	".globl sig_back64\nsig_back64:\n\tmov %eax, %edi\n\tcall _exit\n");
+extern char sig32_land[], sig_back64[];
+
+__asm__(".bss\n.align 16\nsSavedSp:\n\t.skip 8\n.align 16\n.globl sStack32\nsStack32:\n"
 	"\t.skip 65536\nsStack32Top:\n.text\n");
+extern char sStack32[65536];
 
 PROBE32(probe32_none, "movl $0x1234, %eax");
 PROBE32(probe32_int80, "int $0x80");
@@ -180,6 +197,7 @@ run_none(const void* cookie)
 
 
 static volatile int sHandlerResult;
+static volatile int sHandlerSignal;
 static unsigned short sCs64;
 
 static unsigned short
@@ -209,7 +227,11 @@ fault_handler(int signal, siginfo_t* info, void* _context)
 	fprintf(stderr, "handler32: signal %d, si_addr %p, rip %#lx, cs %#x, "
 		"saved cs %#x\n", signal, info->si_addr,
 		(unsigned long)regs[REG_RIP], cs, savedCs);
-	_exit(sHandlerResult == 60 && cs == sCs64 ? 61 : sHandlerResult);
+	if (sHandlerResult != 60 || cs != sCs64)
+		_exit(sHandlerResult == 60 ? 12 : sHandlerResult);
+	sHandlerSignal = signal;
+	/* resume after the 2-byte instruction, in the 32-bit code */
+	regs[REG_RIP] += 2;
 }
 
 
@@ -227,11 +249,15 @@ run_handler(const void* cookie)
 	sHandlerResult = 0;
 	sCs64 = current_cs();
 	long result = probe32_syscall(I386_EXIT, 77, 0, 0);
-	fprintf(stderr, "handler32: returned %ld\n", result);
-	_exit(5);
+	fprintf(stderr, "handler32: back in 64-bit code, eax %#lx, signal %d\n",
+		result, sHandlerSignal);
+	_exit(sHandlerResult == 60 && result == I386_EXIT
+		&& current_cs() == sCs64 ? 61 : 5);
 }
 
 
+enum { FORGE_32, FORGE_32_HIGH_IP, FORGE_KERNEL, FORGE_OTHER };
+static int sForge;
 static unsigned short sForgedCs;
 
 static void
@@ -241,6 +267,16 @@ usr1_handler(int signal, siginfo_t* info, void* _context)
 	ucontext_t* context = _context;
 	greg_t* regs = context->uc_mcontext.gregs;
 	regs[REG_CSGSFS] = (regs[REG_CSGSFS] & ~(greg_t)0xffff) | sForgedCs;
+	if (sForge == FORGE_32) {
+		/* 32-bit code with a stack below 4 GiB: [esp] = 64-bit return */
+		unsigned int* stack
+			= (unsigned int*)(sStack32 + sizeof(sStack32) - 16);
+		stack[0] = (unsigned int)(unsigned long)sig_back64;
+		stack[1] = sCs64;
+		regs[REG_RSP] = (greg_t)(unsigned long)stack;
+		regs[REG_RIP] = (greg_t)(unsigned long)sig32_land;
+	} else if (sForge == FORGE_32_HIGH_IP)
+		regs[REG_RIP] = (greg_t)0x100001000UL;
 }
 
 
@@ -252,14 +288,15 @@ run_sigreturn_cs(const void* cookie)
 	action.sa_sigaction = usr1_handler;
 	action.sa_flags = SA_SIGINFO;
 	sigaction(SIGUSR1, &action, NULL);
-	unsigned short cs = current_cs();
-	/* the 32-bit user code segment, then the kernel's (selector 8) */
-	sForgedCs = cookie != NULL ? 8 : cs - 16;
+	sForge = *(const int*)cookie;
+	sCs64 = current_cs();
+	sForgedCs = sForge == FORGE_KERNEL ? 8
+		: sForge == FORGE_OTHER ? 0x23 : sCs64 - 16;
 	raise(SIGUSR1);
 	unsigned short after = current_cs();
-	fprintf(stderr, "sigreturn_cs: forged %#x, cs %#x before, %#x after\n",
-		sForgedCs, cs, after);
-	_exit(after == cs ? 62 : 6);
+	fprintf(stderr, "sigreturn_cs %d: forged %#x, cs %#x before, %#x after\n",
+		sForge, sForgedCs, sCs64, after);
+	_exit(after == sCs64 ? 62 : 6);
 }
 
 
@@ -268,6 +305,13 @@ is_fault(int status)
 {
 	return WIFSIGNALED(status) && (WTERMSIG(status) == SIGSEGV
 		|| WTERMSIG(status) == SIGBUS || WTERMSIG(status) == SIGILL);
+}
+
+
+static int
+exited_with(int status, int code)
+{
+	return WIFEXITED(status) && WEXITSTATUS(status) == code;
 }
 
 
@@ -293,23 +337,43 @@ main(void)
 		if (WIFSIGNALED(status)) {
 			fprintf(stderr, "%s: signal %d\n", kProbes[i].name,
 				WTERMSIG(status));
+			if (strcmp(kProbes[i].name, "syscall32_exit") == 0)
+				sSyscall32Signal = WTERMSIG(status);
 		}
 	}
 
 	status = in_child(run_handler, NULL);
+	int handlerStatus = status;
 	if (WIFEXITED(status) && WEXITSTATUS(status) == 61)
 		printf("handler32\n");
 	else
 		printf("handler32: status %#x\n", status);
 
-	int forged32 = in_child(run_sigreturn_cs, NULL);
-	int forgedKernel = in_child(run_sigreturn_cs, "kernel");
-	if (WIFEXITED(forged32) && WEXITSTATUS(forged32) == 62
-		&& WIFEXITED(forgedKernel) && WEXITSTATUS(forgedKernel) == 62) {
+	static const int kForges[] = { FORGE_32, FORGE_32_HIGH_IP, FORGE_KERNEL,
+		FORGE_OTHER };
+	int forged[4];
+	for (int i = 0; i < 4; i++)
+		forged[i] = in_child(run_sigreturn_cs, &kForges[i]);
+	if (exited_with(forged[0], 59)
+		&& WIFSIGNALED(forged[1]) && WTERMSIG(forged[1]) == SIGSEGV
+		&& exited_with(forged[2], 62) && exited_with(forged[3], 62)) {
 		printf("sigreturn_cs\n");
 	} else {
-		printf("sigreturn_cs: status %#x, %#x\n", forged32, forgedKernel);
+		printf("sigreturn_cs: status %#x %#x %#x %#x\n", forged[0], forged[1],
+			forged[2], forged[3]);
 	}
+
+	/* which path the SYSCALL probes took (renguin_test reports it) */
+	FILE* path = fopen("/tmp/renguin-ia32-path", "w");
+	if (path != NULL) {
+		fprintf(path, "%s\n", sSyscall32Signal == SIGBUS
+			? "SIGBUS: CSTAR stub reached"
+			: sSyscall32Signal == SIGILL
+				? "SIGILL: #UD, the CPU does not use CSTAR; stub not exercised"
+				: "no fault");
+		fclose(path);
+	}
+	(void)handlerStatus;
 
 	struct stat st;
 	if (stat(sLeakDir, &st) != 0 && errno == ENOENT)
