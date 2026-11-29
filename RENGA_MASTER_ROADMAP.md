@@ -385,6 +385,7 @@ The full entries are in the [Feature register](#feature-register). This table is
 | F-66 | Tracker modernisation | Designed | None |
 | F-67 | Quality engineering: Test Station, bisect, warnings, fuzzing, stress tests | Designed | None |
 | F-68 | First public release readiness: README, polish pass, licence audit, names and trademarks, release engineering | Planned | None |
+| F-69 | Native Linux/BSD-style system APIs for Renga programs (evidence-first survey, shared with Renguin) | Investigating | None |
 | F-45 | RengaPorts (separate ports and package repository) | In Development (repository published; Renga image side pending) | None |
 
 ---
@@ -895,6 +896,24 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 - [ ] Chicken-and-egg: the image carries offline the drivers needed to get online in the first place (common wired Ethernet and the most common Wi-Fi chips, such as the maintainer's MediaTek MT7921/MT7922); if no network is available, the Installer offers the same lookup later from the Control Panel's Hardware page (`F-28`).
 - [ ] Fetched drivers are ordinary packages, so they update with the system and are part of package states (`F-44` backup and restore).
 
+#### F-69 Native Linux/BSD-style system APIs for Renga programs
+
+| Field | Value |
+| --- | --- |
+| Upstream maturity | Haiku has none of the Linux-style calls beyond POSIX; ports patch them out or emulate them |
+| Renga maturity | The calls in PORTING.md (epoll, inotify, signalfd, eventfd, timerfd, memfd, `F-06` to `F-15`); `F-52` designed |
+| Status | **Investigating** (maintainer, 2026-11-29, relay M-5) |
+| Completed | None |
+| Remaining | Survey HaikuPorts patches and key ports (Chromium, OBS, WebKit, Mesa, SDL, ffmpeg, Wine) for the most-patched-out Linux/BSD APIs and rank them; build the pieces shared with Renguin (pidfd, namespaces, seccomp, /proc) in batches 17-18, the rest as a batch after 18 once the maintainer approves the ranking and schedule (relay question); reuse first (M-6) |
+| Known bugs/limitations | Not applicable |
+| Dependencies | `F-27` Renguin (shared kernel pieces); `F-52` and `F-49` (overlapping calls, merged into this ranking); `F-15` |
+| Difficulty | 2-5 per call |
+| Risk | Low to medium; add-only ABI, Renga headers behind feature macros so stock-Haiku builds are unaffected, Renga-only parts kept clearly separate |
+| Testing status | None; each API gets a harness test |
+| Next milestone | Ranked list and proposed schedule (relay question) |
+| Recommended next action | Run the survey; post the ranking and schedule |
+| Links | Each API documented in [3rdparty/ce/PORTING.md](https://github.com/Techniix/haiku/blob/ce/main/3rdparty/ce/PORTING.md); decisions log 2026-11-29 (M-5, M-6); imports listed in [docs/THIRD-PARTY-IMPORTS.md](https://github.com/Techniix/haiku/blob/ce/main/docs/THIRD-PARTY-IMPORTS.md) |
+
 ### Boot and installation
 
 **Renga redesign review (maintainer, 2026-11-12): LinuxKPI as a built-in Renga subsystem, with driver choice made visible.** Same rule as Lumina, Quasar and Renguin: Renga is its own fork, so LinuxKPI no longer needs to fit a stock Haiku kernel; it is redesigned to be fast, correct and part of the system. Approved direction; implementation slotted before the GPU stage (its DRM layer is how Intel and AMD graphics arrive).
@@ -1401,7 +1420,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Testing status | None; fully harness-testable |
 | Next milestone | Port-performance batch (section 5.1) |
 | Recommended next action | Implement with `F-48` (a) and `F-50` |
-| Links | Motivation: the maintainer's Eglantine port (Eden-based Nintendo Switch 2 emulator, Djihads80/Eglantine 0.1.0-rc3, RengaPorts), requirements of 2026-11-09. Useful to other ports: Chromium, Wine (its esync/fsync paths), Mesa. Port-visible: PORTING.md "Planned" |
+| Links | Motivation: the maintainer's Eglantine port (Eden-based Nintendo Switch 2 emulator, Djihads80/Eglantine 0.1.0-rc3, RengaPorts), requirements of 2026-11-09. Useful to other ports: Chromium, Wine (its esync/fsync paths), Mesa. Port-visible: PORTING.md "Planned". Calls superseded into `F-69`'s ranking (2026-11-29) |
 
 #### F-50 Game mode
 
@@ -1454,7 +1473,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Testing status | None; fully harness-testable |
 | Next milestone | Work order item 11, with the port-performance batch |
 | Recommended next action | Implement together with `F-48` (a), `F-49`, `F-50` |
-| Links | Proposed by the main session and approved by the maintainer, 2026-11-10. An io_uring-style asynchronous I/O interface is to be investigated towards the end of the roadmap (not scheduled) |
+| Links | Proposed by the main session and approved by the maintainer, 2026-11-10. An io_uring-style asynchronous I/O interface is to be investigated towards the end of the roadmap (not scheduled). Calls superseded into `F-69`'s ranking (2026-11-29) |
 
 #### F-53 Secure Boot
 
@@ -2942,6 +2961,8 @@ Upstream behaviours observed and changed for Renga only: upstream adds WebPositi
 | 2026-11-28 | Linux Chromium sandbox (maintainer, 23:18 UTC, option A): build the real sandbox in the Renguin module (user/PID/net namespaces, seccomp-bpf with SIGSYS), which also unblocks sandboxed Flatpak; until then Chromium keeps `--no-sandbox` by default with a clear note | Renguin plan; relay A-5 |
 | 2026-11-28 | A full-featured, polished Renguin (maintainer, 23:18 UTC): finish batch 16 as ordered, then batch 17 (and 18 if needed) Renguin-only. Before batch 17, a short completion plan in `docs/design/` (checklist with an acceptance test per item, order, rough size) goes to him as a question for his OK. It covers at least the sandbox and sandboxed Flatpak, Chromium with its sandbox, i386/multilib and Steam launching a game, Wine/Proton, ptrace, sysfs/udev, evdev gamepads, V4L2, PipeWire/Pulse, native-feeling Linux apps (themes, file dialogs, Open with, icons, Deskbar/Switcher, HiDPI), Renguin Manager polish, syscall coverage per COVERAGE.md and performance; kernel work in reviewed, separately tested steps with regression tests, QEMU and Hardware Tested kept apart, hardware test lists through status.md | Batches 17-18; relay M-2 |
 | 2026-11-29 | Renguin completion plan (maintainer, 00:20 UTC): option A, the plan and order in `docs/design/renguin-completion.md` (batch 17 foundations, batch 18 features; Proton, coverage and performance may move to batch 19 if 18 runs long). GPU for Linux programs: option b, in batch 19 (DRM render node plus Vulkan through Quasar, F-35/F-47), batches 17-18 on software rendering meanwhile. All steps proceed, the namespace steps included, with no further approval needed | Batches 17-19; relay A-6 |
+| 2026-11-29 | Native Linux/BSD-style system APIs for Renga programs become roadmap item `F-69` (maintainer, 18:35 UTC): evidence-first survey of ports, shared implementation with Renguin where kernel work overlaps, add-only ABI, Renga headers behind feature macros, a PORTING.md entry and test per API, Renga-only parts kept clear; the ranked list and schedule go to him as a relay question before the non-overlapping part | `F-69`; relay M-5 |
+| 2026-11-29 | Standing rule (maintainer, 18:45 UTC): build on existing open-source code before writing system features from scratch, stating what was reused (repository, commit, path) and why; kernel and system libraries stay MIT-compatible (MIT/BSD/ISC preferred, CDDL file by file, GPL only in separate modules where already allowed), original headers kept, each import listed; unclear licences asked first | Hand-over and `CLAUDE.md` rules; `docs/THIRD-PARTY-IMPORTS.md`; relay M-6 |
 
 ---
 
