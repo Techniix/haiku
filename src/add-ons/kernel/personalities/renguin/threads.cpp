@@ -148,21 +148,32 @@ renguin_team_threads_free(renguin_team* data)
 }
 
 
+/*!	Makes a thread's data and lists it in its team. batch 17 (R1a): data
+	made on demand (\a creator false) starts with the confinement the
+	thread has had since the team's fork() or exec, its team's initial
+	one; a clone()d thread's (\a creator true) is its creator's, the
+	calling thread's. R1b: with a reference to the chain. R1c: copied and
+	listed under the team's lock, which TSYNC holds while it sets every
+	listed thread and the initial confinement (seccomp.cpp, section 3.6):
+	a thread made while TSYNC runs either is listed in time to be set, or
+	copies a confinement TSYNC has already set.
+*/
 static renguin_thread*
-allocate_thread_data(renguin_team* teamData, thread_id id)
+allocate_thread_data(renguin_team* teamData, thread_id id, bool creator)
 {
 	renguin_thread* data = (renguin_thread*)calloc(1, sizeof(renguin_thread));
 	if (data == NULL)
 		return NULL;
 	data->id = id;
-	// batch 17 (R1a): a thread's data made on demand starts with the
-	// confinement it has had since the team's fork() or exec; a clone()d
-	// thread's is set from its creator's (renguin_create_thread()).
-	// R1b: with a reference to the chain.
-	renguin_confinement_copy(&data->confinement,
-		&teamData->initial_confinement);
 
 	MutexLocker locker(teamData->lock);
+	if (creator) {
+		const renguin_confinement current = renguin_current_confinement();
+		renguin_confinement_copy(&data->confinement, &current);
+	} else {
+		renguin_confinement_copy(&data->confinement,
+			&teamData->initial_confinement);
+	}
 	data->next = teamData->threads;
 	teamData->threads = data;
 	return data;
@@ -200,7 +211,7 @@ renguin_current_thread_data(bool create)
 	if (teamData == NULL)
 		return NULL;
 
-	data = allocate_thread_data(teamData, thread->id);
+	data = allocate_thread_data(teamData, thread->id, false);
 	thread->personality_data = data;
 	return data;
 }
@@ -245,7 +256,10 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 
 	// The per-thread data, listed in the team right away so that it is
 	// freed with the team even if the thread is killed before it ever runs.
-	renguin_thread* data = allocate_thread_data(teamData, -1);
+	// batch 17 (R1a, R1b, R1c): with the creator's seccomp mode,
+	// no_new_privs and filter chain (rule 2.5, section 3.6), set before
+	// the thread exists, under the lock TSYNC holds.
+	renguin_thread* data = allocate_thread_data(teamData, -1, true);
 	if (data == NULL)
 		return -LX_ENOMEM;
 	if ((flags & LX_CLONE_CHILD_CLEARTID) != 0)
@@ -256,12 +270,6 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 	renguin_thread* parentData = (renguin_thread*)parent->personality_data;
 	if (parentData != NULL)
 		data->unmapped_blocked = parentData->unmapped_blocked;
-	// batch 17 (R1a): the creator's seccomp mode and no_new_privs (rule
-	// 2.5), set before the thread exists; R1b: and its filter chain
-	// (section 3.6), shared with a reference.
-	renguin_confinement_put(&data->confinement);
-	const renguin_confinement creator = renguin_current_confinement();
-	renguin_confinement_copy(&data->confinement, &creator);
 
 	// The register state the thread starts with. Freed by the new thread in
 	// enter_userspace(), or below if it is never started.
@@ -283,6 +291,12 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 		return renguin_encode(status);
 	}
 	BReference<Thread> threadReference(thread, true);
+	{
+		// R1c: the thread's ID, which Thread::Create() chose, from now on
+		// (TSYNC names a thread it cannot set by it)
+		MutexLocker locker(teamData->lock);
+		data->id = thread->id;
+	}
 
 	thread->personality_data = data;
 	atomic_or(&thread->flags, THREAD_FLAGS_FOREIGN_ABI);
@@ -330,8 +344,6 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 		free_thread_data(teamData, data);
 		return renguin_encode(id);
 	}
-	data->id = id;
-
 	// Both TIDs are in memory shared with the new thread.
 	int32 tid = id;
 	if ((flags & LX_CLONE_PARENT_SETTID) != 0)

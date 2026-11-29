@@ -121,6 +121,15 @@ renguin_team_forked(Team* parent, Team* child)
 		// Another thread may be moving the break.
 		MutexLocker locker(parentData->lock);
 		memcpy(data, parentData, sizeof(*data));
+		// batch 17 (R1a): the child's main thread has the forking thread's
+		// seccomp mode and no_new_privs (rule 2.5), from its first
+		// instruction; R1b: and its filter chain, shared with a reference
+		// (the memcpy() copied the parent's pointer without one). R1c:
+		// copied under the lock TSYNC writes it under, so the child gets
+		// the forking thread's confinement from before another thread's
+		// TSYNC or after it, never a mix.
+		const renguin_confinement forking = renguin_current_confinement();
+		renguin_confinement_copy(&data->initial_confinement, &forking);
 	}
 
 	// Area and image IDs differ in the child. The heap area is at the same
@@ -143,14 +152,6 @@ renguin_team_forked(Team* parent, Team* child)
 		= threadData != NULL ? threadData->fork_request : NULL;
 	data->fork_unmapped_blocked
 		= threadData != NULL ? threadData->unmapped_blocked : 0;
-	// batch 17 (R1a): the child's main thread has the forking thread's
-	// seccomp mode and no_new_privs (rule 2.5), from its first instruction;
-	// R1b: and its filter chain, shared with a reference (the memcpy()
-	// above copied the parent's pointer without one).
-	{
-		const renguin_confinement forking = renguin_current_confinement();
-		renguin_confinement_copy(&data->initial_confinement, &forking);
-	}
 	if (request != NULL) {
 		if ((request->flags & LX_CLONE_CHILD_SETTID) != 0)
 			data->fork_set_child_tid = request->child_tid;

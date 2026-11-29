@@ -646,8 +646,10 @@ renguin_syscall(struct iframe* frame)
 				= (renguin_team*)thread->team->personality_data;
 			// No team data: a state Renguin cannot represent, so the
 			// call does not run (fail closed, rule 2.1).
+			// TSYNC (R1c) may set the initial one too.
 			mode = teamData != NULL
-				? teamData->initial_confinement.seccomp_mode
+				? __atomic_load_n(&teamData->initial_confinement.seccomp_mode,
+					__ATOMIC_ACQUIRE)
 				: RENGUIN_SECCOMP_MODE_DEAD;
 		}
 		// When the call does not run, the check has set rax (an errno,
