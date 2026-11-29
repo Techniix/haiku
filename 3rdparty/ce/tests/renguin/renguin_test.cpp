@@ -79,7 +79,11 @@
 	                           at a blocking read()'s return with
 	                           SA_RESTART (restart), without (eintr), and
 	                           by an interrupt (async). The handler's
-	                           context must show the program's values
+	                           context must show the program's values;
+	                           syscall_keep: kept across getuid() and a
+	                           blocking read() without a signal;
+	                           exec_initial: exec starts the program with
+	                           the initial ones
 	  linux_command            the linux command's clean environment: the
 	                           Linux PATH, apk found, Wayland variables
 	  dyn.apk_update           apk update from a local repository on a
@@ -2276,6 +2280,148 @@ fpu_signal_check(int mode, int delivery)
 }
 
 
+//! The other thread of fpu_syscall_child(): writes a byte after a while.
+static void*
+fpu_syscall_writer(void*)
+{
+	usleep(150000);
+	char byte = 1;
+	write(sFpuPipe[1], &byte, 1);
+	return NULL;
+}
+
+
+/*!	No signal: the control words must survive a system call that returns
+	at once and one that blocks while another thread runs (on CPUs with
+	state beyond AVX the return reset them). Exit 0 when they did, else
+	1 (after getuid()) or 2 (after the blocking read()).
+*/
+static void
+fpu_syscall_child(int fd)
+{
+	if (pipe(sFpuPipe) != 0)
+		_exit(7);
+	pthread_t writer;
+	if (pthread_create(&writer, NULL, fpu_syscall_writer, NULL) != 0)
+		_exit(8);
+	unsigned short cw = kFpuProgramCw;
+	unsigned int mxcsr = kFpuProgramMxcsr & mxcsr_mask();
+	asm volatile("fldcw %0" : : "m"(cw));
+	asm volatile("ldmxcsr %0" : : "m"(mxcsr));
+
+	fpu_signal_result result = {};
+	getuid();
+	unsigned short cwAfter = 0;
+	unsigned int mxcsrAfter = 0;
+	asm volatile("fnstcw %0" : "=m"(cwAfter));
+	asm volatile("stmxcsr %0" : "=m"(mxcsrAfter));
+	result.context_cw = cwAfter;
+	result.context_mxcsr = mxcsrAfter;
+		// (the values after the quick call)
+	char byte;
+	result.read_result = read(sFpuPipe[0], &byte, 1);
+	asm volatile("fnstcw %0" : "=m"(cwAfter));
+	asm volatile("stmxcsr %0" : "=m"(mxcsrAfter));
+	result.cw_after = cwAfter;
+	result.mxcsr_after = mxcsrAfter;
+	result.handled = 1;
+	pthread_join(writer, NULL);
+	write(fd, &result, sizeof(result));
+	_exit(0);
+}
+
+
+static void
+fpu_syscall_check()
+{
+	const char* name = "fpu_signal.syscall_keep";
+	int fds[2];
+	if (pipe(fds) != 0) {
+		report(name, false, "pipe: %s", strerror(errno));
+		return;
+	}
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		close(fds[0]);
+		fpu_syscall_child(fds[1]);
+	}
+	close(fds[1]);
+	fpu_signal_result result = {};
+	bool ran = child >= 0
+		&& read(fds[0], &result, sizeof(result)) == sizeof(result);
+	close(fds[0]);
+	int status = -1;
+	while (child >= 0 && waitpid(child, &status, 0) < 0 && errno == EINTR)
+		;
+	if (!ran) {
+		report(name, false, "the probe did not finish (wait status %#x)",
+			status);
+		return;
+	}
+	unsigned int programMxcsr = kFpuProgramMxcsr & mxcsr_mask();
+	bool quickRight = (result.context_cw & kFpuCwBits)
+			== (kFpuProgramCw & kFpuCwBits)
+		&& (result.context_mxcsr & ~kFpuMxcsrStatus) == programMxcsr;
+	bool blockRight = (result.cw_after & kFpuCwBits)
+			== (kFpuProgramCw & kFpuCwBits)
+		&& (result.mxcsr_after & ~kFpuMxcsrStatus) == programMxcsr;
+	report(name, quickRight && blockRight && result.read_result == 1,
+		"after getuid(): FCW %#x MXCSR %#x; after a blocking read() (%d): "
+		"FCW %#x MXCSR %#x (want %#x %#x)", result.context_cw,
+		result.context_mxcsr, result.read_result, result.cw_after,
+		result.mxcsr_after, kFpuProgramCw, programMxcsr);
+}
+
+
+static const char* kFpuExecProbe = "--fpu-exec-probe";
+
+
+//! The program run by exec in fpu_exec_check(): exit 0 for the initial state.
+static int
+fpu_exec_probe()
+{
+	unsigned short cw = 0;
+	unsigned int mxcsr = 0;
+	asm volatile("fnstcw %0" : "=m"(cw));
+	asm volatile("stmxcsr %0" : "=m"(mxcsr));
+	return (cw & kFpuCwBits) == 0x037F && (mxcsr & ~kFpuMxcsrStatus) == 0x1F80
+		? 0 : 1;
+}
+
+
+static void
+fpu_exec_child()
+{
+	image_info info;
+	int32 cookie = 0;
+	while (get_next_image_info(0, &cookie, &info) == B_OK) {
+		if (info.type != B_APP_IMAGE)
+			continue;
+		unsigned short cw = kFpuProgramCw;
+		unsigned int mxcsr = kFpuProgramMxcsr & mxcsr_mask();
+		asm volatile("fldcw %0" : : "m"(cw));
+		asm volatile("ldmxcsr %0" : : "m"(mxcsr));
+		char* arguments[] = { info.name, (char*)kFpuExecProbe, NULL };
+		execv(info.name, arguments);
+		_exit(9);
+	}
+	_exit(8);
+}
+
+
+static void
+fpu_exec_check()
+{
+	int status = in_child(fpu_exec_child);
+	report("fpu_signal.exec_initial",
+		WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		"wait status %#x (want exit 0: a program started by exec has the "
+		"initial x87 control word and MXCSR, not its caller's; 1 means it "
+		"had the caller's)", status);
+}
+
+
 static void
 run_ia32_native_checks()
 {
@@ -2327,12 +2473,17 @@ run_ia32_native_checks()
 				delivery <= FPU_DELIVERY_ASYNC; delivery++)
 			fpu_signal_check(mode, delivery);
 	}
+	fpu_syscall_check();
+	fpu_exec_check();
 }
 
 
 int
-main()
+main(int argc, char** argv)
 {
+	if (argc > 1 && strcmp(argv[1], kFpuExecProbe) == 0)
+		return fpu_exec_probe();
+
 	printf("CE-SUITE %s START\n", SUITE);
 	fflush(stdout);
 
