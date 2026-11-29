@@ -86,6 +86,36 @@ Batch 11 (2026-11-21) is finished. Commits: Renga Depot decision (`f3b1ae0c`), b
 
 Open, queued by the coordinator in batch 11 and not done: the large-font UI audit of every Renga window with a harness mode (Control Panel sidebar width, resizable window, minimum size; only the Windows page menus done); Linux Chromium zygote and separate GPU process (flags work around it); the initial-size mismatch of Linux Chromium's window (needs a hardware retest with the scale fix); several inputs at once (no buffers reach the mixer); AppImage through the roster; Open with copy flaky; ptrace, sysfs/udev, V4L2, Debian/Arch roots, Renguin badge on window tab/list; Chrome 10 of 10; system bus socket in the Linux root.
 
+## Batch 16: continue from here
+
+**Local session, 2026-11-29.** Batch 16 is done (order: maintainer A-4). QEMU Tested unless marked.
+
+- **Image:** `2026.11.29-batch16` on renga-builds, Renga `0bddb0e7`.
+- **Sweep** (tree `0bddb0e7`): default 1517, `--smp 2` 1517, `--firmware uefi` 1514 (no `--stall` override, the #55 nudge handles OVMF's silence), renga-raw 2175 checks, all pass. Installer wizard under UEFI: 30/30. On the earlier tree `c0c89a9d` renga-raw failed `media_usb.unplug_unlisted` twice; it was a real bug, fixed by #70 (below), not a flaky check.
+- **Merged this batch:** #55-#70:
+  - #55 harness: firmware-phase stall detection and the UEFI Shift nudge
+  - #56, #62, #65 decisions log rows (A-4, A-5, M-2, A-6)
+  - #57 pinned packages mirrored on RengaPorts (`tools/renga/mirror-pins`)
+  - #58 runtime_loader/TLS hardening (terminated images, signal deferral, retired vectors, heap realloc growth)
+  - #59 `SO_PASSCRED` and `SCM_CREDENTIALS`; #60 `/proc/<pid>/task` link count; #61 `capget`/`capset`
+  - #63 Linux Chromium usable (`--no-sandbox`, `--disable-gpu` only without a render node)
+  - #64 `docs/design/renguin-completion.md` (R1-R20, GPU decision)
+  - #66 Wi-Fi band preference; #67 RX aggregation setup in the work; #68 card CCMP with a re-keying software fallback; #69 `lkpictl wifi-stats` counters
+  - #70 multi_audio: a stopped or restarted output's clock goes on from where it was (F-61; the leap stalled the system about 1 % of the uptime at each unplug; regression test `media_usb.unplug_clock_steady`; upstream code)
+
+Hardware tests asked of the maintainer (relay `status.md`, 2026-11-29 13:36 UTC): Linux Chromium items 1-7 (window, browsing, YouTube, download, window buttons, restart, crash reports); Wi-Fi items 8-11 (card encryption and band preference on, `lkpictl wifi-stats`, ping idle and loaded, speed test, repeat with each off); a normal day of use. Upstream reports offered: the multi_audio clock leap, the AMD `CSTAR` kernel crash and the sigreturn kernel-CS hole (#70, #72).
+
+Batch 17 (Renguin foundations, A-6) has started: security model note (#71, revised after review) and R13a (#72, in review).
+
+New follow-ups:
+- `media_usb.unplug_fallback` may come off `KNOWN_FLAKY` after a few clean sweeps with #70.
+- multi_audio first start still steps back from (-50, 0, 1) to 0 (upstream behaviour); the same stop-time `PublishTime(0, 0, 1)` is in opensound and esound_sink.
+- Firmware nudge: UEFI only; a selftest for "no gap, no nudge".
+- Mirror: `~` in asset names.
+- Renguin: other processes' cmdline cut at 64 characters; Chromium's CSD buttons; ptrace for crashpad (R7); EFAULT log noise; capget for other pids; `SO_PASSCRED` test gaps (root skips the EPERM case, no gid case, longer `cmsg_len` accepted).
+- Wi-Fi: band preference state is shared and unlocked; a failure after association (handshake) is not backed off; `wifi-stats` output change undocumented and its reset scopes mixed; no CCMP rekey test; TX bufferbloat is the likely cause of the 264 ms loaded ping.
+- Harness: `image.repository_priority` flake; tone-detector candidate cap; the lomem watchdog comment; MixerInput's "ten times" comment should say 27x.
+
 ## Batch 15: continue from here
 
 **Local session, 2026-11-28.** Batch 15 is done. QEMU Tested unless marked.
