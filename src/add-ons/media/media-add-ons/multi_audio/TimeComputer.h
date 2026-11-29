@@ -12,7 +12,8 @@
 struct TimeComputer {
 								TimeComputer();
 
-			void				Init(float frameRate, bigtime_t realBaseTime);
+			void				Init(float frameRate, bigtime_t realBaseTime,
+									bigtime_t performanceBaseTime = 0);
 			void				SetFrameRate(float frameRate);
 			void				ResetTimeBase();
 					// Renga: the device's frame counter starts again
