@@ -986,6 +986,10 @@ RESTORE_POINTS_FLAG_FILE = \
 # --mesa-upgrade: mesa_upgrade_test runs only with this file
 MESA_UPGRADE_FLAG_FILE = \
 	"/myfs/system/non-packaged/data/ce-harness/mesa-upgrade"
+# --package-integrity: package_integrity_test's pkgman checks run only with
+# this file
+PACKAGE_INTEGRITY_FLAG_FILE = \
+	"/myfs/system/non-packaged/data/ce-harness/package-integrity"
 
 
 def make_patched_image(args, image, copy):
@@ -1035,6 +1039,9 @@ def make_patched_image(args, image, copy):
 	if args.mesa_upgrade:
 		files.append((copy + ".mesa", MESA_UPGRADE_FLAG_FILE,
 			"mesa upgrade run\n", "mesa upgrade run"))
+	if getattr(args, "package_integrity", False):
+		files.append((copy + ".integrity", PACKAGE_INTEGRITY_FLAG_FILE,
+			"package integrity run\n", "package integrity run"))
 	if args.displays > 1:
 		# the virtio-gpu driver counts every output (QEMU enables only the
 		# first one without a window)
@@ -1976,9 +1983,11 @@ MESA_UPGRADE_BOOTS = ("upgrade", "after")
 
 def nic_args(args):
 	"""The QEMU network options: none, so runs are offline by design, except
-	for --mesa-upgrade, which gets QEMU's user-mode network (NAT, DHCP,
-	DNS) for the Renga package repository."""
-	if getattr(args, "mesa_upgrade", False):
+	for --mesa-upgrade and --package-integrity, which get QEMU's user-mode
+	network (NAT, DHCP, DNS) for the Renga, HaikuPorts and Haiku package
+	repositories."""
+	if getattr(args, "mesa_upgrade", False) \
+			or getattr(args, "package_integrity", False):
 		return ["-nic", "user,model=e1000"]
 	return ["-nic", "none"]
 
@@ -3618,7 +3627,8 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 			or getattr(args, "resume_selection", None)
 			or getattr(args, "suite_timeout", None)
 			or args.other_systems or args.installer_upgrade
-			or args.displays > 1):
+			or args.displays > 1
+			or getattr(args, "package_integrity", False)):
 		patched = os.path.join(results_dir, "patched.img")
 		error = make_patched_image(args, image, patched)
 		if error is not None:
@@ -5832,6 +5842,13 @@ def main():
 			"libglvnd and mesa 26.3.0 from the Renga repository in one "
 			"pkgman transaction, checks OpenGL, then the second boot (see "
 			"README). Needs the network; never part of the normal runs")
+	parser.add_argument("--package-integrity", action="store_true",
+		help="renga-* images: one boot with QEMU's user-mode network; "
+			"package_integrity_test reads the plans of pkgman full-sync and "
+			"update (answered no) and installs a HaikuPorts package that "
+			"needs a Techniix one: Renga's system and Techniix packages "
+			"must be kept (see README). Needs the network; never part of "
+			"the normal runs")
 	parser.add_argument("--displays", type=int, default=1, metavar="N",
 		help="N > 1: a virtio-gpu card with N outputs instead of the VGA "
 			"card, for app_server's several screens (displays_multi_test)")
@@ -5982,6 +5999,12 @@ def main():
 			or args.two_installs or args.loader_writes):
 		parser.error("--mesa-upgrade boots one hard disk of a renga-* image "
 			"twice")
+	if args.package_integrity and (not args.profile.startswith("renga-")
+			or args.media != "disk" or args.mesa_upgrade
+			or args.restore_points or args.installer_upgrade
+			or args.other_systems or args.two_installs or args.loader_writes):
+		parser.error("--package-integrity boots one hard disk of a renga-* "
+			"image once, with the network")
 	if args.installer_upgrade and (args.media != "disk"
 			or args.disk_bus != "ide" or args.other_systems
 			or args.two_installs):
@@ -6035,6 +6058,7 @@ def main():
 		"installer_upgrade": args.installer_upgrade,
 		"restore_points": args.restore_points,
 		"mesa_upgrade": args.mesa_upgrade,
+		"package_integrity": args.package_integrity,
 		"loader_writes": args.loader_writes,
 		"boot_menu_timeout": args.boot_menu_timeout,
 		"pointer_devices": args.pointer_devices,

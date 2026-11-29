@@ -558,6 +558,13 @@ expect("no network when the option is absent (other callers)",
 expect("user networking with --mesa-upgrade",
 	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=True))
 		== ["-nic", "user,model=e1000"])
+# --package-integrity (batch 17, M-3) is the other run with a network.
+expect("user networking with --package-integrity",
+	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,
+		package_integrity=True)) == ["-nic", "user,model=e1000"])
+expect("no network without --package-integrity",
+	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,
+		package_integrity=False)) == ["-nic", "none"])
 # --only mesa_upgrade_test without --mesa-upgrade would pass with no checks
 # (renga-test mesa): refused
 for label, only, flag, refused in [
