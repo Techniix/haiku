@@ -2235,11 +2235,22 @@ main()
 	// "rg-<ESC>[7m-\-<0x01>" under a LOG filter for getppid; the kernel's
 	// seccomp line names it with those bytes escaped (seccomp.cpp,
 	// log_action()), never raw
-	std::string logged = run("grep -c -F "
-		"'(rg-\\x1b[7m-\\x5c-\\x01): system call 110 ' /var/log/syslog "
-		"2>/dev/null");
-	report("seccomp_log_name", atoi(logged.c_str()) >= 1,
-		"%d escaped lines in the kernel log", atoi(logged.c_str()));
+	// (syslog_daemon may write the line a little later: up to 20 s)
+	int escapedLines = 0;
+	for (int attempt = 0; attempt < 20 && escapedLines == 0; attempt++) {
+		if (attempt > 0)
+			sleep(1);
+		escapedLines = atoi(run("grep -a -c -F "
+			"'(rg-\\x1b[7m-\\x5c-\\x01): system call 110 ' "
+			"/boot/system/var/log/syslog 2>/dev/null").c_str());
+	}
+	std::string seen = escapedLines > 0 ? std::string() : run("grep -a "
+		"'seccomp: team.*(rg-' /boot/system/var/log/syslog 2>&1 | tail -n 2 "
+		"| od -c | head -n 8");
+	report("seccomp_log_name", escapedLines >= 1,
+		"%d escaped lines in the kernel log%s%s", escapedLines,
+		seen.empty() ? "" : "; lines with the name: ",
+		one_line(seen).c_str());
 
 	// batch 17 (R1c, security model section 8): libseccomp's own live
 	// tests (root/build-libseccomp-tests.sh), run by libseccomp-live as its
