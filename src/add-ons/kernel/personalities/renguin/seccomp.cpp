@@ -3,7 +3,8 @@
  * Distributed under the terms of the MIT License.
  *
  * seccomp (batch 17): no_new_privs, strict mode and the seccomp() entry
- * (R1a), and filter mode (R1b). The specification is
+ * (R1a), filter mode (R1b), and SECCOMP_FILTER_FLAG_TSYNC (R1c). The
+ * specification is
  * docs/design/renguin-security-model.md, sections 3.1 to 3.6, with rules
  * 2.1 (fail closed), 2.2 (the check comes first), 2.5 (inheritance is
  * one-way) and 2.6 (no unbounded logging).
@@ -13,7 +14,8 @@
  * seccomp_set_mode_filter(), seccomp_prepare_filter(),
  * seccomp_attach_filter(), seccomp_check_filter(), do_seccomp(),
  * prctl_set_seccomp(), prctl_get_seccomp(), seccomp_get_action_avail(),
- * seccomp_get_notif_sizes()), net/core/filter.c (bpf_check_classic(),
+ * seccomp_get_notif_sizes(), seccomp_can_sync_threads(),
+ * seccomp_sync_threads(), is_ancestor()), net/core/filter.c (bpf_check_classic(),
  * chk_code_allowed(), check_load_and_stores(), bpf_convert_filter(), whose
  * converted program gives the run-time semantics and the length the chain
  * limit counts) and kernel/sys.c (prctl's PR_SET_NO_NEW_PRIVS and
@@ -31,9 +33,21 @@
  * confinement holds one reference (renguin_confinement_copy() and
  * renguin_confinement_put()); a chain is freed when its last holder goes.
  *
- * Not yet (R1c): SECCOMP_FILTER_FLAG_TSYNC and TSYNC_ESRCH fail with
- * EINVAL, as on a kernel without TSYNC (what libseccomp and Chromium fall
- * back from on a single-threaded process); core files. R7: TRACE with a
+ * Who writes a confinement (section 3.6, R1c): a thread's own, that thread
+ * (an install, strict mode, no_new_privs), or TSYNC from another thread of
+ * the team; the team's initial one, TSYNC. All of these writes are made
+ * under the team's renguin_team::lock, and so are the copies that take a
+ * reference to a live confinement (clone(), fork(), the /proc lines);
+ * thread creation copies its creator's under the same lock, so a thread
+ * made while TSYNC runs gets the new chain. The system call entry reads a
+ * thread's mode and chain without a lock: TSYNC publishes the chain before
+ * the mode (release), the entry reads the mode first (acquire). TSYNC
+ * succeeds only when every thread's chain is an ancestor of the caller's,
+ * so the chain it replaces stays reachable from the new one: a thread
+ * still running the old chain's filters never sees one freed.
+ *
+ * Not yet: core files (section 6.3; a confined team's core-dumping signal
+ * writes none, and its exit status has no core flag). R7: TRACE with a
  * tracer. USER_NOTIF is never offered (section 7).
  */
 
@@ -251,10 +265,12 @@ no_confinement()
 }
 
 
-/*!	The calling thread's confinement. Its chain pointer is borrowed: only
-	the thread itself replaces its chain, and its team's initial one never
-	changes, so it stays valid while the thread runs; store it only with
-	renguin_confinement_copy().
+/*!	The calling thread's confinement. Its chain pointer is borrowed: the
+	thread itself, or TSYNC (R1c), replaces the chain only by one it is an
+	ancestor of, which holds a reference to it, so it stays valid while the
+	thread runs. Without the team's lock, another thread's TSYNC may change
+	the fields while they are read; only renguin_current_confinement_copy()
+	gives a consistent copy to store.
 */
 renguin_confinement
 renguin_current_confinement()
@@ -267,6 +283,26 @@ renguin_current_confinement()
 	if (teamData != NULL)
 		return teamData->initial_confinement;
 	return no_confinement();
+}
+
+
+/*!	A consistent copy of the calling thread's confinement, with a reference
+	to its chain (give it up with renguin_confinement_put()): read under
+	the team's lock, which TSYNC writes it under (section 3.6). The caller
+	must not hold that lock.
+*/
+void
+renguin_current_confinement_copy(renguin_confinement* to)
+{
+	Thread* thread = thread_get_current_thread();
+	renguin_team* teamData = (renguin_team*)thread->team->personality_data;
+	if (teamData == NULL) {
+		*to = no_confinement();
+		return;
+	}
+	MutexLocker locker(teamData->lock);
+	const renguin_confinement current = renguin_current_confinement();
+	renguin_confinement_copy(to, &current);
 }
 
 
@@ -361,15 +397,45 @@ action_name(uint32 action)
 }
 
 
+/*!	The team's name for a log line: the program's file name, which the
+	program chooses (R1c, review of PR 79). Bytes outside printable ASCII,
+	and the backslash, become "\xNN", so a name cannot forge or break up
+	log lines (Linux's audit_log_untrustedstring() hex-encodes such a name
+	instead).
+*/
+static void
+escaped_team_name(Team* team, char* buffer, size_t size)
+{
+	char name[B_OS_NAME_LENGTH];
+	strlcpy(name, team->Name(), sizeof(name));
+	static const char kHex[] = "0123456789abcdef";
+	size_t out = 0;
+	for (size_t i = 0; name[i] != '\0' && out + 5 <= size; i++) {
+		const uint8 c = (uint8)name[i];
+		if (c >= 0x20 && c < 0x7f && c != '\\') {
+			buffer[out++] = (char)c;
+			continue;
+		}
+		buffer[out++] = '\\';
+		buffer[out++] = 'x';
+		buffer[out++] = kHex[c >> 4];
+		buffer[out++] = kHex[c & 0xf];
+	}
+	buffer[out] = '\0';
+}
+
+
 //! Linux's audit_seccomp() line, to syslog, rate-limited.
 static void
 log_action(Thread* thread, const linux_seccomp_data& data, uint32 result)
 {
 	if (!log_allowed())
 		return;
+	char name[B_OS_NAME_LENGTH * 4 + 1];
+	escaped_team_name(thread->team, name, sizeof(name));
 	dprintf("renguin: seccomp: team %" B_PRId32 " thread %" B_PRId32
 		" (%s): system call %" B_PRId32 " at %#" B_PRIx64 ": %s (%#"
-		B_PRIx32 ")\n", thread->team->id, thread->id, thread->team->Name(),
+		B_PRIx32 ")\n", thread->team->id, thread->id, name,
 		data.nr, data.instruction_pointer,
 		action_name(result & LX_SECCOMP_RET_ACTION_FULL), result);
 }
@@ -931,8 +997,11 @@ filter_check(Thread* thread, iframe* frame, int number)
 			__ATOMIC_ACQUIRE);
 	} else {
 		renguin_team* teamData = (renguin_team*)thread->team->personality_data;
-		if (teamData != NULL)
-			chain = teamData->initial_confinement.filter;
+		if (teamData != NULL) {
+			// TSYNC (R1c) may set it, as a thread's own one
+			chain = __atomic_load_n(&teamData->initial_confinement.filter,
+				__ATOMIC_ACQUIRE);
+		}
 	}
 
 	// section 3.4
@@ -1094,19 +1163,150 @@ renguin_exec_refused(Team* team, const char* why)
 // #pragma mark - the operations (section 3.2)
 
 
+/*!	The calling thread's data, made if need be, and its team's: the
+	operations below change the thread's confinement under the team's lock
+	(section 3.6). NULL when there is no memory for the data.
+*/
+static renguin_thread*
+thread_data_for_change(renguin_team** _teamData)
+{
+	renguin_thread* data = renguin_current_thread_data(true);
+	renguin_team* teamData
+		= (renguin_team*)thread_get_current_thread()->team->personality_data;
+	if (data == NULL || teamData == NULL)
+		return NULL;
+	*_teamData = teamData;
+	return data;
+}
+
+
 static int64
 set_mode_strict()
 {
-	renguin_thread* data = renguin_current_thread_data(true);
+	renguin_team* teamData;
+	renguin_thread* data = thread_data_for_change(&teamData);
 	if (data == NULL)
 		return -LX_ENOMEM;
+	MutexLocker locker(teamData->lock);
 	// seccomp_may_assign_mode(): no change from one mode to another
 	if (data->confinement.seccomp_mode != RENGUIN_SECCOMP_MODE_DISABLED
 		&& data->confinement.seccomp_mode != RENGUIN_SECCOMP_MODE_STRICT) {
 		return -LX_EINVAL;
 	}
-	data->confinement.seccomp_mode = RENGUIN_SECCOMP_MODE_STRICT;
+	__atomic_store_n(&data->confinement.seccomp_mode,
+		(uint8)RENGUIN_SECCOMP_MODE_STRICT, __ATOMIC_RELEASE);
 	return 0;
+}
+
+
+//! Linux's is_ancestor(): \a parent (NULL: none) is on \a child's chain.
+static bool
+is_ancestor(const renguin_seccomp_filter* parent,
+	const renguin_seccomp_filter* child)
+{
+	if (parent == NULL)
+		return true;
+	for (; child != NULL; child = child->prev) {
+		if (child == parent)
+			return true;
+	}
+	return false;
+}
+
+
+/*!	seccomp_can_sync_threads()'s test for one thread: TSYNC may set it to
+	\a chain, the caller's chain before the new filter, if it has no mode,
+	or is in filter mode on an ancestor of that chain. Strict mode, or a
+	chain of its own (one the thread installed without TSYNC), is not.
+	Fail closed: a mode without a chain, or no mode with one, is a state
+	Renguin cannot represent.
+*/
+static bool
+can_sync(const renguin_confinement& target,
+	const renguin_seccomp_filter* chain)
+{
+	switch (target.seccomp_mode) {
+		case RENGUIN_SECCOMP_MODE_DISABLED:
+			return target.filter == NULL;
+		case RENGUIN_SECCOMP_MODE_FILTER:
+			return target.filter != NULL && is_ancestor(target.filter, chain);
+	}
+	return false;
+}
+
+
+/*!	seccomp_sync_threads() for one confinement: the caller's whole chain
+	\a head, with a reference, and the caller's no_new_privs if it has it
+	(so that a thread cannot set it up, filter itself and die to get round
+	the rule), then filter mode. The chain is published before the mode
+	(section 3.6). The reference given up never frees anything: can_sync()
+	showed the old chain an ancestor of \a head, which holds it.
+*/
+static void
+sync_confinement(renguin_confinement* target, renguin_seccomp_filter* head,
+	bool noNewPrivs)
+{
+	filter_acquire(head);
+	renguin_seccomp_filter* old = target->filter;
+	__atomic_store_n(&target->filter, head, __ATOMIC_RELEASE);
+	if (noNewPrivs)
+		__atomic_store_n(&target->no_new_privs, true, __ATOMIC_RELAXED);
+	if (target->seccomp_mode == RENGUIN_SECCOMP_MODE_DISABLED) {
+		__atomic_store_n(&target->seccomp_mode,
+			(uint8)RENGUIN_SECCOMP_MODE_FILTER, __ATOMIC_RELEASE);
+	}
+	filter_put(old);
+}
+
+
+/*!	seccomp_can_sync_threads(), under the team's lock: 0 if every other
+	thread of the team can take the caller's chain, else the ID of the
+	first that cannot (as the caller's PID namespace sees it: today the
+	global ID, which is the Linux thread ID).
+
+	The team's threads, as Renguin knows them: every thread with data of
+	its own is on renguin_team::threads (clone() lists a thread's data
+	before the thread exists, and copies its creator's confinement into it
+	under this lock); a thread without data has the team's initial
+	confinement, and that can only be the main thread after fork() or exec
+	(R1b). The initial confinement is checked and set whether or not the
+	main thread has data: it is an ancestor of every chain of the team, so
+	the test always passes for it. A listed thread that does not exist yet
+	(clone() before the thread is made, ID -1) has its creator's chain,
+	and its creator is listed too: it is set, and its creator is tested.
+*/
+static thread_id
+tsync_check_locked(Team* team, renguin_team* teamData,
+	renguin_thread* caller)
+{
+	const renguin_seccomp_filter* chain = caller->confinement.filter;
+	for (renguin_thread* data = teamData->threads; data != NULL;
+			data = data->next) {
+		if (data == caller || data->id < 0)
+			continue;
+		if (!can_sync(data->confinement, chain))
+			return data->id;
+	}
+	if (!can_sync(teamData->initial_confinement, chain)) {
+		Thread* mainThread = team->main_thread;
+		return mainThread != NULL ? mainThread->id : -LX_ESRCH;
+	}
+	return 0;
+}
+
+
+//! seccomp_sync_threads(), under the team's lock, after the attach.
+static void
+tsync_locked(renguin_team* teamData, renguin_thread* caller)
+{
+	renguin_seccomp_filter* head = caller->confinement.filter;
+	const bool noNewPrivs = caller->confinement.no_new_privs;
+	for (renguin_thread* data = teamData->threads; data != NULL;
+			data = data->next) {
+		if (data != caller)
+			sync_confinement(&data->confinement, head, noNewPrivs);
+	}
+	sync_confinement(&teamData->initial_confinement, head, noNewPrivs);
 }
 
 
@@ -1114,8 +1314,13 @@ set_mode_strict()
 	header (EFAULT); its length, 1 to 4096 (EINVAL); the install rule,
 	no_new_privs or CAP_SYS_ADMIN (EACCES); a NULL program (EINVAL); the
 	instructions (EFAULT); the checker (EINVAL); the mode (EINVAL over
-	strict mode); the chain limit (ENOMEM). The new filter then becomes the
-	head of the calling thread's chain, which it holds a reference to.
+	strict mode); the chain limit (ENOMEM); with TSYNC, the other threads
+	(seccomp_attach_filter(): the ID of a thread that cannot take the new
+	chain, or ESRCH with TSYNC_ESRCH; the filter is then not installed).
+	The new filter then becomes the head of the calling thread's chain,
+	which it holds a reference to, and with TSYNC every other thread's
+	(section 3.6). All of it from the mode check on happens under the
+	team's lock, as Linux's under the siglock.
 */
 static int64
 set_mode_filter(uint32 flags, uint64 userProgram)
@@ -1128,16 +1333,16 @@ set_mode_filter(uint32 flags, uint64 userProgram)
 	if ((flags & ~knownFlags) != 0)
 		return -LX_EINVAL;
 	// Section 3.2: no listener can be made (NEW_LISTENER, and
-	// WAIT_KILLABLE_RECV, which needs one). TSYNC and TSYNC_ESRCH: R1c;
-	// until then they fail as on a kernel without TSYNC.
+	// WAIT_KILLABLE_RECV, which needs one). Linux refuses TSYNC with
+	// NEW_LISTENER unless TSYNC_ESRCH is set too, and WAIT_KILLABLE_RECV
+	// without NEW_LISTENER, with the same EINVAL. TSYNC_ESRCH alone
+	// changes nothing, as on Linux.
 	if ((flags & (LX_SECCOMP_FILTER_FLAG_NEW_LISTENER
-			| LX_SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV
-			| LX_SECCOMP_FILTER_FLAG_TSYNC
-			| LX_SECCOMP_FILTER_FLAG_TSYNC_ESRCH)) != 0) {
+			| LX_SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV)) != 0) {
 		return -LX_EINVAL;
 	}
 	// SPEC_ALLOW: nothing to leave out (Haiku's mitigations are not per
-	// thread); LOG: below.
+	// thread; section 7); LOG: below.
 
 	linux_sock_fprog program;
 	if (renguin_copy_in(&program, userProgram, sizeof(program)) != B_OK)
@@ -1168,10 +1373,14 @@ set_mode_filter(uint32 flags, uint64 userProgram)
 		status = check_seccomp(filter->insns, program.len);
 	if (status != B_OK)
 		return status == B_NO_MEMORY ? -LX_ENOMEM : -LX_EINVAL;
+	const uint32 length = converted_length(filter->insns, program.len);
 
-	renguin_thread* data = renguin_current_thread_data(true);
+	renguin_team* teamData;
+	renguin_thread* data = thread_data_for_change(&teamData);
 	if (data == NULL)
 		return -LX_ENOMEM;
+	MutexLocker locker(teamData->lock);
+
 	// seccomp_may_assign_mode()
 	const uint8 mode = data->confinement.seccomp_mode;
 	if (mode != RENGUIN_SECCOMP_MODE_DISABLED
@@ -1179,15 +1388,27 @@ set_mode_filter(uint32 flags, uint64 userProgram)
 		return -LX_EINVAL;
 	}
 	renguin_seccomp_filter* chain = data->confinement.filter;
-	if (mode == RENGUIN_SECCOMP_MODE_DISABLED && chain != NULL)
+	if ((mode == RENGUIN_SECCOMP_MODE_DISABLED) != (chain == NULL))
 		return -LX_EINVAL;		// a state Renguin cannot represent
 
 	// seccomp_attach_filter(): the converted length of the new program,
 	// plus that of each filter on the chain and 4 for each
-	const uint32 length = converted_length(filter->insns, program.len);
 	const uint32 older = chain != NULL ? chain->path_insns : 0;
 	if (length + older > MAX_INSNS_PER_PATH)
 		return -LX_ENOMEM;
+
+	// R1c: TSYNC's test, on the caller's chain before the new filter
+	if ((flags & LX_SECCOMP_FILTER_FLAG_TSYNC) != 0) {
+		const thread_id failed = tsync_check_locked(
+			thread_get_current_thread()->team, teamData, data);
+		if (failed != 0) {
+			if ((flags & LX_SECCOMP_FILTER_FLAG_TSYNC_ESRCH) != 0
+				|| failed < 0) {
+				return -LX_ESRCH;
+			}
+			return failed;
+		}
+	}
 
 	filter->refs = 1;
 	filter->prev = chain;
@@ -1203,6 +1424,9 @@ set_mode_filter(uint32 flags, uint64 userProgram)
 	__atomic_store_n(&data->confinement.filter, filter, __ATOMIC_RELEASE);
 	__atomic_store_n(&data->confinement.seccomp_mode,
 		(uint8)RENGUIN_SECCOMP_MODE_FILTER, __ATOMIC_RELEASE);
+
+	if ((flags & LX_SECCOMP_FILTER_FLAG_TSYNC) != 0)
+		tsync_locked(teamData, data);
 	return 0;
 }
 
@@ -1255,10 +1479,13 @@ renguin_seccomp_prctl(int option, uint64 arg2, uint64 arg3, uint64 arg4,
 		{
 			if (arg2 != 1 || arg3 != 0 || arg4 != 0 || arg5 != 0)
 				return -LX_EINVAL;
-			renguin_thread* data = renguin_current_thread_data(true);
+			renguin_team* teamData;
+			renguin_thread* data = thread_data_for_change(&teamData);
 			if (data == NULL)
 				return -LX_ENOMEM;
-			data->confinement.no_new_privs = true;
+			MutexLocker locker(teamData->lock);
+			__atomic_store_n(&data->confinement.no_new_privs, true,
+				__ATOMIC_RELAXED);
 			return 0;
 		}
 		case LX_PR_GET_NO_NEW_PRIVS:

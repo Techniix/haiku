@@ -769,6 +769,57 @@ renguin_exec_keep(team_id team, const char* root,
 }
 
 
+/*!	R1c (security model section 3.6): renguin_probe() of \a team's own
+	exec, after the kernel has ended its other threads. The record made by
+	execve() has the confinement the exec'ing thread had then; another
+	thread's TSYNC may have changed it since (Linux keeps the two apart
+	with cred_guard_mutex, which exec holds and TSYNC takes). Now that no
+	other thread runs, \a confinement (the thread's, with a reference the
+	caller keeps) is final: the record gets a copy of it, and a confined
+	thread whose execve() made no record (it was not confined then) gets
+	one. Fails with B_NO_MEMORY only for a confined thread: the probe then
+	claims nothing, and the kernel asks renguin_native_exec_allowed(),
+	which refuses the exec.
+*/
+status_t
+renguin_exec_refresh(team_id team, const renguin_confinement* confinement)
+{
+	const bool confined = renguin_confined(*confinement);
+	exec_root* fresh = NULL;
+	if (confined) {
+		fresh = (exec_root*)malloc(sizeof(exec_root));
+		if (fresh == NULL)
+			return B_NO_MEMORY;
+		fresh->team = team;
+		fresh->claimed = false;
+		fresh->refused = false;
+		fresh->root[0] = '\0';
+		renguin_confinement_copy(&fresh->confinement, confinement);
+	}
+
+	renguin_confinement old;
+	old.filter = NULL;
+	{
+		MutexLocker locker(sExecRootLock);
+		exec_root* entry = sExecRoots;
+		while (entry != NULL && entry->team != team)
+			entry = entry->next;
+		if (entry != NULL) {
+			old = entry->confinement;
+			renguin_confinement_copy(&entry->confinement, confinement);
+		} else if (fresh != NULL) {
+			fresh->next = sExecRoots;
+			sExecRoots = fresh;
+			sExecRootCount++;
+			fresh = NULL;
+		}
+	}
+	renguin_confinement_put(&old);
+	free_exec_root(fresh);
+	return B_OK;
+}
+
+
 /*!	renguin_probe(): the kernel is about to load \a team's new program,
 	which probe_executable() found to be a Linux one or not
 	(\a linuxImage). Returns whether Renguin claims it: a Linux image, or

@@ -151,14 +151,18 @@ check itself. This covers devices, `/proc` of other processes, and attributes (s
 
   Otherwise the call fails with `EACCES`.
 - **Flags.**
-  - Accepted: `TSYNC`, `TSYNC_ESRCH`, `LOG`, `SPEC_ALLOW`. `TSYNC` and `TSYNC_ESRCH` come with R1c;
-    until then (R1b) they fail with `EINVAL`, as on a kernel without `TSYNC`. `SPEC_ALLOW` changes
-    nothing: Haiku's mitigations are not per thread.
+  - Accepted: `TSYNC` and `TSYNC_ESRCH` (R1c, section 3.6), `LOG`, `SPEC_ALLOW`. `TSYNC_ESRCH`
+    without `TSYNC` changes nothing, as on Linux. `SPEC_ALLOW` changes nothing: Haiku's mitigations
+    are not per thread (a deviation, section 7).
+  - **Correction (R1c):** R1b refused `TSYNC` and `TSYNC_ESRCH` with `EINVAL`. This note called
+    that "as on a kernel without `TSYNC`", which no Linux kernel is: `TSYNC` came in 3.17 with
+    `seccomp()` itself, and `TSYNC_ESRCH` in 5.7. It was a Renguin refusal, and R1c ends it.
   - Refused with `EINVAL`: `NEW_LISTENER`, `WAIT_KILLABLE_RECV`, and any unknown flag. Programs
     written for older kernels then fall back.
 - **Order of the checks**, as Linux's: the flags; the program header (`EFAULT`); the length
   (`EINVAL`); the install rule (`EACCES`); a NULL program (`EINVAL`); the instructions (`EFAULT`);
-  the checker (`EINVAL`); the mode (`EINVAL`); the chain limit (`ENOMEM`).
+  the checker (`EINVAL`); the mode (`EINVAL`); the chain limit (`ENOMEM`); with `TSYNC`, the other
+  threads (a thread's ID, or `ESRCH`; section 3.6). Nothing is installed when any check fails.
 - **Mode changes.** Installing a filter over strict mode fails with `EINVAL`, and so does the reverse.
 
 **Strict mode:** `SECCOMP_SET_MODE_STRICT` and `prctl(PR_SET_SECCOMP, 1)`.
@@ -289,8 +293,8 @@ x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kerne
 
 | Action | Result |
 | --- | --- |
-| `KILL_PROCESS` | The call does not run. Every thread of the team ends as if by `SIGSYS`. The exit status reports `SIGSYS`, with the core dump flag only if a core was written (`RLIMIT_CORE`; section 6.3 says where) |
-| `KILL_THREAD` | The calling thread ends as if by `SIGSYS`. If it was the last thread, the team ends with that status |
+| `KILL_PROCESS` | The call does not run. Every thread of the team ends as if by `SIGSYS`. The exit status reports `SIGSYS`, with the core dump flag only if a core was written (`RLIMIT_CORE`; section 6.3 says where). Renguin writes no core yet, so the flag is never set (section 6.3) |
+| `KILL_THREAD` | The calling thread ends as if by `SIGSYS`. If it was the last thread, the team ends with that status. **Deviation:** for the team's main thread, the whole team ends with `SIGSYS`, because Haiku ends a team with its main thread (section 7) |
 | `TRAP` | See the paragraph below the table |
 | `ERRNO` | The call does not run and returns `-data`. The data is clamped to 4095 (`MAX_ERRNO`) |
 | `USER_NOTIF` | Never installed (section 3.2). If it wins anyway, for example from a hand-made program, the call returns `ENOSYS`, as Linux does without a listener |
@@ -302,6 +306,11 @@ x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kerne
 
 - A `SIGSYS` is forced on the thread. If the signal is blocked or ignored, it is reset to its
   default action, which ends the whole team with a core dump, as Linux's `force_sig_seccomp()` does.
+  This holds inside the `SIGSYS` handler, where the signal is blocked, and inside a handler whose
+  `sa_mask` blocks it (R1c tests both).
+- Nothing defers it. Haiku's `user_thread` has a `defer_signals` counter for libroot, in the team's
+  writable user area. The kernel ignores it for foreign-ABI threads (R1c, `handle_signals()`), so a
+  Linux program that writes it cannot hold off this signal, nor any other.
 - The siginfo fields:
 
   | Field | Value |
@@ -339,7 +348,28 @@ Linux's `__seccomp_filter(…, recheck_after_trace)` does:
 - **Shared chains.** Chains are immutable lists of reference-counted filters. The threads and teams
   that inherited a chain share it.
 - **Who changes a chain.** A thread's mode and chain pointer change only from that thread itself, or
-  under `TSYNC`. `TSYNC` holds the team lock and holds off thread creation while it works.
+  under `TSYNC`. Every such write is made under Renguin's team lock (`renguin_team::lock`), and so is
+  every copy that keeps a reference (clone, fork, the `/proc` lines). `TSYNC` holds that lock while
+  it checks and sets every thread. Thread creation is held off where it matters: `clone()` lists the
+  new thread's data and copies its creator's confinement into it under the same lock, before the
+  thread exists. A thread made during `TSYNC` is therefore either set by it or copies a creator
+  that it has already set.
+- **Which threads `TSYNC` sees (R1c).**
+  - Every thread with Renguin data of its own is on the team's list.
+  - A thread without data uses the team's initial confinement. Only the main thread after fork or
+    exec can be in that state. `TSYNC` checks and sets the initial confinement as well. The initial
+    confinement is an ancestor of every chain in the team, so the check always passes for it.
+  - The thread ID it reports is Haiku's thread ID, which is the Linux thread ID today. With PID
+    namespaces (R4) it becomes the ID in the caller's namespace.
+- **`TSYNC` and exec (R1c).** Linux keeps the two apart with `cred_guard_mutex`. On Renguin,
+  `execve()` records the exec'ing thread's confinement for the new program. Another thread's
+  `TSYNC` can change that confinement after the record is made and before the kernel ends the other
+  threads. So the probe of the new image, which runs after the other threads have ended, copies the
+  thread's confinement into the record again. If that copy fails for lack of memory, the probe claims
+  nothing, and `native_exec_allowed()` then refuses the exec.
+- **Freeing.** `TSYNC` replaces a chain only with one it is an ancestor of, and the new chain holds a
+  reference to it. A thread that is still running the old chain's filters, read without a lock,
+  therefore never sees one freed.
 - **Lock-free reading.**
   - The entry check reads the mode and the chain without a lock. It does so under release/acquire
     ordering against `TSYNC`: the chain is published before the mode flag, and read after it. This
@@ -773,7 +803,14 @@ therefore runs again from user mode and goes through the filter again. Restartin
 
 - **Deviation:** Renguin re-issues the original call number. Linux uses `restart_syscall` (219) for
   calls that restart with a restart block. A filter that allows the original call but not 219 can
-  behave differently. R1c tests both cases, and matches Linux if a target depends on it.
+  behave differently. R1c tests both directions (`libc-seccomp-tsync`, `restart_block`).
+  - A filter that refuses only 219 makes Linux's restarted `nanosleep` fail. Renguin's restarted
+    call goes on sleeping.
+  - A filter that refuses `nanosleep`, set by `TSYNC` during the sleep, lets Linux's restart (219)
+    run. It refuses Renguin's.
+
+  No target is known to depend on either case, so the deviation stays. Restarting is still not a
+  bypass: the reissued call goes through the filter (`trap_restart`).
 - The saved restart parameters are tied to the call that set them, and are cleared on any other
   entry.
 
@@ -921,9 +958,28 @@ therefore runs again from user mode and goes through the filter again. Restartin
     notification.
   - If `RLIMIT_CORE` allows a core file, it is written through the team's mount table into its
     working directory, as on Linux. Otherwise no core is written.
-- R1a checked that native path; PR #76 states the change. Core files are R1c.
+- R1a checked that native path; PR #76 states the change.
+- **Core files (R1c): none yet.** R1c implements "no core, no flag":
+  - no core-dumping signal of a Linux team writes a core, whatever `RLIMIT_CORE` says;
+  - the wait status never has the core flag (`WCOREDUMP`). The kernel never reports `CLD_DUMPED`
+    for such a team. `libc-seccomp-tsync`'s `core` part checks this for `KILL_PROCESS`, `SIGSEGV`
+    and `SIGABRT` with `RLIMIT_CORE` at its hard limit.
+
+  Writing a Linux ELF core is an open item. It needs:
+  - all threads stopped;
+  - a `PT_NOTE` with `NT_PRSTATUS`, `NT_FPREGSET` and `NT_X86_XSTATE` per thread, plus `NT_PRPSINFO`,
+    `NT_SIGINFO`, `NT_AUXV` and `NT_FILE`;
+  - a `PT_LOAD` per readable area;
+  - a file opened through the team's mount table, `O_NOFOLLOW` and exclusive, in its working
+    directory, cut at `RLIMIT_CORE`.
+
+  Haiku's `core_dump.cpp` writes its own format, so this is a piece of its own. Until then a program
+  sees what it sees on Linux with `RLIMIT_CORE` at 0 (Chromium's renderers set that anyway).
 - A `#GP` reaches Linux programs as `SIGBUS` today, where Linux sends `SIGSEGV`. That predates batch
-  17 and is fixed with R1c, because Chromium's crash handling reads the signal.
+  17. It was planned for R1c because Chromium's crash handling reads the signal. **R1c leaves it
+  open:** the R13a `CSTAR` stub reports itself through that `#GP`, and `libc-ia32` and
+  `renguin.ia32.syscall32_path` tell it from the CPU's `#UD` by `SIGBUS`. The change and those
+  tests' new expectation belong together, with R13b.
 
 ## 7. Refused, deferred or labelled, said plainly
 
@@ -961,7 +1017,10 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | Raw sockets in a network namespace | `EPERM` | Section 4.4 |
 | Attach by a filtered tracer to a less filtered team | Refused | Section 5.1 |
 | `chroot()` in the first table | Unprivileged | Section 4.3 |
-| `restart_syscall` number | The original number is reissued | Section 6.1; tested in R1c |
+| `restart_syscall` number | The original number is reissued | Section 6.1; tested both ways in R1c (`restart_block`) |
+| `KILL_THREAD` of the main thread | Ends the whole team with `SIGSYS` | Haiku ends a team with its main thread; Linux ends that thread only and the team when it was the last. Section 3.5 |
+| No SSBD or STIBP without `SPEC_ALLOW` | Entering filter mode changes no speculation control | Linux's `arch_seccomp_spec_mitigate()` forces them for a thread that enters filter mode without `SPEC_ALLOW`, but only when booted with `spec_store_bypass_disable=seccomp` or `spectre_v2_user=seccomp`. Linux 6.1's default (`auto`) is `prctl`, which does not (`arch/x86/kernel/cpu/bugs.c`, checked). Haiku's mitigations are not per thread. Section 3.2 |
+| Core files of Linux teams | None is written; the wait status has no core flag | Section 6.3; an open item |
 | `personality()` with unsupported values | Refused (`EINVAL`) | Linux accepts them; section 7 above |
 | A confined team signalling a native team | Refused (`EPERM`) | A Renguin rule; Linux has no native teams (section 6.2) |
 | Strict mode and `RDTSC` | `RDTSC` keeps working | Linux disables it (`TIF_NOTSC`); needs per-thread `CR4.TSD` switching. Section 3.2 |
@@ -984,6 +1043,13 @@ therefore runs again from user mode and goes through the filter again. Restartin
 **Linux's own test suites.** libseccomp's test suite (from the Debian root) and the namespace and
 seccomp parts of LTP run as soon as they can (R1c and R19). Their pass counts are recorded and never
 go down.
+
+- **libseccomp (R1c):** libseccomp 2.6.0's live tests, built statically against Debian 13's
+  `libseccomp.a` (`root/build-libseccomp-tests.sh`). `renguin.libseccomp_live` runs them as its
+  `tests/regression` does. The count is 9 of 11, at runtime API level 4: the two `USER_NOTIF` tests
+  need level 5 and are skipped. On Linux it is 11 of 11. The bpf-sim tests check libseccomp's
+  generator against its own simulator and involve no kernel. They are not run, and the default root
+  has no bash for their runner.
 
 **Before R6 turns Chromium's sandbox on by default,** one review reads the whole chain end to end:
 

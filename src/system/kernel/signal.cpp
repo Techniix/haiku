@@ -949,8 +949,17 @@ handle_signals(Thread* thread)
 	sigset_t nonBlockedMask = ~thread->sig_block_mask;
 	sigset_t signalMask = thread->AllPendingSignals() & nonBlockedMask;
 
+	// Renga (batch 17, R1c): not for a foreign-ABI (Linux) thread.
+	// defer_signals is libroot's (native code's) mechanism; Linux has
+	// none, and the kernel sets it to 0 for such a thread
+	// (enter_userspace()). It lives in the team's writable user area, so a
+	// Linux program could still set it and hold off any signal but the
+	// non-deferrable ones: a seccomp TRAP's forced SIGSYS (which must end
+	// a team that blocks or ignores it), a SIGBUS, SIGTRAP or SIGABRT.
+	// docs/design/renguin-security-model.md section 3.5.
 	arch_cpu_enable_user_access();
-	if (thread->user_thread->defer_signals > 0
+	if ((thread->flags & THREAD_FLAGS_FOREIGN_ABI) == 0
+		&& thread->user_thread->defer_signals > 0
 		&& (signalMask & NON_DEFERRABLE_SIGNALS) == 0
 		&& thread->sigsuspend_original_unblocked_mask == 0) {
 		thread->user_thread->pending_signals = signalMask;
