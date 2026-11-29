@@ -3,7 +3,7 @@
 **Status:** design note for batch 17, before any code is written.
 
 - **Sources:** maintainer direction M-4 (2026-11-29); decision A-7 (system packages are updated only by
-  a new image; the Renga repository carries no system packages); M-3 and PR #75 (package-integrity
+  a new image; the Renga repository carries no system packages); M-3 and PR #75, still open and not on ce/main (package-integrity
   check, Renga images without Haiku's repository, the repository migration job).
 - **What each PR does with it:** every PR in section 8 names the section it implements and the
   regression test that holds it.
@@ -18,7 +18,7 @@
   package with a higher version replace a Renga package on `pkgman update` or `full-sync`. On ce/main
   this replaced `haiku_loader`, `haiku_datatranslators` and `webpositive` with upstream's hrev builds
   (PR #75, run 20261129-102412).
-- PR #75 closes the main path: Renga images ship without Haiku's repository. Nothing in the package
+- PR #75, once merged, closes the main path: Renga images ship without Haiku's repository. Nothing in the package
   tools themselves knows what a Renga package is, though. Any of these can still bring back the swap:
   a re-added repository, a HaikuPorts package with a higher version, or a local `.hpkg`.
 - PR #75's check recognises "protected" packages by an `hrev` in the version or by vendor Techniix.
@@ -62,8 +62,12 @@ build tool that installs dependencies on its own.
   secondary-architecture ones, and the others). A missing template fails the marker-coverage check
   (section 7).
 - **RengaPorts recipes.** Every package and sub-package (`PROVIDES`, `PROVIDES_devel`, …) adds
-  `renga_package = 1` beside its existing `REQUIRES renga >= 1`. `docs/PORTING-TO-RENGA.md` in RengaPorts
-  documents it.
+  `renga_package = 1` (Techniix/RengaPorts PR #6, with a revision bump per recipe).
+  `docs/PORTING-TO-RENGA.md` in RengaPorts documents it.
+  - Correction (PR 1): not every recipe requires `renga`. Only the main packages of libsdl2, libsdl3,
+    ffmpeg6 and mesa do. haikuwebkit, libglvnd and cubeb do not, and no sub-package does (`_devel`,
+    `_avdevice`, `_tools`, `mesa_eglvnd`, `mesa_lavapipe`). opence (imported from OpenCE's releases,
+    no recipe) does not either.
 - **`update-repo.sh` (M-3 publishing check, `docs/claude/build-and-release.md:208-217`).** It also
   refuses a package that does not provide `renga_package`, and any package that *requires* it. Its test
   gets one case per refusal. `buildvm-ports` quarantines a package with a RengaPorts name that lacks
@@ -76,7 +80,17 @@ build tool that installs dependencies on its own.
   - it requires `renga`, which covers RengaPorts packages from before M-4.
 
   Vendor alone is not enough, because a stock recipe built with the build VM's `haikuports.conf` has
-  it too. `Origin()` labels these packages "Renga (unmarked)", so the check output shows what still
+  it too.
+
+  Until the rebuilds, the rule covers only 3 of the 13 packages published on 2026-11-29:
+  libsdl2-100, libsdl3-106 and mesa-101. ffmpeg6 is not published. The other 10 are unprotected until
+  they are rebuilt with the marker: haikuwebkit and haikuwebkit_devel, libglvnd and libglvnd_devel,
+  libsdl2_devel, libsdl3_devel, mesa_devel, mesa_eglvnd, mesa_lavapipe and opence. The rule is not
+  widened for them.
+
+  Of the 8 RengaPorts packages the renga image ships, the rule covers 3 (libsdl2, libsdl3, mesa). The
+  other 5 are libglvnd, libglvnd_devel, mesa_devel, mesa_eglvnd and mesa_lavapipe. `marker.coverage`
+  therefore fails on renga-raw until the image pins move to rebuilt, marked packages (section 7). `Origin()` labels these packages "Renga (unmarked)", so the check output shows what still
   relies on the rule. The rule is removed in a later PR, with a decisions-log entry, once the
   marker-coverage check shows no such package.
 
@@ -122,6 +136,17 @@ parts.
 
    A shadow is refused like a crossing. The pair named in messages and confirmations is f and the
    shadowed r.
+
+**Three behaviours left open above, as PR 1 implements them** (`RengaBoundary::FindCrossings`):
+- Rule 3 applies to r only when rules 1 and 2 did not already name r, so a same-name replacement
+  gives one pair, not one per foreign package.
+- Rule 4 compares against the Renga set *after* the transaction: R minus the packages in D, plus
+  the Renga packages in A. A Renga package being replaced is not shadowed, and a Renga package
+  being activated is.
+- A foreign package refused only because its name is on the image's system package list (below)
+  has no Renga package to pair with. It is reported as rule 5 (`RULE_LISTED_SYSTEM_NAME`) with no
+  Renga side, unless rule 1 already names it. PR 3 defines its confirmation format, since
+  `<renga file> -> <foreign file>` does not fit it.
 
 These are not crossings:
 - a removal with nothing foreign activated (`pkgman uninstall`);
@@ -298,7 +323,9 @@ the daemon's own user-change handling.**
 ## 4. Origin labels
 
 **Decision: four labels, Renga / Haiku / HaikuPorts / other (`<vendor>`), plus "Renga (unmarked)" during the transition, all from one function,
-`RengaBoundary::Origin(const BPackageInfo&, const BString& repositoryIdentifier)`.** The marker
+`RengaBoundary::Origin(const BPackageInfo&, const BString& repositoryIdentifier, bool isLocalFile = false)`.**
+An empty identifier alone cannot tell an installed package from a local file, so callers pass
+`isLocalFile` for files (PR 1). The marker
 decides first; the repository identifier names foreign sources.
 
 | Label | Rule |
@@ -350,7 +377,7 @@ decides first; the repository identifier names foreign sources.
   after a deliberate uninstall. When pkgman system updates arrive later (A-7's "with Renga Depot restore
   points"), they come from Renga-marked packages and are Renga-to-Renga, so the guard is unaffected.
   They reuse section 3's restore point.
-- **M-3.** The guard does not replace PR #75; the two layers complement each other.
+- **M-3.** The guard does not replace PR #75 (still open); once both are merged, the two layers complement each other.
   - PR #75's repository migration (`data/system/boot/RengaRepositoryMigration`) removes Haiku's
     repository once.
   - Its `package_integrity_test` keeps checking the plans.
@@ -404,13 +431,13 @@ touches the image's own packages.
 | `uninstall.allowed`, `renga_to_renga.allowed`, `foreign_to_renga.allowed` | Plans of a plain removal, a 1-100 → 1-101 update, and a HaikuPorts → Renga update are not refused | Pass on both (they guard against over-blocking) |
 | `switch.off` | With `guard off`, `update.renga_kept`'s plan takes 2-1 and prints the warning; the file is removed afterwards | No warning: fails |
 | `origin.labels` | Plan lines carry `[Renga -> HaikuPorts]` | Fails |
-| `marker.coverage` | Every package in `/boot/system/packages` built from this tree or from RengaPorts provides `renga_package`; lists the "Renga (unmarked)" packages | Fails on the image (no marker) |
+| `marker.coverage` | As implemented in PR 1. Every package in `/boot/system/packages` built from this tree (packager "The Haiku build system", vendor Techniix) provides `renga_package`. Every other vendor-Techniix package (RengaPorts) provides it or counts as Renga's through the transition rule; the latter are listed as "Renga (unmarked)". Anything else fails. `marker.system_list`: the haiku package's list names `haiku` and `haiku_loader`, and each name on it is an installed, marked package. | Fails on the image (no marker). On renga-raw it also fails with the new code until the image pins move to rebuilt, marked packages (section 1). |
 
 - **Not harness-covered: the daemon's drop-in path.** This is a file copied into
   `/boot/system/packages`. The daemon would open a modal window (`Root.cpp:455-459`), which would hang
   a headless run. The dialog's code is shared with Depot's and tested there. The daemon's commit on
   that path goes through the same `_CheckPackageBoundary` as `daemon.backstop`.
-- **Unit tests.** `package_boundary_unit_test.cpp` runs in the same suite against `RengaBoundary`
+- **Unit tests.** `package_boundary_unit_test.cpp` (PR 1, suite `pkg_boundary`) runs in the same suite against `RengaBoundary`
   directly, with `BPackageInfo` values built in memory and no solver. One case each:
   - rules 1-4 of section 2, including r's own conflicts and "takes r's place";
   - the home-before-system order for shadows;
@@ -434,7 +461,7 @@ touches the image's own packages.
 | PR | Content | Protected paths | Tests |
 | --- | --- | --- | --- |
 | 1. Identity marker | `RengaBoundary` (`IsRengaPackage`, `Origin`, crossings, settings) in libpackage; `%RENGA_PACKAGE_PROVIDES%` in `build/jam/PackageRules` and every `src/data/package_infos` template; the image's list of system package names; RengaPorts PR: recipes plus the `update-repo.sh` check | `build/jam/` → Architect-Approved | Unit tests; `marker.coverage` |
-| 2. Solver check and pkgman | Hiding in `Init` (R from system and home); crossings and shadows in `_AnalyzeResult`; `BPackageBoundaryException` (a `BFatalErrorException`); hidden-candidate reports; the override; pkgman's flag, origin suffixes and messages; PR #75's protected rule changed to `IsRengaPackage`; the new suite added to `ce-test.py`'s binary list (`:264`) | `3rdparty/ce/harness/ce-test.py` → Architect-Approved | `update.*`, `full_sync.*`, `install.*`, `shadow.*`, `override.replaces`, `override.names_only`, `haikuporter.*`, `origin.labels`, the allowed cases |
+| 2. Solver check and pkgman | Hiding in `Init` (R from system and home); crossings and shadows in `_AnalyzeResult`; `BPackageBoundaryException` (a `BFatalErrorException`); hidden-candidate reports; the override; pkgman's flag, origin suffixes and messages; PR #75's protected rule changed to `IsRengaPackage` | None of the harness core. Correction (PR 1): the harness discovers test programs from the `3rdparty/ce/tests` Jamfiles (`installed_tests()`). `ce-test.py:264` is the compile-only list, so the suite needs no `ce-test.py` change. | `update.*`, `full_sync.*`, `install.*`, `shadow.*`, `override.replaces`, `override.names_only`, `haikuporter.*`, `origin.labels`, the allowed cases |
 | 3. Daemon backstop | `_CheckPackageBoundary`; `BActivationTransaction` confirmation pairs; the new `BTransactionError` value; the dialog on the daemon's user-change path | `headers/os/package/` → Architect-Approved | `daemon.backstop` |
 | 4. Restore point | The note before the move; the reason line kept by `_RecordRestorePoint`; `renga-replaced`; the label; cleanup keeps the newest override point; pkgman and Depot show the label | None, but `boot_state.h` is in the boot loader: Opus review and one quick boot run | `override.restore_point`; the `bootstate` suite |
 | 5. Renga Depot and the switch | Preflight dialog, badges, the "Renga" label, `ResultWindow` marks; the checkbox in Repositories and in Depot's Settings window; the Control Panel settings index; HVIF not affected (no new program) | None | `switch.off`; `renga_depot_test`; `controlpanel`; `largefont` |
