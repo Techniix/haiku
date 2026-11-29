@@ -208,6 +208,8 @@ private:
 			int32				_OutputThread();
 			status_t			_StartOutputThreadIfNeeded();
 			status_t			_StopOutputThread();
+			bool				_ContinuedPerformanceTime(bigtime_t now,
+									bigtime_t& performanceTime);
 
 			void	 			_AllocateBuffers(node_output& channel);
 			BBuffer*	 		_FillNextBuffer(multi_buffer_info& info,

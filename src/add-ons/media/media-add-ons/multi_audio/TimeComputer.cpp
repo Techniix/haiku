@@ -24,10 +24,13 @@ TimeComputer::TimeComputer()
 
 
 void
-TimeComputer::Init(float frameRate, bigtime_t realBaseTime)
+TimeComputer::Init(float frameRate, bigtime_t realBaseTime,
+	bigtime_t performanceBaseTime)
 {
+	// Renga (F-61): a restarted output goes on from the performance time it
+	// had (performanceBaseTime) instead of from 0.
 	fRealTime = realBaseTime;
-	fPerformanceTime = 0;
+	fPerformanceTime = performanceBaseTime;
 	fDrift = 1;
 	fResetTimeBase = true;
 	SetFrameRate(frameRate);

@@ -2038,8 +2038,17 @@ MultiAudioNode::_OutputThread()
 	// init the performance time computation
 	{
 		BAutolock locker(fBufferLock);
+		// Renga (F-61): from the performance time published when the
+		// output was started (_StartOutputThreadIfNeeded()), less the test
+		// skew _UpdateTimeSource() adds again; 0 the first time.
+		bigtime_t now = system_time();
+		bigtime_t performanceTime;
+		if (_ContinuedPerformanceTime(now, performanceTime))
+			performanceTime -= _SkewedTime(0, now);
+		else
+			performanceTime = 0;
 		fTimeComputer.Init(fOutputPreferredFormat.u.raw_audio.frame_rate,
-			system_time());
+			now, performanceTime);
 	}
 
 	bool failing = false;
@@ -2319,7 +2328,14 @@ MultiAudioNode::_StartOutputThreadIfNeeded()
 	if (fThread >= 0)
 		return B_OK;
 
-	PublishTime(-50, 0, 1.0f);
+	// Renga (F-61): a time source that ran before goes on from where it is
+	// (see _ContinuedPerformanceTime()).
+	bigtime_t now = system_time();
+	bigtime_t performanceTime;
+	if (_ContinuedPerformanceTime(now, performanceTime))
+		PublishTime(performanceTime, now, 1.0f);
+	else
+		PublishTime(-50, 0, 1.0f);
 
 	fQuitThread = 0;
 	fThread = spawn_thread(_OutputThreadEntry, "multi_audio audio output",
@@ -2329,6 +2345,36 @@ MultiAudioNode::_StartOutputThreadIfNeeded()
 
 	resume_thread(fThread);
 	return B_OK;
+}
+
+
+/*!	Renga (F-61): the performance time this time source has at real time
+	\a now, extrapolated from what it published last; false when it never
+	published a running time (the first start publishes real time 0, see
+	_StartOutputThreadIfNeeded()).
+
+	A stopped or restarted output's time source goes on from there. It used
+	to restart at performance time = real time when the output stopped
+	(PublishTime(0, 0, 1)), while the device's performance time counts from
+	the output's start (TimeComputer::Init()); the clock leapt forward by
+	about the system's uptime, and every node slaved to it (the mixer, the
+	BSoundPlayer streams) then worked off each buffer period it had
+	"missed", back to back at real-time priority. On one CPU that stalled
+	the whole system for about 1% of the uptime after a USB sound device
+	was pulled out (16-21 s in a full harness run). The restart went back
+	to 0 again, a leap the other way.
+*/
+bool
+MultiAudioNode::_ContinuedPerformanceTime(bigtime_t now,
+	bigtime_t& performanceTime)
+{
+	bigtime_t realTime;
+	float drift;
+	if (GetTime(&performanceTime, &realTime, &drift) != B_OK || realTime <= 0
+		|| drift <= 0)
+		return false;
+	performanceTime += (bigtime_t)((now - realTime) * (double)drift);
+	return true;
 }
 
 
@@ -2346,7 +2392,14 @@ MultiAudioNode::_StopOutputThread()
 
 	fDevice->ForceStop();
 
-	PublishTime(0, 0, 1.0f);
+	// Renga (F-61): with the device stopped the time source runs on at the
+	// rate of real time, from where it is (see _ContinuedPerformanceTime()).
+	bigtime_t now = system_time();
+	bigtime_t performanceTime;
+	if (_ContinuedPerformanceTime(now, performanceTime))
+		PublishTime(performanceTime, now, 1.0f);
+	else
+		PublishTime(0, 0, 1.0f);
 
 	for (int32 i = 0; i < fInputs.CountItems(); i++) {
 		node_input* input = (node_input*)fInputs.ItemAt(i);
