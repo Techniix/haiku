@@ -1,395 +1,917 @@
 # Renguin security model: seccomp, namespaces, ptrace
 
-Status: design note for batch 17 (plan `docs/design/renguin-completion.md`, items R1-R7; maintainer
-decisions A-5 and A-6). It is reviewed before any of that code is written. Every batch 17 kernel PR
-names the section of this note it implements and the tests that hold it to it.
+**Status:** design note for batch 17.
+
+- **Sources:** the plan `docs/design/renguin-completion.md`, items R1-R7, and maintainer decisions
+  A-5 and A-6.
+- **When it is reviewed:** before any of that code is written.
+- **What each PR does with it:** every batch 17 kernel PR names the section of this note it
+  implements and the tests that hold it to that section.
+- **Deviations:** where this note departs from Linux, it says **Deviation** and gives the reason.
 
 ## 1. What the sandbox is for
 
-The sandbox lets a Linux program confine part of itself, or another program, in the way it does on
-Linux: Chromium's renderers and GPU process, Flatpak applications under bubblewrap, and Steam's
-pressure-vessel containers. Those programs were written for Linux's semantics and their safety
-depends on them. A primitive that is almost right is worse than none, because it is trusted.
+The sandbox lets a Linux program confine part of itself, or another program, the way it does on
+Linux. The cases are:
 
-**Attacker.** Code running inside a confined Linux team (a compromised renderer, a malicious Flatpak
-application) that tries to do something its confinement forbids: make a forbidden call, see or
-change files outside its mounts, signal or trace a process outside its namespace, reach the network
-from an offline namespace, or get out of the confinement entirely.
+- Chromium's renderers and GPU process;
+- Flatpak applications under bubblewrap;
+- Steam's pressure-vessel containers.
 
-**Trust boundary.** Renguin's system call layer, `renguin_syscall()` in
+Those programs were written for Linux's semantics, and their safety depends on them. A primitive that
+is almost right is worse than none, because it is trusted.
+
+**Attacker.** Code running inside a confined Linux team tries to do something its confinement
+forbids. Examples are a compromised renderer and a malicious Flatpak application. It may try to:
+
+- make a forbidden call;
+- see or change files outside its mounts;
+- signal or trace a process outside its namespace;
+- reach the network from an offline namespace;
+- get out of the confinement entirely.
+
+**Trust boundary.** The boundary is Renguin's system call layer, `renguin_syscall()` in
 `src/add-ons/kernel/personalities/renguin/syscall.cpp`, and everything it calls. The confined code
-controls every register and every byte of its own memory, and may race its own threads against the
+controls every register and every byte of its own memory. It may race its own threads against the
 kernel.
 
-**Not in scope.**
+**Not in scope:**
 
-- An unconfined Linux program. It runs with the user's rights, like a native Haiku program. Renguin
-  gives it no more than Haiku already would.
-- Bugs in Haiku's kernel reached through a correct Renguin call (e.g. a file system bug). They are
-  fixed where they are, as for native programs.
-- Side channels (Spectre-class, timing). Renguin keeps Linux's behaviour where it is cheap:
+- **An unconfined Linux program.** It runs with the user's rights, like a native Haiku program.
+  Renguin gives it no more than Haiku already would. There is one exception (section 6.1): no user
+  program may crash the kernel or reach ring 0 through an entry path.
+- **Bugs in Haiku's kernel reached through a correct Renguin call**, such as a file system bug. They
+  are fixed where they are, as for native programs.
+- **Side channels** (Spectre-class, timing). Renguin keeps Linux's behaviour where it is cheap:
   `SECCOMP_FILTER_FLAG_SPEC_ALLOW` is accepted. Otherwise it relies on Haiku's mitigations.
-- Hardware attacks, and anything needing physical access.
+- **Hardware attacks**, and anything that needs physical access.
 
-**Haiku's base.** Haiku is a single-user system: native programs run as uid 0 and file permissions
-protect little. Renguin's user and group IDs are a view (`renguin_linux_id()`), and capabilities are
-bookkeeping on top (batch 16 `capget`/`capset`). So the sandbox cannot rest on Unix permissions.
-Every confinement is **restrictive only**: it takes away what the team could otherwise do, and never
-grants anything. No capability held inside a namespace ever gives a team a power over Haiku that an
-unconfined Linux team lacks.
+**Haiku's base.** Haiku is a single-user system. Native programs run as uid 0, and file permissions
+protect little. Renguin's user and group IDs are a view (`renguin_linux_id()`). Capabilities are
+bookkeeping on top of that view (batch 16 `capget`/`capset`). This has three consequences:
+
+- The sandbox cannot rest on Unix permissions.
+- Haiku itself never refuses anything that uid 0 may open.
+- Every confinement is **restrictive only**. It takes away what the team could otherwise do, and it
+  never grants anything. No capability held inside a namespace gives a team a power over Haiku that
+  an unconfined Linux team lacks.
+
+Linux relies on some permission checks that Haiku does not make. Where it does, Renguin makes the
+check itself. This covers devices, `/proc` of other processes, and attributes (sections 4.3 and
+6.2).
 
 ## 2. Rules that apply to every piece
 
-1. **Fail closed.** An unknown flag, an unsupported action, an unsupported combination, or a state
-   Renguin cannot represent is an error (`EINVAL`, `EPERM` or `ENOSYS`, as Linux would return). It
-   is never silently ignored. A sandbox setup that returns success has to be enforced in full.
-2. **One entry point.** All of a Linux team's system calls go through
-   `.Lforeign_syscall` → `foreign_personality_syscall()` → `renguin_syscall()`. The seccomp check
-   runs there, first, before any argument is read or any handler is chosen. Every other way into
-   the kernel from a Linux thread is listed in section 6 and is either routed through that point or
-   refused.
-3. **Linux's exact semantics** where a program can observe them (sections 3-5), checked against
-   Linux behaviour in the tests, and against Linux's own test suites where they exist (libseccomp's
-   tests, LTP). Where Renguin differs, it says so in this note and refuses rather than
-   approximates.
-4. **No time-of-check to time-of-use gaps.** Arguments that a filter or a namespace check sees are
-   the values the handler uses. Seccomp sees only register values, as on Linux. Path and structure
-   arguments are copied once, and the copy is checked and used.
-5. **Inheritance is one-way.** Confinement passes to children (fork, clone, exec) and can only grow.
-   No call removes a filter, leaves a namespace for a less confined one (except `setns()` under
-   Linux's rules), or clears `no_new_privs`.
-6. **Tests first.** Each rule here has a regression test named in the PR that implements it. Every
-   escape route in section 6 has a test that tries it from inside a confined team.
+1. **Fail closed.** Renguin returns an error for any of these:
+   - an unknown flag;
+   - an unsupported action;
+   - an unsupported combination;
+   - a state Renguin cannot represent.
+
+   The error is the one Linux would return (`EINVAL`, `EPERM` or `ENOSYS`). It is never silently
+   ignored. If a sandbox setup returns success, it is enforced in full.
+
+   Existing calls that accept and ignore requests are listed in section 7, each either fixed or
+   labelled. One example is `personality()`, which returns 0 for every value. Linux itself ignores
+   some unknown flags (legacy `clone()`). Renguin refusing them is a safe deviation and is labelled
+   as one.
+2. **One entry point, Linux's order.** All of a Linux team's system calls take this path:
+   `.Lforeign_syscall` → `foreign_personality_syscall()` → `renguin_syscall()`. Inside it, the order
+   is the same as Linux's `syscall_trace_enter()`:
+   1. the ptrace syscall-entry stop (R7);
+   2. the seccomp check;
+   3. the handler.
+
+   No argument is read and no handler is chosen before the seccomp check. Section 6.1 lists every
+   other way into the kernel from a Linux thread. Each one either goes through this point or fails
+   closed.
+3. **Linux's exact semantics.** Wherever a program can observe them, Renguin matches them (sections
+   3 to 5). The tests check this against Linux's behaviour, and against Linux's own test suites
+   where they exist (libseccomp's tests, LTP). Where Renguin differs, this note says so, and Renguin
+   refuses rather than approximates.
+4. **No time-of-check to time-of-use gaps.**
+   - **Arguments.**
+     - Seccomp sees only register values, as on Linux.
+     - A handler reads its integer arguments with the C types that Linux's `SYSCALL_DEFINE` gives
+       them. An `int` argument is the low 32 bits, sign-extended. A check and the use therefore see
+       the same value.
+     - The call number is `(int)orig_rax` (section 3.4).
+     - Structure and string arguments are copied from user memory once. The copy is what is
+       checked and used.
+   - **Paths.** Inside a confinement, meaning any mount table after the first:
+     - A path resolves to a vnode in one walk.
+     - The call uses that vnode. The path is never resolved again by name (section 4.3).
+
+     Today Renguin translates a Linux path into a host path string, and Haiku's VFS then walks that
+     string a second time. A thread that renames a component between the two walks could redirect
+     the second one. That is acceptable for the unconfined first table, where nothing is hidden. It
+     is not acceptable anywhere else.
+5. **Inheritance is one-way.** Confinement passes to children (fork, clone, exec) and can only grow:
+   - No call removes a filter or clears `no_new_privs`.
+   - No call uncovers a mount that a namespace's creator placed over another (section 4.3, locked
+     mounts).
+   - No call leaves a namespace for a less confined one, except `setns()` under Linux's rules
+     (section 4.1).
+   - A confined child never shares memory with a less confined parent. `clone(CLONE_VM)` into a new
+     confinement is either refused or done as a fork, as exec.cpp already does for spawns.
+6. **No unbounded logging.** Every kernel message that a Linux team can trigger is rate-limited, not
+   only `SECCOMP_RET_LOG`.
+7. **Tests first.**
+   - Each rule here has a regression test, named in the PR that implements it. The test is shown
+     failing on the old code where that is possible.
+   - Every escape route in section 6 has a test that tries it from inside a confined team.
 
 ## 3. seccomp (R1a-R1c)
 
-**`no_new_privs`** (`PR_SET_NO_NEW_PRIVS`, `PR_GET_NO_NEW_PRIVS`):
+### 3.1 no_new_privs (R1a)
 
-- It is a per-team flag, inherited on fork and clone and kept across exec.
-- It is never cleared; `prctl()` with value 0 fails with `EINVAL`.
-- Under it, set-uid and set-gid bits, and file capabilities, are ignored at exec. Renguin has no
-  escalation through them today, but the rule stands for the user namespace below.
+- `PR_SET_NO_NEW_PRIVS` sets a **per-thread** flag, as Linux's `PFA_NO_NEW_PRIVS` does. Threads and
+  children created after it is set inherit it, and it is kept across exec.
+- The flag is never cleared. `prctl()` fails with `EINVAL` if the value is anything other than 1, or
+  if any unused argument is non-zero.
+- `PR_GET_NO_NEW_PRIVS` reports the calling thread's flag.
+- The install check (section 3.2) and the exec rules (section 6.2) use the calling thread's flag.
+- **Deviation:** Haiku runs exec in the team's main thread (exec.cpp). If another thread calls
+  `execve`, the new program still gets the flag of the thread that called it, as on Linux.
+- Under `no_new_privs`, exec ignores set-uid and set-gid bits and file capabilities. Renguin has no
+  escalation through them today; the rule stands for when it does (section 4.2).
+- Today `misc.cpp` accepts option 38 as a no-op. R1a replaces that, and adds the `NoNewPrivs:` line
+  to `/proc/<pid>/status`.
 
-Today `misc.cpp` accepts option 38 as a no-op; R1a replaces that.
+### 3.2 Installing a filter, and the other operations
 
-**Installing a filter** (`seccomp(SECCOMP_SET_MODE_FILTER)`, `prctl(PR_SET_SECCOMP)`):
+**Filter mode:** `seccomp(SECCOMP_SET_MODE_FILTER)` and `prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER)`.
 
-- The team must have `no_new_privs`, or hold `CAP_SYS_ADMIN` in Renguin's capability view (that is,
-  the team has not dropped it). Otherwise the call fails with `EACCES`, as on Linux.
-- Accepted flags:
-  - `SECCOMP_FILTER_FLAG_TSYNC`;
-  - `SECCOMP_FILTER_FLAG_TSYNC_ESRCH`;
-  - `SECCOMP_FILTER_FLAG_LOG`;
-  - `SECCOMP_FILTER_FLAG_SPEC_ALLOW`.
-- `SECCOMP_FILTER_FLAG_NEW_LISTENER` (user notification) fails with `EINVAL`, and so does any
-  unknown flag. The caller can then fall back, as programs written for older kernels do.
+- **Who may install.** The calling thread has `no_new_privs`, or holds `CAP_SYS_ADMIN` in its current
+  user namespace. The second case is Linux's `ns_capable_noaudit(current_user_ns(), CAP_SYS_ADMIN)`.
+  It covers:
+  - an unconfined team that has not dropped the capability;
+  - a team that holds the capability in a user namespace it created (section 4.2).
 
-**Strict mode** (`SECCOMP_SET_MODE_STRICT`): only `read`, `write`, `exit` and `rt_sigreturn` are
-allowed. Any other call kills the thread with `SIGKILL`.
+  Otherwise the call fails with `EACCES`.
+- **Flags.**
+  - Accepted: `TSYNC`, `TSYNC_ESRCH`, `LOG`, `SPEC_ALLOW`.
+  - Refused with `EINVAL`: `NEW_LISTENER`, `WAIT_KILLABLE_RECV`, and any unknown flag. Programs
+    written for older kernels then fall back.
+- **Mode changes.** Installing a filter over strict mode fails with `EINVAL`, and so does the reverse.
 
-**The program** is classic BPF, checked once at install time with the rules of Linux's
-`seccomp_check_filter()` and `bpf_check_classic()`:
+**Strict mode:** `SECCOMP_SET_MODE_STRICT` and `prctl(PR_SET_SECCOMP, 1)`.
 
-- Length:
-  - from 1 to 4096 instructions;
-  - at most 32768 instructions in total on a thread's chain, counting 4 per filter of overhead
-    (`ENOMEM` past it).
-- Jumps:
-  - all forward;
-  - no jump target out of bounds.
+- It needs no privilege.
+- Only `read`, `write`, `exit` and `rt_sigreturn` are allowed.
+- Any other call kills the thread with `SIGKILL`.
+
+**Other operations, as on Linux:**
+
+- `SECCOMP_GET_ACTION_AVAIL` reports every action in section 3.5 except `USER_NOTIF`, which gives
+  `EOPNOTSUPP`. libseccomp probes with this operation.
+- `SECCOMP_GET_NOTIF_SIZES` returns the sizes, even though no listener can be created.
+- `PR_GET_SECCOMP` returns the mode.
+- `/proc/<pid>/status` shows the `Seccomp:` and `Seccomp_filters:` lines.
+- `PTRACE_O_SUSPEND_SECCOMP` and `PTRACE_SECCOMP_GET_FILTER` are refused with `EINVAL`. On Linux they
+  need `CAP_SYS_ADMIN` in the initial namespace, and no target uses them.
+
+### 3.3 The program
+
+The program is classic BPF. It is checked once, at install time, with the same algorithm as Linux's
+`bpf_check_classic()`, `check_load_and_stores()` and `seccomp_check_filter()`. That way Renguin
+accepts exactly the programs Linux accepts.
+
+**Length:**
+
+- A program has from 1 to 4096 instructions.
+- The thread's chain may total at most 32768 instructions: the new program's length, plus 4 for each
+  filter already on the chain (Linux's `MAX_INSNS_PER_PATH`). Past that, the install fails with
+  `ENOMEM`.
+
+**Jumps:**
+
+- All jumps go forward, and every target is in bounds.
 - The last instruction is a return.
-- Absolute loads:
-  - only 32-bit loads (`BPF_W`), 4-byte aligned, inside `struct seccomp_data` (64 bytes);
-  - other load modes are refused, and so are packet-relative loads.
-- Scratch memory: only `M[0..15]`, and a slot is read only after it was written on every path that
-  reaches the read.
-- Only the classic ALU, JMP, LD, LDX, ST, STX, MISC and RET opcodes are allowed. Division by a
-  constant 0 is refused.
 
-A program that breaks any rule is refused with `EINVAL`. The interpreter then needs no run-time
-bounds checks beyond the ones the checker proves, and it keeps them anyway as assertions.
+**Loads:**
 
-**The data** a filter sees, for each call: `struct seccomp_data` with these fields.
+- `BPF_LD | BPF_W | BPF_ABS` must be 4-byte aligned and inside the 64-byte `struct seccomp_data`.
+- `BPF_LD | BPF_W | BPF_LEN` and `BPF_LDX | BPF_W | BPF_LEN` are accepted. They load the constant 64.
+- Every other load mode is refused, including packet-relative (`IND`, `MSH`) and non-word loads.
 
-| Field | Value |
+**Scratch memory:**
+
+- Only `M[0..15]` exists.
+- `check_load_and_stores()` decides whether every read follows a write on every path. If not, the
+  program is refused.
+
+**Refused ALU forms:**
+
+- `BPF_MOD` and `BPF_XOR`, which are not in `seccomp_check_filter()`'s list. That list is to be
+  checked against the kernel source while implementing and copied exactly.
+- Division by a constant 0.
+- Shifts by a constant of 32 or more.
+
+**Instruction classes:** only ALU, JMP, LD, LDX, ST, STX, MISC and RET, in the forms that list
+allows.
+
+A program that breaks any of these rules is refused with `EINVAL`.
+
+**Run-time semantics.** These follow Linux's converted program:
+
+- A and X start at 0.
+- Arithmetic is 32-bit unsigned.
+- A shift by X uses `X & 31`.
+- Division by X when X is 0 ends the program with the return value 0, which is `KILL_THREAD`.
+
+The interpreter keeps bounds assertions, even where the checker has already proved them.
+
+### 3.4 The data a filter sees
+
+| Field of `struct seccomp_data` | Value |
 | --- | --- |
-| `nr` | `orig_rax` as the program set it, including values above the table and negative values |
-| `arch` | `AUDIT_ARCH_X86_64` (`0xc000003e`). R13 adds `AUDIT_ARCH_I386` (`0x40000003`) for 32-bit entries, and nothing else changes |
+| `nr` | `(int)orig_rax`: the low 32 bits. This is how Linux's `do_syscall_64(int nr)` reads it, since the entry change that ignores the upper half of `rax` (check the version while implementing). Dispatch uses the same value. Today `renguin_syscall()` switches on the full 64-bit value; R1a changes that |
+| `arch` | `AUDIT_ARCH_X86_64` (`0xc000003e`). R13b adds `AUDIT_ARCH_I386` (`0x40000003`) for 32-bit entries |
 | `instruction_pointer` | The address after the `syscall` instruction |
 | `args[0..5]` | `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, all 64 bits |
 
 The x32 bit (`__X32_SYSCALL_BIT`, `0x40000000`) is passed through unchanged in `nr`. Renguin has no
-x32 table, so such a call is `ENOSYS` after the filter, as on a Linux kernel built without x32.
-Filters that check for it keep working.
+x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kernel built without x32.
+
+### 3.5 Evaluation and actions
 
 **Evaluation:**
 
 - Every filter on the thread's chain runs, newest first.
-- The result with the highest precedence wins, by action. From highest to lowest:
-  1. `KILL_PROCESS`;
-  2. `KILL_THREAD`;
-  3. `TRAP`;
-  4. `ERRNO`;
-  5. `USER_NOTIF` (never installed);
-  6. `TRACE`;
-  7. `LOG`;
-  8. `ALLOW`.
-- Among results with the same action, the first one found in that order (the newest filter) gives
-  the data. An unknown action value counts as `KILL_PROCESS`, as on Linux.
+- Results are compared as in Linux's `seccomp_run_filters()`. The action part (`ACTION_ONLY`) is
+  compared as a signed 32-bit value, and the lowest wins. On a tie, the first result found gives the
+  data, which means the newest filter's.
+- For the known actions, this gives the following order, from highest precedence to lowest:
+  1. `KILL_PROCESS`
+  2. `KILL_THREAD`
+  3. `TRAP`
+  4. `ERRNO`
+  5. `USER_NOTIF`
+  6. `TRACE`
+  7. `LOG`
+  8. `ALLOW`
+- An unknown action value is ranked by its signed value, like any other. If it wins, it acts as
+  `KILL_PROCESS` (Linux's `default:` case).
+
+**The actions:**
 
 | Action | Result |
 | --- | --- |
-| `KILL_PROCESS` | Every thread of the team ends as if by `SIGSYS`, and the exit status reports `SIGSYS` with a core dump flag, as on Linux. The call does not run. |
-| `KILL_THREAD` | The calling thread ends as by `SIGSYS`. If it was the last thread, the team ends with that status. |
-| `TRAP` | The call does not run. A `SIGSYS` is forced on the thread (it cannot be blocked or ignored: blocked or ignored means it kills, as Linux's `force_sig_seccomp()`). Its siginfo: `si_signo = SIGSYS`, `si_code = SYS_SECCOMP` (1), `si_errno` = the action's 16-bit data, `si_call_addr` = the instruction pointer, `si_syscall` = `nr`, `si_arch` = the arch. `rax` holds the call number at signal time (Linux restores `orig_rax` into `rax`); the handler may change the frame, and `rt_sigreturn` restores the result it set. Chromium's handler depends on this. |
-| `ERRNO` | The call does not run and returns `-data`, with data clamped to 4095 as Linux does. |
-| `TRACE` | With a tracer (R7, `PTRACE_O_TRACESECCOMP`), it stops for the tracer, which may change or skip the call. The call number is checked again after the stop: a changed number goes through the filters again, as since Linux 4.8. Without a tracer the call returns `ENOSYS`. Until R7 lands, `TRACE` always gives `ENOSYS`. |
-| `LOG` | The call runs and is logged (syslog, rate-limited). |
-| `ALLOW` | The call runs. |
+| `KILL_PROCESS` | The call does not run. Every thread of the team ends as if by `SIGSYS`. The exit status reports `SIGSYS`, with the core dump flag only if a core was written (`RLIMIT_CORE`; section 6.3 says where) |
+| `KILL_THREAD` | The calling thread ends as if by `SIGSYS`. If it was the last thread, the team ends with that status |
+| `TRAP` | See the paragraph below the table |
+| `ERRNO` | The call does not run and returns `-data`. The data is clamped to 4095 (`MAX_ERRNO`) |
+| `USER_NOTIF` | Never installed (section 3.2). If it wins anyway, for example from a hand-made program, the call returns `ENOSYS`, as Linux does without a listener |
+| `TRACE` | Without a tracer that set `PTRACE_O_TRACESECCOMP`, the call returns `ENOSYS`. With one (R7), see the paragraph below the table. Until R7 lands, `TRACE` always gives `ENOSYS` |
+| `LOG` | The call runs and is logged to syslog, rate-limited |
+| `ALLOW` | The call runs |
 
-**Threads:**
+**`TRAP`.** The call does not run.
 
-- A new filter applies to the calling thread. Its threads created later inherit the chain at clone
-  time.
-- `TSYNC` installs the filter on every thread of the team. It fails if a thread has a chain that is
-  not an ancestor of the caller's, returning that thread's ID (or `ESRCH` with `TSYNC_ESRCH`). It
-  also applies the caller's `no_new_privs` to all of them.
-- Chains are immutable lists of reference-counted filters, shared by the threads and the teams that
-  inherited them. A thread's chain pointer changes only from that thread itself, or under `TSYNC`
-  with the team locked. So the check at entry reads a stable chain with no lock on the hot path.
+- A `SIGSYS` is forced on the thread. If the signal is blocked or ignored, it kills the thread, as
+  Linux's `force_sig_seccomp()` does.
+- The siginfo fields:
 
-**Cost:** with no filter, the entry check is one load and a branch. With filters, the interpreter
-runs once per filter per call. The `renguin.bench` getpid round trip from R20 measures both.
+  | Field | Value |
+  | --- | --- |
+  | `si_signo` | `SIGSYS` |
+  | `si_code` | `SYS_SECCOMP` (1) |
+  | `si_errno` | The action's 16-bit data |
+  | `si_call_addr` | The instruction pointer |
+  | `si_syscall` | `nr` |
+  | `si_arch` | The arch |
+
+- `rax` is set back to the call number (`syscall_rollback()`).
+- The signal handler may change the frame, and `rt_sigreturn` restores what it set. Chromium's
+  handler depends on this.
+
+**`TRACE` with a tracer (R7).** The thread stops for the tracer. Afterwards, Renguin does what
+Linux's `__seccomp_filter(…, recheck_after_trace)` does:
+
+1. If the tracer set `nr` to -1, the call is skipped.
+2. If a fatal signal is pending, the call is skipped.
+3. Otherwise **all filters run again**, on the registers as they are now. A `TRACE` result in that
+   second run means allow.
+
+### 3.6 Threads and ordering
+
+- **New filters.** A new filter applies to the calling thread. Threads that it creates later inherit
+  the chain at clone time.
+- **`TSYNC`.**
+  - It sets every thread of the team to the caller's whole chain, and applies the caller's
+    `no_new_privs` to them.
+  - It fails if a thread's chain is not an ancestor of the caller's, or if a thread is in strict
+    mode.
+  - On failure it returns that thread's ID as seen in the caller's PID namespace, or `ESRCH` with
+    `TSYNC_ESRCH`.
+- **Shared chains.** Chains are immutable lists of reference-counted filters. The threads and teams
+  that inherited a chain share it.
+- **Who changes a chain.** A thread's mode and chain pointer change only from that thread itself, or
+  under `TSYNC`. `TSYNC` holds the team lock and holds off thread creation while it works.
+- **Lock-free reading.**
+  - The entry check reads the mode and the chain without a lock. It does so under release/acquire
+    ordering against `TSYNC`: the chain is published before the mode flag, and read after it. This
+    matches Linux's barriers in `seccomp_assign_mode()` and `__secure_computing()`.
+  - A thread that sees the filter mode but no chain kills itself, which is fail closed. It never
+    runs the call.
+- **Cost.**
+  - With no filter, the entry check is one load and a branch.
+  - With filters, the interpreter runs once per filter per call.
+  - R20's getpid round trip measures both.
 
 ## 4. Namespaces (R2-R4)
 
-### General
+### 4.1 General
 
-- A namespace belongs to a team set, is reference-counted, and has an inode number shown in
-  `/proc/<pid>/ns/<kind>` (a link `kind:[number]`). `setns()` accepts a descriptor of one, under
-  Linux's permission rules.
-- `unshare()` and `clone()` take the same `CLONE_NEW*` flags. A flag Renguin does not implement
-  fails with `EINVAL`. `CLONE_NEWTIME` is refused until it is implemented.
-- `CLONE_NEWUSER` is allowed for any team: user namespaces are unprivileged on Linux and Flatpak
-  relies on that. The other kinds need `CAP_SYS_ADMIN` in the caller's user namespace. Since
-  Renguin's capabilities are a view, that means: inside a user namespace the team created, or
-  unconfined without having dropped the capability.
-- What a namespace hides is enforced in every handler that names the resource: pids, paths, host
-  names, IPC keys, sockets. Every new handler from now on states which namespaces it consults.
+**What a namespace is.**
 
-### User namespace (R2)
+- A namespace belongs to a set of teams and is reference-counted.
+- It has an inode number, shown in `/proc/<pid>/ns/<kind>` as a link `kind:[number]`.
+- Opening that link needs ptrace read access to the team (section 6.2).
 
-**Maps** (`/proc/<pid>/uid_map` and `gid_map`):
+**Creating one.** `unshare()`, `clone()` and `clone3()` take the same `CLONE_NEW*` flags.
 
-- Each is written once, by a team in the parent namespace or in the namespace itself.
-- There are at most 340 lines.
-- Ranges may not overlap, and every outer ID in a map must be mapped in the parent.
-- A writer without `CAP_SETUID` (or `CAP_SETGID`) in the parent may map only its own effective ID,
-  as one line.
-- For `gid_map` it must first write `deny` to `/proc/<pid>/setgroups`.
+- A flag Renguin does not implement fails with `EINVAL`. `CLONE_NEWTIME` is refused until it is
+  implemented.
+- `clone3()` copies its structure with `copy_struct_from_user()` semantics: `E2BIG` if there is a
+  non-zero tail beyond the known size. `CLONE_INTO_CGROUP` fails with `EINVAL`.
+- `CLONE_NEWUSER | CLONE_FS` and `CLONE_NEWPID | CLONE_THREAD` fail with `EINVAL`, as on Linux.
+
+**Who may create one.**
+
+- Any team may use `CLONE_NEWUSER`, under the conditions in section 4.2. User namespaces are
+  unprivileged on Linux, and Flatpak relies on that.
+- The other kinds need `CAP_SYS_ADMIN` in the caller's user namespace. Renguin's capabilities are a
+  view, so in practice this means the team is either:
+  - inside a user namespace that it created, or
+  - unconfined, and has not dropped the capability.
+
+**`setns()`.**
+
+- The caller needs `CAP_SYS_ADMIN` in the user namespace that owns the target namespace.
+  Capabilities held in a child user namespace never count in its ancestors.
+- Joining a user namespace needs a single-threaded caller. As on Linux, it gives the full capability
+  set in that namespace.
+
+**Enforcement.** Every handler that names a resource enforces what the namespace hides. The
+resources are:
+
+- pids and thread IDs;
+- paths;
+- host names;
+- IPC IDs and keys;
+- sockets.
+
+From now on, every new handler states which namespaces it consults.
+
+### 4.2 User namespace (R2)
+
+**Creating one.** `unshare(CLONE_NEWUSER)`:
+
+- needs a single-threaded caller, or it fails with `EINVAL`;
+- needs a caller that is not chrooted, or it fails with `EPERM` (Linux's `current_chrooted()`). This
+  matters because Renguin's `chroot()` is unprivileged;
+- may nest at most 32 levels deep, or it fails with `EUSERS`.
+
+**Maps:** `/proc/<pid>/uid_map` and `/proc/<pid>/gid_map`.
+
+- **Writing.** Each map is written once, in one `write()`. The writer is a team in the parent
+  namespace or in the namespace itself.
+- **Permission.** The check uses the credentials of the team that opened the file (Linux's
+  `f_cred`), not those of the writer.
+- **Size.** A map has at most 340 lines.
+- **Ranges.** Ranges may not overlap, and every outer ID must be mapped in the parent.
+- **Unprivileged writers.** A writer without `CAP_SETUID` (or `CAP_SETGID`) in the parent may write
+  only one line, with count 1, mapping the namespace creator's effective ID.
+  - For `gid_map`, that unprivileged writer must first write `deny` to `/proc/<pid>/setgroups`.
+  - A privileged writer does not need to.
+- **Implementation.** Today procfs `open()` returns a snapshot in a temporary file. These three
+  files need a real write path.
 
 **Inside the namespace:**
 
-- The creator holds the full capability set in it.
+- The creator holds the full capability set.
+- Capabilities are recomputed at `execve()`, as on Linux. They are kept only for effective ID 0 in
+  the namespace.
+- `PR_CAPBSET_DROP` and the secure bits are honoured.
 - An unmapped ID reads as the overflow ID 65534.
 - `setuid()` and the other ID calls accept only mapped IDs.
 
-**On the host:** a team's power over Haiku's files and teams is that of its host ID, which is
-unchanged. A capability inside the namespace grants only what Linux would grant inside it, and only
-in Renguin's own checks (mounts, other namespaces, the namespace's pids). It never reaches a native
-check.
+**On the host:**
 
-**`no_new_privs` and set-uid:** under `no_new_privs`, and for a set-uid file owned by an ID unmapped
-in the namespace, exec ignores the set-uid bit. That is Linux's rule, and with Renguin's view it is
-already true of every set-uid file. It stays true when real IDs arrive.
+- A team's power over Haiku's files and teams is that of its host ID, which does not change.
+- A capability inside the namespace grants only what Linux would grant inside it. It applies only in
+  Renguin's own checks (mounts, other namespaces, the namespace's pids). It never reaches a native
+  check.
 
-### Mount namespace (R3)
+**`no_new_privs` and set-uid.** Exec ignores the set-uid bit in two cases:
 
-**The table.** Each team points to a mount table: a list of mounts, each a host directory or a
-synthetic file system (tmpfs, proc) at a path. It extends the batch 14 chroot root. The first table
-is the Linux root with Haiku's tree under it, and it behaves as today.
+- under `no_new_privs`;
+- for a file owned by an ID that is unmapped in the namespace.
 
-**A new namespace** copies the table. Its mounts are private: propagation is always private, and
-asking for shared mounts fails with `EINVAL`. Accepted calls:
+### 4.3 Mount namespace (R3)
 
-- `mount(MS_BIND)`, with or without `MS_REC`;
-- `MS_REMOUNT | MS_BIND | MS_RDONLY`;
-- `mount("tmpfs")`;
-- `mount("proc")` of the team's PID namespace;
-- `MS_PRIVATE` and `MS_SLAVE` (both private);
-- `pivot_root()`;
-- `umount2(MNT_DETACH)`.
+**The table.**
 
-**No fall-through.** In the first table, an absolute path the Linux root lacks falls through to
-Haiku's tree (`renguin_translate_path()`). In any later table that fall-through is off: a path
-resolves only through the table's mounts, and a name not in them does not exist (`ENOENT`). This is
-the one rule that makes a mount namespace a sandbox and not just a view. The same applies to these
-host-path link targets:
+- Each team points to a mount table.
+- The table is a list of mounts. Each mount is a host directory, or a synthetic file system (tmpfs,
+  proc, devpts or mqueue), at a path.
+- It extends the batch 14 chroot root.
+- The first table is the Linux root with Haiku's tree under it. It behaves as it does today.
 
-- absolute link targets under `/boot/system/` and `/boot/home/`, which in the first table are host
-  paths;
-- Haiku's shared `/tmp`.
+**A new namespace** copies the table, with private propagation.
 
-**Every lookup route goes through the table.** Each route has a test from inside a namespace that
-lacks the target:
+**Accepted calls and flags:**
+
+| Kind | Accepted |
+| --- | --- |
+| Binds | `mount(MS_BIND)`, with or without `MS_REC`. Remounts of a bind with `MS_RDONLY`, `MS_NOSUID`, `MS_NODEV`, `MS_NOEXEC` and the atime flags. `MS_SILENT` |
+| File systems | `tmpfs`; `proc` of the team's PID namespace; `devpts` as a new instance; `mqueue` of the team's IPC namespace |
+| Propagation | `MS_PRIVATE` and `MS_SLAVE`, both treated as private. A request for shared mounts fails with `EINVAL` |
+| Other calls | `pivot_root()` and `umount2(MNT_DETACH)` |
+| Mount list | `/proc/self/mountinfo` is generated from the table |
+
+These are bubblewrap's needs. A flag that bubblewrap does not use, and that Renguin does not
+implement, fails with `EINVAL`.
+
+**Resolution by vnode (rule 2.4).** This applies in every table after the first.
+
+- A path resolves by walking the table's mounts to a vnode, and the call uses that vnode.
+- Haiku's per-team `io_context` root is set to the namespace's root vnode. Haiku's own walk of `..`
+  and of absolute link targets therefore stays under it.
+- Nothing is turned back into a host path string and walked again.
+
+Two regression tests:
+
+- one thread keeps renaming a path component into a link while another thread opens a file through
+  that path;
+- `..` from a descriptor at a mount root.
+
+**No fall-through.** This is the rule that makes a mount namespace a sandbox and not just a view.
+
+- In the first table, an absolute path that the Linux root lacks falls through to Haiku's tree
+  (`renguin_translate_path()`).
+- In any later table, the fall-through is off. A path resolves only through the table's mounts. A
+  name that is not in them does not exist (`ENOENT`).
+
+The same rule holds for:
+
+- absolute link targets under `/boot/system/` and `/boot/home/`, which are host paths in the first
+  table;
+- Haiku's shared `/tmp`;
+- `/dev`. Today every `/dev` path goes to Haiku's devfs before any other lookup. In a later table,
+  `/dev` comes only from the table, as bound or mounted there. Section 6.2 lists the devices that
+  are allowed at all.
+
+**Every lookup route goes through the table.** Each route below gets a test, run from inside a
+namespace that lacks the target:
 
 - absolute paths;
 - `*at()` calls with a descriptor;
 - the working directory;
 - `..` at a mount root and at the namespace's root;
 - absolute and relative links;
-- `/proc/self/fd/N`, `/proc/self/cwd` and `/proc/self/root` (on Linux these magic links reach their
-  object even outside the namespace, and Renguin keeps that, because Linux does);
 - exec paths and `#!` interpreters;
 - `AF_UNIX` path names for `bind` and `connect`;
 - `inotify` and `fanotify` watches;
-- `openat2()` with `RESOLVE_*` flags.
+- `openat2()` with `RESOLVE_*` flags;
+- `open_by_handle_at()`. It is refused (`EPERM`), as for an unprivileged Linux caller, because it is
+  the classic way out of a mount namespace.
 
-**Read-only binds** refuse every write route: `open` for writing, `truncate`, `unlink`, `rename`,
-`mkdir`, `chmod`, `utimes`, `setxattr`, and `mmap(PROT_WRITE, MAP_SHARED)`. They fail with `EROFS`.
+**`/proc` magic links.** These are `/proc/<pid>/root`, `cwd`, `exe`, `fd/*` and `map_files/*`.
+
+- As on Linux, they reach their object even when it is outside the namespace.
+- As on Linux, Renguin first checks ptrace access to the team (section 6.2).
+- The object is opened by vnode, never by host path name.
+
+Today procfs resolves `exe`, `cwd` and `root` by name (`link_host_path()`). R3 changes that.
+
+**Locked mounts** (Linux's `MNT_LOCKED`, see mount_namespaces(7)). A mount is locked when it is
+copied into a namespace whose owning user namespace is less privileged than the one that owns the
+table it was copied from. A locked mount:
+
+- cannot be unmounted on its own (`EINVAL`). A confined team therefore cannot remove the tmpfs that
+  bwrap placed over a directory and see what is underneath;
+- cannot be moved away from what it covers;
+- cannot have its read-only, `nosuid`, `nodev`, `noexec` or atime flags cleared by a remount
+  (`EPERM`).
+
+**New `proc` mounts.** A user namespace may mount `proc` only if a fully visible `proc` is already
+mounted in its mount namespace (Linux's `mount_too_revealing()`).
+
+**Read-only binds** refuse every write route with `EROFS`:
+
+- **Opens:** open for writing, `O_TRUNC`, and `O_CREAT` of a new name.
+- **File contents:** `truncate`, `fallocate`, and `copy_file_range` into a file under the bind.
+- **Names:** `unlink`, `rmdir`, `rename`, `renameat2`, `link`, `symlink`, `mknod`, `mkdir`.
+- **Metadata:** `chmod`, `chown`, `utimes`, `setxattr`, `removexattr`.
+- **Mappings:** `mmap(PROT_WRITE, MAP_SHARED)` of a file under the bind, and `mprotect` that raises a
+  shared mapping of such a file to `PROT_WRITE`.
 
 **Descriptors opened before `unshare()` or `pivot_root()`** stay usable, as on Linux. bubblewrap
-closes what it must not pass on.
+closes the ones it must not pass on.
 
-**The chroot privilege rule.** In the first table, `chroot()` stays unprivileged; the batch 14 shim
-needs that. Inside a user namespace it needs that namespace's `CAP_SYS_CHROOT`, as on Linux. Under
-`no_new_privs` it is still allowed, as on Linux.
+**The chroot privilege rule.**
 
-### PID, network, UTS, IPC and cgroup namespaces (R4)
+- In the first table, `chroot()` stays unprivileged; the batch 14 shim needs that. This is a
+  **deviation**, and it is harmless there: the first table hides nothing, and the batch 14 chroot is
+  a view, not a boundary. A native exec leaves it (section 6.2).
+- Inside a user namespace, `chroot()` needs that namespace's `CAP_SYS_CHROOT`, as on Linux.
+- `no_new_privs` does not prevent `chroot()`, as on Linux.
 
-**PID:**
+### 4.4 PID, network, UTS, IPC and cgroup namespaces (R4)
 
-- Pids are translated in every call that takes or returns one: `kill`, `wait*`, `getpid`,
-  `getppid`, `ptrace`, `pidfd_*`, `sched_*`, `prlimit`, `/proc`, `SCM_CREDENTIALS`, and `si_pid`.
-- A pid outside the namespace does not exist (`ESRCH`).
-- The first team is pid 1:
-  - its death ends the namespace's teams with `SIGKILL`;
-  - orphans in the namespace are re-parented to it;
-  - signals it has no handler for are not delivered to it from inside.
-- `/proc` mounted in the namespace lists only its teams.
+**PID.**
 
-**Network:**
+- **Translated IDs.** Pids and thread IDs are translated everywhere they cross the namespace
+  boundary. Haiku's thread IDs are global, so the namespace keeps its own numbering. The places:
 
-- The namespace has a loopback interface and nothing else. Sockets of every family except
-  `AF_UNIX` and loopback `AF_INET`/`AF_INET6` fail. Raw and packet sockets fail with `EPERM`.
-  Netlink answers about the namespace's interfaces only.
-- `AF_UNIX` abstract names belong to the network namespace, as on Linux. Path names follow the mount
-  table.
-- A socket created before `unshare(CLONE_NEWNET)` keeps its original namespace, as on Linux.
-- Loopback inside a namespace is a separate loopback: Renguin's sockets carry a namespace tag, and
-  the stack refuses delivery across tags. If Haiku's stack cannot keep two loopbacks apart, the
-  namespace has `AF_UNIX` only, and `AF_INET` fails with `EAFNOSUPPORT`. That is refused, not
-  approximated.
+  | Area | Calls and fields |
+  | --- | --- |
+  | Process calls | `getpid`, `getppid`, `gettid`, `kill`, `tgkill`, `tkill`, `wait*` |
+  | Groups and sessions | `getpgid`, `setpgid`, `getsid` |
+  | Tracing | `ptrace`, including `PTRACE_GETEVENTMSG` |
+  | Other process calls | `pidfd_*`, `sched_*`, `prlimit` |
+  | Thread creation | `set_tid_address`; the `CLONE_CHILD_SETTID` and `CLONE_PARENT_SETTID` values; `clone3`'s `set_tid` (refused without the capability) |
+  | Futexes | PI-futex owner IDs and robust lists |
+  | Sockets | `SO_PEERCRED`, `SCM_CREDENTIALS` |
+  | Descriptors | `F_GETOWN`, `F_GETOWN_EX`, `F_SETOWN` |
+  | Signals | `si_pid` |
+  | Files | `/proc` |
+- **Pids outside the namespace** do not exist (`ESRCH`).
+  - `kill(-1)` reaches only the namespace's teams.
+  - `kill(-pgrp)` reaches only the group's members inside the namespace. Today `process.cpp` passes
+    -1 to Haiku's `send_signal`; R4 changes that.
+- **Who joins.** `unshare(CLONE_NEWPID)` changes the namespace of the caller's later children only.
+- **The first child is pid 1.**
+  - When it dies, the namespace's other teams end with `SIGKILL`. Any later `fork()` in the
+    namespace fails with `ENOMEM`.
+  - Orphans in the namespace are re-parented to it, or to a nearer subreaper
+    (`PR_SET_CHILD_SUBREAPER`).
+  - Signals it has no handler for are not delivered to it from inside its namespace. `SIGKILL` and
+    `SIGSTOP` from an ancestor namespace are delivered.
+  - Haiku re-parents teams by its own rules. Re-parenting, and `wait*()` on adopted children,
+    therefore need Renguin's own bookkeeping.
+- **`/proc`** mounted in the namespace lists only its teams.
 
-**UTS:** the host name and domain name belong to the namespace. `sethostname()` inside it never
+**Network.**
+
+- **Interfaces.** The namespace has a loopback interface and nothing else.
+- **Socket families.**
+  - Allowed: `AF_UNIX`, loopback `AF_INET` and `AF_INET6`, and `AF_NETLINK`. Netlink answers only
+    about the namespace's interfaces.
+  - Every other family fails with `EAFNOSUPPORT`.
+  - Raw and packet sockets fail with `EPERM`. **Deviation:** on Linux, the namespace's owner holds
+    `CAP_NET_RAW` in it and may open them. No target needs them inside a sandbox, and Haiku's raw
+    sockets reach the real interfaces.
+- **Device nodes.** Device nodes that reach the network stack directly (`/dev/net/*`, `/dev/tun`) are
+  not available inside (section 6.2).
+- **`AF_UNIX` names.** Abstract names belong to the network namespace, as on Linux. Path names
+  follow the mount table.
+- **Existing sockets.** A socket created before `unshare(CLONE_NEWNET)` keeps its original namespace.
+- **Separate loopback.**
+  - Loopback inside a namespace is separate from the host's. Renguin's sockets carry a namespace tag,
+    and delivery across tags is refused.
+  - If Haiku's stack cannot keep two loopbacks apart, the namespace gets `AF_UNIX` and `AF_NETLINK`
+    only, and `AF_INET` fails with `EAFNOSUPPORT`.
+
+**UTS.** The host name and domain name belong to the namespace. `sethostname()` inside it never
 changes Haiku's.
 
-**IPC:**
+**IPC.**
 
-- SysV message queues, semaphores and shared memory, and POSIX message queues, have their own key
-  space per namespace.
-- A `shmat()` of an ID from outside fails with `EINVAL`.
-- POSIX shared memory follows `/dev/shm` in the mount table.
+- **Key spaces.** Each namespace has its own ID and key space for SysV message queues, semaphores and
+  shared memory, and for POSIX message queues.
+- **Every call that takes an ID** checks the namespace: `shmat`, `shmctl`, `semop`, `semctl`,
+  `msgsnd`, `msgrcv`, `msgctl`. The `*_STAT` and `*_INFO` enumerations list only the namespace's
+  objects.
+- **Native objects.** Haiku's XSI tables are shared with native programs (ipc.cpp). Inside a
+  namespace, Renguin keeps its own tables, so a confined team can never name a native program's
+  object.
+- **POSIX shared memory** follows `/dev/shm` in the mount table.
 
-**cgroup:** `/proc/self/cgroup` shows the namespace's root as `/`. There is no cgroup controller
-behind it; writes to controller files fail with `EPERM` or `ENOENT`, as an unprivileged user would
-see.
+**cgroup.**
+
+- `/proc/self/cgroup` shows the namespace's root as `/`.
+- There is no controller behind it. Writes to controller files fail with `EPERM` or `ENOENT`, as an
+  unprivileged user would see.
 
 ## 5. ptrace (R7)
 
-**Who may trace:**
+### 5.1 Who may trace
 
-- A tracer may attach to its own descendants only, as Yama's `ptrace_scope=1` does on Debian and
-  Ubuntu. A team that called `prctl(PR_SET_PTRACER, pid)` also allows that pid.
-- The tracer must be in the tracee's PID namespace or an ancestor of it.
-- It must not be confined more loosely in a way that matters:
-  - a team under a seccomp filter may not attach to a team with fewer filters;
-  - inside a user namespace, a team may trace only teams in that namespace or below it.
-- `PTRACE_TRACEME` asks the same of the parent.
+The access check is Linux's `ptrace_may_access()`, with its modes. The same check guards:
 
-**What a tracer can do:**
+- `/proc` access to another team (section 6.2);
+- `process_vm_readv` and `process_vm_writev` (attach mode);
+- `kcmp` (read mode).
 
-- Read and write the tracee's memory and registers through Haiku's debugger interface.
-- Stop it at system calls (`PTRACE_SYSCALL`).
-- Get events on fork, clone, exec and exit.
-- Answer `SECCOMP_RET_TRACE` (section 3).
+The conditions:
 
-A register change at a syscall stop is checked as a new call through the filters.
+- **Namespaces.** The tracer is in the tracee's PID namespace or an ancestor of it. In user namespace
+  terms, the tracer either holds `CAP_SYS_PTRACE` over the tracee's namespace, or has the same IDs
+  and the tracee is dumpable.
+- **Dumpability.** A team that set `PR_SET_DUMPABLE` to 0 can be accessed only with
+  `CAP_SYS_PTRACE`.
+- **Attach scope.** This applies to the attach modes: `PTRACE_ATTACH`, `PTRACE_SEIZE` and
+  `process_vm_writev`.
+  - The tracer must also be an ancestor of the tracee, as with Yama's `ptrace_scope=1`
+    (`YAMA_SCOPE_RELATIONAL`, the upstream default and Ubuntu's setting).
+  - The exceptions:
+    - the tracee named the tracer with `PR_SET_PTRACER`;
+    - the tracee set `PR_SET_PTRACER_ANY`;
+    - the tracer holds `CAP_SYS_PTRACE`.
+  - As with Yama, the read modes are not limited by this scope.
+  - `PTRACE_TRACEME` is the tracee asking to be traced by its parent.
+- **Filters.** This is a **deviation**, a Renguin rule with no Linux equivalent. A team under seccomp
+  may attach only to a team whose chain descends from its own: the same chain, or that chain with
+  more filters added. Otherwise a filtered tracer could drive the system calls of an unfiltered
+  tracee.
+- **Native teams.** A native team never matches a Linux team's credentials. A Linux team can never
+  trace one, or read its `/proc` entries.
 
-**Native debuggers** keep using Haiku's debugger interface. A native debugger may attach to any team,
-as today: it runs with the user's rights and is outside the attacker model. A confined Linux team
-cannot reach it (section 6).
+### 5.2 What a tracer can do
+
+A tracer can:
+
+- read and write the tracee's memory and registers;
+- stop it at system calls with `PTRACE_SYSCALL`. The stop comes before seccomp (rule 2.2);
+- get events on fork, clone, exec and exit;
+- answer `SECCOMP_RET_TRACE` (section 3.5).
+
+**Memory writes.** This covers `POKETEXT` and `POKEDATA`, writes to `/proc/<pid>/mem`, and
+`process_vm_writev`. They follow Linux's `FOLL_FORCE` rules (mm/gup.c `check_vma_flags()`):
+
+- A write to a private mapping that has no write permission makes a private copy-on-write copy of
+  that page only.
+- A write to a shared mapping that has no write permission fails (`EIO` or `EFAULT`).
+- `process_vm_writev` never forces.
+- Nothing changes the protection of an area that the tracee, or any other team, can see.
+- Kernel areas and the commpage are never written.
+
+Haiku's `BreakpointManager::WriteMemory()` does not meet these rules: it makes the whole area
+writable while it copies. That would let the tracer write through a shared mapping of a read-only
+bind or of a SysV segment. It would also let the tracee's other threads write in that window. R7
+therefore does not use it for Linux teams; it uses a copy-on-write path of its own.
+
+**Register writes.** `SETREGS`, `POKEUSER` and `SETFPREGS` are validated the same way as
+`rt_sigreturn` (signal.cpp):
+
+- the instruction pointer is a user-mode address;
+- only user flags can be set;
+- `cs` and `ss` are fixed, and never the 32-bit selector;
+- addresses are canonical.
+
+The thread returns through IRET. If the tracer changes the call at a syscall stop, the changed call
+goes through the filters again.
+
+**Native debuggers** keep using Haiku's debugger interface.
+
+- A native debugger may attach to any team, as today. It runs with the user's rights and is outside
+  the attacker model.
+- A confined Linux team cannot reach it (section 6.2).
 
 ## 6. Escape routes, and what closes each
 
-**Other ways into the kernel:**
+### 6.1 Ways into the kernel
 
-- **Haiku's native system calls.** A Linux thread's `syscall` instruction always takes the foreign
-  path, because the flag is per thread and set at exec. No Haiku call is reachable by number.
-- **32-bit entries** (`int 0x80`, `sysenter`, a 32-bit `syscall`, a far transfer to a 32-bit code
-  segment) exist once R13a builds the kernel's compat mode in. From a Linux thread they fail closed
-  (a fault), until R13b routes them to an i386 table through the same seccomp check, with
-  `AUDIT_ARCH_I386`. R13a's regression test tries each one.
-- **Other traps** (`int3`, `ud2`, page faults, `int` with any other vector) end in signals or a
-  return to the program, never in a handler that does work for it.
-- **The vDSO.** Its functions (`clock_gettime`, `gettimeofday`, `time`, `getcpu`) run in user mode
-  and read the clock page. They are not system calls and seccomp does not see them, the same as on
-  Linux. The page is read-only. A fallback that makes a real call takes the filtered path.
+**Haiku's native system calls.**
 
-**Leaving Renguin:**
+- A Linux thread's `syscall` instruction always takes the foreign path.
+- This holds because the foreign-ABI flag is per thread and is set at exec.
+- So no Haiku call is reachable by number.
 
-- **Exec of a native Haiku program.** `execve()` from a Linux team accepts any ELF file. A native
-  one would start a native team that runs outside Renguin, with no filter and no namespace: a full
-  escape. Rule: a team with a seccomp filter, any namespace other than the first, or `no_new_privs`
-  may exec only Linux programs. A native one fails with `EACCES`. R1a adds this, with a test.
-- **Native helpers.** The `linux` command, Renga's D-Bus bridge, the Wayland compositor, PipeWire,
-  and other native servers reached over `AF_UNIX` act with the user's rights for whoever connects.
-  - Inside a mount and network namespace a confined team reaches only the sockets bound into it.
+**32-bit entries.** R13a (PR #72) closed these.
+
+- **The hole, before R13a.** It was live for every program, native or Linux:
+  - The GDT always has a DPL-3 32-bit code segment, because `STAR` needs one (descriptors.cpp).
+  - `IA32_MSR_CSTAR` was set only in kernels built with `_COMPAT_MODE` (64/syscalls.cpp).
+  - So on AMD processors, a far transfer to that segment followed by `syscall` entered ring 0 at
+    whatever `CSTAR` held. QEMU with KVM on an AMD host showed a double fault and the kernel
+    debugger. On Intel the same sequence raises `#UD`.
+- **`CSTAR` now.** In every build, `CSTAR` points at a stub that fails closed. The stub:
+  - takes the user interrupt path as a `#GP`;
+  - returns with IRET;
+  - reads nothing from user memory.
+- **`int 0x80`** stays a `#GP`.
+- **`sysenter`** stays unarmed.
+- **Every compat entry built later** checks the foreign-ABI flag first. R13b will route Linux threads
+  to an i386 table through the same seccomp check, with `AUDIT_ARCH_I386`. Until then, every 32-bit
+  entry ends in a fault.
+- **Signal return.** R13a also found that native `sigreturn` accepted any `cs` and `ss` from the
+  signal context, including the kernel's code segment: a return to ring 0. Now:
+  - native `sigreturn` and Renguin's `rt_sigreturn` accept only user segments;
+  - Renguin's always uses the 64-bit ones.
+
+  Any later change to these paths must keep that.
+- **`modify_ldt`** stays refused. No register write ever sets `cs` to the 32-bit selector.
+- **Tests.** R13a's regression tests try each entry, from a Linux team and from a native one.
+
+**Other traps** (`int3`, `ud2`, page faults, and `int` with any other vector) end in signals, or in
+a return to the program. They never end in a handler that does work for it.
+
+**The vDSO and the commpage.** Renguin maps Haiku's commpage, which holds native stubs, and the vDSO.
+Both are mapped read and execute only.
+
+- Their functions (`clock_gettime`, `gettimeofday`, `time`, `getcpu`) run in user mode and read the
+  clock. They are not system calls, so seccomp does not see them, the same as on Linux.
+- If a Linux thread runs a native stub's `syscall` instruction, it still takes the foreign path.
+- Neither page is ever writable from user mode, including through ptrace (section 5.2).
+
+**Restarted calls.** `x86_restart_syscall` moves the instruction pointer back by 2. A restarted call
+therefore runs again from user mode and goes through the filter again. Restarting is not a bypass.
+
+- **Deviation:** Renguin re-issues the original call number. Linux uses `restart_syscall` (219) for
+  calls that restart with a restart block. A filter that allows the original call but not 219 can
+  behave differently. R1c tests both cases, and matches Linux if a target depends on it.
+- The saved restart parameters are tied to the call that set them, and are cleared on any other
+  entry.
+
+### 6.2 Ways out of the confinement
+
+**Native Haiku programs.**
+
+- **Exec of a native program.** Today `execve()` from a Linux team accepts any ELF file. A native one
+  would start a native team that runs outside Renguin, with no filter and no namespace. That is a
+  full escape.
+  - **The rule.** A thread may exec only Linux programs if it has any of these:
+    - a seccomp filter;
+    - `no_new_privs`;
+    - membership of a mount, PID or user namespace other than the first.
+
+    For such a thread, a native program fails with `EACCES`.
+  - **Where the decision is made.** On the image the loader will map: the probe of the same open
+    file, after the whole `#!` chain. The rule covers `execve`, `execveat`, `fexecve` and memfd
+    programs.
+  - **Consequence.** A Linux program that sets `no_new_privs` can no longer start native Haiku
+    programs.
+    - Chromium and Flatpak never start them.
+    - The `linux` command's helpers do start them, and they are not run under `no_new_privs`.
+    - The Manager shows the rule.
+  - **The batch 14 chroot** is not a boundary, because a native exec leaves it.
+- **Native helpers.** These are the `linux` command, Renga's D-Bus bridge, the Wayland compositor,
+  PipeWire, and other native servers that are reached over `AF_UNIX`. They act with the user's
+  rights for whoever connects.
+  - Inside a mount and network namespace, a confined team reaches only the sockets bound into it.
     bubblewrap and Flatpak decide which those are.
   - Each such server is reviewed for requests that act on a path or a team the client names. The
     D-Bus portals are the main case: their requests are checked against the client's namespace, as
     `xdg-desktop-portal` does on Linux.
-  - Until a server has had that review, Flatpak's permission list in the Manager marks it "not
+  - Until a server has had that review, the Manager's Flatpak permission list marks it "not
     confined".
-- **Descriptors passed in** (`SCM_RIGHTS`, inherited ones, `pidfd_getfd`) give access as on Linux.
-  `pidfd_getfd` needs ptrace rights over the target.
+- **Native debuggers and the debug server.** A Linux team has no call that reaches Haiku's debugger
+  interface or `debug_server`. Renguin's table has no route to `_kern_*` debug calls, and ptrace is
+  Renguin's own (section 5).
+
+**Devices.**
+
+- **Dangerous Haiku devices.** Haiku ships device nodes that no sandbox may hand out. Everything runs
+  as uid 0, so nothing refuses the open. They include:
+  - `/dev/misc/mem` and `poke` (physical memory, read and write);
+  - raw disks;
+  - `/dev/input/uinput` (keystrokes into the native desktop);
+  - `/dev/net/*` (raw frames that bypass the network namespace);
+  - Haiku's terminals behind `/dev/pts`.
+- **Opens from a team in a later table.** This includes bubblewrap with `--dev-bind /dev`,
+  pressure-vessel, and Flatpak with `--device=all`. Every open is checked against an allowlist of
+  device classes kept in Renguin:
+  - **Always allowed:** the Linux-style nodes that Renguin provides (`null`, `zero`, `full`,
+    `random`, `urandom`, `tty`, `ptmx` and its own devpts instance, and `/dev/shm`).
+  - **Allowed when the Manager enables them:** input event devices, sound, DRI render nodes, video
+    capture, and gamepads.
+  - **Never allowed:** `mem`, `poke`, disks and partitions, `/dev/net`, uinput, and other sessions'
+    terminals.
+  - Each namespace mounts its own devpts instance.
+- **ioctl pass-through.** Today `tty.cpp` passes several groups of requests through to any
+  descriptor. That pass-through becomes tied to the driver of the descriptor, so a request number
+  alone never reaches another driver.
+- **Unconfined Linux programs** keep today's `/dev`. They are not in the attacker model. The Manager
+  says what they can open.
+
+**`/proc` of other teams.**
+
+- **Gated entries.** These entries of `/proc/<pid>` for another team are gated by the ptrace access
+  check (section 5.1), as in Linux's fs/proc/base.c:
+  - `root`, `cwd`, `exe`, `fd/*`, `fdinfo/*`, `map_files/*` and `ns/*`;
+  - `environ`, `maps`, `smaps`, `mem`, `stack` and `syscall`.
+- **Why this matters.** A confined team fails that check for a team outside its namespace, and for an
+  ancestor it may not trace. `/proc/<outside pid>/root` is therefore not a way out of a mount
+  namespace that shares its PID namespace, which is pressure-vessel's case.
+- **`/proc/<pid>/mem` writes** follow section 5.2.
+
+**Files.**
+
+- **Haiku attributes through writable binds.**
+  - xattr.cpp maps `user.NAME` to any BFS attribute.
+  - Haiku keeps behaviour in attributes, such as `BEOS:TYPE`, `BEOS:PREF_APP` and `BEOS:APP_SIG`.
+  - A confined team with a writable bind of a home directory could therefore change which native
+    program opens a file.
+  - So for a confined team, `user.BEOS:*` and the other system attribute names are read-only:
+    `setxattr` and `removexattr` on them fail with `EPERM`.
+- **Writable binds of `~/config`.** That directory holds startup scripts (`UserBootscript`), launch
+  daemon jobs, unpackaged add-ons that native servers load, and the package folder.
+  - A Flatpak permission that binds it, or `--filesystem=home`, would give native code execution on
+    the next start.
+  - The Manager marks such permissions "not confined", with the reason.
+  - `--filesystem=home` binds `~/config` read-only, unless `~/config` is asked for by name.
+- **Descriptors passed in** give access as on Linux. This covers `SCM_RIGHTS`, inherited descriptors,
+  and `pidfd_getfd`. `pidfd_getfd` needs ptrace attach rights over the target.
+
+**Other kernel objects.**
+
 - **Haiku's ports, areas and semaphores.** A Linux team has no calls for them: Renguin's table has no
-  route to `_kern_*` port or area calls. Shared memory is reached only through Linux calls, which
-  follow the IPC namespace and the mount table.
+  route to the `_kern_*` port, area or semaphore calls. Shared memory is reached only through Linux
+  calls, which follow the IPC namespace and the mount table.
+- **Signals across namespaces.** `kill`, `tgkill`, `pidfd_send_signal`, `rt_sigqueueinfo`, and
+  `F_SETOWN` with `SIGIO`, resolve pids in the sender's PID namespace (section 4.4). A confined team
+  never signals a native team.
+- **Information leaks.**
+  - Outside a PID namespace, `/proc` keeps its current behaviour.
+  - Inside one, `/proc` shows only the namespace's teams. Each `/proc` entry states its rule, as
+    `/proc/<pid>/task` has since batch 16.
+  - `/sys` (R8) is read-only. It lists devices, not other users' data.
+- **Races.**
+  - A thread of the confined team may change memory, or a path, that another thread is passing to a
+    call. Rule 2.4 closes both.
+  - `TSYNC`, namespace changes and thread creation are serialized on the team lock.
 
-**Other routes:**
+### 6.3 Crashes of confined teams
 
-- **Signals across namespaces.** `kill`, `tgkill`, `pidfd_send_signal`, `rt_sigqueueinfo` and
-  `F_SETOWN`/`SIGIO` resolve pids in the sender's PID namespace. A pid outside it does not exist.
-- **Information leaks:**
-  - `/proc` outside a PID namespace keeps its current behaviour.
-  - Inside a namespace it shows only its own teams and nothing about the host's other teams. Each
-    `/proc` entry states its rule, as it does for `/proc/<pid>/task` since batch 16.
-  - `/sys` (R8) is read-only and lists devices, not other users' data.
-- **Races.** A thread of the confined team may change memory that another thread is passing to a
-  call. Every handler copies its arguments once (rule 4). `TSYNC` and thread creation are serialized
-  on the team lock.
+- A crash of a confined team is handled inside Renguin, as Linux's default action.
+- Today a Linux team's fault may reach native crash handling (the `brand.debugger_fault` path). For a
+  confined team, that changes:
+  - The team's memory is never handed to the native `debug_server`, to Debugger, or to the crash
+    notification.
+  - If `RLIMIT_CORE` allows a core file, it is written through the team's mount table into its
+    working directory, as on Linux. Otherwise no core is written.
+- That native path is checked while implementing R1a, and the exact change is stated in its PR.
+- A `#GP` reaches Linux programs as `SIGBUS` today, where Linux sends `SIGSEGV`. That predates batch
+  17 and is fixed with R1c, because Chromium's crash handling reads the signal.
 
-## 7. Refused or deferred, said plainly
+## 7. Refused, deferred or labelled, said plainly
 
-| Feature | State | Effect |
+**Refused or not implemented:**
+
+| Feature | State | Effect and reason |
 | --- | --- | --- |
-| `SECCOMP_RET_USER_NOTIF`, `SECCOMP_FILTER_FLAG_NEW_LISTENER` | Refused (`EINVAL`) | Programs fall back. No known target needs it (Chromium, bubblewrap and Flatpak don't; crun and podman do) |
-| eBPF (`bpf()`) | Refused (`EPERM`, as for an unprivileged user with `kernel.unprivileged_bpf_disabled=1`) | None for the targets |
+| `SECCOMP_RET_USER_NOTIF`, `NEW_LISTENER` | Refused: `EINVAL`, and `EOPNOTSUPP` from `GET_ACTION_AVAIL` | Programs fall back. No target needs it: Chromium, bubblewrap and Flatpak don't (crun and podman do) |
+| eBPF (`bpf()`) | Refused: `EPERM`, as for an unprivileged user with `kernel.unprivileged_bpf_disabled=1` | None for the targets |
+| `io_uring_*` | `ENOSYS` | On Linux its operations do not pass seccomp, and Chromium and Flatpak block it. The targets fall back |
+| `userfaultfd` | `ENOSYS` until needed | It is used to widen kernel race windows. No target needs it |
+| `perf_event_open` | `ENOSYS` | None for the targets |
+| `keyctl`, `add_key`, `request_key` | `ENOSYS` | None for the targets |
+| `open_by_handle_at`, `name_to_handle_at` | `EPERM` and `EOPNOTSUPP`, as for an unprivileged caller | It is a classic way out of a mount namespace (section 4.3) |
+| `kcmp` | `ENOSYS` before R7, then the ptrace read check (section 5.1) | |
+| `process_vm_readv`, `process_vm_writev` | `ENOSYS` before R7, then the ptrace check | |
+| `modify_ldt`, `iopl`, `ioperm` | `ENOSYS` and `EPERM` | They reach 32-bit segments and port I/O (section 6.1) |
 | Shared mount propagation | Refused (`EINVAL`) | Nothing in the targets needs it |
 | Time namespace | Refused (`EINVAL`) | None for the targets |
 | Landlock (`landlock_*`) | `ENOSYS`, which the targets treat as an older kernel | Chromium and Flatpak run without it |
 | cgroup controllers | None: the cgroup namespace is a view | Resource limits are Haiku's |
-| `SECCOMP_RET_TRACE` before R7 | Returns `ENOSYS` | As Linux without a tracer |
+| `SECCOMP_RET_TRACE` before R7 | `ENOSYS` | As Linux without a tracer |
+
+**Existing behaviour to fix (rule 2.1):**
+
+| Feature | State | Effect and reason |
+| --- | --- | --- |
+| `personality()` | Returns 0 for every value today | It breaks rule 2.1, though it is harmless for security. R13 makes it report `PER_LINUX` and refuse unsupported personalities with `EINVAL` |
+
+**Deviations from Linux:**
+
+| Feature | State | Effect and reason |
+| --- | --- | --- |
+| Unknown flags of legacy `clone()` | Refused (`EINVAL`) | Safe: Linux ignores them |
+| Raw sockets in a network namespace | `EPERM` | Section 4.4 |
+| Attach by a filtered tracer to a less filtered team | Refused | Section 5.1 |
+| `chroot()` in the first table | Unprivileged | Section 4.3 |
+| `restart_syscall` number | The original number is reissued | Section 6.1; tested in R1c |
 
 ## 8. Review and testing obligations
 
-- Each PR quotes the section it implements.
-- Each PR adds a regression test for every rule it adds, shown failing on the old code. For escape
-  routes, the test tries the escape from a confined team.
-- Each PR runs the `renguin` suites and one default-profile boot run. R13a runs on every profile.
-- Each PR is reviewed by a fresh reviewer who reads this note first.
-- libseccomp's test suite (from the Debian root) and the namespace and seccomp parts of LTP are run
-  as soon as they can (R1c and R19). Their pass counts are recorded and never go down.
-- Before R6 turns Chromium's sandbox on by default, one review reads the whole chain end to end:
-  entry, filter, namespaces, exec rule, helpers. That review is its own PR comment.
+**Each PR:**
+
+- quotes the section of this note that it implements;
+- adds a regression test for every rule it adds, shown failing on the old code. For an escape route,
+  the test tries the escape from a confined team;
+- runs the `renguin` suites and one default-profile boot run. R13a runs on every profile;
+- is reviewed by a fresh reviewer who reads this note first;
+- checks the Linux facts it relies on against the source of the Linux version that Renguin reports.
+  The Linux facts in this note were written from the kernel sources and man pages it names. If a
+  fact is wrong, the PR corrects this note.
+
+**Linux's own test suites.** libseccomp's test suite (from the Debian root) and the namespace and
+seccomp parts of LTP run as soon as they can (R1c and R19). Their pass counts are recorded and never
+go down.
+
+**Before R6 turns Chromium's sandbox on by default,** one review reads the whole chain end to end:
+
+- entry;
+- filter;
+- namespaces;
+- the exec rule;
+- devices;
+- `/proc`;
+- helpers.
+
+That review is its own PR comment.
