@@ -787,9 +787,30 @@ and after `pkgman refresh`:
 4. `kept`: afterwards every protected package is still active with its
    vendor and its version or a newer one.
 
-Without the flag (every renga-* run, no network) the test checks only
-`priorities`: the configured priorities are Renga 1, HaikuPorts 2 and
-Haiku 2.
+Every renga-* run (also without the flag, no network) checks:
+
+- `priorities`: the configured priorities are Renga 1 and HaikuPorts 2;
+  Haiku's repository is not configured on Renga images since batch 17
+  (decisions log 2026-11-29; `HAIKU_RENGA_HAIKU_REPOSITORY = 1` ships it
+  again), and if it is there, it must have 2.
+- `image_pins`: the image ships Renga's haikuwebkit 1.10.0-102, libsdl3
+  3.4.16-106 and libsdl2 2.32.74-100 (vendor Techniix), and sqlite
+  3.53.4.0-1, lcms 2.20-1 and libpng16 1.6.59-1.
+- `migration`: the boot job `x-vnd.Renga-repository_migration` (the haiku
+  package's `/boot/system/boot/RengaRepositoryMigration`) has run: its
+  marker exists and Haiku's repository has no config or cache. For a
+  system installed from an older image it removes them once, logs it to
+  `/boot/system/var/log/renga-repository-migration.log`, and leaves every
+  other repository alone. In a `--package-integrity` run the harness plants
+  Haiku's config, a cache file and a user's repository (`CEUserRepository`)
+  in the image: the first two must be removed, the third kept (the test
+  removes it before the pkgman checks).
+
+The plan checks' details end with the repository caches they were made
+from (`<name>:<sha256 prefix>`), so a new build on a server can be told
+from a regression. A plan line that names a package but is not one of
+pkgman's three forms fails the check, and a pkgman that keeps asking (more
+than 256 KB of output) or runs longer than 300 s is stopped.
 
 ## Current suites
 

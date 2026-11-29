@@ -389,6 +389,9 @@ def repository_priority(priorities, noise=True):
 
 expect("identity: Renga 1 over Haiku 2 and HaikuPorts 2 passes",
 	repository_priority({"Haiku": 2, "HaikuPorts": 2, "Renga": 1}))
+# Since batch 17 Renga images do not configure Haiku's repository at all.
+expect("identity: Renga 1, HaikuPorts 2, no Haiku passes",
+	repository_priority({"HaikuPorts": 2, "Renga": 1}))
 expect("identity: Renga and HaikuPorts both 1 fails",
 	not repository_priority({"Haiku": 2, "HaikuPorts": 1, "Renga": 1}))
 expect("identity: Renga and Haiku both 1 fails (Haiku's nightly would "

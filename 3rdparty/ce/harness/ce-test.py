@@ -990,6 +990,31 @@ MESA_UPGRADE_FLAG_FILE = \
 # this file
 PACKAGE_INTEGRITY_FLAG_FILE = \
 	"/myfs/system/non-packaged/data/ce-harness/package-integrity"
+# --package-integrity also plants what a system installed from an older
+# Renga image has: Haiku's repository config and a cache file, which the
+# boot job x-vnd.Renga-repository_migration must remove, and a user's
+# repository of another name, which it must keep (package_integrity_test,
+# pkg_integrity.migration).
+PACKAGE_INTEGRITY_PLANTED = (
+	(".haiku-config", "/myfs/system/settings/package-repositories/Haiku",
+		"cfgversion=2\n"
+		"baseurl=https://eu.hpkg.haiku-os.org/haiku/master/x86_64/current\n"
+		"identifier=tag:haiku-os.org,2001:repositories/haiku/master/x86_64\n"
+		"url=tag:haiku-os.org,2001:repositories/haiku/master/x86_64\n"
+		"priority=2\n",
+		"repositories/haiku/master"),
+	(".haiku-cache", "/myfs/system/cache/package-repositories/Haiku",
+		"planted by ce-test.py --package-integrity\n",
+		"planted by ce-test.py"),
+	(".user-config",
+		"/myfs/system/settings/package-repositories/CEUserRepository",
+		"cfgversion=2\n"
+		"baseurl=https://repository.invalid/x86_64/current\n"
+		"identifier=tag:repository.invalid,2026:ce-user\n"
+		"url=tag:repository.invalid,2026:ce-user\n"
+		"priority=3\n",
+		"tag:repository.invalid"),
+)
 
 
 def make_patched_image(args, image, copy):
@@ -1042,6 +1067,8 @@ def make_patched_image(args, image, copy):
 	if getattr(args, "package_integrity", False):
 		files.append((copy + ".integrity", PACKAGE_INTEGRITY_FLAG_FILE,
 			"package integrity run\n", "package integrity run"))
+		for suffix, target, text, expected in PACKAGE_INTEGRITY_PLANTED:
+			files.append((copy + suffix, target, text, expected))
 	if args.displays > 1:
 		# the virtio-gpu driver counts every output (QEMU enables only the
 		# first one without a window)
