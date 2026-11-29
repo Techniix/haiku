@@ -65,7 +65,8 @@ Locally, an image can be built and tested without delivering it: `renga-build --
 - Packages are built **natively on Renga** (dual boot, or the build VM below) with HaikuPorter, for example
   `haikuporter -S mesa`, `haikuporter -S haikuwebkit`. They are not built on the Linux host.
 - `tools/update-repo.sh <package>.hpkg ...` (in RengaPorts) adds them, rebuilds the repository index and
-  publishes it as a single commit on the `packages` branch, which GitHub Pages serves.
+  publishes it as a single commit on the `packages` branch, which GitHub Pages serves. What it refuses is
+  listed under "Safe procedure" below.
 - Renga builds of packages HaikuPorts also has keep HaikuPorts' version with a revision from 100 up;
   every RengaPorts package requires `renga >= 1`.
 - The build takes packages from RengaPorts and from HaikuPorts' current repository through
@@ -122,6 +123,7 @@ ALLOW_UNTESTED="yes"
 TARGET_ARCHITECTURE="x86_64"
 EOF
 tools/renga/renga-buildvm stop && tools/renga/renga-buildvm start   # swap moves to /Ports
+tools/renga/buildvm-ports sync      # RengaPorts main into the haikuports tree (see "Safe procedure")
 ```
 
 `prepare` removes the harness job of a harness image (it would run the suites and power off), puts the
@@ -148,24 +150,76 @@ the boot device and its first 4 MiB compare equal to zeros (`cmp`); any error co
 applying it: the image also lists upstream Haiku's repository, and a plan that replaces the `haiku`
 package must be refused.
 
-A build (the maintainer's form, relay M-1), started detached in the guest so that a dropped SSH
-connection does not stop it; wait on the host for the status file:
+A build (the maintainer's form, relay M-1, with the M-3 sync), started detached in the guest so that a
+dropped SSH connection does not stop it; wait on the host for the status file:
 
 ```sh
-tools/renga/renga-buildvm ssh 'cd ~/ports/RengaPorts && git fetch -q origin && git checkout -q <branch> &&
-  cp -r <category>/<port>/. ../haikuports/<category>/<port>/ &&
-  rm -rf ../haikuports/<category>/<port>/work-<version>'
+tools/renga/buildvm-ports sync <port>      # RengaPorts main into the tree, verified; clears <port>'s work dirs
 tools/renga/renga-buildvm ssh 'nohup /Ports/build.sh <port> -j8 --get-dependencies <port>-<version> >/dev/null 2>&1 &'
 until tools/renga/renga-buildvm ssh 'test -e /Ports/<port>.status'; do sleep 300; done
 tools/renga/renga-buildvm ssh 'cat /Ports/<port>.status; tail -n 30 /Ports/<port>.log'
 tools/renga/renga-buildvm get /boot/home/ports/haikuports/packages/<package>.hpkg <host dir>
 ```
 
-`/Ports/build.sh <name> <haikuporter args>` sets `TMPDIR=/Ports/tmp`, runs HaikuPorter in
-`~/ports/haikuports`, logs to `/Ports/<name>.log` (start and end times in seconds) and writes the exit
-status to `/Ports/<name>.status`. If HaikuPorter dies after "cleaning chroot folder" (see below), the
+`/Ports/build.sh <name> <haikuporter args>` first runs the ports check (below) and refuses the build with
+status 65 on any mismatch, or while a real work directory exists for a RengaPorts port named in its
+arguments, or for any RengaPorts port when an option could let HaikuPorter build other ports: every
+option except a known harmless set (`-h -q -v -y -j -S -n -e -G -B -b -p -C -f -F` and their long forms,
+`--version`, `--debug`, `--test`, `--no-source-packages`), so `--get-dependencies`, its abbreviations such as
+`--get-dep` (optparse accepts unambiguous prefixes), `-g` and `-P` all count; `RENGA_KEEP_WORK=1
+/Ports/build.sh ...` resumes one. It then sets `TMPDIR=/Ports/tmp`, runs
+HaikuPorter in `~/ports/haikuports`, logs to `/Ports/<name>.log` (start and end times in seconds, the
+check's result) and writes the exit status to `/Ports/<name>.status`. A recipe from a branch other than
+RengaPorts main is not built in the VM: merge it first (or test it outside `build.sh`, and never publish
+that package). If HaikuPorter dies after "cleaning chroot folder" (see below), the
 finished packages are in `<category>/<port>/work-<version>/hpkgs/`; check them with `package list` and
 copy them to `packages/`.
+
+### Safe procedure: HaikuPorter never replaces Renga's work (maintainer direction M-3)
+
+- **Where recipes live.** Renga's recipes and patches live only in `Techniix/RengaPorts` (`main`), at
+  `<category>/<port>/`, the HaikuPorts layout. The build VM's `~/ports/haikuports` is a HaikuPorts clone;
+  HaikuPorter 1.5.3 reads exactly one `TREE_PATH` (not extendable, no overlay tree; `PACKAGES_PATH`,
+  `REPOSITORY_PATH` and input source packages do not add recipes), so RengaPorts' ports are copied into it.
+  For one port name HaikuPorter takes the highest version from the whole tree, and for a duplicate
+  name-version the first category, so a stock recipe left beside Renga's can win.
+- **Sync and verify before every build-VM build.** `tools/renga/buildvm-ports sync [port...]` brings the
+  VM's RengaPorts checkout to `origin/main` (it refuses local changes, or a local `main` with commits
+  `origin/main` lacks); takes out of the tree the files of earlier syncs that main no longer has (recorded
+  in `/Ports/renga-ports.manifest`; a HaikuPorts file Renga had overwritten is restored from the clone);
+  copies every RengaPorts port directory (recipes, patches, additional files); removes every other recipe of
+  those port names in the tree (any version, any category; for example HaikuPorts' `libsdl2-2.32.10`,
+  `mesa-25.3.6` and `haikuwebkit-1.9.19`); moves packages in `packages/` that have a RengaPorts package name
+  but another vendor or a version-revision no RengaPorts recipe makes to `/Ports/quarantine` (HaikuPorter
+  would take them to satisfy a dependency); verifies; and clears the real work directories of the given
+  ports (default every RengaPorts port). Only `work-<version>` of the port's own recipes counts, so stock
+  ffmpeg's work directory beside Renga's ffmpeg6 is left alone. HaikuPorter 1.5.3 creates `work-<version>/`
+  holding only `port.recipe` (a prepared copy of the recipe) whenever it validates one; that index stub is
+  kept. `buildvm-ports check` verifies only, and lists every problem: checkout, missing or differing files,
+  stale recipes, leftovers of earlier syncs, foreign packages of RengaPorts names. `/Ports/build.sh` runs the same
+  check, so a build from a stale tree is refused even when started by hand. `renga-buildvm setup` installs
+  the check (`/Ports/renga-ports`) and `build.sh`; `buildvm-ports install` updates them in an existing VM.
+- **Never in the build VM without the check afterwards:** `haikuporter -g`/`--get` (updates the HaikuPorts
+  tree), `git pull` in `~/ports/haikuports`, `pkgman full-sync` or `pkgman update` (they can replace Renga
+  packages, or the `haiku` package, with upstream's; read the plan and refuse that). Run
+  `buildvm-ports sync` after any of them. `haikuporter --get-dependencies` only through `/Ports/build.sh`.
+- **Never use HaikuPorts' recipe for a Renga port**, not even an older or newer version of it: a package of
+  a RengaPorts port name comes only from RengaPorts main's recipe, with Renga's revision (100 and up).
+- **Publishing** (RengaPorts `tools/update-repo.sh <package>.hpkg ...`). It reads name, version, revision
+  and vendor from each package and refuses, before changing anything: a vendor other than `Techniix`; a
+  version-revision not newer than the published one (`--force` publishes it anyway, with a warning); a
+  package with no recipe on `origin/main` or with a revision other than that recipe's `REVISION`; packages
+  made outside RengaPorts (`haiku*` and `renga_wayland` from the Renga build, `opence` from its import
+  workflow) unless `--allow-non-recipe` is given, and no other names even then. It stops if the `packages`
+  branch cannot be fetched (`--init` only for a first publish), prints `replaces: old -> new` and
+  `removes:` for every change, and pushes with a lease on the commit it fetched: a concurrent publish (the
+  OpenCE import workflow, another run) makes it fail, never get overwritten; run it again. Its tests:
+  `tools/tests/test-update-repo.sh` in RengaPorts.
+- **How the image pins Renga packages.** The Renga image does not take whatever the repository serves: each
+  package is pinned by version and SHA-256 in `build/jam/repositories/RengaPorts/x86_64` (and HaikuPorts'
+  in `HaikuPortsCurrent/x86_64`), and a pin wins over upstream's list (see "Packages" above). A newly
+  published package reaches an image only through a pin change; check the pinned file with
+  `package_repo list -v` before changing a pin, and mirror it with `tools/renga/mirror-pins`.
 
 Testing in the VM: extract the package (the directory must exist), quit the program, and start it with
 the extracted libraries first; `listimage <team>` shows which libraries it loaded:

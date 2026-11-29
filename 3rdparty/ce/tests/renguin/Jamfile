@@ -96,6 +96,10 @@ programs += [ RenguinLinuxProgram libc-chroot : libc-chroot.c : libc
 # Hard links as copies on BFS (batch 11).
 programs += [ RenguinLinuxProgram libc-link : libc-link.c : libc
 	: -static ] ;
+# The kernel's ia32 entry paths refuse every call (batch 17, roadmap R13a);
+# non-PIE, so that its 32-bit code and stack lie below 4 GiB.
+programs += [ RenguinLinuxProgram libc-ia32 : libc-ia32.c : libc
+	: -static -no-pie ] ;
 # not run by renguin_test: linux_apps_test makes an AppImage of it
 programs += [ RenguinLinuxProgram appimage-fake : appimage-fake.c : libc
 	: -static ] ;

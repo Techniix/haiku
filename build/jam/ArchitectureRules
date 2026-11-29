@@ -458,6 +458,18 @@ rule KernelArchitectureSetup architecture
 
 			if x86 in $(HAIKU_ARCHS[2-]) || x86_gcc2 in $(HAIKU_ARCHS[2-]) {
 				Echo "Enable kernel ia32 compatibility" ;
+				HAIKU_KERNEL_DEFINES += _COMPAT_MODE _COMPAT_MODE_NATIVE_ABI ;
+				HAIKU_KERNEL_COMPAT_MODE = 1 ;
+			} else {
+				# Renga (roadmap R13a): the kernel's ia32 compatibility mode
+				# without an x86 secondary architecture. Its definitions
+				# (THREAD_FLAGS_COMPAT_MODE, the USER32_* layout) are there
+				# for a personality's i386 support (R13b); every 32-bit entry
+				# (int 0x80, SYSENTER, SYSCALL from the 32-bit code segment)
+				# raises a fault until then. Haiku's own ia32 ABI (the compat
+				# commpage, its call table and 32-bit images:
+				# _COMPAT_MODE_NATIVE_ABI) needs the x86 secondary
+				# architecture and stays out.
 				HAIKU_KERNEL_DEFINES += _COMPAT_MODE ;
 				HAIKU_KERNEL_COMPAT_MODE = 1 ;
 			}
