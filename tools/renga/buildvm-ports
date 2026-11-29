@@ -45,11 +45,12 @@
 # The build path, /Ports/build.sh <name> <haikuporter args> (see
 # renga-buildvm), runs "check" first and refuses the build (status 65) on a
 # mismatch, and while a real work directory exists for a RengaPorts port
-# named in its arguments, or for any RengaPorts port when an argument lets
-# HaikuPorter build other ports (--get-dependencies, --all-dependencies,
-# --update-dependencies, --missing-dependencies, -g/--get, -P/--portsfile,
-# --build-master, --do-bootstrap). RENGA_KEEP_WORK=1 in the guest resumes
-# one. HaikuPorter 1.5.3 reads exactly one TREE_PATH and has no overlay
+# named in its arguments, or for any RengaPorts port when an option could
+# let HaikuPorter build other ports: every option except a known harmless
+# set (-h -q -v -y -j -S -n -e -G -B -b -p -C -f -F and their long forms,
+# --version, --debug, --test, --no-source-packages), so --get-dependencies,
+# its prefixes such as --get-dep (optparse accepts them), -g and -P all
+# count. RENGA_KEEP_WORK=1 in the guest resumes one. HaikuPorter 1.5.3 reads exactly one TREE_PATH and has no overlay
 # tree, hence the copy.
 #
 # Environment: as for renga-buildvm (RENGA_BUILDVM_DIR, SSH_PORT); the VM

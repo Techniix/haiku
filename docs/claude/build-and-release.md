@@ -163,9 +163,11 @@ tools/renga/renga-buildvm get /boot/home/ports/haikuports/packages/<package>.hpk
 
 `/Ports/build.sh <name> <haikuporter args>` first runs the ports check (below) and refuses the build with
 status 65 on any mismatch, or while a real work directory exists for a RengaPorts port named in its
-arguments, or for any RengaPorts port when an argument lets HaikuPorter build other ports
-(`--get-dependencies`, `--all-dependencies`, `--update-dependencies`, `--missing-dependencies`, `-g`/`--get`,
-`-P`/`--portsfile`, `--build-master`, `--do-bootstrap`); `RENGA_KEEP_WORK=1 /Ports/build.sh ...` resumes one. It then sets `TMPDIR=/Ports/tmp`, runs
+arguments, or for any RengaPorts port when an option could let HaikuPorter build other ports: every
+option except a known harmless set (`-h -q -v -y -j -S -n -e -G -B -b -p -C -f -F` and their long forms,
+`--version`, `--debug`, `--test`, `--no-source-packages`), so `--get-dependencies`, its abbreviations such as
+`--get-dep` (optparse accepts unambiguous prefixes), `-g` and `-P` all count; `RENGA_KEEP_WORK=1
+/Ports/build.sh ...` resumes one. It then sets `TMPDIR=/Ports/tmp`, runs
 HaikuPorter in `~/ports/haikuports`, logs to `/Ports/<name>.log` (start and end times in seconds, the
 check's result) and writes the exit status to `/Ports/<name>.status`. A recipe from a branch other than
 RengaPorts main is not built in the VM: merge it first (or test it outside `build.sh`, and never publish

@@ -32,7 +32,8 @@
 #    "build" refuses while a real work directory exists, "clean" clears it
 #    and keeps an index stub (work-* with only port.recipe), and "build"
 #    then runs (a stand-in HaikuPorter). There was no check before it.
-#    Review cases: with --get-dependencies, a real work directory of another
+#    Review cases: with --get-dependencies (or --get-dep, --all-dep, -gy,
+#    -P; any option outside a harmless set), a real work directory of another
 #    RengaPorts port (a dependency) refuses the build, without it the named
 #    port alone counts; a stock port's work-3.0 beside a RengaPorts port is
 #    neither cleared nor blocking; a port removed from main is removed from
@@ -215,6 +216,10 @@ cp "$bpd/rp/media-libs/libfoo/patches/libfoo-2.0.patchset" "$bpd/hp/media-libs/l
 mkdir -p "$bpd/hp/media-libs/libdep/work-1.0/sources"
 bp_want 65 "build --get-dependencies with a dependency's work directory" build t libfoo --get-dependencies
 bp_want 65 "build -gy with a dependency's work directory" build t -gy libfoo
+bp_want 65 "build --get-dep with a dependency's work directory" build t libfoo --get-dep
+bp_want 65 "build --all-dep with a dependency's work directory" build t libfoo --all-dep
+bp_want 65 "build -P with a dependency's work directory" build t -P ports.txt
+bp_want 0 "build with harmless options only" build t -j8 -y --no-source-packages libfoo --verbose
 bp_want 0 "build of the named port alone" build t libfoo -j2
 RENGA_KEEP_WORK=1
 export RENGA_KEEP_WORK

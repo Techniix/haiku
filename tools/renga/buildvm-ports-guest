@@ -41,10 +41,12 @@
 #             validates a recipe; that index stub is kept.
 #   build <name> <haikuporter args>   "check"; then refuse while a real work
 #             directory exists for a RengaPorts port named in the arguments,
-#             or for any RengaPorts port when an argument lets HaikuPorter
-#             build other ports (--get-dependencies, --all-dependencies,
-#             --update-dependencies, --missing-dependencies, -g/--get,
-#             -P/--portsfile, --build-master, --do-bootstrap);
+#             or for any RengaPorts port when an option could let
+#             HaikuPorter build other ports: every option except a known
+#             harmless set (-h -q -v -y -j -S -n -e -G -B -b -p -C -f -F and
+#             their long forms, --version, --debug, --test,
+#             --no-source-packages), so --get-dependencies, its prefixes
+#             such as --get-dep, -g and -P all count;
 #             RENGA_KEEP_WORK=1 resumes one; then HaikuPorter in the tree:
 #             output in /Ports/<name>.log, exit status in
 #             /Ports/<name>.status (65: refused)
@@ -315,14 +317,19 @@ build() {
 	}
 	check >> "$log" 2>&1 || refuse "the haikuports tree does not match RengaPorts"
 	if [ "${RENGA_KEEP_WORK:-}" != 1 ]; then
-		# does an argument let HaikuPorter build other ports than the named?
+		# Could an argument let HaikuPorter build other ports than the named?
+		# Only options known to be harmless (HaikuPorter 1.5.3's --help) are
+		# not: optparse takes unambiguous prefixes (--get-dep), so any other
+		# option, long or short, counts.
 		others=
 		for a; do
 			case $a in
-			--get-dependencies|--all-dependencies|--update-dependencies|--missing-dependencies|\
-			--get|--portsfile|--portsfile=*|--build-master|--do-bootstrap) others=1 ;;
-			--*) ;;
-			-*[gP]*) others=1 ;;	# -g, -P, also in a cluster such as -gy
+			--help|--version|--quiet|--verbose|--yes|--jobs|--jobs=*|--strict-policy|\
+			--debug|--nopatch|--extract-patchset|--no-git-repo|--patch-files-only|\
+			--nobuild|--nopackage|--no-source-packages|--test|--nochroot|--force|\
+			--preserve-flags) ;;
+			--*) others=1 ;;
+			-*[!hqvyjSneGBbpCfF0-9]*) others=1 ;;	# a short option not in that set (-g, -P, ...)
 			esac
 		done
 		if [ -n "$others" ]; then
