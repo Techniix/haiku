@@ -846,7 +846,7 @@ therefore runs again from user mode and goes through the filter again. Restartin
 - **Signals across namespaces.** `kill`, `tgkill`, `pidfd_send_signal`, `rt_sigqueueinfo`, and
   `F_SETOWN` with `SIGIO`, resolve pids in the sender's PID namespace (section 4.4). Any confined
   team (a filter, `no_new_privs` or any namespace other than the first) is refused (`EPERM`) when it
-  signals a native team.
+  signals a native team. **Deviation:** this is Renguin's rule; Linux has no native teams.
 - **Information leaks.**
   - Outside a PID namespace, `/proc` keeps its current behaviour.
   - Inside one, `/proc` shows only the namespace's teams. Each `/proc` entry states its rule, as
@@ -907,6 +907,8 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | Attach by a filtered tracer to a less filtered team | Refused | Section 5.1 |
 | `chroot()` in the first table | Unprivileged | Section 4.3 |
 | `restart_syscall` number | The original number is reissued | Section 6.1; tested in R1c |
+| `personality()` with unsupported values | Refused (`EINVAL`) | Linux accepts them; section 7 above |
+| A confined team signalling a native team | Refused (`EPERM`) | A Renguin rule; Linux has no native teams (section 6.2) |
 
 ## 8. Review and testing obligations
 
