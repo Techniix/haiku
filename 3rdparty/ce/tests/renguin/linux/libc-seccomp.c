@@ -188,9 +188,10 @@ in_child(int (*function)(void* argument), void* argument)
 
 
 /*!	The checks go on after a failure, so that a run on code without a
-	rule shows every part that needs it: each failure prints a FAIL line,
-	a part prints its name only if all its checks passed, and "ok" comes
-	only if every part did.
+	rule shows every part that needs it: a part prints its name if all its
+	checks passed and "FAIL <part>" otherwise (short, so that the whole
+	list fits in renguin_test's report), each failed check's detail goes to
+	standard error, and "ok" comes only if every part passed.
 */
 static int sFailures;
 static int sPartFailures;
@@ -208,6 +209,8 @@ end_part(const char* part)
 {
 	if (sPartFailures == 0)
 		printf("%s\n", part);
+	else
+		printf("FAIL %s\n", part);
 	sFailures += sPartFailures;
 }
 
@@ -216,10 +219,10 @@ static void
 expect_exit(const char* part, int status, int code, const char* what)
 {
 	if (status == -1) {
-		printf("FAIL %s: %s: the child did not end in time\n", part, what);
+		fprintf(stderr, "FAIL %s: %s: the child did not end in time\n", part, what);
 		sPartFailures++;
 	} else if (!WIFEXITED(status) || WEXITSTATUS(status) != code) {
-		printf("FAIL %s: %s: status %#x, want exit %d\n", part, what, status,
+		fprintf(stderr, "FAIL %s: %s: status %#x, want exit %d\n", part, what, status,
 			code);
 		sPartFailures++;
 	}
@@ -230,10 +233,10 @@ static void
 expect_signal(const char* part, int status, int signal, const char* what)
 {
 	if (status == -1) {
-		printf("FAIL %s: %s: the child did not end in time\n", part, what);
+		fprintf(stderr, "FAIL %s: %s: the child did not end in time\n", part, what);
 		sPartFailures++;
 	} else if (!WIFSIGNALED(status) || WTERMSIG(status) != signal) {
-		printf("FAIL %s: %s: status %#x, want signal %d\n", part, what,
+		fprintf(stderr, "FAIL %s: %s: status %#x, want signal %d\n", part, what,
 			status, signal);
 		sPartFailures++;
 	}
@@ -244,7 +247,7 @@ static void
 expect_value(const char* part, long result, long want, const char* what)
 {
 	if (result != want) {
-		printf("FAIL %s: %s gave %ld, want %ld\n", part, what, result, want);
+		fprintf(stderr, "FAIL %s: %s gave %ld, want %ld\n", part, what, result, want);
 		sPartFailures++;
 	}
 }
@@ -571,7 +574,8 @@ check_strict_allowed(int how)
 	char written[4] = { 0 };
 	fcntl(sPipe[0], F_SETFL, O_NONBLOCK);
 	if (read(sPipe[0], written, sizeof(written)) != 1 || written[0] != 'w') {
-		printf("FAIL strict_allowed: the child's write is missing\n");
+		fprintf(stderr, "FAIL strict_allowed: the child's write is "
+			"missing\n");
 		sPartFailures++;
 	}
 	close(sPipe[0]);
