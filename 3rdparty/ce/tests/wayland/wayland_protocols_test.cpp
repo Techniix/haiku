@@ -45,6 +45,9 @@
 	  decoration_twice    (A-9) a second get_toplevel_decoration for the
 	                      same toplevel is the already_constructed error,
 	                      posted on the manager (as in wlroots)
+	  unshown_toplevel_gone (A-9 runs) a toplevel destroyed before it was
+	                      ever shown takes its compositor window with it
+	                      (it stayed, and quitting the compositor hung)
 	  fractional_scale    preferred_scale is 120 (1.0) unless fractional
 	                      scaling is on (batch 11)
 	  resize_*            (batch 11) a toplevel without window geometry
@@ -1054,6 +1057,73 @@ test_decoration_none()
 	wl_surface_destroy(surface);
 	wl_buffer_destroy(buffer);
 	wl_display_roundtrip(connection.display);
+	wl_display_disconnect(connection.display);
+}
+
+
+//! Number of windows the compositor has (shown or not).
+static int32
+compositor_window_count()
+{
+	team_id team = be_roster->TeamFor(kCompositorSignature);
+	int32 count = 0;
+	int32* tokens = get_token_list(team, &count);
+	free(tokens);
+	return tokens != NULL ? count : -1;
+}
+
+
+/*!	A toplevel that is destroyed before its first buffer: its window was
+	never shown, so it has no looper thread to handle the B_QUIT_REQUESTED
+	the compositor posted. It stayed for good and made quitting the
+	compositor hang (wayland.switch_off after decoration_twice).
+*/
+static void
+test_unshown_toplevel_gone()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("unshown_toplevel_gone", false, "wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	if (compositor == NULL || wmBase == NULL) {
+		report("unshown_toplevel_gone", false, "missing globals");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	// windows of earlier checks may still be quitting
+	int32 before = compositor_window_count();
+	for (int i = 0; i < 20; i++) {
+		snooze(100000);
+		int32 now = compositor_window_count();
+		if (now == before)
+			break;
+		before = now;
+	}
+
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	wl_display_roundtrip(connection.display);
+	int32 during = compositor_window_count();
+
+	xdg_toplevel_destroy(toplevel);
+	xdg_surface_destroy(xdgSurface);
+	wl_surface_destroy(surface);
+	wl_display_roundtrip(connection.display);
+	int32 after = compositor_window_count();
+	for (int i = 0; i < 30 && after != before; i++) {
+		snooze(100000);
+		after = compositor_window_count();
+	}
+	report("unshown_toplevel_gone", during == before + 1 && after == before
+			&& connection_ok(connection),
+		"compositor windows: %d before, %d with the unshown toplevel, %d "
+		"after it was destroyed", (int)before, (int)during, (int)after);
 	wl_display_disconnect(connection.display);
 }
 
@@ -2202,6 +2272,7 @@ main()
 	test_fixes_v2(a, b);
 	test_window(a);
 	test_decoration_none();
+	test_unshown_toplevel_gone();
 	test_decoration_twice();
 	test_resize(a);
 	test_display_scale();
