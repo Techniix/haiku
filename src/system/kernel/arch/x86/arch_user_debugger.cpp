@@ -36,9 +36,7 @@
 
 #ifdef __x86_64__
 extern bool gHasXsave;
-#ifdef __x86_64__
 extern arch_thread gInitialState;
-#endif
 #else
 extern bool gHasSSE;
 #endif
@@ -229,10 +227,14 @@ get_cpu_state(Thread* thread, iframe* frame, debug_cpu_state* cpuState)
 				sizeof(cpuState->extended_registers.fp_fxsave));
 		}
 	} else {
-		// No saved state (a system call frame): the initial one, which is
-		// what the way back gives the vector registers, rather than zeros
-		// that set_cpu_state would load as a control word of 0 and an
-		// MXCSR of 0 (every exception unmasked).
+		// No saved state (a system call frame): report the initial state
+		// rather than zeros. It is right for the vector registers, which
+		// the system call return clears; the x87 registers and MXCSR keep
+		// their values across a system call and are not saved, so the
+		// debugger sees FNINIT's values for them. (A debugger's FPU write
+		// to such a frame takes effect only for a thread stopped in
+		// restore_signal_frame, the one system call that returns through
+		// frame->fpu.)
 		memcpy(&cpuState->extended_registers, gInitialState.user_fpu_state,
 			min_c(sizeof(cpuState->extended_registers),
 				sizeof(gInitialState.user_fpu_state)));
