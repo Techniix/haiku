@@ -6,7 +6,7 @@ name		mt7921e
 description	"MediaTek MT7920/MT7921/MT7922 Wi-Fi 6 (PCIe)"
 version		"0.5-stage-e"
 origin		"Linux mt76 (mt7921), via FreeBSD sys/contrib/dev/mediatek/mt76, freebsd-src b556d9c9ce94"
-license		"ISC (mt76); BSD-2-Clause (LinuxKPI)"
+license		"BSD-3-Clause-Clear (mt76); BSD-2-Clause (LinuxKPI)"
 class		network
 # Where the driver publishes devices, relative to /dev and to
 # add-ons/kernel/drivers/dev (the "enabled at boot" link).
