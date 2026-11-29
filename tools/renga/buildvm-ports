@@ -8,31 +8,49 @@
 # Usage: tools/renga/buildvm-ports <command> [port...]
 #
 #   sync [port...]   bring the VM's RengaPorts checkout (~/ports/RengaPorts)
-#                    to origin/main, copy every RengaPorts port directory
-#                    (recipes, patches, additional files) into
-#                    ~/ports/haikuports, remove the tree's other recipes of
-#                    those port names (any category, any version), verify
-#                    (as "check"), then clear the real work directories of
-#                    the given ports (default: every RengaPorts port)
-#   check            verify only, changing nothing: the checkout is clean and
-#                    at origin/main as last fetched; every RengaPorts file is
-#                    byte-identical in the tree; no other recipe of a
-#                    RengaPorts port name is in the tree. Lists every
-#                    problem and exits 1
-#   clean [port...]  clear the real work directories (work-* holding more
-#                    than HaikuPorter's port.recipe index stub) of the given
-#                    ports (name or name-version; default every RengaPorts
-#                    port)
+#                    to origin/main; take out of ~/ports/haikuports the
+#                    files of earlier syncs that main no longer has (the
+#                    manifest /Ports/renga-ports.manifest; HaikuPorts' own
+#                    files are restored instead); copy every RengaPorts port
+#                    directory (recipes, patches, additional files) into it;
+#                    remove the tree's other recipes of those port names (any
+#                    category, any version); move packages of RengaPorts
+#                    names that main's recipes did not make (another vendor,
+#                    another version or revision) from packages/ to
+#                    /Ports/quarantine; verify (as "check"); then clear the
+#                    real work directories of the given ports (default: every
+#                    RengaPorts port)
+#   check            verify only (it refreshes the helper, nothing else):
+#                    the checkout is clean and at origin/main as last
+#                    fetched; every RengaPorts file is byte-identical in the
+#                    tree; no other recipe of a RengaPorts port name; no
+#                    leftover of an earlier sync; no package of a RengaPorts
+#                    name in packages/ that main's recipes did not make.
+#                    Lists every problem and exits 1
+#   clean [port...]  clear the real work directories of the given ports
+#                    (name or name-version; default every RengaPorts port).
+#                    Only work-<version> of the port's own recipes counts
+#                    (RengaPorts' recipes for a RengaPorts port), so another
+#                    port's work directory in the same directory (HaikuPorts'
+#                    ffmpeg beside Renga's ffmpeg6) is left alone. A real work
+#                    directory holds more than port.recipe: HaikuPorter
+#                    1.5.3 creates work-<version>/ with only port.recipe, a
+#                    prepared copy of the recipe, when it validates a recipe
+#                    (Port.validateRecipeFile); that index stub is kept
 #   install          only install /Ports/renga-ports and /Ports/build.sh
 #                    (renga-buildvm setup runs this)
-#   ports            list the RengaPorts ports and their port names
+#   ports            list the RengaPorts recipes (directory, port name,
+#                    version, revision)
 #
 # The build path, /Ports/build.sh <name> <haikuporter args> (see
 # renga-buildvm), runs "check" first and refuses the build (status 65) on a
-# mismatch, and while a RengaPorts port named in its arguments still has a
-# real work directory (RENGA_KEEP_WORK=1 in the guest resumes one).
-# HaikuPorter 1.5.3 reads exactly one TREE_PATH and has no overlay tree,
-# hence the copy.
+# mismatch, and while a real work directory exists for a RengaPorts port
+# named in its arguments, or for any RengaPorts port when an argument lets
+# HaikuPorter build other ports (--get-dependencies, --all-dependencies,
+# --update-dependencies, --missing-dependencies, -g/--get, -P/--portsfile,
+# --build-master, --do-bootstrap). RENGA_KEEP_WORK=1 in the guest resumes
+# one. HaikuPorter 1.5.3 reads exactly one TREE_PATH and has no overlay
+# tree, hence the copy.
 #
 # Environment: as for renga-buildvm (RENGA_BUILDVM_DIR, SSH_PORT); the VM
 # must be running.

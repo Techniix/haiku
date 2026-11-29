@@ -32,6 +32,13 @@
 #    "build" refuses while a real work directory exists, "clean" clears it
 #    and keeps an index stub (work-* with only port.recipe), and "build"
 #    then runs (a stand-in HaikuPorter). There was no check before it.
+#    Review cases: with --get-dependencies, a real work directory of another
+#    RengaPorts port (a dependency) refuses the build, without it the named
+#    port alone counts; a stock port's work-3.0 beside a RengaPorts port is
+#    neither cleared nor blocking; a port removed from main is removed from
+#    the tree by the next sync (manifest) and a leftover fails check;
+#    packages of RengaPorts names with another vendor or a version no
+#    recipe has fail check and are moved to the quarantine by sync.
 #
 # Creates a temporary detached worktree of HEAD (or of RENGA_SELFTEST_REV,
 # to show a check failing on older scripts) and removes it again.
@@ -148,7 +155,7 @@ fi
 # 6. buildvm-ports
 bp() {
 	RENGA_PORTS=$bpd/rp HAIKUPORTS=$bpd/hp RENGA_STATUS_DIR=$bpd/st \
-		HAIKUPORTER=$bpd/fake-haikuporter sh "$dir/wt/tools/renga/buildvm-ports-guest" "$@"
+		HAIKUPORTER=$bpd/fake-haikuporter RENGA_PACKAGE_INFO=cat sh "$dir/wt/tools/renga/buildvm-ports-guest" "$@"
 }
 bpd=$dir/bp
 bp_fail=
@@ -164,8 +171,9 @@ chmod +x "$bpd/fake-haikuporter"
 (
 	g() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
 	cd "$bpd/origin" && g init -q . &&
-	mkdir -p media-libs/libfoo/patches docs tools &&
-	echo 'REVISION="100"' > media-libs/libfoo/libfoo-2.0.recipe &&
+	mkdir -p media-libs/libfoo/patches media-libs/libdep docs tools &&
+	printf 'REVISION="100"\nPROVIDES_devel="x"\n' > media-libs/libfoo/libfoo-2.0.recipe &&
+	echo 'REVISION="100"' > media-libs/libdep/libdep-1.0.recipe &&
 	echo renga > media-libs/libfoo/patches/libfoo-2.0.patchset &&
 	echo doc > docs/x && echo t > tools/x &&
 	g add -A && g commit -qm one &&
@@ -179,6 +187,8 @@ echo stock > "$bpd/hp/dev-libs/libfoo/libfoo-2.0.recipe" &&
 echo stock > "$bpd/hp/media-libs/libfoo/patches/libfoo-2.0.patchset" &&
 echo stub > "$bpd/hp/media-libs/libfoo/work-1.0/port.recipe" &&
 echo stock > "$bpd/hp/media-libs/libbar/libbar-1.0.recipe" &&
+echo stock > "$bpd/hp/media-libs/libfoo/libfoo8-3.0.recipe" &&
+mkdir -p "$bpd/hp/media-libs/libfoo/work-3.0/sources" &&
 mkdir "$bpd/hp/media-libs/libbar/work-1.0/sources" || bp_fail="; setting up the stand-in trees failed"
 bp_want 1 "check of a stale tree" check
 case $out in *"stale     dev-libs/libfoo/libfoo-2.0.recipe"*) ;; *) bp_fail="$bp_fail; check did not list the duplicate in another category" ;; esac
@@ -199,6 +209,48 @@ bp_want 0 "build after sync and clean" build t libfoo -j2
 [ "$(cat "$bpd/ran" 2>/dev/null)" = "ran libfoo -j2" ] || bp_fail="$bp_fail; build did not run HaikuPorter with its arguments"
 echo changed > "$bpd/hp/media-libs/libfoo/patches/libfoo-2.0.patchset"
 bp_want 1 "check of a changed patch" check
+cp "$bpd/rp/media-libs/libfoo/patches/libfoo-2.0.patchset" "$bpd/hp/media-libs/libfoo/patches/"
+[ -d "$bpd/hp/media-libs/libfoo/work-3.0/sources" ] || bp_fail="$bp_fail; clean cleared a stock port's work-3.0"
+# a dependency's stale work directory
+mkdir -p "$bpd/hp/media-libs/libdep/work-1.0/sources"
+bp_want 65 "build --get-dependencies with a dependency's work directory" build t libfoo --get-dependencies
+bp_want 65 "build -gy with a dependency's work directory" build t -gy libfoo
+bp_want 0 "build of the named port alone" build t libfoo -j2
+RENGA_KEEP_WORK=1
+export RENGA_KEEP_WORK
+bp_want 0 "build --get-dependencies with RENGA_KEEP_WORK=1" build t libfoo --get-dependencies
+unset RENGA_KEEP_WORK
+bp_want 0 "clean libdep" clean libdep
+bp_want 0 "build --get-dependencies, stock work-3.0 present" build t libfoo --get-dependencies
+# a port removed from main
+(
+	cd "$bpd/origin" && git rm -rq media-libs/libdep &&
+	git -c user.name=t -c user.email=t@t commit -qm "remove libdep"
+)
+bp_want 0 "sync after a port was removed from main" sync
+case $out in *"removed   media-libs/libdep/libdep-1.0.recipe (RengaPorts main no longer has it)"*) ;; *) bp_fail="$bp_fail; sync did not report the removed port" ;; esac
+[ ! -e "$bpd/hp/media-libs/libdep/libdep-1.0.recipe" ] || bp_fail="$bp_fail; a recipe removed from main stayed in the tree"
+mkdir -p "$bpd/hp/media-libs/gone" && echo x > "$bpd/hp/media-libs/gone/gone-1.0.recipe" &&
+	echo media-libs/gone/gone-1.0.recipe >> "$bpd/st/renga-ports.manifest"
+bp_want 1 "check with a leftover of an earlier sync" check
+case $out in *"leftover  media-libs/gone/gone-1.0.recipe"*) ;; *) bp_fail="$bp_fail; check did not list the leftover" ;; esac
+bp_want 0 "sync removes the leftover" sync
+[ ! -e "$bpd/hp/media-libs/gone" ] || bp_fail="$bp_fail; sync left the leftover"
+# packages of RengaPorts names (RENGA_PACKAGE_INFO=cat: the stand-ins are text)
+mkdir -p "$bpd/hp/packages"
+printf '\tname: libfoo\n\tvendor: Techniix\n\tversion: 2.0-100\n' > "$bpd/hp/packages/libfoo-2.0-100-x86_64.hpkg"
+printf '\tname: libfoo_devel\n\tvendor: Haiku Project\n\tversion: 2.0-100\n' > "$bpd/hp/packages/libfoo_devel-2.0-100-x86_64.hpkg"
+printf '\tname: libfoo\n\tvendor: Techniix\n\tversion: 3.0-1\n' > "$bpd/hp/packages/libfoo-3.0-1-x86_64.hpkg"
+printf '\tname: libbar\n\tvendor: Haiku Project\n\tversion: 1.0-1\n' > "$bpd/hp/packages/libbar-1.0-1-x86_64.hpkg"
+bp_want 1 "check with foreign packages of RengaPorts names" check
+case $out in *"package   packages/libfoo_devel-2.0-100-x86_64.hpkg vendor"*"package   packages/libfoo-3.0-1-x86_64.hpkg"*|*"package   packages/libfoo-3.0-1-x86_64.hpkg"*"package   packages/libfoo_devel-2.0-100-x86_64.hpkg vendor"*) ;;
+*) bp_fail="$bp_fail; check did not list both foreign packages" ;; esac
+case $out in *libbar-1.0-1*|*"libfoo-2.0-100-x86_64.hpkg"*) bp_fail="$bp_fail; check listed a package it should accept" ;; esac
+bp_want 65 "build with foreign packages" build t libfoo
+bp_want 0 "sync quarantines them" sync
+[ -e "$bpd/st/quarantine/libfoo_devel-2.0-100-x86_64.hpkg" ] && [ -e "$bpd/st/quarantine/libfoo-3.0-1-x86_64.hpkg" ] &&
+	[ -e "$bpd/hp/packages/libfoo-2.0-100-x86_64.hpkg" ] && [ -e "$bpd/hp/packages/libbar-1.0-1-x86_64.hpkg" ] ||
+	bp_fail="$bp_fail; sync moved the wrong packages"
 check buildvm-ports "$([ -z "$bp_fail" ] && echo 0 || echo 1)" "${bp_fail#; }"
 
 [ $failures = 0 ]

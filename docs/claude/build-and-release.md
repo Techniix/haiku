@@ -162,8 +162,10 @@ tools/renga/renga-buildvm get /boot/home/ports/haikuports/packages/<package>.hpk
 ```
 
 `/Ports/build.sh <name> <haikuporter args>` first runs the ports check (below) and refuses the build with
-status 65 on any mismatch, or while a RengaPorts port named in its arguments still has a real work
-directory (`RENGA_KEEP_WORK=1 /Ports/build.sh ...` resumes one). It then sets `TMPDIR=/Ports/tmp`, runs
+status 65 on any mismatch, or while a real work directory exists for a RengaPorts port named in its
+arguments, or for any RengaPorts port when an argument lets HaikuPorter build other ports
+(`--get-dependencies`, `--all-dependencies`, `--update-dependencies`, `--missing-dependencies`, `-g`/`--get`,
+`-P`/`--portsfile`, `--build-master`, `--do-bootstrap`); `RENGA_KEEP_WORK=1 /Ports/build.sh ...` resumes one. It then sets `TMPDIR=/Ports/tmp`, runs
 HaikuPorter in `~/ports/haikuports`, logs to `/Ports/<name>.log` (start and end times in seconds, the
 check's result) and writes the exit status to `/Ports/<name>.status`. A recipe from a branch other than
 RengaPorts main is not built in the VM: merge it first (or test it outside `build.sh`, and never publish
@@ -181,13 +183,18 @@ copy them to `packages/`.
   name-version the first category, so a stock recipe left beside Renga's can win.
 - **Sync and verify before every build-VM build.** `tools/renga/buildvm-ports sync [port...]` brings the
   VM's RengaPorts checkout to `origin/main` (it refuses local changes, or a local `main` with commits
-  `origin/main` lacks), copies every RengaPorts port directory (recipes, patches, additional files), removes
-  every other recipe of those port names in the tree (any version, any category; for example HaikuPorts'
-  `libsdl2-2.32.10`, `mesa-25.3.6` and `haikuwebkit-1.9.19`), verifies, and clears the real work
-  directories of the given ports (default every RengaPorts port). A work directory holding only
-  `port.recipe` is HaikuPorter's index stub and is kept. `buildvm-ports check` verifies only: the checkout
-  is clean and at `origin/main` as last fetched, every RengaPorts file is byte-identical in the tree, and no
-  other recipe of a RengaPorts port name is there; it lists every problem. `/Ports/build.sh` runs the same
+  `origin/main` lacks); takes out of the tree the files of earlier syncs that main no longer has (recorded
+  in `/Ports/renga-ports.manifest`; a HaikuPorts file Renga had overwritten is restored from the clone);
+  copies every RengaPorts port directory (recipes, patches, additional files); removes every other recipe of
+  those port names in the tree (any version, any category; for example HaikuPorts' `libsdl2-2.32.10`,
+  `mesa-25.3.6` and `haikuwebkit-1.9.19`); moves packages in `packages/` that have a RengaPorts package name
+  but another vendor or a version-revision no RengaPorts recipe makes to `/Ports/quarantine` (HaikuPorter
+  would take them to satisfy a dependency); verifies; and clears the real work directories of the given
+  ports (default every RengaPorts port). Only `work-<version>` of the port's own recipes counts, so stock
+  ffmpeg's work directory beside Renga's ffmpeg6 is left alone. HaikuPorter 1.5.3 creates `work-<version>/`
+  holding only `port.recipe` (a prepared copy of the recipe) whenever it validates one; that index stub is
+  kept. `buildvm-ports check` verifies only, and lists every problem: checkout, missing or differing files,
+  stale recipes, leftovers of earlier syncs, foreign packages of RengaPorts names. `/Ports/build.sh` runs the same
   check, so a build from a stale tree is refused even when started by hand. `renga-buildvm setup` installs
   the check (`/Ports/renga-ports`) and `build.sh`; `buildvm-ports install` updates them in an existing VM.
 - **Never in the build VM without the check afterwards:** `haikuporter -g`/`--get` (updates the HaikuPorts

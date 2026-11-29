@@ -6,34 +6,63 @@
 # Usage: renga-ports <command> [port...]
 #
 #   sync      bring the RengaPorts checkout to origin/main (fetch; refuses a
-#             dirty checkout or a local main with commits origin/main lacks),
-#             copy every RengaPorts port directory (recipes, patches,
-#             additional files) into the haikuports tree, remove the tree's
-#             other recipes of those ports, then "check"
-#   check     verify, for every RengaPorts port: the checkout is clean and at
-#             origin/main as last fetched; every file of the port is
-#             byte-identical in the tree; the tree has no other recipe of
-#             that port name in any category (HaikuPorter takes the highest
-#             version of a name from the whole tree, and the first category
-#             for a duplicate name-version). Lists every problem; exit 1
-#   clean [port...]   remove the real work directories (work-* holding more
-#             than HaikuPorter's port.recipe index stub) of the given ports
-#             (name or name-version), default every RengaPorts port
-#   build <name> <haikuporter args>   "check", then refuse while a
-#             RengaPorts port named in the arguments has a real work
-#             directory (RENGA_KEEP_WORK=1 resumes one), then HaikuPorter in
-#             the tree: output in /Ports/<name>.log, exit status in
-#             /Ports/<name>.status (65: refused by the check)
-#   ports     list the RengaPorts ports (category/port name)
+#             dirty checkout or a local main with commits origin/main lacks);
+#             take out of the tree the files of earlier syncs that RengaPorts
+#             main no longer has (from the manifest; a file HaikuPorts' tree
+#             tracks is restored from it instead); copy every RengaPorts
+#             port directory (recipes, patches, additional files) into the
+#             haikuports tree and record the files in the manifest; remove
+#             the tree's other recipes of those port names; move packages of
+#             RengaPorts names that main's recipes did not make out of
+#             packages/ (to the quarantine directory); then "check"
+#   check     verify, listing every problem (exit 1 if there is one):
+#             checkout   RengaPorts is not clean, or not at origin/main as
+#                        last fetched
+#             missing/differs   a RengaPorts file is not byte-identical in
+#                        the tree
+#             stale      another recipe of a RengaPorts port name is in the
+#                        tree, in any category (HaikuPorter takes the highest
+#                        version of a name from the whole tree, and the first
+#                        category for a duplicate name-version)
+#             leftover   a file of an earlier sync that main no longer has
+#             package    a package in the tree's packages/ with the name of a
+#                        RengaPorts package (the port or a PROVIDES_<sub>)
+#                        whose vendor is not Techniix, or whose version and
+#                        revision no RengaPorts recipe has: HaikuPorter
+#                        would take it to satisfy a dependency
+#   clean [port...]   remove the real work directories of the given ports
+#             (name or name-version), default every RengaPorts port. Only
+#             work-<version> of the port's own recipes counts (for a
+#             RengaPorts port: of RengaPorts' recipes), so HaikuPorts'
+#             ffmpeg's work-7.x beside Renga's ffmpeg6 is left alone. A real
+#             work directory holds more than port.recipe: HaikuPorter 1.5.3
+#             (Port.validateRecipeFile) creates work-<version>/ with only
+#             port.recipe, a prepared copy of the recipe, whenever it
+#             validates a recipe; that index stub is kept.
+#   build <name> <haikuporter args>   "check"; then refuse while a real work
+#             directory exists for a RengaPorts port named in the arguments,
+#             or for any RengaPorts port when an argument lets HaikuPorter
+#             build other ports (--get-dependencies, --all-dependencies,
+#             --update-dependencies, --missing-dependencies, -g/--get,
+#             -P/--portsfile, --build-master, --do-bootstrap);
+#             RENGA_KEEP_WORK=1 resumes one; then HaikuPorter in the tree:
+#             output in /Ports/<name>.log, exit status in
+#             /Ports/<name>.status (65: refused)
+#   ports     list the RengaPorts ports (category/port name version revision)
 #
 # Environment: RENGA_PORTS (/boot/home/ports/RengaPorts), HAIKUPORTS
-# (/boot/home/ports/haikuports), RENGA_STATUS_DIR (/Ports), HAIKUPORTER
-# (haikuporter).
+# (/boot/home/ports/haikuports), RENGA_STATUS_DIR (/Ports), RENGA_MANIFEST
+# (<status dir>/renga-ports.manifest), RENGA_QUARANTINE (<status dir>/
+# quarantine), HAIKUPORTER (haikuporter), RENGA_PACKAGE_INFO ("package list
+# -i", a command printing a package's attributes).
 set -u
 rp=${RENGA_PORTS:-/boot/home/ports/RengaPorts}
 hp=${HAIKUPORTS:-/boot/home/ports/haikuports}
 status_dir=${RENGA_STATUS_DIR:-/Ports}
+manifest=${RENGA_MANIFEST:-$status_dir/renga-ports.manifest}
+quarantine=${RENGA_QUARANTINE:-$status_dir/quarantine}
 haikuporter=${HAIKUPORTER:-haikuporter}
+package_info=${RENGA_PACKAGE_INFO:-package list -i}
 me=renga-ports
 
 die() { echo "$me: $*" >&2; exit 1; }
@@ -46,12 +75,28 @@ port_files() {
 		awk -F/ 'NF >= 3 && $1 ~ /-/ && $1 !~ /^\./'
 }
 
-# "<category>/<port> <name>" for every recipe of a RengaPorts port, where
-# <name> is the port name HaikuPorter takes from <name>-<version>.recipe.
-port_names() {
-	port_files | awk -F/ 'NF == 3 && $3 ~ /\.recipe$/ {
-		r = substr($3, 1, length($3) - 7)
-		if (split(r, e, "-") == 2) print $1 "/" $2, e[1] }' | sort -u
+# "<category>/<port> <name> <version> <revision>" for every RengaPorts
+# recipe; <name>-<version>.recipe as HaikuPorter splits it.
+renga_recipes() {
+	port_files | awk -F/ 'NF == 3 && $3 ~ /\.recipe$/' | while read -r f; do
+		r=${f##*/}
+		r=${r%.recipe}
+		case $r in *-*-*|-*|*-) continue ;; *-*) ;; *) continue ;; esac
+		rev=$(sed -n 's/^REVISION="\{0,1\}\([0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' "$rp/$f" | head -n 1)
+		echo "${f%/*} ${r%%-*} ${r#*-} ${rev:-0}"
+	done | sort -u
+}
+
+port_names() { renga_recipes | awk '{ print $1, $2 }' | sort -u; }
+
+# "<package name> <version>-<revision>" for every package a RengaPorts
+# recipe makes: the port itself and <port>_<sub> for each PROVIDES_<sub>.
+renga_packages() {
+	renga_recipes | while read -r dir name version rev; do
+		echo "$name $version-$rev"
+		sed -n 's/^PROVIDES_\([A-Za-z0-9_]*\)=.*/\1/p' "$rp/$dir/$name-$version.recipe" |
+			while read -r sub; do echo "${name}_$sub $version-$rev"; done
+	done | sort -u
 }
 
 # Every recipe in the tree named <name>-<version>.recipe, relative paths.
@@ -73,8 +118,95 @@ stale_recipes() {
 	done | sort -u
 }
 
-# Problems of the RengaPorts checkout, one per line (none: it is clean
-# and at origin/main as last fetched).
+# Is <path> in the haikuports tree as HaikuPorts has it (tracked and
+# unchanged)? A tree that is no git checkout has no such files.
+stock_file() {
+	git -C "$hp" ls-files --error-unmatch -- "$1" >/dev/null 2>&1 &&
+		git -C "$hp" diff --quiet HEAD -- "$1" 2>/dev/null
+}
+
+# Files of earlier syncs (the manifest) that RengaPorts main no longer has
+# and that are still in the tree as Renga left them.
+leftovers() {
+	[ -f "$manifest" ] || return 0
+	files=$(port_files)
+	while read -r f; do
+		[ -n "$f" ] || continue
+		printf '%s\n' "$files" | grep -qxF "$f" && continue
+		[ -e "$hp/$f" ] || continue
+		stock_file "$f" && continue
+		echo "$f"
+	done < "$manifest"
+}
+
+# Packages in the tree's packages/ with a RengaPorts package name that
+# RengaPorts main's recipes did not make: "<file> <reason>".
+bad_packages() {
+	[ -d "$hp/packages" ] || return 0
+	known=$(renga_packages)
+	names=$(printf '%s\n' "$known" | awk '{ print $1 }' | sort -u)
+	for p in "$hp"/packages/*.hpkg; do
+		[ -f "$p" ] || continue
+		f=${p##*/}
+		printf '%s\n' "$names" | grep -qxF "${f%%-*}" || continue
+		# shellcheck disable=SC2086	# the command and its options
+		info=$($package_info "$p" 2>/dev/null | awk '
+			/^\tname: / && n == "" { n = $2 }
+			/^\tversion: / && v == "" { v = $2 }
+			/^\tvendor: / && ven == "" { sub(/^\tvendor: /, ""); ven = $0 }
+			END { gsub(/ /, "_", ven); print n, v, ven }')
+		read -r n v vendor <<-EOF
+		$info
+		EOF
+		if [ -z "$n" ] || [ -z "$v" ]; then
+			echo "$f unreadable ($package_info)"
+		elif [ "$vendor" != Techniix ]; then
+			echo "$f vendor \"$(echo "$vendor" | tr _ ' ')\", not Techniix"
+		elif ! printf '%s\n' "$known" | grep -qxF "$n $v"; then
+			echo "$f $n $v: no RengaPorts recipe makes this version and revision ($(printf '%s\n' "$known" | awk -v n="$n" '$1 == n { printf "%s%s", s, $2; s = ", " }'))"
+		fi
+	done
+}
+
+# A real work directory holds more than HaikuPorter's port.recipe stub.
+real_work() {
+	[ -d "$1" ] || return 1
+	for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+		[ -e "$e" ] || [ -L "$e" ] || continue
+		[ "${e##*/}" = port.recipe ] || return 0
+	done
+	return 1
+}
+
+# Real work directories (relative paths) of RengaPorts ports: all, or of
+# the given names / name-versions; only work-<version> of RengaPorts'
+# recipes.
+renga_work_dirs() {
+	renga_recipes | while read -r dir name version _; do
+		if [ $# -gt 0 ]; then
+			hit=
+			for a; do
+				[ "$a" = "$name" ] || [ "$a" = "$name-$version" ] && hit=1
+			done
+			[ -n "$hit" ] || continue
+		fi
+		real_work "$hp/$dir/work-$version" && echo "$dir/work-$version"
+	done
+}
+
+# Real work directories of any port by name or name-version, from the
+# tree's recipes of that name.
+tree_work_dirs() {
+	n=${1%%-*}
+	tree_recipes "$n" | while read -r f; do
+		r=${f##*/}
+		r=${r%.recipe}
+		v=${r#*-}
+		case $1 in *-*) [ "$1" = "$r" ] || continue ;; esac
+		real_work "$hp/${f%/*}/work-$v" && echo "${f%/*}/work-$v"
+	done
+}
+
 checkout_problems() {
 	head=$(git -C "$rp" rev-parse -q --verify HEAD) || head=
 	main=$(git -C "$rp" rev-parse -q --verify refs/remotes/origin/main) || main=
@@ -95,7 +227,9 @@ check() {
 		elif ! cmp -s "$rp/$f" "$hp/$f"; then echo "differs   $f"
 		fi
 	done
-	stale_recipes | sed 's/^/stale     /')
+	stale_recipes | sed 's/^/stale     /'
+	leftovers | sed 's/^/leftover  /'
+	bad_packages | sed 's|^|package   packages/|')
 	n=$(port_files | wc -l | tr -d ' ')
 	if [ -n "$bad" ]; then
 		echo "$me: check FAILED: the haikuports tree does not match RengaPorts main:" >&2
@@ -103,7 +237,7 @@ check() {
 		echo "$me: run tools/renga/buildvm-ports sync on the host (never build a Renga port from HaikuPorts' recipe)" >&2
 		return 1
 	fi
-	note "check passed: $n files of $(port_names | awk '{print $1}' | sort -u | wc -l | tr -d ' ') RengaPorts ports match RengaPorts main $(git -C "$rp" rev-parse --short HEAD); no other recipes of their names"
+	note "check passed: $n files of $(port_names | awk '{print $1}' | sort -u | wc -l | tr -d ' ') RengaPorts ports match RengaPorts main $(git -C "$rp" rev-parse --short HEAD); no other recipes of their names, no leftovers, no foreign packages of their names"
 }
 
 sync() {
@@ -120,45 +254,44 @@ sync() {
 	old=$(git -C "$rp" rev-parse --abbrev-ref HEAD 2>/dev/null)
 	git -C "$rp" checkout -q -B main "$main" || die "checking out origin/main failed"
 	note "RengaPorts: $old -> main $(git -C "$rp" rev-parse --short HEAD)"
+	leftovers | while read -r f; do
+		if git -C "$hp" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+			git -C "$hp" checkout -q HEAD -- "$f" && note "restored  $f (HaikuPorts' file; RengaPorts main no longer has it)"
+		else
+			rm -f "$hp/$f" && note "removed   $f (RengaPorts main no longer has it)"
+			rmdir -p "$hp/$(dirname "$f")" 2>/dev/null || true
+		fi
+	done
 	port_files | while read -r f; do
 		if [ -f "$hp/$f" ] && cmp -s "$rp/$f" "$hp/$f"; then continue; fi
 		mkdir -p "$hp/$(dirname "$f")" && cp "$rp/$f" "$hp/$f" || die "copying $f failed"
 		note "copied    $f"
 	done || exit 1
+	mkdir -p "$(dirname "$manifest")"
+	{ port_files > "$manifest.new" && mv -f "$manifest.new" "$manifest"; } || die "writing $manifest failed"
 	stale_recipes | while read -r f; do
 		rm -f "$hp/$f" && note "removed   $f (not a RengaPorts recipe)"
+	done
+	bad_packages | while read -r f reason; do
+		mkdir -p "$quarantine" && mv -f "$hp/packages/$f" "$quarantine/" &&
+			note "moved     packages/$f to $quarantine ($reason)"
 	done
 	check
 }
 
-# Port directories of a port (name or name-version), from the tree's recipes.
-port_dirs() {
-	n=${1%%-*}
-	tree_recipes "$n" | sed 's|/[^/]*$||' | sort -u
-}
-
-# A real work directory holds more than HaikuPorter's index stub port.recipe.
-real_work() {
-	for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-		[ -e "$e" ] || [ -L "$e" ] || continue
-		[ "${e##*/}" = port.recipe ] || return 0
-	done
-	return 1
-}
-
 clean() {
-	# shellcheck disable=SC2046	# port names have no blanks
-	[ $# -gt 0 ] || set -- $(port_names | awk '{print $2}')
-	for p; do
-		for d in $(port_dirs "$p"); do
-			for w in "$hp/$d"/work-*; do
-				[ -d "$w" ] || continue
-				case $p in *-*) [ "${w##*/}" = "work-${p#*-}" ] || continue ;; esac
-				real_work "$w" || continue
-				size=$(du -sh "$w" 2>/dev/null | cut -f1)
-				rm -rf "$w" && note "cleared   ${w#"$hp"/} ($size)"
-			done
-		done
+	if [ $# -eq 0 ]; then
+		dirs=$(renga_work_dirs)
+	else
+		names=$(port_names | awk '{ print $2 }')
+		dirs=$(for p; do
+			if printf '%s\n' "$names" | grep -qxF "${p%%-*}"; then renga_work_dirs "$p"
+			else tree_work_dirs "$p"; fi
+		done | sort -u)
+	fi
+	for w in $dirs; do
+		size=$(du -sh "$hp/$w" 2>/dev/null | cut -f1)
+		rm -rf "${hp:?}/$w" && note "cleared   $w ($size)"
 	done
 }
 
@@ -182,18 +315,27 @@ build() {
 	}
 	check >> "$log" 2>&1 || refuse "the haikuports tree does not match RengaPorts"
 	if [ "${RENGA_KEEP_WORK:-}" != 1 ]; then
-		names=$(port_names | awk '{print $2}')
-		stale=
+		# does an argument let HaikuPorter build other ports than the named?
+		others=
 		for a; do
-			case $a in -*) continue ;; esac
-			printf '%s\n' "$names" | grep -qxF "${a%%-*}" || continue
-			for d in $(port_dirs "$a"); do
-				for w in "$hp/$d"/work-*; do
-					[ -d "$w" ] && real_work "$w" && stale="$stale ${w#"$hp"/}"
-				done
-			done
+			case $a in
+			--get-dependencies|--all-dependencies|--update-dependencies|--missing-dependencies|\
+			--get|--portsfile|--portsfile=*|--build-master|--do-bootstrap) others=1 ;;
+			--*) ;;
+			-*[gP]*) others=1 ;;	# -g, -P, also in a cluster such as -gy
+			esac
 		done
-		[ -z "$stale" ] || refuse "real work directories of RengaPorts ports:$stale (tools/renga/buildvm-ports clean <port>, or RENGA_KEEP_WORK=1 to resume)"
+		if [ -n "$others" ]; then
+			stale=$(renga_work_dirs)
+		else
+			names=$(port_names | awk '{ print $2 }')
+			stale=$(for a; do
+				case $a in -*) continue ;; esac
+				printf '%s\n' "$names" | grep -qxF "${a%%-*}" && renga_work_dirs "$a"
+			done | sort -u)
+		fi
+		# shellcheck disable=SC2086	# one line, words joined by blanks
+		[ -z "$stale" ] || refuse "real work directories of RengaPorts ports: $(printf '%s ' $stale)(tools/renga/buildvm-ports clean, or RENGA_KEEP_WORK=1 to resume)"
 	fi
 	export TMPDIR="$status_dir/tmp"
 	cd "$hp" || refuse "no $hp"
@@ -211,7 +353,7 @@ sync) [ $# -eq 0 ] || die "usage: sync"; sync ;;
 check) [ $# -eq 0 ] || die "usage: check"; check ;;
 clean) clean "$@" ;;
 build) build "$@" ;;
-ports) port_names ;;
+ports) renga_recipes ;;
 -h|--help|"") awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0" ;;
 *) die "unknown command $cmd" ;;
 esac
