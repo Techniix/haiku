@@ -109,6 +109,12 @@ programs += [ RenguinLinuxProgram libc-seccomp-filter : libc-seccomp-filter.c
 # (docs/design/renguin-security-model.md sections 3.2, 3.5, 3.6, 6.1, 6.3).
 programs += [ RenguinLinuxProgram libc-seccomp-tsync : libc-seccomp-tsync.c
 	: libc : -static -pthread ] ;
+# batch 17 (R2): user namespaces and ID maps: unshare/clone/setns with
+# CLONE_NEWUSER, uid_map/gid_map/setgroups writes, IDs and capabilities
+# inside and outside, set-uid files (docs/design/renguin-security-model.md
+# sections 4.1 and 4.2).
+programs += [ RenguinLinuxProgram libc-userns : libc-userns.c : libc
+	: -static -pthread ] ;
 # libseccomp's own live tests, run as its tests/regression does (R1c,
 # security model section 8; root/build-libseccomp-tests.sh builds them).
 programs += [ RenguinLinuxProgram libseccomp-live : libseccomp-live.c : libc
