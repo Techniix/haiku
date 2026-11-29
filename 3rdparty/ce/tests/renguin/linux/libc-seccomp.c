@@ -37,6 +37,16 @@
  *                name a regular file from its descriptor, so /proc/self/fd/<n>
  *                is "anon_inode:[...]"; execveat is not implemented). Either
  *                way the native program never starts
+ *  noexec        a file that is neither ELF nor "#!" (a shell script without
+ *                the line) fails with ENOEXEC with and without the flag, so
+ *                shells run it themselves; only a native ELF gets EACCES
+ *  native_race   (review of PR 76) a confined child execs a name that a
+ *                second thread keeps renaming between a Linux ELF (what
+ *                execve()'s own check sees), an empty file (what the
+ *                kernel's probe read sees) and a copy of Haiku's native
+ *                sh (what the native runtime_loader would open by name),
+ *                for 3 s; the native sh would write a marker file, which
+ *                must never appear
  *  strict_args   seccomp(SECCOMP_SET_MODE_STRICT) with flags or an argument,
  *                an unknown operation and PR_SET_SECCOMP with an unknown
  *                mode fail with EINVAL; PR_GET_SECCOMP is 0
@@ -80,6 +90,7 @@
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -484,6 +495,91 @@ child_exec_memfd(void* unused)
 }
 
 
+// #pragma mark - the exec race (review of PR 76)
+
+
+static const char* kRaceDir = "/tmp/rg-seccomp-race";
+static const char* kRaceMarker = "/tmp/rg-seccomp-race/marker";
+static volatile int sRaceStop;
+
+
+static int
+copy_file(const char* from, const char* to)
+{
+	int in = open(from, O_RDONLY);
+	if (in < 0)
+		return -1;
+	int out = open(to, O_CREAT | O_TRUNC | O_WRONLY, 0755);
+	if (out < 0) {
+		close(in);
+		return -1;
+	}
+	char buffer[65536];
+	ssize_t length;
+	int result = 0;
+	while ((length = read(in, buffer, sizeof(buffer))) > 0) {
+		if (write(out, buffer, length) != length) {
+			result = -1;
+			break;
+		}
+	}
+	close(in);
+	close(out);
+	chmod(to, 0755);
+	return result;
+}
+
+
+static void*
+race_renamer(void* unused)
+{
+	(void)unused;
+	char target[128], linuxFile[128], empty[128], native[128];
+	snprintf(target, sizeof(target), "%s/target", kRaceDir);
+	snprintf(linuxFile, sizeof(linuxFile), "%s/linux", kRaceDir);
+	snprintf(empty, sizeof(empty), "%s/empty", kRaceDir);
+	snprintf(native, sizeof(native), "%s/native", kRaceDir);
+	// the order in which an exec looks: its own check, the kernel's
+	// probe read, the native loader's open
+	while (!sRaceStop) {
+		rename(linuxFile, target);
+		rename(target, linuxFile);
+		rename(empty, target);
+		rename(target, empty);
+		rename(native, target);
+		rename(target, native);
+	}
+	return NULL;
+}
+
+
+//! A confined child: execs the target until an exec succeeds or 3 s pass.
+static int
+child_race(void* unused)
+{
+	(void)unused;
+	if (set_nnp() != 0)
+		return 2;
+	pthread_t renamer;
+	if (pthread_create(&renamer, NULL, race_renamer, NULL) != 0)
+		return 3;
+	char target[128];
+	snprintf(target, sizeof(target), "%s/target", kRaceDir);
+	char command[160];
+	snprintf(command, sizeof(command), "echo escaped > %s", kRaceMarker);
+	// argv[0] "rg-race": this program exits at once; the native sh runs
+	// the command
+	char* args[] = { (char*)"rg-race", (char*)"-c", command, NULL };
+	struct timespec start, now;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	do {
+		execv(target, args);
+		clock_gettime(CLOCK_MONOTONIC, &now);
+	} while (now.tv_sec - start.tv_sec < 3);
+	return 0;
+}
+
+
 // #pragma mark - strict mode
 
 
@@ -775,6 +871,8 @@ main(int argc, char** argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
 
+	if (strcmp(argv[0], "rg-race") == 0)
+		return 0;	// native_race: the exec of this Linux program won
 	if (argc > 1 && strcmp(argv[1], "--probe-nnp") == 0) {
 		// exec()ed by nnp_exec, or as native_script's Linux interpreter
 		if (nnp() != 1)
@@ -857,6 +955,60 @@ main(int argc, char** argv)
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 100 + ENOENT)
 		expect_exit("native_fd", status, 10, "memfd");
 	end_part("native_fd");
+
+	begin_part();
+	const char* plainText = "/tmp/rg-seccomp-noexec";
+	write_script(plainText, "echo not elf\n");
+	struct exec_request textPlain = { plainText, 0 };
+	status = in_child(child_exec, &textPlain);
+	expect_exit("noexec", status, 100 + ENOEXEC, "without the flag");
+	struct exec_request textConfined = { plainText, 1 };
+	status = in_child(child_exec, &textConfined);
+	expect_exit("noexec", status, 100 + ENOEXEC, "under no_new_privs");
+	unlink(plainText);
+	end_part("noexec");
+
+	begin_part();
+	{
+		mkdir(kRaceDir, 0755);
+		unlink(kRaceMarker);
+		char path[128];
+		snprintf(path, sizeof(path), "%s/linux", kRaceDir);
+		int copied = copy_file("/proc/self/exe", path);
+		snprintf(path, sizeof(path), "%s/native", kRaceDir);
+		copied |= copy_file("/boot/system/bin/sh", path);
+		snprintf(path, sizeof(path), "%s/empty", kRaceDir);
+		copied |= copy_file("/dev/null", path);
+		if (copied != 0)
+			fail("native_race", "copying the programs");
+		int rounds = 0;
+		struct timespec start, now;
+		clock_gettime(CLOCK_MONOTONIC, &start);
+		do {
+			status = in_child_for(child_race, NULL, 15);
+			if (status == -1) {
+				fprintf(stderr, "FAIL native_race: a child hung\n");
+				sPartFailures++;
+				break;
+			}
+			rounds++;
+			clock_gettime(CLOCK_MONOTONIC, &now);
+		} while (now.tv_sec - start.tv_sec < 3);
+		usleep(200000);
+		if (access(kRaceMarker, F_OK) == 0) {
+			fprintf(stderr, "FAIL native_race: the native sh ran (%d "
+				"children)\n", rounds);
+			sPartFailures++;
+		}
+		const char* names[] = { "linux", "native", "empty", "target",
+			"marker" };
+		for (int i = 0; i < 5; i++) {
+			snprintf(path, sizeof(path), "%s/%s", kRaceDir, names[i]);
+			unlink(path);
+		}
+		rmdir(kRaceDir);
+	}
+	end_part("native_race");
 
 	begin_part();
 	status = in_child(child_strict_args, NULL);
