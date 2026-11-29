@@ -55,6 +55,7 @@
 */
 
 
+#include <errno.h>
 #include <netdb.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -341,6 +342,13 @@ check_migration(bool planted)
 		= "/boot/system/settings/package-repositories/Renga";
 	const char* portsConfig
 		= "/boot/system/settings/package-repositories/HaikuPorts";
+	// A read-only boot volume (a CD) keeps whatever the image has: the job
+	// cannot write its marker there, and there is nothing to migrate.
+	if (access("/boot/system/settings", W_OK) != 0) {
+		report("migration", true, "skipped: /boot is not writable (%s)",
+			strerror(errno));
+		return;
+	}
 	std::string log = trimmed(read_text(
 		"/boot/system/var/log/renga-repository-migration.log"));
 	std::string bad;

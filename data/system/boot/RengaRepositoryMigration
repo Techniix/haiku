@@ -34,7 +34,7 @@ log()
 mkdir -p "$state" /boot/system/var/log
 if [ -e "$keep" ]; then
 	log "kept Haiku's repository (built with HAIKU_RENGA_HAIKU_REPOSITORY = 1)"
-elif [ -f "$configs/Haiku" ] && grep -q "$identifier" "$configs/Haiku"; then
+elif [ -f "$configs/Haiku" ] && grep -qF "$identifier" "$configs/Haiku"; then
 	rm -f "$configs/Haiku" "$caches/Haiku"
 	if [ -e "$configs/Haiku" ]; then
 		log "could not remove $configs/Haiku"
