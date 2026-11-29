@@ -112,7 +112,8 @@ InterfaceView::InterfaceView()
 	fPreferFastBands->SetToolTip(B_TRANSLATE("When a network has access "
 		"points on several bands, join a 5 or 6 GHz one instead of 2.4 GHz "
 		"if its signal is at least the minimum below. These bands are much "
-		"faster; a weak signal on them is not."));
+		"faster; a weak signal on them is not. Takes effect the next time "
+		"a network is joined."));
 	BPopUpMenu* signalMenu = new BPopUpMenu("signal");
 	for (size_t i = 0; i < B_COUNT_OF(kFastBandSignals); i++) {
 		BString label;
@@ -131,7 +132,8 @@ InterfaceView::InterfaceView()
 		B_TRANSLATE("Minimum signal:"), signalMenu);
 	fFastBandSignalField->SetEnabled(settings.prefer_fast_bands);
 	fFastBandSignalField->SetToolTip(B_TRANSLATE("A 5 or 6 GHz access point "
-		"with a weaker signal is not preferred. -60 is strong, -80 weak."));
+		"with a weaker signal is not preferred. -60 is strong, -80 weak. "
+		"Takes effect the next time a network is joined."));
 
 	// Construct the BButtons
 	fToggleButton = new BButton("onoff", B_TRANSLATE("Disable"),

@@ -32,6 +32,15 @@
 	  wifi.band_six           6 GHz above 5 GHz when both are strong enough
 	  wifi.band_keep          never a lower band, never another access
 	                          point of the same band, and off means off
+	  wifi.band_filter        the candidates: same SSID, privacy and RSN
+	                          element only, no duplicates, at most 16 with
+	                          the chosen one always first
+	  wifi.band_backoff       a steered join that did not come up is not
+	                          steered to again for 60 s (synthetic failure)
+	  wifi.band_roam          no steering back to the access point the link
+	                          is on when wpa_supplicant roams away from it;
+	                          a pinned join (one chosen access point) is not
+	                          steered and leaves the setting alone
 	  wifi.band_setting       "Prefer 5 and 6 GHz" and its minimum signal
 	                          written and read back with the other
 	                          settings kept, and the value net_server gives
@@ -272,6 +281,133 @@ test_band()
 		"stronger %d (want 2); chosen 5 GHz, another 5 GHz: %d (want 0); "
 		"off: %d (want 0); no choice: %d (want -1)", lower_choice,
 		same_choice, same5_choice, off_choice, bad_choice);
+}
+
+
+static ieee80211_band_network
+band_network(const char* ssid, bool privacy, const unsigned char* rsn)
+{
+	ieee80211_band_network network;
+	network.ssid = (const unsigned char*)ssid;
+	network.ssid_len = strlen(ssid);
+	network.privacy = privacy;
+	network.rsn_ie = rsn;
+	network.wpa_ie = NULL;
+	return network;
+}
+
+
+static void
+band_mac(unsigned char* mac, int last)
+{
+	static const unsigned char base[6] = { 0x02, 0x00, 0x5e, 0x10, 0xe9, 0 };
+	memcpy(mac, base, 6);
+	mac[5] = last;
+}
+
+
+static void
+test_band_filter()
+{
+	static const unsigned char rsn[] = { 48, 4, 1, 0, 0x0f, 0xac };
+	static const unsigned char rsnCopy[] = { 48, 4, 1, 0, 0x0f, 0xac };
+	static const unsigned char rsnOther[] = { 48, 4, 1, 0, 0x0f, 0xad };
+	ieee80211_band_network wanted = band_network("Home Mesh", true, rsn);
+	ieee80211_band_list list;
+	memset(&list, 0, sizeof(list));
+	unsigned char mac[6];
+
+	band_mac(mac, 1);
+	int chosen = ieee80211_band_add(&list, &wanted, &wanted, mac, 2437, -40);
+	ieee80211_band_network same = band_network("Home Mesh", true, rsnCopy);
+	ieee80211_band_network otherName = band_network("Home Mesh2", true, rsn);
+	ieee80211_band_network otherRsn = band_network("Home Mesh", true, rsnOther);
+	ieee80211_band_network noRsn = band_network("Home Mesh", true, NULL);
+	ieee80211_band_network open = band_network("Home Mesh", false, rsn);
+	band_mac(mac, 2);
+	int sameAdded = ieee80211_band_add(&list, &wanted, &same, mac, 5180, -60);
+	int duplicate = ieee80211_band_add(&list, &wanted, &same, mac, 5180, -60);
+	band_mac(mac, 3);
+	int rejected = ieee80211_band_add(&list, &wanted, &otherName, mac, 5180, -50)
+		+ ieee80211_band_add(&list, &wanted, &otherRsn, mac, 5180, -50)
+		+ ieee80211_band_add(&list, &wanted, &noRsn, mac, 5180, -50)
+		+ ieee80211_band_add(&list, &wanted, &open, mac, 5180, -50);
+	int added = 0;
+	for (int i = 10; i < 40; i++) {
+		band_mac(mac, i);
+		added += ieee80211_band_add(&list, &wanted, &same, mac, 5500, -55);
+	}
+	report("band_filter", chosen == 1 && sameAdded == 1 && duplicate == 0
+			&& rejected == 0 && list.count == IEEE80211_BAND_MAX_CANDIDATES
+			&& added == IEEE80211_BAND_MAX_CANDIDATES - 2
+			&& list.candidate[0].freq == 2437,
+		"chosen added %d, same network %d, duplicate %d, other name/RSN/no "
+		"RSN/open %d (want 1, 1, 0, 0); 30 more: %d added, %d in all (want "
+		"%d, %d), first %u MHz (want 2437)", chosen, sameAdded, duplicate,
+		rejected, added, list.count, IEEE80211_BAND_MAX_CANDIDATES - 2,
+		IEEE80211_BAND_MAX_CANDIDATES, list.candidate[0].freq);
+}
+
+
+static void
+test_band_history()
+{
+	// a mesh: wpa_supplicant chose 2.4 GHz (index 0), 5 GHz usable
+	ieee80211_band_list list;
+	memset(&list, 0, sizeof(list));
+	list.count = 2;
+	band_mac(list.mac[0], 1);
+	band_mac(list.mac[1], 2);
+	list.candidate[0].freq = 2437;
+	list.candidate[0].signal_dbm = -40;
+	list.candidate[1].freq = 5180;
+	list.candidate[1].signal_dbm = -62;
+	const int threshold = IEEE80211_BAND_PREFERENCE_DEFAULT;
+
+	ieee80211_band_history history;
+	memset(&history, 0, sizeof(history));
+	int now = 0x7ffff000;	// wraps during the test
+	int first = ieee80211_band_decide(&history, &list, 0, threshold, NULL, now);
+	// the join on 5 GHz failed: wpa_supplicant asks again, no link came up
+	now += 3000;
+	int retry = ieee80211_band_decide(&history, &list, 0, threshold, NULL, now);
+	now += 30000;
+	int during = ieee80211_band_decide(&history, &list, 0, threshold, NULL,
+		now);
+	now += 31000;
+	int after = ieee80211_band_decide(&history, &list, 0, threshold, NULL, now);
+	ieee80211_band_note_joined(&history, list.mac[1]);
+	now += 1000;
+	int later = ieee80211_band_decide(&history, &list, 0, threshold, NULL, now);
+	report("band_backoff", first == 1 && retry == 0 && during == 0
+			&& after == 1 && later == 1,
+		"first join %d, again after a failure %d, 30 s later %d (want 1, 0, "
+		"0); after 61 s %d, after a working join %d (want 1, 1)", first, retry,
+		during, after, later);
+
+	// on 5 GHz now; wpa_supplicant roams to the stronger 2.4 GHz one
+	memset(&history, 0, sizeof(history));
+	int roam = ieee80211_band_decide(&history, &list, 0, threshold,
+		list.mac[1], now);
+	bool noFailure = !history.steered
+		&& !ieee80211_band_failed(&history, list.mac[1], now);
+	// a join of one chosen access point, pinned
+	ieee80211_band_pin(&history, now);
+	int pinned = ieee80211_band_decide(&history, &list, 0, threshold, NULL,
+		now + 1000);
+	ieee80211_band_note_joined(&history, list.mac[0]);
+	int unpinned = ieee80211_band_decide(&history, &list, 0, threshold, NULL,
+		now + 2000);
+	ieee80211_band_note_joined(&history, list.mac[1]);
+	ieee80211_band_pin(&history, now);
+	int expired = ieee80211_band_decide(&history, &list, 0, threshold, NULL,
+		now + IEEE80211_BAND_PIN_MS + 1);
+	report("band_roam", roam == 0 && noFailure && pinned == 0 && unpinned == 1
+			&& expired == 1,
+		"roam away from the current 5 GHz AP: %d (want 0, stands)%s; pinned "
+		"join %d (want 0); after the link came up %d, pin expired %d (want "
+		"1, 1)", roam, noFailure ? "" : ", wrongly marked", pinned, unpinned,
+		expired);
 }
 
 
@@ -826,6 +962,8 @@ main()
 	test_groups();
 	test_setting();
 	test_band();
+	test_band_filter();
+	test_band_history();
 	test_band_setting();
 	test_supplicant();
 	test_icon_logic();
