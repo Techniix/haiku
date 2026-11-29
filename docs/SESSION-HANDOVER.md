@@ -101,7 +101,7 @@ Open, queued by the coordinator in batch 11 and not done: the large-font UI audi
   - #63 Linux Chromium usable (`--no-sandbox`, `--disable-gpu` only without a render node)
   - #64 `docs/design/renguin-completion.md` (R1-R20, GPU decision)
   - #66 Wi-Fi band preference; #67 RX aggregation setup in the work; #68 card CCMP with a re-keying software fallback; #69 `lkpictl wifi-stats` counters
-  - #70 multi_audio: a stopped or restarted output's clock goes on from where it was. Before, `_StopOutputThread()` published performance time = real time, the device's clock leapt by about the uptime, and slaved players caught up every missed buffer period: a system-wide stall of about 1 % of the uptime at each unplug (15-21 s in full runs, 1.6 s now; regression test `media_usb.unplug_clock_steady`). Upstream code.
+  - #70 multi_audio: a stopped or restarted output's clock goes on from where it was (F-61; the leap stalled the system about 1 % of the uptime at each unplug; regression test `media_usb.unplug_clock_steady`; upstream code)
 
 Hardware tests asked of the maintainer (relay `status.md`, 2026-11-29 13:36 UTC): Linux Chromium items 1-7 (window, browsing, YouTube, download, window buttons, restart, crash reports); Wi-Fi items 8-11 (card encryption and band preference on, `lkpictl wifi-stats`, ping idle and loaded, speed test, repeat with each off); a normal day of use. Upstream reports offered: the multi_audio clock leap, the AMD `CSTAR` kernel crash and the sigreturn kernel-CS hole (#70, #72).
 
