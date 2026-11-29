@@ -1780,6 +1780,9 @@ run_ia32_native_checks()
 		"wait status %#x (want exit 62: back in the 64-bit user code "
 		"segment)", status);
 
+#ifdef RENGA_OLD_KERNEL_PROBE
+	return;		// wip: the new checks run one per boot, first
+#endif
 	status = in_child(forge_rip_child);
 	report("ia32.native_sigreturn_rip",
 		WIFEXITED(status) && WEXITSTATUS(status) == 63,
@@ -1802,11 +1805,31 @@ run_ia32_native_checks()
 }
 
 
+#define RENGA_OLD_KERNEL_PROBE 0
+	// wip/r13a-old-kernel-probes only: the probe this boot runs first
+
 int
 main()
 {
 	printf("CE-SUITE %s START\n", SUITE);
 	fflush(stdout);
+	{
+		static void (*const kProbes[])() = { NULL, forge_rip_child,
+			forge_mxcsr_child, forge_xstate_child };
+		const char* kNames[] = { NULL, "rip", "mxcsr", "xstate", "debugger" };
+		if (RENGA_OLD_KERNEL_PROBE >= 1 && RENGA_OLD_KERNEL_PROBE <= 3) {
+			printf("CE-INFO old-kernel probe %s first\n",
+				kNames[RENGA_OLD_KERNEL_PROBE]);
+			fflush(stdout);
+			int status = in_child(kProbes[RENGA_OLD_KERNEL_PROBE]);
+			report("ia32.old_kernel_probe", false, "%s survived: %#x",
+				kNames[RENGA_OLD_KERNEL_PROBE], status);
+		} else if (RENGA_OLD_KERNEL_PROBE == 4) {
+			printf("CE-INFO old-kernel probe debugger first\n");
+			fflush(stdout);
+			debugger_state_check();
+		}
+	}
 
 	if (access(kSource, F_OK) != 0) {
 		printf("CE-INFO renguin: no Linux test programs on this image\n");
