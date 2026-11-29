@@ -1639,6 +1639,17 @@ current_mxcsr()
 }
 
 
+static unsigned int
+mxcsr_mask()
+{
+	static uint8 area[512] __attribute__((aligned(16)));
+	asm volatile("fxsave64 %0" : "=m"(area));
+	unsigned int mask;
+	memcpy(&mask, area + 28, sizeof(mask));
+	return mask != 0 ? mask : 0xffbf;
+}
+
+
 static void
 forge_state_child()
 {
@@ -1649,15 +1660,12 @@ forge_state_child()
 	sigaction(SIGUSR1, &action, NULL);
 	action.sa_sigaction = segv_exit_handler;
 	sigaction(SIGSEGV, &action, NULL);
-	int result = raise(SIGUSR1);
-	unsigned int mxcsr = current_mxcsr();
-	printf("CE-INFO renguin: ia32 forge %d: raise %d, mxcsr %#x\n",
-		sForgeKind, result, mxcsr);
-	fflush(stdout);
+	raise(SIGUSR1);
 	if (sForgeKind == FORGE_RIP)
 		_exit(9);		// the forged address was taken as is
-	// survived the FPU state: MXCSR's reserved bits must be clear
-	_exit((mxcsr & 0xffff0000) == 0 ? 64 : 10);
+	// survived the FPU state: MXCSR holds only bits this CPU has
+	// (MXCSR_MASK; AMD's Zen has bit 17, so it is not just the low 16)
+	_exit((current_mxcsr() & ~mxcsr_mask()) == 0 ? 64 : 10);
 }
 
 
@@ -1703,7 +1711,7 @@ debugger_state_check()
 		volatile unsigned long spin = 0;
 		while (system_time() < end)
 			spin++;
-		_exit((current_mxcsr() & 0xffff0000) == 0 ? 66 : 9);
+		_exit((current_mxcsr() & ~mxcsr_mask()) == 0 ? 66 : 9);
 	}
 
 	port_id port = create_port(10, "ia32 debugger");
