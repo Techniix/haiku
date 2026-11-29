@@ -36,6 +36,9 @@
 
 #ifdef __x86_64__
 extern bool gHasXsave;
+#ifdef __x86_64__
+extern arch_thread gInitialState;
+#endif
 #else
 extern bool gHasSSE;
 #endif
@@ -218,11 +221,22 @@ get_cpu_state(Thread* thread, iframe* frame, debug_cpu_state* cpuState)
 			// there is only the YMM AVX registers
 			memcpy(&cpuState->extended_registers, frame->fpu,
 				sizeof(cpuState->extended_registers));
+			// what XSAVEC skipped; set_cpu_state loads it back as given
+			x86_complete_user_fpu_state(&cpuState->extended_registers);
 		} else {
 			// Only the "legacy area" saved by fxsave is available
 			memcpy(&cpuState->extended_registers, frame->fpu,
 				sizeof(cpuState->extended_registers.fp_fxsave));
 		}
+	} else {
+		// No saved state (a system call frame): the initial one, which is
+		// what the way back gives the vector registers, rather than zeros
+		// that set_cpu_state would load as a control word of 0 and an
+		// MXCSR of 0 (every exception unmasked).
+		memcpy(&cpuState->extended_registers, gInitialState.user_fpu_state,
+			min_c(sizeof(cpuState->extended_registers),
+				sizeof(gInitialState.user_fpu_state)));
+		x86_complete_user_fpu_state(&cpuState->extended_registers);
 	}
 #else
 	Thread* thisThread = thread_get_current_thread();
