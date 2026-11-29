@@ -216,6 +216,8 @@ arch_thread_init(kernel_args* args)
 	initialState->fp_fxsave.tag = 0;
 	memset(initialState->fp_fxsave.fp, 0, sizeof(initialState->fp_fxsave.fp));
 	memset(initialState->fp_fxsave.xmm, 0, sizeof(initialState->fp_fxsave.xmm));
+	gInitialState.user_initial_fpu_control = 0x037F;
+	gInitialState.user_initial_mxcsr = 0x1F80;
 	// Clear the rest of the state, which should all be data registers.
 	char* remainingState = (char*)initialState + offsetof(savefpu, fp_ymm);
 	size_t remainingStateSize = sizeof(gInitialState.user_fpu_state) - offsetof(savefpu, fp_ymm);
@@ -235,7 +237,50 @@ arch_thread_init_thread_struct(Thread* thread)
 	// Initialise the current thread pointer.
 	thread->arch_info.thread = thread;
 
+	// Renga: a thread created by a native userland thread (spawn_thread(),
+	// which pthread_create() uses, and fork(), whose child thread the parent
+	// creates) starts with its creator's x87 control word and MXCSR: POSIX
+	// has pthread_create() inherit the floating-point environment, and Linux
+	// copies the FPU state on fork. They are live here: the creator is in
+	// the system call (x86_syscall_user_fpu_state()). A team's main thread
+	// started by load_image() or exec gets the initial ones instead
+	// (arch_thread_enter_userspace()).
+	if (!gKernelStartup) {
+		Thread* creator = thread_get_current_thread();
+		if (creator != NULL && creator != thread
+			&& creator->team != team_get_kernel_team()
+			&& (creator->flags & THREAD_FLAGS_FOREIGN_ABI) == 0) {
+			uint16 control;
+			uint32 mxcsr;
+			asm volatile("fnstcw %0" : "=m"(control));
+			asm volatile("stmxcsr %0" : "=m"(mxcsr));
+			thread->arch_info.user_initial_fpu_control = control;
+			thread->arch_info.user_initial_mxcsr = mxcsr;
+		}
+	}
+
 	return B_OK;
+}
+
+
+void
+x86_load_user_initial_fpu_control(Thread* thread)
+{
+	// The first entry to userland: the x87 registers empty, and the control
+	// words the thread starts with, loaded before any kernel exit work, so
+	// that a signal frame set up on the way (x86_syscall_user_fpu_state())
+	// records them rather than what the CPU had. The way back clears the
+	// vector registers (CLEAR_FPU_STATE() keeps the control words).
+	uint16 control = thread->arch_info.user_initial_fpu_control;
+	uint32 mxcsr = thread->arch_info.user_initial_mxcsr;
+	uint32 mxcsrMask;
+	memcpy(&mxcsrMask, gInitialState.user_fpu_state + 28, sizeof(mxcsrMask));
+	if (mxcsrMask == 0)
+		mxcsrMask = 0xffbf;
+	mxcsr &= mxcsrMask;
+	asm volatile("fninit");
+	asm volatile("fldcw %0" : : "m"(control));
+	asm volatile("ldmxcsr %0" : : "m"(mxcsr));
 }
 
 
@@ -308,6 +353,15 @@ arch_thread_enter_userspace(Thread* thread, addr_t entry, void* args1,
 	if (user_memcpy((void*)stackTop, (const void*)&codeAddr, sizeof(codeAddr))
 			!= B_OK)
 		return B_BAD_ADDRESS;
+
+	// A team's main thread (load_image(), exec) starts with the initial x87
+	// control word and MXCSR; other threads keep their creator's (Renga).
+	if (thread == thread->team->main_thread) {
+		thread->arch_info.user_initial_fpu_control
+			= gInitialState.user_initial_fpu_control;
+		thread->arch_info.user_initial_mxcsr
+			= gInitialState.user_initial_mxcsr;
+	}
 
 	// Prepare the user iframe.
 	iframe frame = {};

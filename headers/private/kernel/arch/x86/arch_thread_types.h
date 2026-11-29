@@ -50,6 +50,12 @@ struct arch_thread {
 	uintptr_t		instruction_pointer;
 
 	uint64			user_gs_base;
+
+	// Renga: the x87 control word and MXCSR a native thread enters userland
+	// with the first time: its creator's for spawn_thread() and fork() (as
+	// POSIX and Linux), the initial ones for a team's start and exec
+	uint32			user_initial_mxcsr;
+	uint16			user_initial_fpu_control;
 #else
 	struct farcall	current_stack;
 	struct farcall	interrupt_stack;

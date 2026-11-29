@@ -700,25 +700,27 @@ FUNCTION_END(x86_64_syscall_entry)
 
 
 // A thread entering userland for the first time (a new thread, exec, a fork
-// child) gets the initial FPU state, except threads of foreign ABI teams (see
-// foreign_personality.h): they get the FPU state their personality prepared
-// in Thread::arch_info::user_fpu_state, e.g. the state inherited from the
-// parent. The registers can't be relied on here: x86-64 Haiku does not
-// switch FPU state between threads that are inside the kernel. (Renga: the
-// whole initial state, control words included, now that CLEAR_FPU_STATE()
-// keeps those on every CPU; before, a program started by exec kept the
-// caller's x87 control word and MXCSR unless the CPU had state beyond AVX.)
+// child) gets cleared vector registers, except threads of foreign ABI teams
+// (see foreign_personality.h): they get the FPU state their personality
+// prepared in Thread::arch_info::user_fpu_state, e.g. the state inherited
+// from the parent. The registers can't be relied on here: x86-64 Haiku does
+// not switch FPU state between threads that are inside the kernel. (Renga:
+// x86_initial_return_to_userland() has loaded the native thread's x87
+// control word and MXCSR, its creator's or the initial ones, and emptied the
+// x87 registers; CLEAR_FPU_STATE() keeps the control words.)
 #define RETURN_TO_USERLAND_FPU_STATE() \
-	leaq	THREAD_user_fpu_state(%r12), %rdi; \
 	testl	$THREAD_FLAGS_FOREIGN_ABI, THREAD_flags(%r12); \
-	jnz		5f; \
-	leaq	(gInitialState + ARCH_THREAD_user_fpu_state)(%rip), %rdi; \
-5: \
+	jz		5f; \
 	movl	(gXsaveMask), %eax; \
 	movl	(gXsaveMask+4), %edx; \
+	leaq	THREAD_user_fpu_state(%r12), %rdi; \
 	CODEPATCH_START \
 	fxrstorq	(%rdi); \
-	CODEPATCH_END(ALTCODEPATCH_TAG_XRSTOR)
+	CODEPATCH_END(ALTCODEPATCH_TAG_XRSTOR) \
+	jmp		6f; \
+5: \
+	CLEAR_FPU_STATE(); \
+6:
 
 
 /*!	\fn void x86_return_to_userland(iframe* frame)

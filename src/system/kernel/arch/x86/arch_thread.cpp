@@ -164,6 +164,14 @@ x86_initial_return_to_userland(Thread* thread, iframe* frame)
 	// disable interrupts and set up CPU specifics for this thread
 	disable_interrupts();
 
+#ifdef __x86_64__
+	// Renga: the control words the native thread starts with, before the
+	// kernel exit work (a signal frame there records them). Foreign ABI
+	// threads get their personality's user_fpu_state on the way out.
+	if ((thread->flags & THREAD_FLAGS_FOREIGN_ABI) == 0)
+		x86_load_user_initial_fpu_control(thread);
+#endif
+
 	get_cpu_struct()->arch.tss.sp0 = thread->kernel_stack_top;
 	x86_set_tls_context(thread);
 	x86_set_syscall_stack(thread->kernel_stack_top);
