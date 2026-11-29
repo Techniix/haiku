@@ -134,4 +134,20 @@ lkpi_wc_signal(const struct lkpi_wifi_counters *c)
 	return ((c->signal_avg16 - 8) / 16);
 }
 
+/*
+ * Whether a received frame goes to the station at all. A driver marks
+ * RX_FLAG_ONLY_MONITOR (mac80211.h, BIT(25)) on frames that are for monitor
+ * interfaces only; mt76 does so for frames the card decrypted that failed
+ * its replay or integrity checks (mt76_check_ccmp_pn()). mac80211 never
+ * hands them to a station, and with the IV stripped net80211 cannot check
+ * them itself, so LinuxKPI drops them (wlan.crypto.rx_dropped_by_card).
+ */
+#define LKPI_WC_RX_FLAG_ONLY_MONITOR	(1U << 25)
+
+static inline bool
+lkpi_wc_rx_for_station(uint32_t rx_status_flags)
+{
+	return ((rx_status_flags & LKPI_WC_RX_FLAG_ONLY_MONITOR) == 0);
+}
+
 #endif /* _LKPI_WIFI_COUNTERS_H_ */

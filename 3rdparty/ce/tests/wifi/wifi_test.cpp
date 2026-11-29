@@ -60,6 +60,9 @@
 	  wifi.counters_tx        data frames sent, acknowledged and failed, with
 	                          their retries; only an acknowledged unicast data
 	                          frame sets the transmit rate
+	  wifi.counters_only_monitor  a decrypted frame the driver marked for
+	                          monitors only (its replay check) is not
+	                          passed to the station
 	  wifi.counters_signal    the signal: none until a frame had one (was
 	                          0 dBm), invalid values ignored, a running
 	                          average of the frames' signal
@@ -773,6 +776,25 @@ test_counters()
 		"none %d, after invalid values %d (want 0, 0), first %d (want -60), "
 		"after 40 frames at -44: %d, one at -80: %d average, last %d",
 		none, invalid, first, settled, afterDip, (int)sig.last_signal);
+
+	// A synthetic skb: the receive status in its control buffer, as
+	// mac80211 keeps it (struct ieee80211_rx_status, flag word).
+	struct {
+		uint8 data[64];
+		struct { uint32 flag; } cb;
+	} skb;
+	memset(&skb, 0, sizeof(skb));
+	frame(skb.data, 0x4288, false, sizeof(skb.data));	// protected data
+	skb.cb.flag = (1U << 3) | (1U << 4);	// decrypted, IV stripped
+	bool normal = lkpi_wc_rx_for_station(skb.cb.flag);
+	skb.cb.flag |= LKPI_WC_RX_FLAG_ONLY_MONITOR;	// the card's replay check
+	bool replay = lkpi_wc_rx_for_station(skb.cb.flag);
+	report("counters_only_monitor", normal && !replay
+			&& LKPI_WC_RX_FLAG_ONLY_MONITOR == (1U << 25),
+		"decrypted frame to the station %s, the same marked for monitors "
+		"only %s (want yes, no); flag bit %#x (mac80211: BIT(25))",
+		normal ? "yes" : "no", replay ? "yes (wrong)" : "no",
+		(unsigned)LKPI_WC_RX_FLAG_ONLY_MONITOR);
 }
 
 

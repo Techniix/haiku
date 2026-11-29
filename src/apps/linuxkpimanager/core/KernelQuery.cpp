@@ -234,8 +234,8 @@ KernelQuery::WifiReport(const char* interface, BString& out)
 		"wlan.crypto.rx_card", "0") << " received, "
 		<< value_of(keys, values, "wlan.crypto.tx_software", "0")
 		<< " sent encrypted by the CPU, "
-		<< value_of(keys, values, "wlan.crypto.rx_replays", "0")
-		<< " replays dropped");
+		<< value_of(keys, values, "wlan.crypto.rx_dropped_by_card", "0")
+		<< " dropped as the card asked (replays, failed checks)");
 	add_line(out, "skb low memory (297121)", value_of(tunKeys, tunValues,
 		"compat.linuxkpi.skb.mem_limit", "default (off)"));
 	add_line(out, "DMA maps / bounces", value_of(keys, values, "dma.maps")

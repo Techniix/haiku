@@ -223,6 +223,13 @@ struct lkpi_sta {
 	 * transmit rates of unicast data frames.
 	 */
 	struct lkpi_wifi_counters wc;
+	/*
+	 * Renga: key confs that left kc[] but that queued frames may still
+	 * point at (lkpi_kc_retire()); freed with the station.
+	 */
+#define	LKPI_KC_RETIRED	8
+	struct ieee80211_key_conf *kc_retired[LKPI_KC_RETIRED];
+	unsigned int		kc_retired_next;
 	struct rate_info	wc_tx_rate;
 	bool			wc_have_tx_rate;
 #endif

@@ -527,7 +527,7 @@ lkpi_haiku_key_stats(struct lkpi_reply *r, struct ieee80211vap *vap)
 	lkpi_control_add(r, "wlan.crypto.rx_card", "%llu",
 	    (unsigned long long)__atomic_load_n(&lkpi_crypto_rx_hw,
 	    __ATOMIC_RELAXED));
-	lkpi_control_add(r, "wlan.crypto.rx_replays", "%llu",
+	lkpi_control_add(r, "wlan.crypto.rx_dropped_by_card", "%llu",
 	    (unsigned long long)__atomic_load_n(&lkpi_rx_only_monitor,
 	    __ATOMIC_RELAXED));
 
@@ -575,11 +575,14 @@ lkpi_80211_haiku_sta_stats(struct lkpi_reply *r, struct ieee80211vap *vap)
 #if defined(LKPI_80211_HW_CRYPTO)
 	lkpi_control_add(r, "wlan.hw_crypto", "%s",
 	    lkpi_hwcrypto ? "on" : "off");
-	lkpi_haiku_key_stats(r, vap);
 #else
 	lkpi_control_add(r, "wlan.hw_crypto", "not built");
 #endif
 	wiphy_lock(hw->wiphy);
+#if defined(LKPI_80211_HW_CRYPTO)
+	/* Renga: under the wiphy lock, which lkpi_iv_key_set() holds */
+	lkpi_haiku_key_stats(r, vap);
+#endif
 	list_for_each_entry(lsta, &lvif->lsta_list, lsta_list) {
 		if (!lsta->added_to_drv)
 			continue;
@@ -1453,6 +1456,10 @@ lkpi_lsta_free(struct lkpi_sta *lsta, struct ieee80211_node *ni)
 	IMPROVE("Make sure everything is cleaned up.");
 
 	/* Free lsta. */
+#ifdef __HAIKU__
+	for (int i = 0; i < LKPI_KC_RETIRED; i++)	/* Renga */
+		free(lsta->kc_retired[i], M_LKPI80211);
+#endif
 	lsta->ni = NULL;
 	ni->ni_drv_data = NULL;
 	free(lsta, M_LKPI80211);
@@ -1815,6 +1822,49 @@ linuxkpi_ieee80211_get_channel(struct wiphy *wiphy, uint32_t freq)
 }
 
 #ifdef LKPI_80211_HW_CRYPTO
+#ifdef __HAIKU__
+/*
+ * Renga: a key the card cannot take is handled in software, as mac80211
+ * does when set_key fails or the cipher is not offered (-EOPNOTSUPP),
+ * instead of failing the key (lkpi_iv_key_set() returned 0, which net80211
+ * turned into EIO for wpa_supplicant: the connection failed). The key's
+ * software flags make net80211 encrypt and decrypt it, and TX sees no
+ * lsta->kc[] entry for it, so frames are not handed to the card's crypto.
+ */
+static int
+lkpi_iv_key_software(struct ieee80211com *ic, const struct ieee80211_key *k,
+    uint32_t lcipher, const char *why)
+{
+	struct ieee80211_key *wk = __DECONST(struct ieee80211_key *, k);
+
+	wk->wk_flags |= IEEE80211_KEY_SWCRYPT;
+	if (lcipher == WLAN_CIPHER_SUITE_TKIP)
+		wk->wk_flags |= IEEE80211_KEY_SWMIC;
+	ic_printf(ic, "key %u (%s): %s, done in software\n", k->wk_keyix,
+	    lkpi_cipher_suite_to_name(lcipher), why);
+	return (1);
+}
+
+/*
+ * Renga: a key conf that left lsta->kc[] (replaced on a rekey, or deleted)
+ * is not freed at once: frames queued in the driver still point at it
+ * (info->control.hw_key, read again by mt76's write_txwi when they are
+ * sent). It is kept for LKPI_KC_RETIRED further replacements, keys are
+ * replaced minutes to hours apart, and freed with the station at the
+ * latest (lkpi_lsta_free(), after the driver removed the station and its
+ * queues).
+ */
+static void
+lkpi_kc_retire(struct lkpi_sta *lsta, struct ieee80211_key_conf *kc)
+{
+	unsigned int slot = lsta->kc_retired_next++ % LKPI_KC_RETIRED;
+
+	if (lsta->kc_retired[slot] != NULL)
+		free(lsta->kc_retired[slot], M_LKPI80211);
+	lsta->kc_retired[slot] = kc;
+}
+#endif
+
 static int
 lkpi_sta_del_keys(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
     struct lkpi_sta *lsta)
@@ -1879,7 +1929,11 @@ lkpi_sta_del_keys(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 #endif
 
 		lsta->kc[keyix] = NULL;
+#ifdef __HAIKU__
+		lkpi_kc_retire(lsta, kc);	/* Renga: frames may still use it */
+#else
 		free(kc, M_LKPI80211);
+#endif
 	}
 	ieee80211_free_node(lsta->ni);
 	return (error);
@@ -1995,7 +2049,11 @@ lkpi_iv_key_delete(struct ieee80211vap *vap, const struct ieee80211_key *k)
 		    kc->keyidx, kc->hw_key_idx, kc->flags, IEEE80211_KEY_FLAG_BITS);
 #endif
 	lsta->kc[k->wk_keyix] = NULL;
+#ifdef __HAIKU__
+	lkpi_kc_retire(lsta, kc);	/* Renga: frames may still use it */
+#else
 	free(kc, M_LKPI80211);
+#endif
 	error = 1;
 out:
 	ieee80211_free_node(ni);
@@ -2060,14 +2118,30 @@ lkpi_iv_key_set(struct ieee80211vap *vap, const struct ieee80211_key *k)
 		keylen += ieee80211_crypto_get_key_rxmic_len(k);
 		break;
 	case WLAN_CIPHER_SUITE_CCMP:
-	case WLAN_CIPHER_SUITE_GCMP:
 		break;
+	case WLAN_CIPHER_SUITE_GCMP:
+#ifdef __HAIKU__
+		/*
+		 * Renga: GCMP stays in software. mt76 checks the packet numbers
+		 * of frames the card decrypted for CCMP keys only
+		 * (mt76_wcid_key_setup()), and with the IV stripped net80211
+		 * cannot, so a GCMP key on the card would have no replay check.
+		 */
+		ieee80211_free_node(ni);
+		return (lkpi_iv_key_software(ic, k, lcipher, "kept in software"));
+#else
+		break;
+#endif
 	default:
 		ic_printf(ic, "%s: CIPHER SUITE %#x (%s) not supported\n",
 		    __func__, lcipher, lkpi_cipher_suite_to_name(lcipher));
 		IMPROVE();
 		ieee80211_free_node(ni);
+#ifdef __HAIKU__
+		return (lkpi_iv_key_software(ic, k, lcipher, "not supported"));
+#else
 		return (0);
+#endif
 	}
 
 	if (lsta->kc[k->wk_keyix] != NULL) {
@@ -2076,7 +2150,11 @@ lkpi_iv_key_set(struct ieee80211vap *vap, const struct ieee80211_key *k)
 		    __func__, sta->addr, ":");
 		kc = lsta->kc[k->wk_keyix];
 		lsta->kc[k->wk_keyix] = NULL;
+#ifdef __HAIKU__
+		lkpi_kc_retire(lsta, kc);	/* Renga: frames may still use it */
+#else
 		free(kc, M_LKPI80211);
+#endif
 		kc = NULL;	/* safeguard */
 	}
 
@@ -2138,7 +2216,11 @@ lkpi_iv_key_set(struct ieee80211vap *vap, const struct ieee80211_key *k)
 		lsta->kc[k->wk_keyix] = NULL;
 		free(kc, M_LKPI80211);
 		ieee80211_free_node(ni);
+#ifdef __HAIKU__
+		return (lkpi_iv_key_software(ic, k, lcipher, "set_key failed"));
+#else
 		return (0);
+#endif
 	}
 
 #ifdef LINUXKPI_DEBUG_80211
@@ -8689,7 +8771,9 @@ linuxkpi_ieee80211_rx(struct ieee80211_hw *hw, struct sk_buff *skb,
 	 * IV, so net80211 cannot check them itself: passing them on let
 	 * replayed and duplicate frames through with hw_crypto on.
 	 */
-	if (IEEE80211_SKB_RXCB(skb)->flag & RX_FLAG_ONLY_MONITOR) {
+	_Static_assert(RX_FLAG_ONLY_MONITOR == LKPI_WC_RX_FLAG_ONLY_MONITOR,
+	    "lkpi_wifi_counters.h");
+	if (!lkpi_wc_rx_for_station(IEEE80211_SKB_RXCB(skb)->flag)) {
 		LKPI_CRYPTO_COUNT(lkpi_rx_only_monitor);
 		goto err;
 	}
