@@ -1058,6 +1058,13 @@ def make_patched_image(args, image, copy):
 		files.append((copy + ".no-final", NO_FINAL_TESTS_FILE,
 			"skip the tests that end the boot\n",
 			"skip the tests that end the boot"))
+	if args.installer_upgrade:
+		# The source has run the repository migration already; the
+		# Installer must not copy its marker (or log) to the upgraded
+		# system, which then has to run the migration itself
+		# (installer.upgraded_repository_migration).
+		files.append((copy + ".migrated", INSTALLER_SOURCE_MIGRATION_MARKER,
+			"migrated on the source\n", "migrated on the source"))
 	if args.restore_points:
 		files.append((copy + ".restore", RESTORE_POINTS_FLAG_FILE,
 			"restore point run\n", "restore point run"))
@@ -1086,6 +1093,8 @@ def make_patched_image(args, image, copy):
 	for host, target, text, expected in files:
 		with open(host, "w") as hostFile:
 			hostFile.write(text)
+		if target in CREATE_DIRECTORY_FOR:
+			commands += "mkdir -p %s\n" % os.path.dirname(target)
 		commands += "cp -f :%s %s\ncat %s\n" % (host, target, target)
 
 	shutil.copyfile(image, copy)
@@ -1714,6 +1723,21 @@ INSTALLER_USER_PACKAGE = "ce_userapp-1.0-1-any.hpkg"
 INSTALLER_OLDER_STATE = "state_2025-01-01_12:00:00"
 # Big enough for an upgrade that keeps the old system as a state.
 INSTALLER_IMAGE_SIZE = 1200
+# --installer-upgrade (batch 17, PR #75 review): the source carries the
+# repository migration's marker, and OldHaiku and OldHaiku2 carry a Renga
+# repository config next to their Haiku one (the minimum image's), so they
+# count as Renga systems from before the migration. After the upgrade the
+# boot job must remove Haiku's config on OldHaiku.
+INSTALLER_SOURCE_MIGRATION_MARKER = \
+	"/myfs/system/settings/renga/haiku-repository-migrated"
+INSTALLER_RENGA_CONFIG = """cfgversion=2
+baseurl=https://techniix.github.io/RengaPorts/x86_64/current
+identifier=tag:techniix.github.io,2026:RengaPorts/x86_64
+url=tag:techniix.github.io,2026:RengaPorts/x86_64
+priority=1
+"""
+# targets of make_patched_image whose directory may not exist yet
+CREATE_DIRECTORY_FOR = (INSTALLER_SOURCE_MIGRATION_MARKER,)
 # MB; the Chromium layer of the Linux root is about 500 MB extracted
 CHROMIUM_IMAGE_SIZE = 1600
 # MB; --mesa-upgrade downloads mesa 26.3.0, libglvnd and LLVM 21's
@@ -1874,6 +1898,9 @@ def make_installer_disks(args, results_dir, report):
 	installed = sorted([p for p in packages if p != current[0]]
 		+ [INSTALLER_OLD_PACKAGE, INSTALLER_USER_PACKAGE])
 	older = [p for p in installed if p != INSTALLER_USER_PACKAGE]
+	rengaConfig = os.path.join(work, "renga-config")
+	with open(rengaConfig, "w") as configFile:
+		configFile.write(INSTALLER_RENGA_CONFIG)
 	activated = os.path.join(work, "activated")
 	with open(activated, "w") as listFile:
 		listFile.write("\n".join(installed) + "\n")
@@ -1897,10 +1924,14 @@ def make_installer_disks(args, results_dir, report):
 			"cp :%s %s/activated-packages" % (activated, admin),
 			"cp :%s %s/%s/activated-packages" % (olderList, admin,
 				INSTALLER_OLDER_STATE),
-			"ls %s" % packagesDir, ""])
+			"cp :%s /myfs/system/settings/package-repositories/Renga"
+				% rengaConfig,
+			"ls %s" % packagesDir,
+			"ls /myfs/system/settings/package-repositories", ""])
 		status, output = bfs_shell_run(args, path, commands)
 		if status != 0 or INSTALLER_OLD_PACKAGE not in output \
-				or INSTALLER_USER_PACKAGE not in output:
+				or INSTALLER_USER_PACKAGE not in output \
+				or "Renga" not in output.split("package-repositories")[-1]:
 			report["installer_setup"] = "bfs_shell: " + output[-400:]
 			return None
 		rename_bfs_volume(path, name)

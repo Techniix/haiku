@@ -258,7 +258,12 @@ snapshots), and the run boots three times:
    refused, nothing changed) and with the right one.
 2. OldHaiku itself (`upgraded/`): Renga's system package is the one in use
    (packagefs' `SYS:PACKAGE` attribute of `libroot.so`), the user package
-   is active, files, attributes and settings are there.
+   is active, files, attributes and settings are there. Since batch 17
+   OldHaiku also has a Renga repository config next to its Haiku one, and
+   the source carries the repository migration's marker
+   (`system/settings/renga/haiku-repository-migrated`): the Installer must
+   not copy it, so the upgraded system's boot job removes Haiku's config
+   (`installer.upgraded_repository_migration`).
 3. OldHaiku again (`oldstate/`; phase A set `boot_menu_timeout 5` in it,
    and the harness changed its phase file): a `BootMenuDriver` script chooses "Select boot
    volume/state", the volume, the state below "Latest state", Escape,
