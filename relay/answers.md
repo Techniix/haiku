@@ -32,3 +32,11 @@ The maintainer wants a full-featured, polished Renguin. Plan: finish batch 16 as
 
 ## A-6 (2026-11-29 00:20 UTC)
 Q1: A (the plan and order in docs/design/renguin-completion.md: batch 17 foundations, batch 18 features; Proton, coverage and performance may move to batch 19 if 18 runs long). Q2: b in batch 19 (GPU for Linux programs: DRM render node plus Vulkan through Quasar, F-35/F-47), with batches 17-18 on software rendering meanwhile. Proceed with all steps including the namespace steps; no further approval needed for them.
+
+## M-3 (2026-11-29 14:20 UTC)
+The maintainer noticed that using HaikuPorter on his machine seemed to replace some of Renga's work (details to follow if he has them). Make sure nothing is lost or mixed up when HaikuPorter is involved, on his machine and in the build VM:
+1. Audit now: compare RengaPorts (recipes on main, packages on the packages branch) with what the batch 16 image ships and with HaikuPorts' current versions. List any Renga package (revision 100+, or a Renga patch) that was replaced by a stock HaikuPorts build or a lower revision anywhere (published repo, image, build VM), and restore it. Check the image's package list for stock packages that should be Renga builds.
+2. Guard tools/update-repo.sh (RengaPorts): refuse to publish a package whose version/revision is lower than or equal to the one already published unless --force, refuse packages whose recipe is not in RengaPorts main, and refuse a vendor other than Techniix; print what it replaces.
+3. Build VM: RengaPorts recipes must always win over HaikuPorts ones (overlay order checked by a script, not by hand); a build that resolves a Renga-patched port to the stock recipe fails loudly. Stale work directories are cleared before each build.
+4. On a Renga system, HaikuPorter's --get-dependencies and pkgman must never replace Renga's own system packages (haiku, haiku_devel, Renga-revision packages) with HaikuPorts ones: check the repository priorities shipped in the image (RengaPorts above HaikuPorts), and add a harness check that `pkgman install` of a HaikuPorts package with a same-named Renga package installed keeps the Renga one.
+5. Write the safe procedure into docs/claude/build-and-release.md, report what the audit found in status.md, and regression tests where practical.
