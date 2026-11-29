@@ -904,7 +904,7 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 | Renga maturity | The calls in PORTING.md (epoll, inotify, signalfd, eventfd, timerfd, memfd, `F-06` to `F-15`); `F-52` designed |
 | Status | **Investigating** (maintainer, 2026-11-29, relay M-5) |
 | Completed | None |
-| Remaining | Evidence first: survey HaikuPorts recipes and patches and the ports Renga cares about (Chromium, OBS, WebKit, Mesa, SDL, ffmpeg, Wine) for the APIs most often patched out or emulated; rank by how many ports each would unpatch. Candidates, not a commitment: pidfd, `getrandom`, `statx`, `copy_file_range`/`splice`/`sendfile`, `accept4`/`pipe2`/`dup3` gaps, `sendmmsg`/`recvmmsg`, `fallocate`/`posix_fadvise`, CPU sets, `mremap`, `process_vm_readv`, `renameat2`/`openat2`, a /proc-like view, robust process-shared mutexes, futex-style waits. Build once with Renguin where the kernel work overlaps (pidfd, namespaces, seccomp, /proc), alongside batches 17-18; the rest as its own batch after 18. Ranked list and schedule go to the maintainer as a relay question before the non-overlapping part. Reuse existing open-source code first (M-6) |
+| Remaining | Survey HaikuPorts patches and key ports (Chromium, OBS, WebKit, Mesa, SDL, ffmpeg, Wine) for the most-patched-out Linux/BSD APIs and rank them; build the pieces shared with Renguin (pidfd, namespaces, seccomp, /proc) in batches 17-18, the rest as a batch after 18 once the maintainer approves the ranking and schedule (relay question); reuse first (M-6) |
 | Known bugs/limitations | Not applicable |
 | Dependencies | `F-27` Renguin (shared kernel pieces); `F-52` and `F-49` (overlapping calls, merged into this ranking); `F-15` |
 | Difficulty | 2-5 per call |
@@ -1420,7 +1420,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Testing status | None; fully harness-testable |
 | Next milestone | Port-performance batch (section 5.1) |
 | Recommended next action | Implement with `F-48` (a) and `F-50` |
-| Links | Motivation: the maintainer's Eglantine port (Eden-based Nintendo Switch 2 emulator, Djihads80/Eglantine 0.1.0-rc3, RengaPorts), requirements of 2026-11-09. Useful to other ports: Chromium, Wine (its esync/fsync paths), Mesa. Port-visible: PORTING.md "Planned" |
+| Links | Motivation: the maintainer's Eglantine port (Eden-based Nintendo Switch 2 emulator, Djihads80/Eglantine 0.1.0-rc3, RengaPorts), requirements of 2026-11-09. Useful to other ports: Chromium, Wine (its esync/fsync paths), Mesa. Port-visible: PORTING.md "Planned". Calls superseded into `F-69`'s ranking (2026-11-29) |
 
 #### F-50 Game mode
 
@@ -1473,7 +1473,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Testing status | None; fully harness-testable |
 | Next milestone | Work order item 11, with the port-performance batch |
 | Recommended next action | Implement together with `F-48` (a), `F-49`, `F-50` |
-| Links | Proposed by the main session and approved by the maintainer, 2026-11-10. An io_uring-style asynchronous I/O interface is to be investigated towards the end of the roadmap (not scheduled) |
+| Links | Proposed by the main session and approved by the maintainer, 2026-11-10. An io_uring-style asynchronous I/O interface is to be investigated towards the end of the roadmap (not scheduled). Calls superseded into `F-69`'s ranking (2026-11-29) |
 
 #### F-53 Secure Boot
 

@@ -19,7 +19,7 @@ files the brief names, and nothing else by default.
 5. **Constraints.** Add-only ABI; GUI and on/off setting for user-facing features; HVIF icon for new
    programs; protected paths the brief allows (the PR then carries `Architect-Approved: yes`) and those it
    does not; anything that must not change.
-   Reuse (standing rule M-6): the existing open-source code to build on (repository, commit, path) and
+   Reuse (M-6): the existing open-source code to build on (repository, commit, path) and
    why, or why nothing suitable exists; its licence and that it is compatible with where it goes (MIT core
    and headers: MIT/BSD/ISC, CDDL file by file, GPL only in separate modules where already allowed).
 6. **Tests.** Per piece: the suites to run (`renga-test <suites> --profile ...`), the new regression or
