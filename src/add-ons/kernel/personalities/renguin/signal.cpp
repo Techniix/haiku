@@ -44,6 +44,7 @@
 
 #include <arch/x86/arch_cpu.h>
 #include <arch/x86/arch_thread.h>
+#include <arch/x86/descriptors.h>
 #include <arch/x86/64/iframe.h>
 #include <kernel.h>
 #include <ksignal.h>
@@ -1251,6 +1252,11 @@ renguin_setup_signal_frame(Thread* thread, struct sigaction* action,
 	frame->ax = 0;
 	frame->flags &= ~(uint64)(X86_EFLAGS_TRAP | X86_EFLAGS_DIRECTION
 		| X86_EFLAGS_RESUME);
+	// The handler is 64-bit code, also when the thread was interrupted in
+	// the 32-bit user code segment, as Linux does (context.cs tells the
+	// handler; rt_sigreturn returns to 64-bit code).
+	frame->cs = USER_CODE_SELECTOR;
+	frame->ss = USER_DATA_SELECTOR;
 	return B_OK;
 }
 
@@ -1337,6 +1343,12 @@ renguin_sys_rt_sigreturn()
 	frame->ip = context.rip;
 	frame->flags = (frame->flags & ~(uint64)X86_EFLAGS_USER_FLAGS)
 		| (context.eflags & X86_EFLAGS_USER_FLAGS);
+	// Always the 64-bit user code and data segments, whatever the context
+	// names: IRET from ring 0 would load any selector, and a Linux thread
+	// must not get into the 32-bit code segment this way while Renguin has
+	// no i386 ABI (roadmap R13a; Linux restores context.cs, R13b may too).
+	frame->cs = USER_CODE_SELECTOR;
+	frame->ss = USER_DATA_SELECTOR;
 	frame->orig_rax = (uint64)-1;
 		// as Linux: this is not a system call that could be restarted
 

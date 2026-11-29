@@ -189,6 +189,14 @@ FUNCTION(x86_64_sysenter32_entry):
 	// No longer need interrupts disabled.
 	sti
 
+	// Renga (roadmap R13a): a thread of a foreign-ABI team (see
+	// foreign_personality.h) must never reach Haiku's call table; it only
+	// ever talks to its personality, which has no i386 table yet. This file
+	// is built only for Haiku's own ia32 ABI (_COMPAT_MODE_NATIVE_ABI, an
+	// x86 secondary architecture), where SYSENTER is armed.
+	testl	$THREAD_FLAGS_FOREIGN_ABI, THREAD_flags(%r12)
+	jnz		.Lforeign_abi_refused
+
 	// Check whether the syscall number is valid.
 	cmpq	$SYSCALL_COUNT, %r14
 	jae		.Lsyscall_return
@@ -410,6 +418,10 @@ FUNCTION(x86_64_sysenter32_entry):
 .Lbad_syscall_args:
 	movq	$0, THREAD_fault_handler(%r12)
 	movq	%rbp, %rsp
+	jmp		.Lsyscall_return
+
+.Lforeign_abi_refused:
+	movq	$-1, IFRAME_ax(%rbp)
 	jmp		.Lsyscall_return
 FUNCTION_END(x86_64_sysenter32_entry)
 

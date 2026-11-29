@@ -9,27 +9,26 @@
 
 #include <KernelExport.h>
 
-#ifdef _COMPAT_MODE
+#ifdef _COMPAT_MODE_NATIVE_ABI
 #	include <commpage_compat.h>
 #endif
 #include <cpu.h>
-#ifdef _COMPAT_MODE
+#ifdef _COMPAT_MODE_NATIVE_ABI
 #	include <elf.h>
 #endif
 #include <smp.h>
 
 
-// SYSCALL handler (in interrupts.S).
+// SYSCALL handlers (in interrupts.S): from 64-bit code, and from a 32-bit
+// code segment (Renga, roadmap R13a: see x86_64_ia32_syscall_entry).
 extern "C" void x86_64_syscall_entry(void);
+extern "C" void x86_64_ia32_syscall_entry(void);
 
 
-#ifdef _COMPAT_MODE
+#ifdef _COMPAT_MODE_NATIVE_ABI
 
-// SYSCALL/SYSENTER handlers (in entry_compat.S).
-extern "C" {
-	void x86_64_syscall32_entry(void);
-	void x86_64_sysenter32_entry(void);
-}
+// SYSENTER handler (in entry_compat.S).
+extern "C" void x86_64_sysenter32_entry(void);
 
 
 void (*gX86SetSyscallStack)(addr_t stackTop) = NULL;
@@ -44,7 +43,7 @@ extern unsigned int x86_user_syscall_syscall_end;
 extern "C" void x86_sysenter32_userspace_thread_exit(void);
 extern unsigned int x86_sysenter32_userspace_thread_exit_end;
 
-#endif // _COMPAT_MODE
+#endif // _COMPAT_MODE_NATIVE_ABI
 
 
 static void
@@ -63,10 +62,11 @@ init_syscall_registers(void* dummy, int cpuNum)
 	// Entry point address.
 	x86_write_msr(IA32_MSR_LSTAR, (addr_t)x86_64_syscall_entry);
 
-#ifdef _COMPAT_MODE
-	// Syscall compat entry point address.
-	x86_write_msr(IA32_MSR_CSTAR, (addr_t)x86_64_syscall32_entry);
-#endif
+	// Entry point for SYSCALL from a 32-bit code segment (AMD; Intel raises
+	// #UD instead). Always set: left at its reset value of 0, a user thread
+	// that far-jumped to the 32-bit user code segment and executed SYSCALL
+	// ran ring 0 code at address 0 on its own stack.
+	x86_write_msr(IA32_MSR_CSTAR, (addr_t)x86_64_ia32_syscall_entry);
 
 	// Segments that will be set upon entry and return. This is very strange
 	// and requires a specific ordering of segments in the GDT. Upon entry:
@@ -97,7 +97,7 @@ x86_initialize_syscall(void)
 }
 
 
-#ifdef _COMPAT_MODE
+#ifdef _COMPAT_MODE_NATIVE_ABI
 
 static void
 set_intel_syscall_stack(addr_t stackTop)
@@ -148,5 +148,5 @@ x86_compat_initialize_syscall(void)
 		position, len, B_SYMBOL_TYPE_TEXT);
 }
 
-#endif // _COMPAT_MODE
+#endif // _COMPAT_MODE_NATIVE_ABI
 

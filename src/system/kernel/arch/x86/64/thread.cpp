@@ -426,6 +426,11 @@ arch_setup_signal_frame(Thread* thread, struct sigaction* action,
 	arch_cpu_disable_user_access();
 	frame->di = (addr_t)userSignalFrameData;
 	frame->flags &= ~(uint64)(X86_EFLAGS_TRAP | X86_EFLAGS_DIRECTION);
+	// The handler wrapper is 64-bit code, also when the thread was
+	// interrupted in the 32-bit user code segment (the saved context keeps
+	// that segment for arch_restore_signal_frame()).
+	frame->cs = USER_CODE_SELECTOR;
+	frame->ss = USER_DATA_SELECTOR;
 
 	return B_OK;
 }
@@ -461,8 +466,15 @@ arch_restore_signal_frame(struct signal_frame_data* signalFrameData)
 	// handler for information purposes only, and are not used after the signal handling is
 	// complete.
 
-	frame->cs = signalFrameData->context.uc_mcontext.fpu.fp_fxsave.cs;
-	frame->ss = signalFrameData->context.uc_mcontext.fpu.fp_fxsave.ss;
+	// The segments come from userland: IRET would load whatever they name,
+	// and from the kernel's ring 0 it returns to a ring 0 code segment as
+	// readily as to a user one (or faults in the kernel on a bad selector).
+	// Only the two user code segments are taken, the user data segment
+	// always (Renga, roadmap R13a).
+	frame->cs = signalFrameData->context.uc_mcontext.fpu.fp_fxsave.cs
+			== USER32_CODE_SELECTOR
+		? USER32_CODE_SELECTOR : USER_CODE_SELECTOR;
+	frame->ss = USER_DATA_SELECTOR;
 
 	Thread* thread = thread_get_current_thread();
 

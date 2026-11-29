@@ -10,7 +10,7 @@
 
 #include <arch/real_time_clock.h>
 #include <commpage.h>
-#ifdef _COMPAT_MODE
+#ifdef _COMPAT_MODE_NATIVE_ABI
 #	include <commpage_compat.h>
 #endif
 #include <real_time_clock.h>
@@ -33,7 +33,7 @@
 	// January 1st, 1970
 
 static struct real_time_data *sRealTimeData;
-#ifdef _COMPAT_MODE
+#ifdef _COMPAT_MODE_NATIVE_ABI
 static struct real_time_data *sRealTimeDataCompat;
 #endif
 static bool sIsGMT = false;
@@ -109,7 +109,7 @@ rtc_init(kernel_args *args)
 		COMMPAGE_ENTRY_REAL_TIME_DATA, sizeof(struct real_time_data));
 	arch_rtc_init(args, sRealTimeData);
 
-#ifdef _COMPAT_MODE
+#ifdef _COMPAT_MODE_NATIVE_ABI
 	sRealTimeDataCompat = (struct real_time_data*)
 		allocate_commpage_compat_entry(COMMPAGE_ENTRY_REAL_TIME_DATA,
 		sizeof(struct real_time_data));
@@ -131,7 +131,7 @@ set_real_time_clock_usecs(bigtime_t currentTime)
 {
 	arch_rtc_set_system_time_offset(sRealTimeData, currentTime
 		- system_time());
-#ifdef _COMPAT_MODE
+#ifdef _COMPAT_MODE_NATIVE_ABI
 	arch_rtc_set_system_time_offset(sRealTimeDataCompat, currentTime
 		- system_time());
 #endif
@@ -275,7 +275,7 @@ _user_set_timezone(int32 timezoneOffset, const char *name, size_t nameLength)
 		arch_rtc_set_system_time_offset(sRealTimeData,
 			arch_rtc_get_system_time_offset(sRealTimeData) + sTimezoneOffset
 				- offset);
-#ifdef _COMPAT_MODE
+#ifdef _COMPAT_MODE_NATIVE_ABI
 		arch_rtc_set_system_time_offset(sRealTimeDataCompat,
 			arch_rtc_get_system_time_offset(sRealTimeDataCompat)
 				+ sTimezoneOffset - offset);
@@ -325,7 +325,7 @@ _user_set_real_time_clock_is_gmt(bool isGMT)
 		arch_rtc_set_system_time_offset(sRealTimeData,
 			arch_rtc_get_system_time_offset(sRealTimeData)
 				+ (sIsGMT ? 1 : -1) * sTimezoneOffset);
-#ifdef _COMPAT_MODE
+#ifdef _COMPAT_MODE_NATIVE_ABI
 		arch_rtc_set_system_time_offset(sRealTimeDataCompat,
 			arch_rtc_get_system_time_offset(sRealTimeDataCompat)
 				+ (sIsGMT ? 1 : -1) * sTimezoneOffset);
