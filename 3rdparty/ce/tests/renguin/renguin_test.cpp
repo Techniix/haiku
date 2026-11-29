@@ -67,10 +67,11 @@
 	                           panic before)
 	  ia32.native_debugger_state  the same values set by a debugger
 	  ia32.syscall32_path      which path libc-ia32's SYSCALL probes took
-	  x87.signal_initial_cw    (fix/x87-initial-cw) a thread that never used
-	                           x87 has control word 0x037F and no SIGFPE on
-	                           an inexact long double after a signal
-	  x87.debugger_initial_cw  the same after a debugger set its state
+	  x87.signal_initial_cw    (fix/x87-initial-cw) x87 put back into its
+	                           initial state after a saved control word of
+	                           0x027F: a signal handler's return gives
+	                           0x037F, not the stale 0x027F
+	  x87.debugger_initial_cw  the same through a debugger's get/set
 	  linux_command            the linux command's clean environment: the
 	                           Linux PATH, apk found, Wayland variables
 	  dyn.apk_update           apk update from a local repository on a
@@ -1773,136 +1774,251 @@ debugger_state_check()
 }
 
 
-// The x87 state a thread that never used x87 gets back from a signal
-// handler or a debugger (fix/x87-initial-cw): XSAVEC does not write the x87
-// area of a component in its initial state, and the kernel's initial state
-// had a control word of 0 there; loading it (every x87 exception unmasked,
-// single precision) made an inexact long double operation raise SIGFPE.
+// The x87 state a signal handler or a debugger sees and gives back
+// (fix/x87-initial-cw). XSAVEC does not write the x87 area of a component in
+// its initial state, so a thread's save buffer can keep an older control
+// word there with XSTATE_BV bit 0 clear. Since R13a the sanitizer marks x87
+// present before XRSTOR, so that stale control word came back. The kernel
+// now completes the area from the initial state (bit 0 set) first.
+//
+// The sequence: a thread loads control word 0x027F and spins; a signal from
+// another thread (delivered through an interrupt, with a real saved FPU
+// state) saves 0x027F. Then XRSTOR with only x87 requested and XSTATE_BV 0
+// puts x87 into its initial state (0x037F, not in use), and a second stop
+// (a signal, or a debugger's get/set) sees the buffer: on the old kernel
+// 0x027F with bit 0 clear, then loaded back; now 0x037F with bit 0 set.
 
-static volatile int sX87Fpe;
-static volatile bool sX87Spin;
+static volatile int sX87Phase;
+static volatile unsigned int sX87ContextControl;
+static volatile uint64 sX87ContextBV;
+static uint8 sX87InitArea[1024] __attribute__((aligned(64)));
 
 
 static void
-x87_fpe_handler(int, siginfo_t*, void*)
+x87_cpuid(uint32 leaf, uint32 subleaf, uint32* regs)
 {
-	sX87Fpe = 1;
-	_exit(12);
+	asm volatile("cpuid" : "=a"(regs[0]), "=b"(regs[1]), "=c"(regs[2]),
+		"=d"(regs[3]) : "a"(leaf), "c"(subleaf));
+}
+
+
+/*!	Whether the stale-area case can happen on this CPU: OSXSAVE and XSAVEC
+	(which the kernel then uses), and XSAVEC skipping x87 in its initial
+	state. -1: no XSAVE at all.
+*/
+static int
+x87_cpu_skips_initial_x87()
+{
+	uint32 regs[4];
+	x87_cpuid(1, 0, regs);
+	if ((regs[2] & (1u << 27)) == 0)
+		return -1;
+	x87_cpuid(0xd, 1, regs);
+	if ((regs[0] & 2) == 0)
+		return 0;		// no XSAVEC: the kernel's XSAVE writes the area
+	static uint8 area[4096] __attribute__((aligned(64)));
+	unsigned short cw = 0x027F;
+	asm volatile("fldcw %0" : : "m"(cw));
+	memset(sX87InitArea, 0, sizeof(sX87InitArea));
+	asm volatile("xrstor64 %0" : : "m"(sX87InitArea), "a"(1), "d"(0));
+	memset(area, 0, sizeof(area));
+	asm volatile("xsavec64 %0" : "=m"(area) : "a"(3), "d"(0));
+	uint64 bv;
+	memcpy(&bv, area + 512, sizeof(bv));
+	return (bv & 1) == 0 ? 1 : 0;
 }
 
 
 static void
-x87_noop_handler(int)
+x87_usr1_handler(int, siginfo_t*, void* _context)
 {
-}
-
-
-//! 67: control word 0x037F and no SIGFPE; 11: another control word
-static status_t
-x87_check()
-{
-	unsigned short cw = 0;
-	asm volatile("fnstcw %0" : "=m"(cw));
-	volatile long double a = 1.0L, b = 3.0L;
-	volatile long double c = a / b;
-	asm volatile("fwait");
-	(void)c;
-	if (cw != 0x037F) {
-		printf("CE-INFO renguin: x87 control word %#x after the return\n", cw);
-		fflush(stdout);
-		return 11;
+	ucontext_t* context = (ucontext_t*)_context;
+	if (sX87Phase == 1)
+		sX87Phase = 2;
+	else if (sX87Phase == 3) {
+		sX87ContextControl = context->uc_mcontext.fpu.fp_fxsave.control;
+		sX87ContextBV = context->uc_mcontext.fpu.fp_xstate.bv;
+		sX87Phase = 4;
 	}
-	return sX87Fpe ? 12 : 67;
 }
 
 
-static status_t
-x87_signal_thread(void*)
+static bool
+x87_wait_phase(int phase, bigtime_t timeout)
 {
-	// no x87 instruction before the signal
-	raise(SIGUSR1);
-	return x87_check();
+	bigtime_t end = system_time() + timeout;
+	while (sX87Phase < phase) {
+		if (system_time() > end)
+			return false;
+	}
+	return true;
 }
 
 
+//! The thread: steps 1-3, then the control word it has (or 0 on a timeout).
 static status_t
-x87_spin_thread(void*)
+x87_thread(void* cookie)
 {
-	bigtime_t end = system_time() + 3000000;
-	while (sX87Spin && system_time() < end)
-		;
-	return x87_check();
+	bool timed = cookie != NULL;
+		// debugger variant: step 3 is a fixed-length spin
+	unsigned short cw = 0x027F;
+	asm volatile("fldcw %0" : : "m"(cw));
+	sX87Phase = 1;
+	if (!x87_wait_phase(2, 3000000))
+		return 0;
+	memset(sX87InitArea, 0, sizeof(sX87InitArea));
+	asm volatile("xrstor64 %0" : : "m"(sX87InitArea), "a"(1), "d"(0));
+	sX87Phase = 3;
+	if (timed) {
+		bigtime_t end = system_time() + 2000000;
+		while (system_time() < end)
+			;
+	} else if (!x87_wait_phase(4, 3000000))
+		return 0;
+	cw = 0;
+	asm volatile("fnstcw %0" : "=m"(cw));
+	return cw;
 }
 
 
+struct x87_result {
+	unsigned int	control_after;
+	unsigned int	context_control;
+	uint64			context_bv;
+	thread_id		thread;
+};
+
+
+/*!	Runs the thread in a forked child. Without \a debugger the child sends
+	both signals itself; with it the parent stops the thread during step 3.
+	Results go to \a fd.
+*/
 static void
-x87_child_common()
+x87_child(int fd, bool debugger)
 {
 	struct sigaction action;
 	memset(&action, 0, sizeof(action));
-	action.sa_sigaction = x87_fpe_handler;
+	action.sa_sigaction = x87_usr1_handler;
 	action.sa_flags = SA_SIGINFO;
-	sigaction(SIGFPE, &action, NULL);
-	signal(SIGUSR1, x87_noop_handler);
+	sigaction(SIGUSR1, &action, NULL);
+
+	x87_result result = {};
+	thread_id thread = spawn_thread(x87_thread, "x87 probe",
+		B_NORMAL_PRIORITY, debugger ? (void*)1 : NULL);
+	result.thread = thread;
+	if (thread < 0 || resume_thread(thread) != B_OK)
+		_exit(7);
+	if (!x87_wait_phase(1, 3000000))
+		_exit(8);
+	snooze(20000);
+	send_signal(thread, SIGUSR1);
+	if (!x87_wait_phase(3, 3000000))
+		_exit(9);
+	if (debugger) {
+		write(fd, &result, sizeof(result));
+			// the thread's ID: the parent stops it now
+	} else {
+		snooze(20000);
+		send_signal(thread, SIGUSR1);
+	}
+	status_t controlAfter = 0;
+	wait_for_thread(thread, &controlAfter);
+	result.control_after = controlAfter;
+	result.context_control = sX87ContextControl;
+	result.context_bv = sX87ContextBV;
+	write(fd, &result, sizeof(result));
+	_exit(0);
 }
 
 
 static void
-x87_signal_child()
+x87_report(const char* name, bool ran, const x87_result& result, int skips,
+	const char* what)
 {
-	x87_child_common();
-	thread_id thread = spawn_thread(x87_signal_thread, "x87 signal",
-		B_NORMAL_PRIORITY, NULL);
-	status_t result = 7;
-	if (thread < 0 || resume_thread(thread) != B_OK
-		|| wait_for_thread(thread, &result) != B_OK)
-		_exit(7);
-	_exit(result);
+	char cpu[160];
+	if (skips < 0)
+		strlcpy(cpu, "no XSAVE on this CPU", sizeof(cpu));
+	else if (skips == 0) {
+		strlcpy(cpu, "completion not exercised on this CPU (XSAVE writes "
+			"the x87 area)", sizeof(cpu));
+	} else {
+		snprintf(cpu, sizeof(cpu), "completion exercised (XSAVEC skips x87 "
+			"in its initial state); %s: control word %#x, XSTATE_BV %#lx",
+			what, result.context_control,
+			(unsigned long)result.context_bv);
+	}
+	report(name, ran && result.control_after == 0x037F,
+		"control word %#x after the return (want 0x037F); %s",
+		result.control_after, cpu);
 }
 
 
-/*!	A debugger stops a fresh thread spinning in userland, reads its CPU
-	state and sets it back unchanged; the thread must then still have
-	FNINIT's control word.
-*/
+static void
+x87_signal_check()
+{
+	int skips = x87_cpu_skips_initial_x87();
+	int fds[2];
+	if (pipe(fds) != 0) {
+		report("x87.signal_initial_cw", false, "pipe: %s", strerror(errno));
+		return;
+	}
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		close(fds[0]);
+		x87_child(fds[1], false);
+	}
+	close(fds[1]);
+	x87_result result = {};
+	bool ran = child >= 0
+		&& read(fds[0], &result, sizeof(result)) == sizeof(result);
+	close(fds[0]);
+	int status = -1;
+	while (child >= 0 && waitpid(child, &status, 0) < 0 && errno == EINTR)
+		;
+	if (!ran) {
+		report("x87.signal_initial_cw", false, "the probe did not finish "
+			"(wait status %#x)", status);
+		return;
+	}
+	x87_report("x87.signal_initial_cw", ran, result, skips,
+		"the second handler's context");
+}
+
+
 static void
 x87_debugger_check()
 {
-	int pipeFds[2];
-	if (pipe(pipeFds) != 0) {
+	int skips = x87_cpu_skips_initial_x87();
+	int fds[2];
+	if (pipe(fds) != 0) {
 		report("x87.debugger_initial_cw", false, "pipe: %s", strerror(errno));
 		return;
 	}
+	fflush(stdout);
 	pid_t child = fork();
 	if (child == 0) {
-		x87_child_common();
-		sX87Spin = true;
-		thread_id thread = spawn_thread(x87_spin_thread, "x87 spin",
-			B_NORMAL_PRIORITY, NULL);
-		write(pipeFds[1], &thread, sizeof(thread));
-		status_t result = 7;
-		if (thread < 0 || resume_thread(thread) != B_OK
-			|| wait_for_thread(thread, &result) != B_OK)
-			_exit(7);
-		_exit(result);
+		close(fds[0]);
+		x87_child(fds[1], true);
 	}
-	thread_id thread = -1;
-	if (child < 0 || read(pipeFds[0], &thread, sizeof(thread))
-			!= sizeof(thread) || thread < 0) {
-		report("x87.debugger_initial_cw", false, "no child thread");
+	close(fds[1]);
+	x87_result result = {};
+	if (child < 0
+		|| read(fds[0], &result, sizeof(result)) != sizeof(result)) {
+		report("x87.debugger_initial_cw", false, "no probe thread");
+		close(fds[0]);
 		return;
 	}
-	close(pipeFds[0]);
-	close(pipeFds[1]);
-	snooze(200000);
+	thread_id thread = result.thread;
+	snooze(50000);
 
-	unsigned int readControl = 0;
-	uint64 readXstateBV = 0;
 	port_id port = create_port(10, "x87 debugger");
 	port_id nub = install_team_debugger(child, port);
 	bool stopped = false, set = false;
+	unsigned int readControl = 0;
+	uint64 readBV = 0;
 	if (nub >= 0 && debug_thread(thread) == B_OK) {
-		bigtime_t end = system_time() + 2000000;
+		bigtime_t end = system_time() + 1000000;
 		while (!stopped && system_time() < end) {
 			debug_debugger_message_data message;
 			int32 code;
@@ -1925,7 +2041,7 @@ x87_debugger_check()
 		delete_port(reply);
 		if (set) {
 			readControl = state.cpu_state.extended_registers.fp_fxsave.control;
-			readXstateBV = state.cpu_state.extended_registers.fp_xstate.bv;
+			readBV = state.cpu_state.extended_registers.fp_xstate.bv;
 			debug_nub_set_cpu_state change;
 			change.thread = thread;
 			change.cpu_state = state.cpu_state;
@@ -1940,15 +2056,20 @@ x87_debugger_check()
 		remove_team_debugger(child);
 	delete_port(port);
 
+	bool ran = read(fds[0], &result, sizeof(result)) == sizeof(result);
+	close(fds[0]);
 	int status = -1;
 	while (waitpid(child, &status, 0) < 0 && errno == EINTR)
 		;
-	report("x87.debugger_initial_cw", stopped && set
-			&& WIFEXITED(status) && WEXITSTATUS(status) == 67,
-		"stopped %d, state set %d, wait status %#x (want exit 67: control "
-		"word 0x037F, no SIGFPE; 11 another control word, 12 SIGFPE); the "
-		"state read: control word %#x, XSTATE_BV %#lx", stopped, set, status,
-		readControl, (unsigned long)readXstateBV);
+	if (!stopped || !set || !ran) {
+		report("x87.debugger_initial_cw", false, "stopped %d, state set %d, "
+			"probe finished %d (wait status %#x)", stopped, set, ran, status);
+		return;
+	}
+	result.context_control = readControl;
+	result.context_bv = readBV;
+	x87_report("x87.debugger_initial_cw", ran, result, skips,
+		"the state the debugger read");
 }
 
 
@@ -1995,13 +2116,7 @@ run_ia32_native_checks()
 
 	debugger_state_check();
 
-	status = in_child(x87_signal_child);
-	report("x87.signal_initial_cw",
-		WIFEXITED(status) && WEXITSTATUS(status) == 67,
-		"wait status %#x (want exit 67: a thread that never used x87 has "
-		"control word 0x037F after a signal handler, and an inexact long "
-		"double division raises no SIGFPE; 11 another control word, 12 "
-		"SIGFPE)", status);
+	x87_signal_check();
 	x87_debugger_check();
 }
 
