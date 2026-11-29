@@ -21,7 +21,11 @@
 #                     ~/ports links to /Ports/ports; a 16 GB swap file on it
 #                     (from the next boot) and the build wrapper
 #                     /Ports/build.sh <name> <haikuporter args> (output in
-#                     /Ports/<name>.log, exit status in /Ports/<name>.status)
+#                     /Ports/<name>.log, exit status in /Ports/<name>.status),
+#                     which refuses to build (status 65) unless the
+#                     haikuports tree matches RengaPorts main: see
+#                     tools/renga/buildvm-ports (sync, check). Safe to run
+#                     again; it only reinstalls the wrapper then
 #   ssh [command]     run a command in the guest (or an interactive shell)
 #   put <host> <guest> / get <guest> <host>   copy files (scp)
 #   screendump <file.png>   screenshot of the guest display (QEMU monitor)
@@ -336,28 +340,9 @@ setup)
 		swap_volume_capacity $capacity
 		EOF
 	fi
-	# the build wrapper: /Ports/build.sh <name> <haikuporter arguments>
-	guest 'cat > /Ports/build.sh && chmod +x /Ports/build.sh' <<-'EOF'
-	#!/bin/sh
-	# Runs HaikuPorter in ~/ports/haikuports: output in /Ports/<name>.log,
-	# exit status in /Ports/<name>.status once it is done. <name> is letters,
-	# digits, ".", "_", "+" and "-", not starting with "." or "-".
-	name=${1:-}
-	case $name in
-	""|.*|-*|*[!A-Za-z0-9._+-]*)
-		echo "usage: build.sh <name> <haikuporter arguments> (bad name \"$name\")" >&2
-		exit 64 ;;
-	esac
-	shift
-	export TMPDIR=/Ports/tmp
-	cd /boot/home/ports/haikuports || exit 1
-	rm -f "/Ports/$name.status"
-	date +"start %s %c" > "/Ports/$name.log"
-	haikuporter "$@" >> "/Ports/$name.log" 2>&1 < /dev/null
-	rc=$?
-	date +"end %s %c" >> "/Ports/$name.log"
-	echo $rc > "/Ports/$name.status"
-	EOF
+	# the build wrapper /Ports/build.sh <name> <haikuporter args> and the
+	# ports check it runs first (/Ports/renga-ports), from buildvm-ports
+	"$(dirname "$0")/buildvm-ports" install
 	renga_note "data volume ready; restart (stop, start) to move swap to it"
 	;;
 
