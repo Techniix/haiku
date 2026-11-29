@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- Renguin test page (renguin_test chrome.usable_video_file, batch 16):
+     plays the local video file named after "#" (the clip media.html
+     downloaded) and logs to the console
+       renguin-file-video-ok frames <n> time <s>
+       renguin-media-error <what> -->
+<html>
+<head><meta charset="utf-8"><title>Renguin Chromium playback test</title></head>
+<body>
+<video id="video" muted playsinline width="160" height="120"></video>
+<script>
+"use strict";
+const video = document.getElementById("video");
+let reported = false;
+video.ontimeupdate = () => {
+	const quality = video.getVideoPlaybackQuality();
+	if (!reported && video.currentTime >= 1.0
+			&& quality.totalVideoFrames >= 10) {
+		reported = true;
+		console.log("renguin-file-video-ok frames " + quality.totalVideoFrames
+			+ " time " + video.currentTime.toFixed(2));
+	}
+};
+video.onerror = () => console.log("renguin-media-error video "
+	+ (video.error ? video.error.code + " " + video.error.message
+		: "unknown"));
+video.src = location.hash.substring(1);
+video.play().catch((error) => console.log("renguin-media-error play "
+	+ error));
+</script>
+</body>
+</html>

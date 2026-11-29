@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<!-- Renguin test page (renguin_test chrome.usable_*, batch 16): Linux
+     Chromium in a window. Logs its results to the console, which the
+     browser writes to stderr with --enable-logging=stderr:
+       renguin-size <outer w>x<h> inner <w>x<h> dpr <ratio>
+       renguin-script-ok <n>           the page's script ran
+       renguin-video-ok frames <n> time <s>
+                                        a clip recorded here (canvas,
+                                        MediaRecorder, VP8) played back in a
+                                        <video>: software encode and decode
+       renguin-download-started <bytes> the clip saved as a download
+                                        (renguin-clip.webm in Downloads)
+       renguin-media-error <what>       something failed
+     No network: everything is made in the page. -->
+<html>
+<head><meta charset="utf-8"><title>Renguin Chromium media test</title></head>
+<body>
+<canvas id="canvas" width="160" height="120"></canvas>
+<video id="video" muted playsinline width="160" height="120"></video>
+<p id="state">script did not run</p>
+<script>
+"use strict";
+function say(text) {
+	document.getElementById("state").textContent = text;
+	console.log(text);
+}
+say("renguin-script-ok " + [3, 1, 2].sort().join(""));
+// the window's size once it is mapped (outer: the Wayland window)
+setTimeout(() => console.log("renguin-size " + outerWidth + "x" + outerHeight
+	+ " inner " + innerWidth + "x" + innerHeight + " dpr "
+	+ devicePixelRatio), 1500);
+
+const canvas = document.getElementById("canvas");
+const context = canvas.getContext("2d");
+let frame = 0;
+const painter = setInterval(() => {
+	context.fillStyle = frame % 25 < 12 ? "#2060d0" : "#d0a020";
+	context.fillRect(0, 0, 160, 120);
+	context.fillStyle = "#ffffff";
+	context.fillRect((frame * 4) % 160, 50, 20, 20);
+	frame++;
+}, 40);
+
+const type = "video/webm;codecs=vp8";
+if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported(type)) {
+	say("renguin-media-error no MediaRecorder for " + type);
+} else {
+	const recorder = new MediaRecorder(canvas.captureStream(25),
+		{ mimeType: type });
+	const chunks = [];
+	recorder.ondataavailable = (event) => chunks.push(event.data);
+	recorder.onerror = (event) => say("renguin-media-error recorder "
+		+ event.error);
+	recorder.onstop = () => {
+		clearInterval(painter);
+		const blob = new Blob(chunks, { type: "video/webm" });
+		const url = URL.createObjectURL(blob);
+
+		// the download: the recorded clip into the Downloads folder
+		const link = document.createElement("a");
+		link.href = url;
+		link.download = "renguin-clip.webm";
+		document.body.appendChild(link);
+		link.click();
+		console.log("renguin-download-started " + blob.size);
+
+		// playback of the same clip
+		const video = document.getElementById("video");
+		let reported = false;
+		video.ontimeupdate = () => {
+			const quality = video.getVideoPlaybackQuality();
+			if (!reported && video.currentTime >= 1.0
+					&& quality.totalVideoFrames >= 10) {
+				reported = true;
+				console.log("renguin-video-ok frames "
+					+ quality.totalVideoFrames + " time "
+					+ video.currentTime.toFixed(2));
+			}
+		};
+		video.onerror = () => say("renguin-media-error video "
+			+ (video.error ? video.error.code + " " + video.error.message
+				: "unknown"));
+		video.src = url;
+		video.play().catch((error) => say("renguin-media-error play "
+			+ error));
+	};
+	recorder.start(500);
+	setTimeout(() => recorder.stop(), 3000);
+}
+</script>
+</body>
+</html>

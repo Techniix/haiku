@@ -76,6 +76,11 @@
 	                           renguin.conf) in a window on Renga's
 	                           compositor, its renderer runs the page
 	                           and it is still running after 90 s
+	  chrome.usable_*          (batch 16) Chromium usable in a window:
+	                           zygote, renderer and GPU processes, the
+	                           page's script, the window size, video,
+	                           downloads to ~/Downloads, a clean quit
+	                           (run_chromium_usable())
 	  libc-ipc ... libc-xattr  (batch 10, static glibc programs in
 	                           linux/expected.txt) POSIX timers and System
 	                           V IPC, abstract AF_UNIX names, the vDSO,
@@ -108,6 +113,9 @@
 #include <Path.h>
 #include <debugger.h>
 #include <image.h>
+
+#include <Application.h>
+#include <WindowInfo.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -570,9 +578,11 @@ run_chromium_dump(const char* name, const char* extraFlags,
 	bool informational)
 {
 	// 150 s at most; a dump of the small local page takes 55-85 s in QEMU
+	// without KVM (2-15 s with it). Batch 16: the flags are only what the
+	// sandbox needs (--no-sandbox) and what a test asks for.
 	std::string command = "rm -rf /tmp/rg-chrome; cd /tmp && "
 		"{ timeout 150 /bin/linux /bin/sh -c '/usr/lib/chromium/chromium "
-		"--headless --no-sandbox --no-zygote --in-process-gpu --disable-gpu "
+		"--headless --no-sandbox "
 		"--disable-dev-shm-usage --no-first-run "
 		"--user-data-dir=/tmp/rg-chrome --enable-logging=stderr "
 		+ std::string(extraFlags) + " --dump-dom "
@@ -637,6 +647,27 @@ run_chromium_dump(const char* name, const char* extraFlags,
 }
 
 
+/*!	Batch 16 (review of PR 63): ends every Linux Chromium process (and its
+	crash handler) natively; returns how many there were. Haiku keeps the
+	host path of a team's binary in its arguments, which name
+	".../usr/lib/chromium/".
+*/
+static int
+kill_chromium_teams()
+{
+	int killed = 0;
+	team_info team;
+	int32 cookie = 0;
+	while (get_next_team_info(&cookie, &team) == B_OK) {
+		if (strstr(team.args, "/usr/lib/chromium/") != NULL
+			&& kill_team(team.team) == B_OK) {
+			killed++;
+		}
+	}
+	return killed;
+}
+
+
 /*!	Batch 12 (hardware report, 2026-11-21): plain "chromium" in a window,
 	with Chromium's process model and Alpine's launcher (so the flags of
 	/etc/chromium/renguin.conf, without --single-process), on Renga's
@@ -672,12 +703,15 @@ run_chromium_window(const char* name, int seconds)
 		"rc=$?; echo linux-status $rc >&2; exit $rc' "
 		"> /dev/null 2> /tmp/rg-chrome-win.err; "
 		"printf 'CE-RC:%%d\\n' $?; }; "
-		"timeout 20 /bin/linux pkill -f /usr/lib/chromium/chromium; "
+		"true; "
 		"%s/bin/busybox grep -c -E 'CONSOLE.*renguin-chromium-ok 123 number "
 		"42' /tmp/rg-chrome-win.err", seconds, kRoot);
 	bigtime_t started = system_time();
 	std::string output = run_with_heartbeat(command);
 	bigtime_t took = system_time() - started;
+	// what is left of it (pkill -f cannot find it: Renguin's
+	// /proc/<pid>/cmdline of another process is a 64-character copy)
+	kill_chromium_teams();
 	int status = -1;
 	size_t marker = output.find("CE-RC:");
 	if (marker != std::string::npos)
@@ -715,6 +749,234 @@ run_chromium_window(const char* name, int seconds)
 }
 
 
+//! The value of "RESULT <key> <value>" in \a output ("" if missing).
+static std::string
+result_value(const std::string& output, const char* key)
+{
+	std::string marker = std::string("RESULT ") + key + " ";
+	size_t start = output.find(marker);
+	if (start == std::string::npos)
+		return "";
+	start += marker.size();
+	size_t end = output.find('\n', start);
+	return output.substr(start, end == std::string::npos ? std::string::npos
+		: end - start);
+}
+
+
+/*!	The size of the compositor's window whose title contains \a title, as
+	app_server has it (the frame without Renga's border and tab), as
+	"<w>x<h>"; "none" if there is none.
+*/
+static std::string
+compositor_window_size(const char* title)
+{
+	team_info team;
+	int32 cookie = 0;
+	while (get_next_team_info(&cookie, &team) == B_OK) {
+		if (strstr(team.args, "wayland_compositor") == NULL)
+			continue;
+		int32 count = 0;
+		int32* tokens = get_token_list(team.team, &count);
+		std::string size = "none";
+		for (int32 i = 0; tokens != NULL && i < count; i++) {
+			client_window_info* info = get_window_info(tokens[i]);
+			if (info == NULL)
+				continue;
+			if (strstr(info->name, title) != NULL) {
+				size = std::to_string(info->window_right - info->window_left
+					+ 1) + "x" + std::to_string(info->window_bottom
+					- info->window_top + 1);
+			}
+			free(info);
+		}
+		free(tokens);
+		return size;
+	}
+	return "none (no compositor)";
+}
+
+
+//! Lines of the kernel log that report a fault of a Linux Chromium thread.
+static int
+chromium_faults_logged(bool all = false)
+{
+	std::string count = run(all
+		? "grep -c 'foreign ABI fault: thread [0-9]* (team' /var/log/syslog "
+			"2>/dev/null"
+		: "grep -c 'foreign ABI fault: thread .*(team [0-9]*, chromium)' "
+			"/var/log/syslog 2>/dev/null");
+	return atoi(count.c_str());
+}
+
+
+/*!	Batch 16: Linux Chromium usable in a window (root chrome/usable.sh, the
+	pages media.html and play.html), with the flags users get (Alpine's
+	launcher and /etc/chromium/renguin.conf: no sandbox, the zygote and the
+	GPU process as on Linux). Nothing needs a network.
+	  chrome.usable_processes   a zygote, a renderer and exactly one GPU
+	                            process start with no GPU process failure
+	                            (process tree from /proc/<pid>/status; the
+	                            GPU process's own log line)
+	  chrome.usable_script      the page's script ran
+	  chrome.usable_window_size --window-size=900,700 is the size of the
+	                            compositor's window (app_server's frame,
+	                            without Renga's border and tab)
+	  chrome.usable_video       a clip recorded in the page (canvas,
+	                            MediaRecorder, VP8) plays in a <video>:
+	                            at least 10 frames and 1 s
+	  chrome.usable_download    that clip (a blob download) and a
+	                            loopback HTTP attachment (busybox nc) are
+	                            complete in ~/Downloads, nothing partial
+	  chrome.usable_video_file  a second browser plays the downloaded
+	                            clip from ~/Downloads (file://)
+	  chrome.usable_quit        both browsers end on SIGTERM with status
+	                            0 within 30 s, leave no Chromium process
+	                            (counted from /proc: pgrep -f cannot see
+	                            them) and no crash dump, their logs report
+	                            no crashed or failed child, and no Linux
+	                            thread faulted during the run (the
+	                            kernel's fault log holds 64 per boot: a
+	                            full log fails the check)
+*/
+static void
+run_chromium_usable()
+{
+	const char* socketPath = "/tmp/xdg-runtime/wayland-0";
+	if (access(socketPath, F_OK) != 0) {
+		report("chrome.usable_script", false, "no Wayland compositor (%s "
+			"missing)", socketPath);
+		return;
+	}
+	int faultsBefore = chromium_faults_logged(true);
+	// usable.sh says when its page is up (/tmp/rg-chrome-use.ready); the
+	// window is measured here, on Renga's side, and the size handed back
+	static volatile bool sUsableDone;
+	sUsableDone = false;
+	// get_token_list() and get_window_info() need an app_server connection
+	BApplication* application = be_app == NULL
+		? new BApplication("application/x-vnd.Renga-renguin_test") : NULL;
+	unlink("/tmp/rg-chrome-use.ready");
+	unlink("/tmp/rg-chrome-use.window");
+	pthread_t measurer;
+	pthread_create(&measurer, NULL, [](void*) -> void* {
+		while (!sUsableDone
+			&& access("/tmp/rg-chrome-use.ready", F_OK) != 0) {
+			snooze(200000);
+		}
+		if (sUsableDone)
+			return NULL;
+		std::string size = compositor_window_size(
+			"Renguin Chromium media test");
+		FILE* file = fopen("/tmp/rg-chrome-use.window", "w");
+		if (file != NULL) {
+			fprintf(file, "%s\n", size.c_str());
+			fclose(file);
+		}
+		return NULL;
+	}, NULL);
+	bigtime_t started = system_time();
+	std::string output = run_with_heartbeat("cd /tmp && timeout 400 "
+		"/bin/linux /bin/sh /opt/renguin-data/chrome/usable.sh 2>&1");
+	bigtime_t took = system_time() - started;
+	sUsableDone = true;
+	pthread_join(measurer, NULL);
+	delete application;
+	int faults = chromium_faults_logged(true) - faultsBefore;
+
+	std::string processes = result_value(output, "processes");
+	int zygote = 0, renderer = 0, gpu = 0, utility = 0, gpuFailures = -1;
+	sscanf(processes.c_str(), "zygote=%d renderer=%d gpu=%d utility=%d "
+		"gpu_failures=%d", &zygote, &renderer, &gpu, &utility, &gpuFailures);
+	// one GPU process start and no GPU process failure (a restart shows as
+	// a second start)
+	report("chrome.usable_processes", zygote >= 1 && renderer >= 1
+			&& gpu == 1 && gpuFailures == 0, "%s (%.1f s for the whole run)",
+		processes.c_str(), took / 1000000.0);
+
+	std::string script = result_value(output, "script");
+	report("chrome.usable_script", script.find("renguin-script-ok 123")
+		== 0, "[%s]", script.c_str());
+
+	// --window-size is the window as Chromium draws it (its tab strip,
+	// toolbar and page; Renga adds its border and tab outside), measured
+	// on the compositor's side. Chromium's own outerWidth/outerHeight count
+	// the shadow insets of its client-side frame, which it does not draw
+	// with Renga's frame (batch 16, screenshot of run 20261128-174931), so
+	// they are only reported.
+	std::string window = result_value(output, "window");
+	std::string size = result_value(output, "size");
+	report("chrome.usable_window_size", window == "900x700",
+		"compositor window %s (want 900x700 for --window-size=900,700); "
+		"page [%s]", window.c_str(), size.c_str());
+
+	std::string video = result_value(output, "video");
+	std::string mediaError = result_value(output, "media_error");
+	report("chrome.usable_video", video.find("renguin-video-ok") == 0
+		&& mediaError.empty(), "[%s]%s%s", video.c_str(),
+		mediaError.empty() ? "" : " ", mediaError.c_str());
+
+	std::string clip = result_value(output, "download_clip");
+	std::string http = result_value(output, "download_http");
+	std::string partial = result_value(output, "partial");
+	int clipStarted = -1, clipFile = -2, httpFile = -1, httpWant = -2;
+	sscanf(clip.c_str(), "started=%d file=%d", &clipStarted, &clipFile);
+	sscanf(http.c_str(), "file=%d want=%d", &httpFile, &httpWant);
+	report("chrome.usable_download", clipStarted > 0
+			&& clipStarted == clipFile && httpFile == httpWant
+			&& partial == "0", "clip %s, http %s, partial %s",
+		clip.c_str(), http.c_str(), partial.c_str());
+
+	std::string fileVideo = result_value(output, "file_video");
+	std::string fileError = result_value(output, "file_media_error");
+	report("chrome.usable_video_file", fileVideo.find(
+			"renguin-file-video-ok") == 0, "[%s]%s%s", fileVideo.c_str(),
+		fileError.empty() ? "" : " ", fileError.c_str());
+
+	std::string first = result_value(output, "quit_first");
+	std::string second = result_value(output, "quit_second");
+	// the kernel logs at most 64 faults of Linux threads per boot
+	// (foreign_personality_fault()): past that, faults are not counted
+	const int kFaultLogCap = 64;
+	bool faultsCounted = faultsBefore + faults < kFaultLogCap;
+	bool clean = first.find("rc=0 ") == 0 && second.find("rc=0 ") == 0
+		&& first.find(" left=0 dumps=0 crashes=0") != std::string::npos
+		&& second.find(" left=0 dumps=0 crashes=0") != std::string::npos
+		&& faults == 0 && faultsCounted;
+	report("chrome.usable_quit", clean, "first [%s], second [%s], %d "
+		"Linux thread faults logged during the run%s (%d before; the kernel "
+		"logs at most %d per boot)", first.c_str(), second.c_str(), faults,
+		faultsCounted ? "" : ", LOG FULL: faults not counted",
+		faultsBefore, kFaultLogCap);
+
+	if (output.find("RESULT done") == std::string::npos
+		|| !clean || video.empty() || fileVideo.empty()) {
+		// the whole script output says why
+		size_t start = 0;
+		while (start < output.size()) {
+			size_t end = output.find('\n', start);
+			if (end == std::string::npos)
+				end = output.size();
+			if (end > start) {
+				printf("CE-INFO renguin chrome.usable: %s\n",
+					output.substr(start, end - start).c_str());
+			}
+			start = end + 1;
+		}
+	} else {
+		size_t start = 0;
+		while ((start = output.find("INFO ", start)) != std::string::npos) {
+			size_t end = output.find('\n', start);
+			printf("CE-INFO renguin chrome.usable: %s\n", output.substr(
+				start + 5, end == std::string::npos ? std::string::npos
+					: end - start - 5).c_str());
+			start = end == std::string::npos ? output.size() : end;
+		}
+	}
+	fflush(stdout);
+}
+
+
 static void
 run_chromium_check()
 {
@@ -727,7 +989,8 @@ run_chromium_check()
 	}
 	// Everything in the browser process (renderer, network and GPU
 	// threads): works under Renguin.
-	run_chromium_dump("chrome.dump_dom", "--single-process", false);
+	run_chromium_dump("chrome.dump_dom", "--single-process --disable-gpu",
+		false);
 	// Chromium's normal process model (browser, renderer and utility
 	// processes over Mojo). Batch 3: worked in 3 of 5 runs; the failing
 	// runs' children "terminated after 15 seconds with no connection".
@@ -737,6 +1000,9 @@ run_chromium_check()
 	// finish launching (Unpause of the child's channel) within Chromium's
 	// 15 s connection timeout. Renguin now applies Chromium's thread nice
 	// values (background threads lower), and the check runs five times.
+	// Batch 16: with the zygote and the GPU process too (no --no-zygote,
+	// --in-process-gpu or --disable-gpu any more: SCM_CREDENTIALS,
+	// capset() and /proc/<pid>/task's link count).
 	int works = 0;
 	const int kRuns = 5;
 	for (int i = 0; i < kRuns; i++) {
@@ -744,7 +1010,10 @@ run_chromium_check()
 			works++;
 	}
 	report("chrome.dump_dom_multi", works == kRuns, "%d of %d runs",
-		works, kRuns);	run_chromium_window("chrome.window_multi", 90);
+		works, kRuns);
+	run_chromium_window("chrome.window_multi", 90);
+	// batch 16: the compositor run_chromium_window() started is still up
+	run_chromium_usable();
 }
 
 
