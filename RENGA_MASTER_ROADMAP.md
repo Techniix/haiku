@@ -650,7 +650,7 @@ Each entry is the single source of status for its component. Fields: Upstream ma
 | Risk | Medium |
 | Testing status | No Wi-Fi device in QEMU: only packaging is checked there (`linuxkpi.mt7921e_packaged`, `linuxkpi.firmware_packaged`). Hardware: LinuxKPI_HaikuOS `stage-c` on the MT7922 `14c3:0616`, 2026-11-07 |
 | Next milestone | Hardware Tested with the Renga build |
-| Recommended next action | Maintainer: `WIFI-HARDWARE-TEST.md` |
+| Recommended next action | Maintainer: `WIFI-HARDWARE-TEST.md` Batch 16: wifi-stats counters fixed (packets, bytes, signal and acknowledgements counted by LinuxKPI as mac80211 does; rates from unicast data only, not beacons; beacon losses; `wifi.counters_*`); hardware test list in the batch 16 Wi-Fi PRs. |
 | Links | `F-26`; LinuxKPI_HaikuOS `docs/TESTING.md` |
 
 **Wi-Fi fix image (2026-11-13), QEMU and unit tested only, needs hardware:** the first real-hardware run of the in-tree `mt7921e` scanned fine, but joining WPA2 failed ("Permission denied"): Renga images had no `wpa_supplicant` (upstream adds it only in nightly/release profiles); now the nightly packages are in renga-* images (`wifi.wpa_supplicant`). Networks are listed once per name and security (strongest signal, joined by name; "Show each access point" option); `hw_crypto` is "Card does the encryption" in LinuxKPI Manager, off by default; RX A-MPDU clearing left as FreeBSD has it. NetworkStatus shows the link type, bars, state and VPN, with an internet check against `http://detectportal.firefox.com/success.txt` (Mozilla's portal check: non-profit, worldwide, plain HTTP so portals can intercept it; URL configurable, off switch in the Network preferences).

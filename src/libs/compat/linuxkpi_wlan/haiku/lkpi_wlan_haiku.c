@@ -186,6 +186,8 @@ lkpi_wlan_stats_vap(struct lkpi_reply *r, struct ieee80211vap *vap)
 	LKPI_STAT(r, st, ampdu_bar_tx);
 	LKPI_STAT(r, st, ampdu_bar_oow);
 	LKPI_STAT(r, st, ampdu_bar_rx);
+	/* Renga: net80211's own beacon-miss handling (sta_beacon_miss()) */
+	LKPI_STAT(r, st, beacon_miss);
 	/* transmit */
 	LKPI_STAT(r, st, tx_nobuf);
 	LKPI_STAT(r, st, tx_nonode);
