@@ -1649,11 +1649,15 @@ forge_state_child()
 	sigaction(SIGUSR1, &action, NULL);
 	action.sa_sigaction = segv_exit_handler;
 	sigaction(SIGSEGV, &action, NULL);
-	raise(SIGUSR1);
+	int result = raise(SIGUSR1);
+	unsigned int mxcsr = current_mxcsr();
+	printf("CE-INFO renguin: ia32 forge %d: raise %d, mxcsr %#x\n",
+		sForgeKind, result, mxcsr);
+	fflush(stdout);
 	if (sForgeKind == FORGE_RIP)
 		_exit(9);		// the forged address was taken as is
 	// survived the FPU state: MXCSR's reserved bits must be clear
-	_exit((current_mxcsr() & 0xffff0000) == 0 ? 64 : 9);
+	_exit((mxcsr & 0xffff0000) == 0 ? 64 : 10);
 }
 
 
