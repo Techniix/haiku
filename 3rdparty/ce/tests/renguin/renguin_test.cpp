@@ -2235,22 +2235,21 @@ main()
 	// "rg-<ESC>[7m-\-<0x01>" under a LOG filter for getppid; the kernel's
 	// seccomp line names it with those bytes escaped (seccomp.cpp,
 	// log_action()), never raw
-	// (syslog_daemon may write the line a little later: up to 20 s)
-	int escapedLines = 0;
-	for (int attempt = 0; attempt < 20 && escapedLines == 0; attempt++) {
+	// (syslog_daemon may write the line a little later: up to 20 s; read
+	// here, minimum images have no grep)
+	const char* kSyslog = "/boot/system/var/log/syslog";
+	const char* kEscaped = "(rg-\\x1b[7m-\\x5c-\\x01): system call 110 ";
+	const char* kRaw = "(rg-\x1b[7m-\\-\x01): system call 110 ";
+	bool escaped = false;
+	for (int attempt = 0; attempt < 20 && !escaped; attempt++) {
 		if (attempt > 0)
 			sleep(1);
-		escapedLines = atoi(run("grep -a -c -F "
-			"'(rg-\\x1b[7m-\\x5c-\\x01): system call 110 ' "
-			"/boot/system/var/log/syslog 2>/dev/null").c_str());
+		escaped = file_has(kSyslog, kEscaped);
 	}
-	std::string seen = escapedLines > 0 ? std::string() : run("grep -a "
-		"'seccomp: team.*(rg-' /boot/system/var/log/syslog 2>&1 | tail -n 2 "
-		"| od -c | head -n 8");
-	report("seccomp_log_name", escapedLines >= 1,
-		"%d escaped lines in the kernel log%s%s", escapedLines,
-		seen.empty() ? "" : "; lines with the name: ",
-		one_line(seen).c_str());
+	bool raw = file_has(kSyslog, kRaw);
+	report("seccomp_log_name", escaped && !raw,
+		"the name escaped in %s: %s; raw: %s", kSyslog,
+		escaped ? "yes" : "no", raw ? "yes" : "no");
 
 	// batch 17 (R1c, security model section 8): libseccomp's own live
 	// tests (root/build-libseccomp-tests.sh), run by libseccomp-live as its
