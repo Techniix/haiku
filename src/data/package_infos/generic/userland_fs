@@ -12,6 +12,7 @@ copyrights		"2007-2026 Haiku, Inc."
 licenses		MIT
 
 provides {
+	%RENGA_PACKAGE_PROVIDES%
 	userland_fs=%HAIKU_VERSION% compat>=R1~beta1
 }
 

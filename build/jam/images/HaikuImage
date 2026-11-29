@@ -45,5 +45,14 @@ if $(HAIKU_BUILD_TYPE) = test {
 	AddPackageFilesToHaikuImage system packages : haiku_unittests.hpkg ;
 }
 
+# Renga (M-4): the haiku package's list of the system packages this image
+# ships (build/jam/packages/Haiku), now that every definition above, the
+# optional packages and 3rdparty/ce have added theirs.
+if $(HAIKU_RENGA_SYSTEM_PACKAGE_LIST) {
+	SetRengaSystemPackageNames $(HAIKU_RENGA_SYSTEM_PACKAGE_LIST)
+		: [ on $(HAIKU_IMAGE_CONTAINER_NAME)
+			return $(HAIKU_SYSTEM_PACKAGES_IN_IMAGE) ] ;
+}
+
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;

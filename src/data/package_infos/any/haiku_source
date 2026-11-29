@@ -14,6 +14,7 @@ licenses {
 }
 
 provides {
+	%RENGA_PACKAGE_PROVIDES%
 	haiku_source=%HAIKU_VERSION%
 }
 

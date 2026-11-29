@@ -1322,6 +1322,20 @@ also selects `mesa_upgrade_test` and is refused, see above).
   (answered "no") must plan the upgrade (before: "Nothing to do"). A newer
   package from another vendor must not be offered. The test packages are
   uninstalled again.
+- **pkg_boundary** (`package_boundary_unit_test`; M-4,
+  `docs/design/renga-package-boundary.md`): the Renga package boundary's
+  rules against `RengaBoundary` in libpackage, with package infos built in
+  memory (no solver, no network): the marker and the transition rule
+  (vendor Techniix alone is not Renga's), `Origin()` for every label,
+  crossing rules 1-4 with both non-shadow exceptions, rule 3's pairs,
+  home before system, the allowed cases, the image's list of system
+  package names, the switch's settings (missing or garbage means on) and
+  the confirmation pairs (`unit.*`). `marker.coverage`: every package in
+  `/boot/system/packages` built from this tree provides `renga_package`;
+  packages that count as Renga's only through the transition rule are
+  listed as "Renga (unmarked)". `marker.system_list`: the haiku package's
+  `data/package-boundary/system-packages` names `haiku` and `haiku_loader`,
+  and every name on it is an installed, marked package.
 - **background_agents** (`background_agents_test`, renga-* images):
   `gamepad_agent`, `crash_report_notifier` and `audio_device_agent` have
   `B_BACKGROUND_APP` in their app flags; after boot no Renga server or
