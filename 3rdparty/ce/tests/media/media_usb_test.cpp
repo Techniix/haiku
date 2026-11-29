@@ -39,6 +39,7 @@
 #include <OS.h>
 #include <Roster.h>
 #include <String.h>
+#include <TimeSource.h>
 
 #include <AudioStreamControl.h>
 
@@ -137,6 +138,31 @@ find_output(const char* name, dormant_node_info& info)
 		}
 	}
 	return false;
+}
+
+
+/*!	The time source of the live output device called \a name (a clone in
+	this team, which keeps reading what the node last published after it is
+	gone), or NULL.
+*/
+static BTimeSource*
+output_time_source(const char* name)
+{
+	live_node_info infos[32];
+	int32 count = 32;
+	media_format format;
+	format.type = B_MEDIA_RAW_AUDIO;
+	if (BMediaRoster::Roster()->GetLiveNodes(infos, &count, &format, NULL,
+			NULL, B_BUFFER_CONSUMER | B_PHYSICAL_OUTPUT) != B_OK) {
+		return NULL;
+	}
+	for (int32 i = 0; i < count; i++) {
+		if (strcmp(infos[i].name, name) == 0
+			&& (infos[i].node.kind & B_TIME_SOURCE) != 0) {
+			return BMediaRoster::Roster()->MakeTimeSourceFor(infos[i].node);
+		}
+	}
+	return NULL;
 }
 
 
@@ -360,6 +386,12 @@ main()
 	tone(a, 1290, 0);
 	tone(b, 0, 3230);
 	snooze(1000000);
+	// The device's clock before the unplug, to see that it does not leap
+	// when the device stops (unplug_clock_steady).
+	BTimeSource* usbClock = output_time_source(kDevice);
+	bigtime_t clockReal0 = system_time();
+	bigtime_t clockPerf0 = usbClock != NULL
+		? usbClock->PerformanceTimeFor(clockReal0) : 0;
 	host("usb_audio remove");
 	took = wait_until([&]() { return !find_output(kDevice, usb); }, 20000000);
 	report("unplug_unlisted", took >= 0, "\"%s\" gone from the list after "
@@ -386,6 +418,26 @@ main()
 	took = wait_until([]() { return !live_output(kDevice); }, 60000000);
 	report("unplug_node_released", took >= 0, "the node %s after %.1f s more",
 		took >= 0 ? "was released" : "is still there", took / 1000000.0);
+	// A stopped output's time source runs on from where it was. It used to
+	// restart at performance time = real time, a leap of about the uptime
+	// (its performance time counts from the output's start), and the nodes
+	// slaved to it worked off every buffer period in between at real-time
+	// priority: the whole system stood still for about 1% of the uptime,
+	// which made unplug_unlisted take 16-21 s in a full run (roadmap F-61).
+	// The clone keeps what the node published last.
+	if (usbClock != NULL) {
+		bigtime_t clockReal1 = system_time();
+		bigtime_t leap = usbClock->PerformanceTimeFor(clockReal1) - clockPerf0
+			- (clockReal1 - clockReal0);
+		if (leap < 0)
+			leap = -leap;
+		report("unplug_clock_steady", leap < 1000000, "the device's "
+			"performance time moved %.3f s apart from real time over the "
+			"unplug (at most 1 s)", leap / 1000000.0);
+		usbClock->Release();
+	} else
+		report("unplug_clock_steady", false, "no time source for \"%s\"",
+			kDevice);
 	snooze(3000000);
 	tone(a, 1350, 0);
 	tone(b, 0, 3290);
