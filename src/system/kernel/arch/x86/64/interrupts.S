@@ -260,6 +260,7 @@ STATIC_FUNCTION(intr_bottom_user):
 	swapgs
 	lfence
 
+.Lintr_bottom_user_kernel_gs:
 	// Push the rest of the interrupt frame to the stack.
 	PUSH_IFRAME_BOTTOM(IFRAME_TYPE_OTHER)
 	cld
@@ -359,6 +360,39 @@ STATIC_FUNCTION(intr_bottom_user):
 	call	thread_at_kernel_exit
 	jmp		.Lkernel_exit_work_done
 FUNCTION_END(intr_bottom_user)
+
+
+// SYSCALL from a 32-bit code segment (IA32_MSR_CSTAR; AMD only, Intel
+// raises #UD). Renga, roadmap R13a. No thread may reach a system call table
+// this way: Renga has no native 32-bit ABI, and a foreign-ABI thread
+// (Renguin) must only reach its personality, which has no i386 call table
+// yet (R13b). So the instruction is refused as int 0x80 and SYSENTER are:
+// it raises a general protection fault. Upon entry RSP is still the user's,
+// RCX holds the return EIP, R11 the user's RFLAGS, and IA32_MSR_FMASK has
+// cleared IF, TF, DF, NT and AC. The stub builds on the thread's kernel
+// stack the frame the CPU builds for a #GP (error code 0) raised by the
+// SYSCALL instruction itself, two bytes before the return EIP, and takes
+// the user interrupt path: the fault is delivered as for any other #GP
+// (the foreign personality's fault path, or a native signal handler or
+// debugger), and the way back is IRET, never SYSRET. Nothing is read from
+// userland.
+FUNCTION(x86_64_ia32_syscall_entry):
+	swapgs
+	movq	%rsp, %gs:ARCH_THREAD_user_rsp
+	movq	%gs:ARCH_THREAD_syscall_rsp, %rsp
+
+	push	$USER_DATA_SELECTOR			// ss
+	push	%gs:ARCH_THREAD_user_rsp	// rsp
+	push	%r11						// flags
+	push	$USER32_CODE_SELECTOR		// cs
+	// ip: the SYSCALL instruction itself (0F 05, two bytes before the
+	// return EIP); the 32-bit subtraction also clears RCX's upper half
+	subl	$2, %ecx
+	push	%rcx						// ip
+	push	$0							// error_code
+	push	$13							// vector: #GP
+	jmp		.Lintr_bottom_user_kernel_gs
+FUNCTION_END(x86_64_ia32_syscall_entry)
 
 
 // SYSCALL entry point.
