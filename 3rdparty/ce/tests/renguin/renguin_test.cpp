@@ -83,7 +83,10 @@
 	                           syscall_keep: kept across getuid() and a
 	                           blocking read() without a signal;
 	                           exec_initial: exec starts the program with
-	                           the initial ones
+	                           the initial ones; first_entry_signal,
+	                           thread_inherit, fork_inherit: a new thread
+	                           (also one signalled before it first runs)
+	                           and a fork child start with the creator's
 	  linux_command            the linux command's clean environment: the
 	                           Linux PATH, apk found, Wayland variables
 	  dyn.apk_update           apk update from a local repository on a
@@ -153,6 +156,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <fenv.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2424,6 +2428,258 @@ fpu_exec_check()
 }
 
 
+// fix/native-signal-fpu, architect's decision of 2026-11-29: a new thread
+// (spawn_thread(), pthread_create()) and a fork child start with their
+// creator's x87 control word and MXCSR (POSIX, Linux); exec starts from the
+// initial ones (fpu_signal.exec_initial).
+
+static const unsigned short kFpuNoiseCw = 0x047F;
+	// round down, 24-bit precision: a third value, another thread's
+static const unsigned int kFpuNoiseMxcsr = 0x3F80;
+	// round down
+
+static volatile int sFpuNoiseStop;
+static volatile unsigned int sFpuEntryCw;
+static volatile unsigned int sFpuEntryMxcsr;
+static volatile int sFpuEntryRound;
+
+
+static bool
+fpu_words_are(unsigned int cw, unsigned int mxcsr, unsigned int wantCw,
+	unsigned int wantMxcsr)
+{
+	return (cw & kFpuCwBits) == (wantCw & kFpuCwBits)
+		&& (mxcsr & ~kFpuMxcsrStatus) == (wantMxcsr & mxcsr_mask());
+}
+
+
+static void
+fpu_read_words(unsigned int* cw, unsigned int* mxcsr)
+{
+	unsigned short control = 0;
+	unsigned int sse = 0;
+	asm volatile("fnstcw %0" : "=m"(control));
+	asm volatile("stmxcsr %0" : "=m"(sse));
+	*cw = control;
+	*mxcsr = sse;
+}
+
+
+static void
+fpu_load_words(unsigned short cw, unsigned int mxcsr)
+{
+	mxcsr &= mxcsr_mask();
+	asm volatile("fldcw %0" : : "m"(cw));
+	asm volatile("ldmxcsr %0" : : "m"(mxcsr));
+}
+
+
+//! Another thread of the team with a third value, so that a leak shows.
+static status_t
+fpu_noise_thread(void*)
+{
+	fpu_load_words(kFpuNoiseCw, kFpuNoiseMxcsr);
+	while (!sFpuNoiseStop)
+		asm volatile("pause");
+	return 0;
+}
+
+
+static void
+fpu_entry_handler(int, siginfo_t*, void* _context)
+{
+	ucontext_t* context = (ucontext_t*)_context;
+	sFpuContextCw = context->uc_mcontext.fpu.fp_fxsave.control;
+	sFpuContextMxcsr = context->uc_mcontext.fpu.fp_fxsave.mxcsr;
+	sFpuHandled = 1;
+}
+
+
+static status_t
+fpu_entry_thread(void*)
+{
+	unsigned int cw, mxcsr;
+	fpu_read_words(&cw, &mxcsr);
+	sFpuEntryCw = cw;
+	sFpuEntryMxcsr = mxcsr;
+	sFpuEntryRound = fegetround();
+	return 0;
+}
+
+
+/*!	fpu_signal.first_entry_signal: a thread created suspended and signalled
+	before it runs: the handler runs at its first entry to userland. Its
+	context and the thread's state after it must show the creator's words,
+	not another thread's (a noise thread with a third value spins on the
+	team's CPUs meanwhile) and not the initial ones.
+*/
+static void
+fpu_first_entry_child(int fd)
+{
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = fpu_entry_handler;
+	action.sa_flags = SA_SIGINFO;
+	sigaction(SIGUSR2, &action, NULL);
+
+	system_info info;
+	get_system_info(&info);
+	int noiseCount = info.cpu_count > 0 ? (int)info.cpu_count : 1;
+	if (noiseCount > 8)
+		noiseCount = 8;
+	thread_id noise[8];
+	for (int i = 0; i < noiseCount; i++) {
+		noise[i] = spawn_thread(fpu_noise_thread, "fpu noise",
+			B_NORMAL_PRIORITY, NULL);
+		resume_thread(noise[i]);
+	}
+	snooze(50000);
+
+	fpu_load_words(kFpuProgramCw, kFpuProgramMxcsr);
+	thread_id thread = spawn_thread(fpu_entry_thread, "fpu first entry",
+		B_NORMAL_PRIORITY, NULL);
+	fpu_signal_result result = {};
+	if (thread >= 0 && send_signal(thread, SIGUSR2) == B_OK
+		&& resume_thread(thread) == B_OK) {
+		status_t ignored;
+		wait_for_thread(thread, &ignored);
+	}
+	sFpuNoiseStop = 1;
+	for (int i = 0; i < noiseCount; i++) {
+		status_t ignored;
+		wait_for_thread(noise[i], &ignored);
+	}
+	result.handled = sFpuHandled;
+	result.context_cw = sFpuContextCw;
+	result.context_mxcsr = sFpuContextMxcsr;
+	result.cw_after = sFpuEntryCw;
+	result.mxcsr_after = sFpuEntryMxcsr;
+	write(fd, &result, sizeof(result));
+	_exit(0);
+}
+
+
+static void*
+fpu_entry_pthread(void*)
+{
+	fpu_entry_thread(NULL);
+	return NULL;
+}
+
+
+//! fpu_signal.thread_inherit: pthread_create() after fesetround() and MXCSR.
+static void
+fpu_thread_inherit_child(int fd)
+{
+	fpu_load_words(kFpuProgramCw, kFpuProgramMxcsr);
+	fesetround(FE_TOWARDZERO);
+		// (already the rounding of both words; as a program would do it)
+	pthread_t thread;
+	fpu_signal_result result = {};
+	if (pthread_create(&thread, NULL, fpu_entry_pthread, NULL) == 0) {
+		pthread_join(thread, NULL);
+		result.handled = 1;
+	}
+	result.cw_after = sFpuEntryCw;
+	result.mxcsr_after = sFpuEntryMxcsr;
+	result.read_result = sFpuEntryRound;
+	write(fd, &result, sizeof(result));
+	_exit(0);
+}
+
+
+//! fpu_signal.fork_inherit: the fork child's words.
+static void
+fpu_fork_inherit_child(int fd)
+{
+	fpu_load_words(kFpuProgramCw, kFpuProgramMxcsr);
+	pid_t child = fork();
+	if (child == 0) {
+		fpu_signal_result result = {};
+		unsigned int cw, mxcsr;
+		fpu_read_words(&cw, &mxcsr);
+		result.cw_after = cw;
+		result.mxcsr_after = mxcsr;
+		result.read_result = fegetround();
+		result.handled = 1;
+		write(fd, &result, sizeof(result));
+		_exit(0);
+	}
+	int status;
+	while (child > 0 && waitpid(child, &status, 0) < 0 && errno == EINTR)
+		;
+	_exit(0);
+}
+
+
+//! Runs \a function in a forked child and reads its result.
+static bool
+fpu_run_child(void (*function)(int), fpu_signal_result& result, int& status)
+{
+	int fds[2];
+	if (pipe(fds) != 0)
+		return false;
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		close(fds[0]);
+		function(fds[1]);
+	}
+	close(fds[1]);
+	bool ran = child >= 0
+		&& read(fds[0], &result, sizeof(result)) == sizeof(result);
+	close(fds[0]);
+	status = -1;
+	while (child >= 0 && waitpid(child, &status, 0) < 0 && errno == EINTR)
+		;
+	return ran && result.handled;
+}
+
+
+static void
+fpu_inherit_checks()
+{
+	fpu_signal_result result = {};
+	int status;
+	bool ran = fpu_run_child(fpu_first_entry_child, result, status);
+	report("fpu_signal.first_entry_signal", ran
+		&& fpu_words_are(result.context_cw, result.context_mxcsr,
+			kFpuProgramCw, kFpuProgramMxcsr)
+		&& fpu_words_are(result.cw_after, result.mxcsr_after, kFpuProgramCw,
+			kFpuProgramMxcsr),
+		"handler ran %d (wait status %#x); its context: FCW %#x MXCSR %#x; "
+		"the thread after it: FCW %#x MXCSR %#x (want the creator's %#x %#x; "
+		"another thread's are %#x %#x, the initial ones 0x37f 0x1f80)",
+		result.handled, status, result.context_cw, result.context_mxcsr,
+		result.cw_after, result.mxcsr_after, kFpuProgramCw,
+		kFpuProgramMxcsr & mxcsr_mask(), kFpuNoiseCw, kFpuNoiseMxcsr);
+
+	result = fpu_signal_result();
+	ran = fpu_run_child(fpu_thread_inherit_child, result, status);
+	report("fpu_signal.thread_inherit", ran
+		&& fpu_words_are(result.cw_after, result.mxcsr_after, kFpuProgramCw,
+			kFpuProgramMxcsr)
+		&& result.read_result == FE_TOWARDZERO,
+		"the new thread: FCW %#x MXCSR %#x, fegetround() %#x (want the "
+		"creator's %#x %#x, FE_TOWARDZERO %#x; wait status %#x)",
+		result.cw_after, result.mxcsr_after, result.read_result,
+		kFpuProgramCw, kFpuProgramMxcsr & mxcsr_mask(), FE_TOWARDZERO,
+		status);
+
+	result = fpu_signal_result();
+	ran = fpu_run_child(fpu_fork_inherit_child, result, status);
+	report("fpu_signal.fork_inherit", ran
+		&& fpu_words_are(result.cw_after, result.mxcsr_after, kFpuProgramCw,
+			kFpuProgramMxcsr)
+		&& result.read_result == FE_TOWARDZERO,
+		"the fork child: FCW %#x MXCSR %#x, fegetround() %#x (want the "
+		"parent's %#x %#x, FE_TOWARDZERO %#x; wait status %#x)",
+		result.cw_after, result.mxcsr_after, result.read_result,
+		kFpuProgramCw, kFpuProgramMxcsr & mxcsr_mask(), FE_TOWARDZERO,
+		status);
+}
+
+
 static void
 run_ia32_native_checks()
 {
@@ -2477,6 +2733,7 @@ run_ia32_native_checks()
 	}
 	fpu_syscall_check();
 	fpu_exec_check();
+	fpu_inherit_checks();
 }
 
 
