@@ -206,6 +206,14 @@ arch_thread_init(kernel_args* args)
 	// FNINIT does not affect MXCSR or data registers, so we reset them in the state.
 	savefpu* initialState = ((savefpu*)&gInitialState.user_fpu_state);
 	initialState->fp_fxsave.mxcsr = 0x1F80; // __INITIAL_MXCSR__
+	// XSAVEC does not write the x87 area of a component in its initial
+	// state, which FNINIT just made it: the control word would stay 0 (all
+	// x87 exceptions unmasked, single precision) for every copy of this
+	// state that is loaded with its x87 bit set. FNINIT's values: control
+	// word 0x037F, status word 0, all registers empty (abridged tag 0).
+	initialState->fp_fxsave.control = 0x037F;
+	initialState->fp_fxsave.status = 0;
+	initialState->fp_fxsave.tag = 0;
 	memset(initialState->fp_fxsave.fp, 0, sizeof(initialState->fp_fxsave.fp));
 	memset(initialState->fp_fxsave.xmm, 0, sizeof(initialState->fp_fxsave.xmm));
 	// Clear the rest of the state, which should all be data registers.
@@ -384,6 +392,9 @@ arch_setup_signal_frame(Thread* thread, struct sigaction* action,
 		memcpy((void*)&signalFrameData->context.uc_mcontext.fpu,
 			gInitialState.user_fpu_state, userFPUSaveLength);
 	}
+	// the x87/SSE parts XSAVEC skipped, so that sigreturn loads the real
+	// state (it marks them present)
+	x86_complete_user_fpu_state(&signalFrameData->context.uc_mcontext.fpu);
 
 	signalFrameData->context.uc_mcontext.fpu.fp_fxsave.fault_address = x86_read_cr2();
 	signalFrameData->context.uc_mcontext.fpu.fp_fxsave.error_code = frame->error_code;
@@ -443,6 +454,35 @@ x86_is_valid_user_ip(addr_t ip, uint16 codeSelector)
 	if (codeSelector == USER32_CODE_SELECTOR)
 		return ip <= 0xffffffff && IS_USER_ADDRESS(ip);
 	return IS_USER_ADDRESS(ip);
+}
+
+
+void
+x86_complete_user_fpu_state(void* _state)
+{
+	if (!gHasXsave)
+		return;
+
+	// XSAVE(C) leaves the x87 and SSE parts of the legacy area unwritten
+	// when those components are in their initial state (XSTATE_BV bit 0 or
+	// 1 clear), so the bytes there may be stale. Write the initial state
+	// into them and mark both present: the area then shows what the
+	// registers hold, and loading it back (x86_sanitize_user_fpu_state()
+	// marks bits 0 and 1 present) restores exactly that.
+	uint8* state = (uint8*)_state;
+	const uint8* initial = (const uint8*)gInitialState.user_fpu_state;
+	const size_t kHeaderOffset = 512;
+	uint64 xstateBV;
+	memcpy(&xstateBV, state + kHeaderOffset, sizeof(xstateBV));
+	if ((xstateBV & 1) == 0) {
+		// control/status/tag words, opcode, pointers; ST0-7
+		memcpy(state, initial, 24);
+		memcpy(state + 32, initial + 32, 128);
+	}
+	if ((xstateBV & 2) == 0)
+		memcpy(state + 160, initial + 160, 256);	// XMM0-15
+	xstateBV |= 3;
+	memcpy(state + kHeaderOffset, &xstateBV, sizeof(xstateBV));
 }
 
 
