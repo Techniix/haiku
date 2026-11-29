@@ -442,7 +442,7 @@ check_image_pins()
 	struct Pin { const char* name; const char* version; const char* vendor; };
 	static const Pin kPins[] = {
 		{ "haikuwebkit", "1.10.0-102", kRengaVendor },
-		{ "libsdl3", "3.4.16-106", kRengaVendor },
+		{ "libsdl3", "3.4.16-107", kRengaVendor },
 		{ "libsdl2", "2.32.74-100", kRengaVendor },
 		{ "sqlite", "3.53.4.0-1", NULL },
 		{ "lcms", "2.20-1", NULL },
