@@ -77,6 +77,7 @@
 #include <linux/rculist.h>
 #ifdef __HAIKU__
 #include "lkpi_control_kern.h"	/* Renga: wifi-stats */
+#include "lkpi_key_fallback.h"	/* Renga: software fallback of a key */
 #endif
 #include "linux_80211.h"
 
@@ -1832,14 +1833,27 @@ linuxkpi_ieee80211_get_channel(struct wiphy *wiphy, uint32_t freq)
  * lsta->kc[] entry for it, so frames are not handed to the card's crypto.
  */
 static int
+lkpi_key_cipher_setkey(void *key)
+{
+	struct ieee80211_key *wk = key;
+
+	return (wk->wk_cipher->ic_setkey(wk));
+}
+
+static int
 lkpi_iv_key_software(struct ieee80211com *ic, const struct ieee80211_key *k,
     uint32_t lcipher, const char *why)
 {
 	struct ieee80211_key *wk = __DECONST(struct ieee80211_key *, k);
 
-	wk->wk_flags |= IEEE80211_KEY_SWCRYPT;
-	if (lcipher == WLAN_CIPHER_SUITE_TKIP)
-		wk->wk_flags |= IEEE80211_KEY_SWMIC;
+	/* the flags, then the cipher's setkey again (lkpi_key_fallback.h) */
+	if (!lkpi_key_to_software(&wk->wk_flags, IEEE80211_KEY_SWCRYPT,
+	    IEEE80211_KEY_SWMIC, lcipher == WLAN_CIPHER_SUITE_TKIP,
+	    lkpi_key_cipher_setkey, wk)) {
+		ic_printf(ic, "key %u (%s): %s, and the software cipher refused "
+		    "it\n", k->wk_keyix, lkpi_cipher_suite_to_name(lcipher), why);
+		return (0);
+	}
 	ic_printf(ic, "key %u (%s): %s, done in software\n", k->wk_keyix,
 	    lkpi_cipher_suite_to_name(lcipher), why);
 	return (1);
