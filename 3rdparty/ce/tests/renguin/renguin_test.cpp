@@ -50,6 +50,16 @@
 	  brand.static_linux       static glibc programs (IFUNCs, EI_OSABI 3)
 	                           stay Linux programs
 	  brand.debugger_fault     a debugger on a Linux team gets its fault
+	  ia32.native_int80        (batch 17, roadmap R13a) int 0x80 from a
+	                           native program faults (handler told the
+	                           instruction), no Haiku call is made
+	  ia32.native_syscall32    SYSCALL from the 32-bit user code segment
+	                           faults; the handler runs as 64-bit code and
+	                           its return resumes the 32-bit code (on the
+	                           old kernel, IA32_MSR_CSTAR 0: a kernel crash)
+	  ia32.native_sigreturn_cs a signal context naming the kernel's code
+	                           and data segments returns to user mode (the
+	                           old kernel's IRET went to ring 0)
 	  linux_command            the linux command's clean environment: the
 	                           Linux PATH, apk found, Wayland variables
 	  dyn.apk_update           apk update from a local repository on a
@@ -123,8 +133,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <string>
@@ -1403,6 +1415,193 @@ run_brand_checks()
 }
 
 
+// #pragma mark - ia32 entries from native code (batch 17, roadmap R13a)
+
+
+extern "C" char renguin_ia32_int80_insn[];
+static char* sIa32Area;
+static volatile int sIa32Result;
+
+
+static int
+in_child(void (*function)())
+{
+	fflush(stdout);
+	pid_t child = fork();
+	if (child < 0)
+		return -1;
+	if (child == 0) {
+		function();
+		_exit(0);
+	}
+	int status;
+	while (waitpid(child, &status, 0) < 0) {
+		if (errno != EINTR)
+			return -1;
+	}
+	return status;
+}
+
+
+static void
+install_fault_handler(void (*handler)(int, siginfo_t*, void*))
+{
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = handler;
+	action.sa_flags = SA_SIGINFO;
+	sigaction(SIGSEGV, &action, NULL);
+	sigaction(SIGBUS, &action, NULL);
+	sigaction(SIGILL, &action, NULL);
+}
+
+
+static unsigned short
+current_cs()
+{
+	unsigned short cs;
+	asm volatile("mov %%cs, %0" : "=r"(cs));
+	return cs;
+}
+
+
+static void
+int80_handler(int, siginfo_t* info, void*)
+{
+	_exit(info->si_addr == (void*)renguin_ia32_int80_insn ? 60 : 10);
+}
+
+
+static void
+int80_child()
+{
+	install_fault_handler(int80_handler);
+	// Haiku's exit_team(77) (SYSCALL_EXIT_TEAM, 62), in case it ran
+	asm volatile(".globl renguin_ia32_int80_insn\n"
+		"renguin_ia32_int80_insn:\n\tint $0x80"
+		: : "a"(62), "D"(77), "b"(77) : "memory");
+	_exit(3);
+}
+
+
+static void
+syscall32_handler(int, siginfo_t* info, void* _context)
+{
+	ucontext_t* context = (ucontext_t*)_context;
+	unsigned short savedCs = context->uc_mcontext.fpu.fp_fxsave.cs;
+	if (info->si_addr != (void*)sIa32Area
+		|| context->uc_mcontext.rip != (unsigned long)sIa32Area)
+		sIa32Result = 11;
+	else if (current_cs() != savedCs + 16)
+		sIa32Result = 12;
+	else
+		sIa32Result = 60;
+	// resume after the two-byte instruction, in the 32-bit code
+	context->uc_mcontext.rip += 2;
+}
+
+
+/*!	Runs, in an area below 4 GiB: SYSCALL (0F 05) and a 32-bit far return
+	(CB) as 32-bit code, then 64-bit code that jumps back here.
+*/
+static void
+syscall32_child()
+{
+	install_fault_handler(syscall32_handler);
+	area_id area = -1;
+	for (addr_t base = 0x20000000; area < 0 && base < 0xf0000000;
+			base += 0x10000000) {
+		void* address = (void*)base;
+		area = create_area("ia32 probe", &address, B_EXACT_ADDRESS,
+			64 * 1024, B_NO_LOCK,
+			B_READ_AREA | B_WRITE_AREA | B_EXECUTE_AREA);
+		if (area >= 0)
+			sIa32Area = (char*)address;
+	}
+	if (area < 0)
+		_exit(7);
+
+	extern char renguin_ia32_back[];
+	uint8 code[] = {
+		0x0f, 0x05,		// 0: syscall
+		0xcb,			// 2: lret (32-bit)
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0,	// 16: movabs $back, %rax
+		0xff, 0xe0							// jmp *%rax
+	};
+	addr_t back = (addr_t)renguin_ia32_back;
+	memcpy(code + 18, &back, sizeof(back));
+	memcpy(sIa32Area, code, sizeof(code));
+
+	unsigned short cs = current_cs();
+	uint32* stack = (uint32*)(sIa32Area + 64 * 1024 - 64);
+	stack[4] = (uint32)(addr_t)(sIa32Area + 16);	// lret: eip,
+	stack[5] = cs;									// 64-bit cs
+	uint64* frame = (uint64*)(stack + 0);
+	frame[0] = (addr_t)sIa32Area;					// lretq: rip,
+	frame[1] = cs - 16;								// 32-bit cs
+	sIa32Result = 0;
+	asm volatile(
+		"push %%rbx\n\tpush %%rbp\n"
+		"mov %%rsp, %%r12\n"
+		"mov %0, %%rsp\n"
+		"mov $62, %%eax\n\tmov $77, %%ebx\n\tmov $77, %%edi\n"
+		"lretq\n"
+		".globl renguin_ia32_back\nrenguin_ia32_back:\n"
+		"mov %%r12, %%rsp\n"
+		"pop %%rbp\n\tpop %%rbx\n"
+		: : "r"(frame) : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9",
+			"r10", "r11", "r12", "memory");
+	_exit(sIa32Result == 60 && current_cs() == cs ? 61
+		: sIa32Result == 0 ? 5 : sIa32Result);
+}
+
+
+static void
+forge_handler(int, siginfo_t*, void* _context)
+{
+	ucontext_t* context = (ucontext_t*)_context;
+	context->uc_mcontext.fpu.fp_fxsave.cs = 0x08;	// the kernel's code
+	context->uc_mcontext.fpu.fp_fxsave.ss = 0x10;	// and data segments
+}
+
+
+static void
+sigreturn_cs_child()
+{
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = forge_handler;
+	action.sa_flags = SA_SIGINFO;
+	sigaction(SIGUSR1, &action, NULL);
+	unsigned short cs = current_cs();
+	raise(SIGUSR1);
+	_exit(current_cs() == cs ? 62 : 6);
+}
+
+
+static void
+run_ia32_native_checks()
+{
+	int status = in_child(int80_child);
+	report("ia32.native_int80", WIFEXITED(status) && WEXITSTATUS(status) == 60,
+		"wait status %#x (want exit 60: the fault handler was told the "
+		"int 0x80; 77 is Haiku's exit_team having run)", status);
+
+	status = in_child(syscall32_child);
+	report("ia32.native_syscall32",
+		WIFEXITED(status) && WEXITSTATUS(status) == 61,
+		"wait status %#x (want exit 61: fault at the SYSCALL, a 64-bit "
+		"handler, the 32-bit code resumed and returned)", status);
+
+	status = in_child(sigreturn_cs_child);
+	report("ia32.native_sigreturn_cs",
+		WIFEXITED(status) && WEXITSTATUS(status) == 62,
+		"wait status %#x (want exit 62: back in the 64-bit user code "
+		"segment)", status);
+}
+
+
 int
 main()
 {
@@ -1514,6 +1713,7 @@ main()
 	run("rm -f /tmp/renguin-xattr-native");
 
 	run_brand_checks();
+	run_ia32_native_checks();
 	run_root_checks();
 	run_debian_checks();
 	run_chromium_check();
