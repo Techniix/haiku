@@ -23,6 +23,7 @@ Maintainer: Techniix. This file is loaded in every session; keep it short. Load 
 - Testing (maintainer, 2026-11-14): per piece, build and run only that piece's own suites as a partial run (`ce-test.py --only …`, about 5-10 minutes), then commit; kernel or boot-path changes also get one quick default-profile boot run; the full four-way sweep (default, `--smp 2`, `--firmware uefi`, `--profile renga-raw`) once per batch before an image. Known-flaky checks are retried once (`KNOWN_FLAKY` in `ce-gates.sh`, each with a reason). Every fix gets a regression test shown failing on the old code where practical. QEMU results are never presented as hardware results. Failed tests are never dropped silently.
 - Docs are professional and never mention personal matters. Roadmap and partner-note entries are short (a line or two); commit messages carry the detail.
 - Usage is limited: prefer fewer, larger helper briefs; keep check-ins short.
+- Reuse before writing (maintainer, 2026-11-29, M-6): don't write system features from scratch when existing open-source code can be adapted. For every new API or subsystem (native APIs, Renguin's namespaces/seccomp/ptrace/procfs, drivers, tools), first look for an implementation to build on: FreeBSD (kernel and its Linuxulator), OpenBSD/NetBSD, illumos, musl, libraries such as epoll-shim or libinotify-kqueue, Linux, existing Haiku ports. State in the design note or PR what was reused, from where (repository, commit, path) and why, or why nothing suitable existed. Licences: keep the kernel and system libraries under licences compatible with Haiku's MIT code; prefer MIT/BSD/ISC sources; CDDL only file-by-file; GPL code (most of the Linux kernel) only where it is already allowed today (separate modules such as LinuxKPI drivers under their own licences), never copied into the MIT kernel core or headers. Keep the original copyright headers, add a third-party notice and list each import in `docs/THIRD-PARTY-IMPORTS.md`. When the licence situation is unclear, ask in questions.md before importing.
 
 Under the hybrid workflow (decisions log, 2026-11-21; `docs/HYBRID-WORKFLOW.md`), work is pushed to its own
 branch and reaches `ce/main` through a pull request after the gates and an architect review, merged with a
@@ -126,5 +127,6 @@ Each has `--help`. Partial runs exit 2 when the selection passed: a partial run 
 | Rules, batch log, continue-from-here | `docs/SESSION-HANDOVER.md` |
 | Port-visible interfaces | `3rdparty/ce/PORTING.md` |
 | Harness usage and suites | `3rdparty/ce/README.md` |
+| Third-party imports and their licences (M-6) | `docs/THIRD-PARTY-IMPORTS.md` |
 | Upstream build instructions | `ReadMe.Compiling.md` |
 | Superseded work orders, earlier batches, cloud-era procedure | `docs/history/` |
