@@ -21,3 +21,30 @@ RengaRepositoryInfoWithPriority $(rengaHaikuInfo) : $(haikuInfo) ;
 RepositoryConfig $(rengaHaikuConfig) : $(rengaHaikuInfo) ;
 HAIKU_REPOSITORY_CONFIG_FILE on $(haikuRepository) = $(rengaHaikuConfig) ;
 
+
+# Since batch 17 (maintainer direction M-3; the check: package_integrity_test,
+# "ce-test.py --package-integrity") Renga images do not configure Haiku's
+# repository at all. Every package in it (haiku, haiku_devel, haiku_loader,
+# haiku_datatranslators, haiku_extras, makefile_engine, netfs, userland_fs,
+# webpositive) is built from this tree, and a priority cannot protect
+# Renga's builds from it: "pkgman update" only considers newer versions, so
+# upstream's newer hrev (hrev60507 against hrev60381_704 on 2026-11-29)
+# replaced haiku_loader, haiku_datatranslators and webpositive whatever the
+# priority (haiku and haiku_devel stayed only because mesa requires
+# "renga"). The repository stays in the build (HAIKU_REPOSITORIES: the image
+# resolves its dependencies with it) and in the minimum images; only its
+# config and cache are left out of Renga images. Set
+# HAIKU_RENGA_HAIKU_REPOSITORY = 1 (UserBuildConfig) to ship it again, with
+# the priority above.
+#
+# Systems installed from an older image keep the config: the haiku
+# package's boot job x-vnd.Renga-repository_migration
+# (data/system/boot/RengaRepositoryMigration) removes it once, unless the
+# image carries the keep file below.
+if $(HAIKU_RENGA_HAIKU_REPOSITORY) != 1 {
+	HAIKU_REPOSITORY_NOT_IN_IMAGE on $(haikuRepository) = 1 ;
+} else {
+	local keepFile = <renga-settings>keep-haiku-repository ;
+	SEARCH on $(keepFile) = [ FDirName $(HAIKU_TOP) 3rdparty ce repositories ] ;
+	AddFilesToHaikuImage system settings renga : $(keepFile) ;
+}

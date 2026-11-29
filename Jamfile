@@ -18,6 +18,11 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 }
 
 # Include required packages:
+# Renga (batch 17): libpng16 by name on regular images (see below), where
+# the architecture's package list offers it.
+if [ IsPackageAvailable libpng16 ] {
+	HAIKU_IMAGE_LIBPNG_PACKAGE = libpng16 ;
+}
 # Renga (decisions log, 2026-11-27, Mesa option A): with libglvnd available
 # (build/jam/repositories/RengaPorts) the OpenGL packages are libglvnd and
 # Mesa 26 with its EGL driver (llvmpipe, Zink with a GPU Vulkan driver) and
@@ -56,6 +61,13 @@ AddHaikuImageSystemPackages [ FFilterByBuildFeatures
 		gutenprint9
 		lame
 		less
+		# Renga (batch 17): by name, so the image gets the libpng16 the libpng
+		# build feature was built with (libpng16 and libpng16_devel 1.6.59,
+		# build/jam/repositories/HaikuPortsCurrent), not upstream's list's
+		# 1.6.53, which the dependency resolution would pick for the
+		# translators. Only where the package list has it (not arm64, for
+		# example).
+		$(HAIKU_IMAGE_LIBPNG_PACKAGE)
 		$(HAIKU_IMAGE_GL_PACKAGES)
 		mesa_swrast@gcc2
 		netcat

@@ -1,0 +1,64 @@
+#!/bin/sh
+# Renga (batch 17, maintainer direction M-3): Renga images no longer
+# configure Haiku's package repository (3rdparty/ce/build/RengaRepositories):
+# every package in it is built from Renga's own tree, and "pkgman update"
+# replaced Renga's haiku_loader, haiku_datatranslators and webpositive with
+# upstream's builds from it. Systems installed or upgraded from an older
+# Renga image still have its config and cache; this removes them, once.
+#
+# Run by the launch job x-vnd.Renga-repository_migration at every boot; it
+# does nothing after its first run (the marker below), on systems that are
+# not Renga (no "Renga" repository config: minimum images, upstream Haiku),
+# and when the image was built with HAIKU_RENGA_HAIKU_REPOSITORY = 1 (the
+# keep file). Only the config named "Haiku" whose identifier is Haiku's own
+# repository is removed, with its cache; any other repository, also one a
+# user added, stays. What it did goes to the syslog and to the log file.
+
+configs=/boot/system/settings/package-repositories
+caches=/boot/system/cache/package-repositories
+state=/boot/system/settings/renga
+marker=$state/haiku-repository-migrated
+keep=$state/keep-haiku-repository
+logFile=/boot/system/var/log/renga-repository-migration.log
+identifier="tag:haiku-os.org,2001:repositories/haiku/"
+
+# Whether the config file $1 names Haiku's own repository. Plain sh: grep
+# is a HaikuPorts package, not part of every system (minimum images).
+is_haiku_repository()
+{
+	found=
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			"identifier=$identifier"*|"url=$identifier"*)
+				found=1
+				;;
+		esac
+	done < "$1"
+	[ -n "$found" ]
+}
+
+log()
+{
+	echo "repository migration: $*" > /dev/dprintf
+	echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$logFile"
+}
+
+[ -e "$marker" ] && exit 0
+[ -f "$configs/Renga" ] || exit 0
+
+mkdir -p "$state" /boot/system/var/log
+if [ -e "$keep" ]; then
+	log "kept Haiku's repository (built with HAIKU_RENGA_HAIKU_REPOSITORY = 1)"
+elif [ -f "$configs/Haiku" ] && is_haiku_repository "$configs/Haiku"; then
+	rm -f "$configs/Haiku" "$caches/Haiku"
+	if [ -e "$configs/Haiku" ]; then
+		log "could not remove $configs/Haiku"
+		exit 1
+	fi
+	log "removed Haiku's repository ($configs/Haiku and its cache)"
+elif [ -f "$configs/Haiku" ]; then
+	log "kept $configs/Haiku: not Haiku's own repository"
+else
+	log "no Haiku repository configured"
+fi
+touch "$marker"

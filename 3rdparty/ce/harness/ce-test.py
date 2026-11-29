@@ -986,6 +986,35 @@ RESTORE_POINTS_FLAG_FILE = \
 # --mesa-upgrade: mesa_upgrade_test runs only with this file
 MESA_UPGRADE_FLAG_FILE = \
 	"/myfs/system/non-packaged/data/ce-harness/mesa-upgrade"
+# --package-integrity: package_integrity_test's pkgman checks run only with
+# this file
+PACKAGE_INTEGRITY_FLAG_FILE = \
+	"/myfs/system/non-packaged/data/ce-harness/package-integrity"
+# --package-integrity also plants what a system installed from an older
+# Renga image has: Haiku's repository config and a cache file, which the
+# boot job x-vnd.Renga-repository_migration must remove, and a user's
+# repository of another name, which it must keep (package_integrity_test,
+# pkg_integrity.migration).
+PACKAGE_INTEGRITY_PLANTED = (
+	(".haiku-config", "/myfs/system/settings/package-repositories/Haiku",
+		"cfgversion=2\n"
+		"baseurl=https://eu.hpkg.haiku-os.org/haiku/master/x86_64/current\n"
+		"identifier=tag:haiku-os.org,2001:repositories/haiku/master/x86_64\n"
+		"url=tag:haiku-os.org,2001:repositories/haiku/master/x86_64\n"
+		"priority=2\n",
+		"repositories/haiku/master"),
+	(".haiku-cache", "/myfs/system/cache/package-repositories/Haiku",
+		"planted by ce-test.py --package-integrity\n",
+		"planted by ce-test.py"),
+	(".user-config",
+		"/myfs/system/settings/package-repositories/CEUserRepository",
+		"cfgversion=2\n"
+		"baseurl=https://repository.invalid/x86_64/current\n"
+		"identifier=tag:repository.invalid,2026:ce-user\n"
+		"url=tag:repository.invalid,2026:ce-user\n"
+		"priority=3\n",
+		"tag:repository.invalid"),
+)
 
 
 def make_patched_image(args, image, copy):
@@ -1029,12 +1058,24 @@ def make_patched_image(args, image, copy):
 		files.append((copy + ".no-final", NO_FINAL_TESTS_FILE,
 			"skip the tests that end the boot\n",
 			"skip the tests that end the boot"))
+	if args.installer_upgrade:
+		# The source has run the repository migration already; the
+		# Installer must not copy its marker (or log) to the upgraded
+		# system, which then has to run the migration itself
+		# (installer.upgraded_repository_migration).
+		files.append((copy + ".migrated", INSTALLER_SOURCE_MIGRATION_MARKER,
+			"migrated on the source\n", "migrated on the source"))
 	if args.restore_points:
 		files.append((copy + ".restore", RESTORE_POINTS_FLAG_FILE,
 			"restore point run\n", "restore point run"))
 	if args.mesa_upgrade:
 		files.append((copy + ".mesa", MESA_UPGRADE_FLAG_FILE,
 			"mesa upgrade run\n", "mesa upgrade run"))
+	if getattr(args, "package_integrity", False):
+		files.append((copy + ".integrity", PACKAGE_INTEGRITY_FLAG_FILE,
+			"package integrity run\n", "package integrity run"))
+		for suffix, target, text, expected in PACKAGE_INTEGRITY_PLANTED:
+			files.append((copy + suffix, target, text, expected))
 	if args.displays > 1:
 		# the virtio-gpu driver counts every output (QEMU enables only the
 		# first one without a window)
@@ -1052,6 +1093,8 @@ def make_patched_image(args, image, copy):
 	for host, target, text, expected in files:
 		with open(host, "w") as hostFile:
 			hostFile.write(text)
+		if target in CREATE_DIRECTORY_FOR:
+			commands += "mkdir -p %s\n" % os.path.dirname(target)
 		commands += "cp -f :%s %s\ncat %s\n" % (host, target, target)
 
 	shutil.copyfile(image, copy)
@@ -1680,6 +1723,21 @@ INSTALLER_USER_PACKAGE = "ce_userapp-1.0-1-any.hpkg"
 INSTALLER_OLDER_STATE = "state_2025-01-01_12:00:00"
 # Big enough for an upgrade that keeps the old system as a state.
 INSTALLER_IMAGE_SIZE = 1200
+# --installer-upgrade (batch 17, PR #75 review): the source carries the
+# repository migration's marker, and OldHaiku and OldHaiku2 carry a Renga
+# repository config next to their Haiku one (the minimum image's), so they
+# count as Renga systems from before the migration. After the upgrade the
+# boot job must remove Haiku's config on OldHaiku.
+INSTALLER_SOURCE_MIGRATION_MARKER = \
+	"/myfs/system/settings/renga/haiku-repository-migrated"
+INSTALLER_RENGA_CONFIG = """cfgversion=2
+baseurl=https://techniix.github.io/RengaPorts/x86_64/current
+identifier=tag:techniix.github.io,2026:RengaPorts/x86_64
+url=tag:techniix.github.io,2026:RengaPorts/x86_64
+priority=1
+"""
+# targets of make_patched_image whose directory may not exist yet
+CREATE_DIRECTORY_FOR = (INSTALLER_SOURCE_MIGRATION_MARKER,)
 # MB; the Chromium layer of the Linux root is about 500 MB extracted
 CHROMIUM_IMAGE_SIZE = 1600
 # MB; --mesa-upgrade downloads mesa 26.3.0, libglvnd and LLVM 21's
@@ -1840,6 +1898,9 @@ def make_installer_disks(args, results_dir, report):
 	installed = sorted([p for p in packages if p != current[0]]
 		+ [INSTALLER_OLD_PACKAGE, INSTALLER_USER_PACKAGE])
 	older = [p for p in installed if p != INSTALLER_USER_PACKAGE]
+	rengaConfig = os.path.join(work, "renga-config")
+	with open(rengaConfig, "w") as configFile:
+		configFile.write(INSTALLER_RENGA_CONFIG)
 	activated = os.path.join(work, "activated")
 	with open(activated, "w") as listFile:
 		listFile.write("\n".join(installed) + "\n")
@@ -1863,10 +1924,14 @@ def make_installer_disks(args, results_dir, report):
 			"cp :%s %s/activated-packages" % (activated, admin),
 			"cp :%s %s/%s/activated-packages" % (olderList, admin,
 				INSTALLER_OLDER_STATE),
-			"ls %s" % packagesDir, ""])
+			"cp :%s /myfs/system/settings/package-repositories/Renga"
+				% rengaConfig,
+			"ls %s" % packagesDir,
+			"ls /myfs/system/settings/package-repositories", ""])
 		status, output = bfs_shell_run(args, path, commands)
 		if status != 0 or INSTALLER_OLD_PACKAGE not in output \
-				or INSTALLER_USER_PACKAGE not in output:
+				or INSTALLER_USER_PACKAGE not in output \
+				or "Renga" not in output.split("package-repositories")[-1]:
 			report["installer_setup"] = "bfs_shell: " + output[-400:]
 			return None
 		rename_bfs_volume(path, name)
@@ -1976,9 +2041,11 @@ MESA_UPGRADE_BOOTS = ("upgrade", "after")
 
 def nic_args(args):
 	"""The QEMU network options: none, so runs are offline by design, except
-	for --mesa-upgrade, which gets QEMU's user-mode network (NAT, DHCP,
-	DNS) for the Renga package repository."""
-	if getattr(args, "mesa_upgrade", False):
+	for --mesa-upgrade and --package-integrity, which get QEMU's user-mode
+	network (NAT, DHCP, DNS) for the Renga, HaikuPorts and Haiku package
+	repositories."""
+	if getattr(args, "mesa_upgrade", False) \
+			or getattr(args, "package_integrity", False):
 		return ["-nic", "user,model=e1000"]
 	return ["-nic", "none"]
 
@@ -3618,7 +3685,8 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 			or getattr(args, "resume_selection", None)
 			or getattr(args, "suite_timeout", None)
 			or args.other_systems or args.installer_upgrade
-			or args.displays > 1):
+			or args.displays > 1
+			or getattr(args, "package_integrity", False)):
 		patched = os.path.join(results_dir, "patched.img")
 		error = make_patched_image(args, image, patched)
 		if error is not None:
@@ -4381,7 +4449,12 @@ def repository_priorities(text):
 	for line in text[start:].splitlines()[1:]:
 		if runner_text(line) is not None:
 			break
-		name = re.match(r"^ (?:\[User\]| {6}) (\S+)\s*$", line)
+		# (batch 17) the name line too: package_daemon writes its prefix
+		# ("package_daemon: [<time>: <thread>] ") before its message, and
+		# pkgman's line can land between the two (20261129-123406:
+		# "package_daemon: [10236391:    72]         HaikuPorts").
+		name = re.match(r"^(?:package_daemon: \[[^\]]*\] )?"
+			r" (?:\[User\]| {6}) (\S+)\s*$", line)
 		if name:
 			current = name.group(1)
 			continue
@@ -5832,6 +5905,13 @@ def main():
 			"libglvnd and mesa 26.3.0 from the Renga repository in one "
 			"pkgman transaction, checks OpenGL, then the second boot (see "
 			"README). Needs the network; never part of the normal runs")
+	parser.add_argument("--package-integrity", action="store_true",
+		help="renga-* images: one boot with QEMU's user-mode network; "
+			"package_integrity_test reads the plans of pkgman full-sync and "
+			"update (answered no) and installs a HaikuPorts package that "
+			"needs a Techniix one: Renga's system and Techniix packages "
+			"must be kept (see README). Needs the network; never part of "
+			"the normal runs")
 	parser.add_argument("--displays", type=int, default=1, metavar="N",
 		help="N > 1: a virtio-gpu card with N outputs instead of the VGA "
 			"card, for app_server's several screens (displays_multi_test)")
@@ -5982,6 +6062,12 @@ def main():
 			or args.two_installs or args.loader_writes):
 		parser.error("--mesa-upgrade boots one hard disk of a renga-* image "
 			"twice")
+	if args.package_integrity and (not args.profile.startswith("renga-")
+			or args.media != "disk" or args.mesa_upgrade
+			or args.restore_points or args.installer_upgrade
+			or args.other_systems or args.two_installs or args.loader_writes):
+		parser.error("--package-integrity boots one hard disk of a renga-* "
+			"image once, with the network")
 	if args.installer_upgrade and (args.media != "disk"
 			or args.disk_bus != "ide" or args.other_systems
 			or args.two_installs):
@@ -6035,6 +6121,7 @@ def main():
 		"installer_upgrade": args.installer_upgrade,
 		"restore_points": args.restore_points,
 		"mesa_upgrade": args.mesa_upgrade,
+		"package_integrity": args.package_integrity,
 		"loader_writes": args.loader_writes,
 		"boot_menu_timeout": args.boot_menu_timeout,
 		"pointer_devices": args.pointer_devices,

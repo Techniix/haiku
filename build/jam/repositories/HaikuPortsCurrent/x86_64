@@ -23,6 +23,17 @@
 # SHA-256). Update a version from the index, with its checksum:
 #   <base URL>/x86_64/current/repo ("package_repo list -v"; "checksum:"),
 # then upload the new file to the mirror: tools/renga/mirror-pins.
+#
+# HaikuWebKit 1.10.0-102 (Renga's build, 3rdparty/ce/Jamfile; maintainer
+# direction M-3, batch 17) was built against newer libraries than upstream's
+# list has: it requires libsqlite3 >= 3.53.4, liblcms2 >= 2.0.20 and
+# libpng16 >= 16.59.0. So sqlite 3.53.4.0, lcms 2.20 and libpng16 1.6.59 come
+# from here, with libpng16_devel 1.6.59 so that the libpng build feature's
+# library and development files match (as for expat). The Renga images add
+# sqlite and lcms by name next to HaikuWebKit (3rdparty/ce/Jamfile); other
+# images keep upstream's sqlite and lcms. libpng16 is added by name to every
+# regular image (the top Jamfile), so the translators run on the libpng they
+# were built with; minimum images have no translators that use it.
 CurrentLayoutPackageRepository HaikuPortsCurrent
 	: x86_64
 	: https://eu.hpkg.haiku-os.org/haikuports/master
@@ -37,10 +48,18 @@ CurrentLayoutPackageRepository HaikuPortsCurrent
 		3dcfcc0026558cfcab293e218b73c2f168e13f5a8c2482f137b883ae278338be
 	gcc_syslibs-15.3.0_2026_10_11-2
 		94264ecb38af2403a4ad5db31f84ae98ee92e669cc564bfbe6fd49f4204b2e8f
+	lcms-2.20-1
+		4cc361369847326fac644bfe75b6295eea6d088a31262b8f066d8059a0e46573
+	libpng16-1.6.59-1
+		d10954a9df23e1f1ef1e613feaeade32d8ffe3c9af6ff8e5ac9bd64902125dfa
+	libpng16_devel-1.6.59-1
+		399a64ecd08b5c3b3bd4fac0ff20de8ae77e3057cd86cc23b330ae8b91125ce8
 	llvm21_libs-21.1.8-4
 		da1f92f62cae3741c8b811ba27139b613433135338e866f76a9fab75301bfeb0
 	mpfr-4.2.2-1
 		0b060915bccdf9b4e1d5c549640a77184e6a210c3a56c19aabd98bb683cc51a2
+	sqlite-3.53.4.0-1
+		190dab2d922573dcb426845ddf52ebe774956c54fc465948b0ab3e25629875c4
 	vulkan_loader-1.4.367-1
 		99cf3507de32353752a2afad5b8a4cc23319eac028c7ee39867baeb7d4233df1
 	;
