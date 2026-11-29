@@ -23,6 +23,15 @@
 #    per SHA-256 in the pin definitions and in 3rdparty/ce/Jamfile's
 #    RengaPortsPackage lines), each with its file name and download URL, so
 #    no pinned file is left out of the mirror.
+# 6. buildvm-ports: the build VM's ports check (buildvm-ports-guest), on a
+#    stand-in RengaPorts clone and haikuports tree: "check" fails on a
+#    stock recipe of a RengaPorts port (a higher version, a duplicate in
+#    another category) and on a changed patch; "build" then refuses (65)
+#    without running HaikuPorter; "sync" brings a checkout on another
+#    branch to origin/main, copies, removes the stale recipes and passes;
+#    "build" refuses while a real work directory exists, "clean" clears it
+#    and keeps an index stub (work-* with only port.recipe), and "build"
+#    then runs (a stand-in HaikuPorter). There was no check before it.
 #
 # Creates a temporary detached worktree of HEAD (or of RENGA_SELFTEST_REV,
 # to show a check failing on older scripts) and removes it again.
@@ -135,5 +144,61 @@ if [ "$status" = 0 ] && [ "$want" -gt 0 ] && [ "$got" = "$want" ]; then
 else
 	check mirror-pins-list 1 "mirror-pins --list (exit $status) gave $got well-formed pins, the definitions have $want"
 fi
+
+# 6. buildvm-ports
+bp() {
+	RENGA_PORTS=$bpd/rp HAIKUPORTS=$bpd/hp RENGA_STATUS_DIR=$bpd/st \
+		HAIKUPORTER=$bpd/fake-haikuporter sh "$dir/wt/tools/renga/buildvm-ports-guest" "$@"
+}
+bpd=$dir/bp
+bp_fail=
+bp_want() {	# bp_want <expected status> <label> <command...>
+	want=$1 label=$2
+	shift 2
+	out=$(bp "$@" 2>&1) && st=0 || st=$?
+	[ "$st" = "$want" ] || bp_fail="$bp_fail; $label: exit $st, want $want ($(echo "$out" | tail -n 1))"
+}
+mkdir -p "$bpd/st" "$bpd/origin"
+printf '#!/bin/sh\necho ran "$@" > %s/ran\n' "$bpd" > "$bpd/fake-haikuporter"
+chmod +x "$bpd/fake-haikuporter"
+(
+	g() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
+	cd "$bpd/origin" && g init -q . &&
+	mkdir -p media-libs/libfoo/patches docs tools &&
+	echo 'REVISION="100"' > media-libs/libfoo/libfoo-2.0.recipe &&
+	echo renga > media-libs/libfoo/patches/libfoo-2.0.patchset &&
+	echo doc > docs/x && echo t > tools/x &&
+	g add -A && g commit -qm one &&
+	g checkout -qb other && echo old > media-libs/libfoo/patches/libfoo-2.0.patchset &&
+	g commit -qam other && g checkout -q main
+) && git clone -q -b other "$bpd/origin" "$bpd/rp" &&
+mkdir -p "$bpd/hp/media-libs/libfoo/patches" "$bpd/hp/media-libs/libfoo/work-1.0" \
+	"$bpd/hp/media-libs/libbar/work-1.0" "$bpd/hp/dev-libs/libfoo" &&
+echo stock > "$bpd/hp/media-libs/libfoo/libfoo-3.0.recipe" &&
+echo stock > "$bpd/hp/dev-libs/libfoo/libfoo-2.0.recipe" &&
+echo stock > "$bpd/hp/media-libs/libfoo/patches/libfoo-2.0.patchset" &&
+echo stub > "$bpd/hp/media-libs/libfoo/work-1.0/port.recipe" &&
+echo stock > "$bpd/hp/media-libs/libbar/libbar-1.0.recipe" &&
+mkdir "$bpd/hp/media-libs/libbar/work-1.0/sources" || bp_fail="; setting up the stand-in trees failed"
+bp_want 1 "check of a stale tree" check
+case $out in *"stale     dev-libs/libfoo/libfoo-2.0.recipe"*) ;; *) bp_fail="$bp_fail; check did not list the duplicate in another category" ;; esac
+bp_want 65 "build on a stale tree" build t libfoo
+[ ! -e "$bpd/ran" ] || bp_fail="$bp_fail; build ran HaikuPorter on a stale tree"
+[ "$(cat "$bpd/st/t.status" 2>/dev/null)" = 65 ] || bp_fail="$bp_fail; no status 65 for the refused build"
+bp_want 0 "sync" sync
+[ "$(git -C "$bpd/rp" rev-parse HEAD)" = "$(git -C "$bpd/rp" rev-parse origin/main)" ] || bp_fail="$bp_fail; sync left RengaPorts off origin/main"
+[ ! -e "$bpd/hp/media-libs/libfoo/libfoo-3.0.recipe" ] && [ ! -e "$bpd/hp/dev-libs/libfoo/libfoo-2.0.recipe" ] &&
+	[ -e "$bpd/hp/media-libs/libbar/libbar-1.0.recipe" ] || bp_fail="$bp_fail; sync removed the wrong recipes"
+[ ! -e "$bpd/hp/docs/x" ] && [ ! -e "$bpd/hp/tools/x" ] || bp_fail="$bp_fail; sync copied non-port files"
+mkdir -p "$bpd/hp/media-libs/libfoo/work-2.0/sources"
+bp_want 65 "build with a real work directory" build t libfoo -j2
+bp_want 0 "clean" clean
+[ ! -e "$bpd/hp/media-libs/libfoo/work-2.0" ] && [ -e "$bpd/hp/media-libs/libfoo/work-1.0/port.recipe" ] &&
+	[ -e "$bpd/hp/media-libs/libbar/work-1.0/sources" ] || bp_fail="$bp_fail; clean cleared the wrong work directories"
+bp_want 0 "build after sync and clean" build t libfoo -j2
+[ "$(cat "$bpd/ran" 2>/dev/null)" = "ran libfoo -j2" ] || bp_fail="$bp_fail; build did not run HaikuPorter with its arguments"
+echo changed > "$bpd/hp/media-libs/libfoo/patches/libfoo-2.0.patchset"
+bp_want 1 "check of a changed patch" check
+check buildvm-ports "$([ -z "$bp_fail" ] && echo 0 || echo 1)" "${bp_fail#; }"
 
 [ $failures = 0 ]

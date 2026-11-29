@@ -1,0 +1,88 @@
+#!/bin/sh
+# buildvm-ports: keep the build VM's haikuports tree in step with RengaPorts
+# main, so that HaikuPorter never builds a Renga port from HaikuPorts'
+# recipe (maintainer direction M-3). Runs on the host; the work is done in
+# the guest by /Ports/renga-ports (tools/renga/buildvm-ports-guest), which
+# every command first installs, with /Ports/build.sh.
+#
+# Usage: tools/renga/buildvm-ports <command> [port...]
+#
+#   sync [port...]   bring the VM's RengaPorts checkout (~/ports/RengaPorts)
+#                    to origin/main, copy every RengaPorts port directory
+#                    (recipes, patches, additional files) into
+#                    ~/ports/haikuports, remove the tree's other recipes of
+#                    those port names (any category, any version), verify
+#                    (as "check"), then clear the real work directories of
+#                    the given ports (default: every RengaPorts port)
+#   check            verify only, changing nothing: the checkout is clean and
+#                    at origin/main as last fetched; every RengaPorts file is
+#                    byte-identical in the tree; no other recipe of a
+#                    RengaPorts port name is in the tree. Lists every
+#                    problem and exits 1
+#   clean [port...]  clear the real work directories (work-* holding more
+#                    than HaikuPorter's port.recipe index stub) of the given
+#                    ports (name or name-version; default every RengaPorts
+#                    port)
+#   install          only install /Ports/renga-ports and /Ports/build.sh
+#                    (renga-buildvm setup runs this)
+#   ports            list the RengaPorts ports and their port names
+#
+# The build path, /Ports/build.sh <name> <haikuporter args> (see
+# renga-buildvm), runs "check" first and refuses the build (status 65) on a
+# mismatch, and while a RengaPorts port named in its arguments still has a
+# real work directory (RENGA_KEEP_WORK=1 in the guest resumes one).
+# HaikuPorter 1.5.3 reads exactly one TREE_PATH and has no overlay tree,
+# hence the copy.
+#
+# Environment: as for renga-buildvm (RENGA_BUILDVM_DIR, SSH_PORT); the VM
+# must be running.
+set -eu
+# shellcheck source=tools/renga/lib.sh
+. "$(dirname "$0")/lib.sh"
+
+buildvm=$RENGA_TOOLS/renga-buildvm
+
+install_helpers() {
+	"$buildvm" put "$RENGA_TOOLS/buildvm-ports-guest" /Ports/renga-ports.new ||
+		renga_die "copying the guest helper failed (is the VM running and set up?)"
+	"$buildvm" ssh 'chmod +x /Ports/renga-ports.new && mv -f /Ports/renga-ports.new /Ports/renga-ports &&
+		cat > /Ports/build.sh.new && chmod +x /Ports/build.sh.new && mv -f /Ports/build.sh.new /Ports/build.sh' <<-'EOF'
+	#!/bin/sh
+	# /Ports/build.sh <name> <haikuporter arguments>: checks that the
+	# haikuports tree matches RengaPorts main (tools/renga/buildvm-ports),
+	# then runs HaikuPorter in ~/ports/haikuports; output in
+	# /Ports/<name>.log, exit status in /Ports/<name>.status (65: refused).
+	[ -x /Ports/renga-ports ] || { echo "build.sh: /Ports/renga-ports is missing; run tools/renga/buildvm-ports install" >&2; exit 65; }
+	exec /Ports/renga-ports build "$@"
+	EOF
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+# port names go into a guest command line: names and versions only
+for a; do
+	case $a in
+	""|-*|*[!A-Za-z0-9._~+-]*) renga_die "bad port name \"$a\"" ;;
+	esac
+done
+case $cmd in
+-h|--help|"") renga_usage; exit 0 ;;
+install) install_helpers; renga_note "installed /Ports/renga-ports and /Ports/build.sh" ;;
+sync)
+	install_helpers
+	"$buildvm" ssh '/Ports/renga-ports sync' || renga_die "sync FAILED (see above)"
+	# shellcheck disable=SC2029	# the port names are expanded here on purpose
+	"$buildvm" ssh "/Ports/renga-ports clean $*" || renga_die "clearing work directories failed"
+	;;
+check)
+	install_helpers
+	"$buildvm" ssh '/Ports/renga-ports check' || renga_die "check FAILED: the VM's haikuports tree does not match RengaPorts main; run sync"
+	;;
+clean)
+	install_helpers
+	# shellcheck disable=SC2029
+	"$buildvm" ssh "/Ports/renga-ports clean $*"
+	;;
+ports) install_helpers; "$buildvm" ssh '/Ports/renga-ports ports' ;;
+*) renga_die "unknown command $cmd (see --help)" ;;
+esac
