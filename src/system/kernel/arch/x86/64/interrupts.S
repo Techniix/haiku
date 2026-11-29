@@ -385,8 +385,10 @@ FUNCTION(x86_64_ia32_syscall_entry):
 	push	%gs:ARCH_THREAD_user_rsp	// rsp
 	push	%r11						// flags
 	push	$USER32_CODE_SELECTOR		// cs
-	subl	$2, %ecx					// the SYSCALL instruction (0F 05),
-	push	%rcx						// a 32-bit EIP: ip
+	// ip: the SYSCALL instruction itself (0F 05, two bytes before the
+	// return EIP); the 32-bit subtraction also clears RCX's upper half
+	subl	$2, %ecx
+	push	%rcx						// ip
 	push	$0							// error_code
 	push	$13							// vector: #GP
 	jmp		.Lintr_bottom_user_kernel_gs

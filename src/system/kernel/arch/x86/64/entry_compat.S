@@ -191,9 +191,10 @@ FUNCTION(x86_64_sysenter32_entry):
 
 	// Renga (roadmap R13a): a thread of a foreign-ABI team (see
 	// foreign_personality.h) must never reach Haiku's call table; it only
-	// ever talks to its personality, which has no i386 table yet. This file
-	// is built only for Haiku's own ia32 ABI (_COMPAT_MODE_NATIVE_ABI, an
-	// x86 secondary architecture), where SYSENTER is armed.
+	// ever talks to its personality, which has no i386 table yet. No
+	// Jamfile assembles this file in any configuration (its wiring was
+	// reverted upstream in 2018); the check is here for the day Haiku's own
+	// ia32 ABI (_COMPAT_MODE_NATIVE_ABI) arms SYSENTER again.
 	testl	$THREAD_FLAGS_FOREIGN_ABI, THREAD_flags(%r12)
 	jnz		.Lforeign_abi_refused
 

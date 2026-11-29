@@ -72,6 +72,7 @@ extern "C" void x86_64_thread_entry();
 // Initial thread saved state.
 arch_thread gInitialState _ALIGNED(64);
 extern uint64 gFPUSaveLength;
+extern uint64 gXsaveMask;
 extern bool gHasXsave;
 extern bool gHasXsavec;
 
@@ -436,6 +437,51 @@ arch_setup_signal_frame(Thread* thread, struct sigaction* action,
 }
 
 
+bool
+x86_is_valid_user_ip(addr_t ip, uint16 codeSelector)
+{
+	if (codeSelector == USER32_CODE_SELECTOR)
+		return ip <= 0xffffffff && IS_USER_ADDRESS(ip);
+	return IS_USER_ADDRESS(ip);
+}
+
+
+void
+x86_sanitize_user_fpu_state(void* _state)
+{
+	// The reference is the initial state, written by this CPU's own
+	// FXSAVE/XSAVE/XSAVEC: its MXCSR_MASK and its XSAVE format word.
+	uint8* state = (uint8*)_state;
+	const uint8* initial = (const uint8*)gInitialState.user_fpu_state;
+	const size_t kHeaderOffset = 512;
+	const size_t kHeaderSize = 64;
+	const uint64 kCompacted = (uint64)1 << 63;
+
+	uint32 mxcsrMask;
+	memcpy(&mxcsrMask, initial + 28, sizeof(mxcsrMask));
+	if (mxcsrMask == 0)
+		mxcsrMask = 0xffbf;		// the architectural default
+	uint32 mxcsr;
+	memcpy(&mxcsr, state + 24, sizeof(mxcsr));
+	mxcsr &= mxcsrMask;
+	memcpy(state + 24, &mxcsr, sizeof(mxcsr));
+	memcpy(state + 28, &mxcsrMask, sizeof(mxcsrMask));
+
+	if (gHasXsave) {
+		uint64 xcompBV;
+		memcpy(&xcompBV, initial + kHeaderOffset + 8, sizeof(xcompBV));
+		uint64 xstateBV;
+		memcpy(&xstateBV, state + kHeaderOffset, sizeof(xstateBV));
+		xstateBV = (xstateBV | 3) & gXsaveMask;
+		if ((xcompBV & kCompacted) != 0)
+			xstateBV &= xcompBV;
+		memset(state + kHeaderOffset, 0, kHeaderSize);
+		memcpy(state + kHeaderOffset, &xstateBV, sizeof(xstateBV));
+		memcpy(state + kHeaderOffset + 8, &xcompBV, sizeof(xcompBV));
+	}
+}
+
+
 int64
 arch_restore_signal_frame(struct signal_frame_data* signalFrameData)
 {
@@ -458,7 +504,6 @@ arch_restore_signal_frame(struct signal_frame_data* signalFrameData)
 	frame->r14 = signalFrameData->context.uc_mcontext.r14;
 	frame->r15 = signalFrameData->context.uc_mcontext.r15;
 	frame->user_sp = signalFrameData->context.uc_mcontext.rsp;
-	frame->ip = signalFrameData->context.uc_mcontext.rip;
 	frame->flags = (frame->flags & ~(uint64)X86_EFLAGS_USER_FLAGS)
 		| (signalFrameData->context.uc_mcontext.rflags & X86_EFLAGS_USER_FLAGS);
 
@@ -476,10 +521,21 @@ arch_restore_signal_frame(struct signal_frame_data* signalFrameData)
 		? USER32_CODE_SELECTOR : USER_CODE_SELECTOR;
 	frame->ss = USER_DATA_SELECTOR;
 
+	// The instruction pointer too: IRET from ring 0 faults in the kernel on
+	// a non-canonical one (or above 4 GiB for the 32-bit segment). Address
+	// 0 instead: the thread faults there, in userland.
+	frame->ip = signalFrameData->context.uc_mcontext.rip;
+	if (!x86_is_valid_user_ip(frame->ip, frame->cs)) {
+		frame->ip = 0;
+		frame->cs = USER_CODE_SELECTOR;
+	}
+
 	Thread* thread = thread_get_current_thread();
 
 	memcpy(thread->arch_info.user_fpu_state,
 		(void*)&signalFrameData->context.uc_mcontext.fpu, min_c(gFPUSaveLength, sizeof(savefpu)));
+	// and the FPU state, which the way back loads with FXRSTOR/XRSTOR
+	x86_sanitize_user_fpu_state(thread->arch_info.user_fpu_state);
 	frame->fpu = &thread->arch_info.user_fpu_state;
 
 	// The syscall return code overwrites frame->ax with the return value of

@@ -922,7 +922,6 @@ extern arch_thread gInitialState;
 
 static const size_t kXSaveHeaderOffset = kFXSaveSize;
 static const size_t kXSaveHeaderSize = 64;
-static const uint64 kXCompBVCompacted = (uint64)1 << 63;
 
 
 //! Bytes of Thread::arch_info.user_fpu_state in use: the legacy area, and
@@ -1002,28 +1001,11 @@ prepare_fpu_frame(const uint8* state, uint8* legacy)
 static void
 sanitize_fpu_frame(uint8* legacy, const uint8* current)
 {
-	uint32 mxcsrMask;
-	memcpy(&mxcsrMask, current + 28, sizeof(mxcsrMask));
-	if (mxcsrMask == 0)
-		mxcsrMask = 0xffbf;		// the architectural default
-	uint32 mxcsr;
-	memcpy(&mxcsr, legacy + 24, sizeof(mxcsr));
-	mxcsr &= mxcsrMask;
-	memcpy(legacy + 24, &mxcsr, sizeof(mxcsr));
-	memcpy(legacy + 28, &mxcsrMask, sizeof(mxcsrMask));
 	memcpy(legacy + kFXSaveSoftwareOffset, current + kFXSaveSoftwareOffset,
 		kFXSaveSize - kFXSaveSoftwareOffset);
-
-	if (gHasXsave) {
-		uint64 xcompBV = read64(current + kXSaveHeaderOffset + 8);
-		uint64 xstateBV = (read64(legacy + kXSaveHeaderOffset) | 3)
-			& gXsaveMask;
-		if ((xcompBV & kXCompBVCompacted) != 0)
-			xstateBV &= xcompBV;
-		memset(legacy + kXSaveHeaderOffset, 0, kXSaveHeaderSize);
-		write64(legacy + kXSaveHeaderOffset, xstateBV);
-		write64(legacy + kXSaveHeaderOffset + 8, xcompBV);
-	}
+	// MXCSR and the XSAVE header: the kernel's own check, shared with
+	// Haiku's sigreturn and the debugger (Renga, roadmap R13a)
+	x86_sanitize_user_fpu_state(legacy);
 }
 
 
@@ -1253,8 +1235,8 @@ renguin_setup_signal_frame(Thread* thread, struct sigaction* action,
 	frame->flags &= ~(uint64)(X86_EFLAGS_TRAP | X86_EFLAGS_DIRECTION
 		| X86_EFLAGS_RESUME);
 	// The handler is 64-bit code, also when the thread was interrupted in
-	// the 32-bit user code segment, as Linux does (context.cs tells the
-	// handler; rt_sigreturn returns to 64-bit code).
+	// the 32-bit user code segment, as Linux does (context.cs keeps that
+	// for rt_sigreturn).
 	frame->cs = USER_CODE_SELECTOR;
 	frame->ss = USER_DATA_SELECTOR;
 	return B_OK;
@@ -1277,7 +1259,9 @@ renguin_sys_rt_sigreturn()
 	linux_ucontext uc;
 	if (renguin_copy_in(&uc, frameAddress + offsetof(linux_rt_sigframe, uc),
 			sizeof(uc)) != B_OK
-		|| !IS_USER_ADDRESS((addr_t)uc.uc_mcontext.rip)) {
+		|| !x86_is_valid_user_ip((addr_t)uc.uc_mcontext.rip,
+			uc.uc_mcontext.cs == USER32_CODE_SELECTOR
+				? USER32_CODE_SELECTOR : USER_CODE_SELECTOR)) {
 		force_sigsegv(thread, frame, 0);
 		return frame->ax;
 	}
@@ -1343,11 +1327,15 @@ renguin_sys_rt_sigreturn()
 	frame->ip = context.rip;
 	frame->flags = (frame->flags & ~(uint64)X86_EFLAGS_USER_FLAGS)
 		| (context.eflags & X86_EFLAGS_USER_FLAGS);
-	// Always the 64-bit user code and data segments, whatever the context
-	// names: IRET from ring 0 would load any selector, and a Linux thread
-	// must not get into the 32-bit code segment this way while Renguin has
-	// no i386 ABI (roadmap R13a; Linux restores context.cs, R13b may too).
-	frame->cs = USER_CODE_SELECTOR;
+	// As Linux (restore_sigcontext()), back to the code segment the context
+	// names, but only one of the two user code segments: IRET from ring 0
+	// would load any selector. The 32-bit one comes with a 32-bit
+	// instruction pointer (checked above). Wine's WoW64 mode and box86-like
+	// loaders need a signal in 32-bit code to return there; any program can
+	// far-jump to that segment anyway, and every 32-bit entry faults
+	// (roadmap R13a). SS is always the user data segment.
+	frame->cs = context.cs == USER32_CODE_SELECTOR
+		? USER32_CODE_SELECTOR : USER_CODE_SELECTOR;
 	frame->ss = USER_DATA_SELECTOR;
 	frame->orig_rax = (uint64)-1;
 		// as Linux: this is not a system call that could be restarted
