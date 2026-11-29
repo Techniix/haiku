@@ -39,6 +39,9 @@
 #include <thread.h>
 #include <util/AutoLock.h>
 
+#include <signal.h>
+#include <sys/wait.h>
+
 
 // prctl() options (include/uapi/linux/prctl.h)
 #define LX_PR_GET_SECCOMP			21
@@ -184,6 +187,61 @@ renguin_seccomp_check(Thread* thread, iframe* frame, int number, uint8 mode)
 	// the filters here.
 	seccomp_kill(thread, number, "unknown");
 	return false;
+}
+
+
+/*!	foreign_personality_module_info::native_exec_allowed(): the kernel is
+	about to start a program no personality claimed (a native one) in
+	\a team, a Linux team, from its exec'ing thread. A thread with a
+	seccomp mode or no_new_privs may exec only Linux programs (section
+	6.2), so for it the answer is no, and the exec fails: past its point of
+	no return, the team ends as by SIGSEGV (renguin_exec_refused()). This
+	covers every way foreign_personality_exec() can decide not to ask, or
+	not to be answered by, renguin_probe(): an empty or unreadable file, a
+	failed open, a path that no longer normalizes (review of PR 76: the
+	native runtime_loader then opened the path again by name, which a
+	rename could point at a native program). Fail closed: a Linux team
+	without its data, or a thread of another team, is refused too.
+*/
+bool
+renguin_native_exec_allowed(Team* team)
+{
+	Thread* thread = thread_get_current_thread();
+	if (thread->team != team || team->personality_data == NULL) {
+		renguin_exec_refused(team, "no Renguin data");
+		return false;
+	}
+	if (renguin_confined(renguin_current_confinement())) {
+		renguin_exec_refused(team, "a confined thread");
+		return false;
+	}
+	return true;
+}
+
+
+/*!	A confined exec is refused past its point of no return (the old program
+	is gone): the team ends as by SIGSEGV, as Linux's exec does with
+	force_fatal_sig(SIGSEGV) after its point of no return, so the parent
+	sees SIGSEGV. Rate-limited log (rule 2.6).
+*/
+void
+renguin_exec_refused(Team* team, const char* why)
+{
+	static int32 sLogged = 0;
+	if (atomic_add(&sLogged, 1) < 16) {
+		dprintf("renguin: team %" B_PRId32 ": exec of a program that is "
+			"not a Linux one refused (%s); the team ends with SIGSEGV\n",
+			team->id, why);
+	}
+	team->Lock();
+	if (!team->exit.initialized) {
+		team->exit.reason = CLD_KILLED;
+		team->exit.signal = SIGSEGV;
+		team->exit.signaling_user = team->real_uid;
+		team->exit.status = 0;
+		team->exit.initialized = true;
+	}
+	team->Unlock();
 }
 
 

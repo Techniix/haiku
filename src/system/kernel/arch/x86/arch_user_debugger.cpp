@@ -1010,8 +1010,8 @@ x86_handle_debug_exception(iframe* frame)
 	// 6.3): a debug exception of a foreign-ABI (Linux) thread with no
 	// debugger installed is one the program caused itself: a single step
 	// after it set the trap flag (popf), or int1. It gets its ABI's SIGTRAP,
-	// as Linux's exc_debug_user() sends it (TRAP_TRACE for a single step,
-	// TRAP_BRKPT otherwise), and as its int3 does
+	// as Linux's exc_debug_user() sends it (TRAP_TRACE when DR6.BS says
+	// single step, TRAP_BRKPT otherwise: get_si_code()), and as its int3 does
 	// (x86_handle_breakpoint_exception()). Haiku saves DR6 at kernel entry
 	// only for threads with debugger breakpoints or single-stepping, so for
 	// these threads the saved value was stale: the exception was taken as
@@ -1030,8 +1030,7 @@ x86_handle_debug_exception(iframe* frame)
 		asm("mov %%dr6, %0" : "=r"(status));
 		size_t clear = 0xffff0ff0;	// DR6's reset value (Linux DR6_RESERVED)
 		asm volatile("mov %0, %%dr6" : : "r"(clear));
-		bool step = (status & (1 << X86_DR6_BS)) != 0
-			|| (frame->flags & (1 << X86_EFLAGS_TF)) != 0;
+		bool step = (status & (1 << X86_DR6_BS)) != 0;
 		enable_interrupts();
 		// (the exception type only matters to a debugger; there is none)
 		foreign_personality_fault(thread, SIGTRAP,

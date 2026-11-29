@@ -119,6 +119,28 @@ release_team_personality(Team* team, Thread* thread)
 }
 
 
+/*!	The executable is not claimed by any personality: the team continues
+	natively (B_NOT_SUPPORTED), unless its current personality forbids that
+	(Renga, batch 17 R1a: a confined Linux thread may exec only Linux
+	programs, docs/design/renguin-security-model.md section 6.2). Every
+	path of foreign_personality_exec() that does not claim the image comes
+	here, before the personality is released: an empty or unreadable file
+	read here may be a native program by the time the native loader opens
+	the path again by name.
+*/
+static status_t
+leave_personality(Team* team, Thread* thread)
+{
+	const foreign_personality_module_info* personality = team->personality;
+	if (personality != NULL && personality->native_exec_allowed != NULL
+		&& !personality->native_exec_allowed(team)) {
+		return B_NOT_ALLOWED;
+	}
+	release_team_personality(team, thread);
+	return B_NOT_SUPPORTED;
+}
+
+
 status_t
 foreign_personality_exec(Team* team, Thread* thread, const char* path,
 	char* const* flatArgs, uint32 argCount, uint32 envCount, mode_t umask,
@@ -136,10 +158,8 @@ foreign_personality_exec(Team* team, Thread* thread, const char* path,
 		memcpy(personalities, sPersonalities, count * sizeof(personalities[0]));
 	}
 
-	if (count == 0) {
-		release_team_personality(team, thread);
-		return B_NOT_SUPPORTED;
-	}
+	if (count == 0)
+		return leave_personality(team, thread);
 
 	// The path comes from userland as given to exec()/load_image() and may
 	// be relative to the team's working directory (libroot passes "./hello"
@@ -148,30 +168,23 @@ foreign_personality_exec(Team* team, Thread* thread, const char* path,
 	// left for the native path to report, which yields the same errors as
 	// before.
 	char* normalizedPath = (char*)malloc(B_PATH_NAME_LENGTH);
-	if (normalizedPath == NULL) {
-		release_team_personality(team, thread);
-		return B_NOT_SUPPORTED;
-	}
+	if (normalizedPath == NULL)
+		return leave_personality(team, thread);
 	MemoryDeleter normalizedPathDeleter(normalizedPath);
 	if (vfs_normalize_path(path, normalizedPath, B_PATH_NAME_LENGTH, true,
 			false) != B_OK) {
-		release_team_personality(team, thread);
-		return B_NOT_SUPPORTED;
+		return leave_personality(team, thread);
 	}
 
 	int fd = _kern_open(-1, normalizedPath, O_RDONLY, 0);
-	if (fd < 0) {
-		release_team_personality(team, thread);
-		return B_NOT_SUPPORTED;
-	}
+	if (fd < 0)
+		return leave_personality(team, thread);
 	FileDescriptorCloser fdCloser(fd);
 
 	uint8 header[FOREIGN_PERSONALITY_HEADER_SIZE];
 	ssize_t headerSize = _kern_read(fd, 0, header, sizeof(header));
-	if (headerSize <= 0) {
-		release_team_personality(team, thread);
-		return B_NOT_SUPPORTED;
-	}
+	if (headerSize <= 0)
+		return leave_personality(team, thread);
 
 	foreign_exec_args args = {};
 	args.team = team;
@@ -194,10 +207,8 @@ foreign_personality_exec(Team* team, Thread* thread, const char* path,
 		}
 	}
 
-	if (personality == NULL) {
-		release_team_personality(team, thread);
-		return B_NOT_SUPPORTED;
-	}
+	if (personality == NULL)
+		return leave_personality(team, thread);
 
 	TRACE("%s claimed \"%s\"\n", personality->abi_name, path);
 

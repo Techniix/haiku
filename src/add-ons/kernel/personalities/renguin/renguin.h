@@ -462,6 +462,14 @@ int64		renguin_seccomp_prctl(int option, uint64 arg2, uint64 arg3,
 				uint64 arg4, uint64 arg5);
 	// PR_SET/GET_NO_NEW_PRIVS, PR_SET/GET_SECCOMP
 int64		renguin_sys_seccomp(uint32 operation, uint32 flags, uint64 args);
+bool		renguin_native_exec_allowed(Team* team);
+	// foreign_personality_module_info::native_exec_allowed
+void		renguin_exec_refused(Team* team, const char* why);
+	// a confined exec refused past its point of no return: the team ends
+	// as by SIGSEGV
+#define RENGUIN_SECCOMP_MODE_DEAD	0xff
+	// the entry check's value for a Linux thread without team data: the
+	// thread is killed (fail closed)
 
 // syscall.cpp
 void		renguin_syscall(struct iframe* frame);

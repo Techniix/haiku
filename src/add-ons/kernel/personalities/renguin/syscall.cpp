@@ -641,9 +641,11 @@ renguin_syscall(struct iframe* frame)
 		else {
 			renguin_team* teamData
 				= (renguin_team*)thread->team->personality_data;
+			// No team data: a state Renguin cannot represent, so the
+			// call does not run (fail closed, rule 2.1).
 			mode = teamData != NULL
 				? teamData->initial_confinement.seccomp_mode
-				: RENGUIN_SECCOMP_MODE_DISABLED;
+				: RENGUIN_SECCOMP_MODE_DEAD;
 		}
 		if (mode != RENGUIN_SECCOMP_MODE_DISABLED
 			&& !renguin_seccomp_check(thread, frame, number, mode)) {

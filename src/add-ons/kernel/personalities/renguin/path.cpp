@@ -642,8 +642,11 @@ renguin_root_prefix()
 	decision is made on the image the kernel loads, on its open file: the
 	probe of a confined team's exec claims every image
 	(renguin_exec_claim()), marks a non-Linux one refused, and the load
-	then fails (renguin_exec_take()). The kernel never falls through to
-	the native loader. execve() checks the same rule first, on the file it
+	then fails (renguin_exec_take()). Where the kernel decides without a
+	probe (an empty or unreadable file, a failed open), it asks
+	renguin_native_exec_allowed() (seccomp.cpp) instead, which refuses a
+	confined thread: the kernel never falls through to the native loader
+	(review of PR 76). execve() checks the same rule first, on the file it
 	found after the whole "#!" chain, and fails with EACCES; the claim is
 	what holds if the file is replaced between that check and the load
 	(the exec is then past its point of no return, and the team ends).

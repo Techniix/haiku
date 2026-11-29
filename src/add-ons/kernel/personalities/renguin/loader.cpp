@@ -856,16 +856,11 @@ renguin_load(foreign_exec_args* args)
 	// (R1a): the exec'ing thread's confinement, which the new program's
 	// main thread keeps (section 3.1), and the refusal of a native image
 	// that a confined exec claimed (renguin_probe()): such an image is
-	// never started, the team ends here (the exec is past its point of no
-	// return; execve() refuses it with EACCES first).
+	// never started, the team ends here as by SIGSEGV (the exec is past its
+	// point of no return; execve() refuses it with EACCES first).
 	if (renguin_exec_take(team->id, data->root, sizeof(data->root),
 			&data->initial_confinement) == B_NOT_ALLOWED) {
-		static int32 sRefusalsLogged = 0;
-		if (atomic_add(&sRefusalsLogged, 1) < 16) {
-			dprintf("renguin: team %" B_PRId32 ": a confined exec of the "
-				"native program \"%s\" is refused\n", team->id,
-				args->path);
-		}
+		renguin_exec_refused(team, "a confined thread");
 		return B_NOT_ALLOWED;
 	}
 	struct stat rootStat;
