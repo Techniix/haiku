@@ -40,3 +40,15 @@ The maintainer noticed that using HaikuPorter on his machine seemed to replace s
 3. Build VM: RengaPorts recipes must always win over HaikuPorts ones (overlay order checked by a script, not by hand); a build that resolves a Renga-patched port to the stock recipe fails loudly. Stale work directories are cleared before each build.
 4. On a Renga system, HaikuPorter's --get-dependencies and pkgman must never replace Renga's own system packages (haiku, haiku_devel, Renga-revision packages) with HaikuPorts ones: check the repository priorities shipped in the image (RengaPorts above HaikuPorts), and add a harness check that `pkgman install` of a HaikuPorts package with a same-named Renga package installed keeps the Renga one.
 5. Write the safe procedure into docs/claude/build-and-release.md, report what the audit found in status.md, and regression tests where practical.
+
+## A-7 (2026-11-29 17:00 UTC)
+A: the system is updated only by installing a new image, and the Renga repository carries no system packages; B later with Renga Depot's "Update all with restore points" plus a harness check that updates the previous image to the new one.
+
+## M-4 (2026-11-29 17:00 UTC)
+Make an accidental swap impossible, not just unlikely: the package tools must know a Renga package from a Haiku/HaikuPorts one and guard the boundary. Design it (note in docs/design/), then implement and test:
+- Identity: a Renga package is recognised by something it carries, not by its version number (vendor Techniix and/or the existing `renga >= 1` requirement, or a dedicated provides such as `renga_package`); system packages built by the Renga image are marked the same way.
+- Guard in the solver/commit path (libpackage/libsolv glue and package_daemon), so it covers pkgman, HaikuDepot/Renga Depot and HaikuPorter's --get-dependencies alike: a transaction that would replace or remove a Renga package with a non-Renga one is refused by default with a clear message naming each package and both sources; an explicit override (pkgman flag such as --allow-non-renga, a confirmation dialog in Renga Depot) lets an expert proceed, and a restore point is created first.
+- Visibility: pkgman's transaction list and Renga Depot mark each package's origin (Renga / Haiku / HaikuPorts / other), and Renga Depot shows a warning badge on foreign replacements.
+- A switch in the GUI (on by default) per the standing rule.
+- Harness checks: a HaikuPorts package with a higher version than an installed Renga package is not taken by `pkgman update`; the override works and makes a restore point; HaikuPorter --get-dependencies cannot replace a Renga package.
+Kernel-free, but libpackage/package_daemon are system components: design note, review subagent, regression tests failing on the old code.
