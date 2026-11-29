@@ -35,9 +35,22 @@ FUNCTION(_vzeroall):
 	vzeroall
 FUNCTION_END(_vzeroall)
 
+// Clears the user FPU data registers at a system call's return (CLEAR_FPU,
+// when there is state beyond AVX), keeping the x87 control word and MXCSR:
+// they are callee-saved in the SysV ABI, also across a system call (Renga;
+// before, every native system call reset them to their defaults on such
+// CPUs). Copied inline into the CLEAR_FPU code patches; interrupts are
+// disabled there and the stack below RSP is free.
 FUNCTION(_xrstor_initial):
+	leaq		-8(%rsp), %rsp
+	fnstcw		(%rsp)
+	stmxcsr		4(%rsp)
 	movabsq		$gInitialState + ARCH_THREAD_user_fpu_state, %rdi
 	mov 		$0xFFFFFFFF, %eax
 	mov 		$0xFFFFFFFF, %edx
 	xrstor64	(%rdi)
+	fldcw		(%rsp)
+	ldmxcsr		4(%rsp)
+	leaq		8(%rsp), %rsp
 FUNCTION_END(_xrstor_initial)
+SYMBOL(_xrstor_initial_end):
