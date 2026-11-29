@@ -511,34 +511,27 @@ RengaBoundary::FindCrossings(const PackageList& active,
 	}
 
 	// Shadowing: rule 4, against the Renga packages active afterwards: the
-	// active ones not deactivated, and the Renga ones activated.
-	BObjectList<const Package, false> rengaAfter(20);
-	for (int32 i = 0; i < active.CountItems(); i++) {
-		const Package* package = active.ItemAt(i);
-		if (IsRengaPackage(*package->info)
-			&& !contains_package(deactivated, *package)
-			&& !rengaAfter.AddItem(package)) {
-			return B_NO_MEMORY;
-		}
-	}
-	for (int32 i = 0; i < activated.CountItems(); i++) {
-		const Package* package = activated.ItemAt(i);
-		if (IsRengaPackage(*package->info) && !rengaAfter.AddItem(package))
-			return B_NO_MEMORY;
-	}
-
+	// active ones not deactivated (pass 0), and the Renga ones activated
+	// (pass 1). Two passes instead of a merged list, so that no list
+	// template is instantiated (and exported) here.
 	for (int32 k = 0; k < activated.CountItems(); k++) {
 		const Package* foreign = activated.ItemAt(k);
 		if (IsRengaPackage(*foreign->info))
 			continue;
-		for (int32 i = 0; i < rengaAfter.CountItems(); i++) {
-			const Package* renga = rengaAfter.ItemAt(i);
-			if (!IsShadow(*foreign, *renga, deactivated))
-				continue;
-			status_t error = add_crossing(_crossings, renga, foreign,
-				RULE_SHADOW);
-			if (error != B_OK)
-				return error;
+		for (int32 pass = 0; pass < 2; pass++) {
+			const PackageList& list = pass == 0 ? active : activated;
+			for (int32 i = 0; i < list.CountItems(); i++) {
+				const Package* renga = list.ItemAt(i);
+				if (!IsRengaPackage(*renga->info)
+					|| (pass == 0 && contains_package(deactivated, *renga))
+					|| !IsShadow(*foreign, *renga, deactivated)) {
+					continue;
+				}
+				status_t error = add_crossing(_crossings, renga, foreign,
+					RULE_SHADOW);
+				if (error != B_OK)
+					return error;
+			}
 		}
 	}
 

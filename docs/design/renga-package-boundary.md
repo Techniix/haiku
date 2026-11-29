@@ -3,7 +3,7 @@
 **Status:** design note for batch 17, before any code is written.
 
 - **Sources:** maintainer direction M-4 (2026-11-29); decision A-7 (system packages are updated only by
-  a new image; the Renga repository carries no system packages); M-3 and PR #75, still open and not on ce/main (package-integrity
+  a new image; the Renga repository carries no system packages); M-3 and PR #75, merged at ea91c7b501 (package-integrity
   check, Renga images without Haiku's repository, the repository migration job).
 - **What each PR does with it:** every PR in section 8 names the section it implements and the
   regression test that holds it.
@@ -18,7 +18,7 @@
   package with a higher version replace a Renga package on `pkgman update` or `full-sync`. On ce/main
   this replaced `haiku_loader`, `haiku_datatranslators` and `webpositive` with upstream's hrev builds
   (PR #75, run 20261129-102412).
-- PR #75, once merged, closes the main path: Renga images ship without Haiku's repository. Nothing in the package
+- PR #75 (merged at ea91c7b501) closes the main path: Renga images ship without Haiku's repository. Nothing in the package
   tools themselves knows what a Renga package is, though. Any of these can still bring back the swap:
   a re-added repository, a HaikuPorts package with a higher version, or a local `.hpkg`.
 - PR #75's check recognises "protected" packages by an `hrev` in the version or by vendor Techniix.
@@ -88,8 +88,9 @@ build tool that installs dependencies on its own.
   libsdl2_devel, libsdl3_devel, mesa_devel, mesa_eglvnd, mesa_lavapipe and opence. The rule is not
   widened for them.
 
-  Of the 8 RengaPorts packages the renga image ships, the rule covers 3 (libsdl2, libsdl3, mesa). The
-  other 5 are libglvnd, libglvnd_devel, mesa_devel, mesa_eglvnd and mesa_lavapipe. `marker.coverage`
+  Of the 9 RengaPorts packages the renga image ships since PR #75 (which added haikuwebkit-102), the
+  rule covers 3 (libsdl2, libsdl3, mesa). The other 6 are haikuwebkit, libglvnd, libglvnd_devel,
+  mesa_devel, mesa_eglvnd and mesa_lavapipe. `marker.coverage`
   therefore fails on renga-raw until the image pins move to rebuilt, marked packages (section 7). `Origin()` labels these packages "Renga (unmarked)", so the check output shows what still
   relies on the rule. The rule is removed in a later PR, with a decisions-log entry, once the
   marker-coverage check shows no such package.
@@ -399,7 +400,7 @@ decides first; the repository identifier names foreign sources.
   after a deliberate uninstall. When pkgman system updates arrive later (A-7's "with Renga Depot restore
   points"), they come from Renga-marked packages and are Renga-to-Renga, so the guard is unaffected.
   They reuse section 3's restore point.
-- **M-3.** The guard does not replace PR #75 (still open); once both are merged, the two layers complement each other.
+- **M-3.** The guard does not replace PR #75 (merged at ea91c7b501); the two layers complement each other.
   - PR #75's repository migration (`data/system/boot/RengaRepositoryMigration`) removes Haiku's
     repository once.
   - Its `package_integrity_test` keeps checking the plans.
