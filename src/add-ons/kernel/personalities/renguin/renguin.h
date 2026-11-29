@@ -136,6 +136,32 @@ struct renguin_timer_slot {
 };
 
 
+// batch 17 (R1a, docs/design/renguin-security-model.md sections 3.1 and
+// 3.2): a thread's seccomp mode and no_new_privs flag. Both are per thread,
+// as Linux's task_struct::seccomp and PFA_NO_NEW_PRIVS; threads and
+// children created later inherit them, exec keeps them, nothing clears
+// them (rule 2.5).
+#define RENGUIN_SECCOMP_MODE_DISABLED	0	// SECCOMP_MODE_DISABLED
+#define RENGUIN_SECCOMP_MODE_STRICT		1	// SECCOMP_MODE_STRICT
+#define RENGUIN_SECCOMP_MODE_FILTER		2	// SECCOMP_MODE_FILTER (R1b)
+
+struct renguin_confinement {
+	uint8	seccomp_mode;		// RENGUIN_SECCOMP_MODE_*
+	bool	no_new_privs;		// PR_SET_NO_NEW_PRIVS
+};
+
+/*!	Whether a thread with \a confinement may exec only Linux programs
+	(section 6.2): a seccomp mode or no_new_privs. Namespaces (R2-R4) join
+	this rule when they exist.
+*/
+static inline bool
+renguin_confined(const renguin_confinement& confinement)
+{
+	return confinement.seccomp_mode != RENGUIN_SECCOMP_MODE_DISABLED
+		|| confinement.no_new_privs;
+}
+
+
 // Per-team data owned by the personality, hung off Team::personality_data.
 struct renguin_team {
 	addr_t	executable_base;	// load bias of the main executable
@@ -187,6 +213,13 @@ struct renguin_team {
 	int32	trace_match;		// system call trace (syscall.cpp): 0 not yet
 								// checked, 1 traced, -1 not traced
 	int32	trace_generation;	// the trace setting trace_match is for
+
+	struct renguin_confinement initial_confinement;
+		// batch 17 (R1a): the confinement of a thread of this team that has
+		// no renguin_thread yet (its data is made on demand): the main
+		// thread after fork() (the forking thread's) or exec (the exec'ing
+		// thread's). Set before the team's first thread runs and never
+		// changed after; a thread's own data starts from it.
 
 	// Directory FDs standing for /proc directories (procfs.cpp). The FD is
 	// open on an empty placeholder directory; getdents64 on it lists the
@@ -240,6 +273,10 @@ struct renguin_thread {
 									// number (Haiku keeps the rest)
 	int8		nice;				// setpriority() value (sysinfo.cpp), when
 	bool		nice_set;			// nice_set
+	struct renguin_confinement confinement;
+		// batch 17 (R1a): this thread's seccomp mode and no_new_privs.
+		// Changed only by the thread itself (TSYNC, R1b, will be the one
+		// exception); read by the system call entry without a lock.
 };
 
 
@@ -262,6 +299,9 @@ renguin_encode(ssize_t result)
 
 // loader.cpp
 status_t	renguin_probe(const struct foreign_exec_args* args);
+bool		renguin_is_linux_image(int fd, const uint8* header,
+				size_t headerSize, Team* team);
+	// batch 17 (R1a): probe_executable() on an open file
 status_t	renguin_load(struct foreign_exec_args* args);
 status_t	renguin_enter_userspace(Thread* thread, addr_t entry,
 				addr_t stackPointer);
@@ -405,6 +445,32 @@ int64		renguin_sys_msgrcv(uint64 id, uint64 message, uint64 size,
 				uint64 type, uint64 flags);
 int64		renguin_sys_msgctl(uint64 id, uint64 command, uint64 buffer);
 
+// seccomp.cpp (batch 17, R1a; docs/design/renguin-security-model.md
+// section 3): no_new_privs, strict mode and the seccomp() entry
+struct renguin_confinement renguin_current_confinement();
+	// the calling thread's
+bool		renguin_thread_confinement(team_id team, thread_id thread,
+				struct renguin_confinement* confinement);
+	// a thread of the calling team (thread <= 0: its main thread), for
+	// /proc; false for other teams
+bool		renguin_seccomp_check(Thread* thread, struct iframe* frame,
+				int number, uint8 mode);
+	// the seccomp check of the system call entry (rule 2.2) for a thread
+	// in a seccomp mode: false if the call must not run (the thread is
+	// being killed)
+int64		renguin_seccomp_prctl(int option, uint64 arg2, uint64 arg3,
+				uint64 arg4, uint64 arg5);
+	// PR_SET/GET_NO_NEW_PRIVS, PR_SET/GET_SECCOMP
+int64		renguin_sys_seccomp(uint32 operation, uint32 flags, uint64 args);
+bool		renguin_native_exec_allowed(Team* team);
+	// foreign_personality_module_info::native_exec_allowed
+void		renguin_exec_refused(Team* team, const char* why);
+	// a confined exec refused past its point of no return: the team ends
+	// as by SIGSEGV
+#define RENGUIN_SECCOMP_MODE_DEAD	0xff
+	// the entry check's value for a Linux thread without team data: the
+	// thread is killed (fail closed)
+
 // syscall.cpp
 void		renguin_syscall(struct iframe* frame);
 struct renguin_team* renguin_current_team();
@@ -413,9 +479,20 @@ struct renguin_team* renguin_current_team();
 // (RENGUIN_LINUX_ROOT unless it called chroot()); exec keeps a team's
 // root across the new program's load.
 const char*	renguin_root_prefix();
-status_t	renguin_exec_keep_root(team_id team, const char* root);
-bool		renguin_exec_take_root(team_id team, char* root, size_t size);
-void		renguin_exec_claim_root(team_id team);
+// batch 17 (R1a): the record also carries the exec'ing thread's
+// confinement to the new program, and refuses a native program for a
+// confined thread (section 6.2): renguin_exec_claim() claims such an image
+// for Renguin and renguin_exec_take() then says B_NOT_ALLOWED, so the
+// kernel never starts it natively.
+status_t	renguin_exec_keep(team_id team, const char* root,
+				const struct renguin_confinement* confinement);
+status_t	renguin_exec_take(team_id team, char* root, size_t size,
+				struct renguin_confinement* confinement);
+	// B_OK, B_ENTRY_NOT_FOUND (no record: root and confinement unchanged),
+	// or B_NOT_ALLOWED (a confined thread's exec of a native program)
+bool		renguin_exec_claim(team_id team, bool linuxImage);
+	// renguin_probe(): whether Renguin claims the image (a Linux one, or
+	// any image the team's confined exec must not start natively)
 void		renguin_exec_release_root(team_id team, bool dying);
 int32		renguin_exec_root_count();
 int64		renguin_sys_chroot(uint64 path);
@@ -713,7 +790,8 @@ int64		renguin_sys_nanosleep(uint64 request, uint64 remain);
 int64		renguin_sys_clock_nanosleep(uint64 clockId, uint64 flags,
 				uint64 request, uint64 remain);
 int64		renguin_sys_arch_prctl(uint64 code, uint64 addr);
-int64		renguin_sys_prctl(uint64 option, uint64 arg2);
+int64		renguin_sys_prctl(int option, uint64 arg2, uint64 arg3,
+				uint64 arg4, uint64 arg5);
 int64		renguin_sys_sched_yield();
 
 // process.cpp

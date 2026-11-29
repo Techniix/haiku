@@ -635,17 +635,33 @@ renguin_root_prefix()
 	can be dropped to make room for another's (a dropped root would let
 	the new program see the whole Linux root).
 
+	batch 17 (R1a): the entry also carries the exec'ing thread's
+	confinement (seccomp mode, no_new_privs), and is made for a confined
+	thread even without a root. For such a thread a native program must
+	not start (docs/design/renguin-security-model.md section 6.2). The
+	decision is made on the image the kernel loads, on its open file: the
+	probe of a confined team's exec claims every image
+	(renguin_exec_claim()), marks a non-Linux one refused, and the load
+	then fails (renguin_exec_take()). Where the kernel decides without a
+	probe (an empty or unreadable file, a failed open), it asks
+	renguin_native_exec_allowed() (seccomp.cpp) instead, which refuses a
+	confined thread: the kernel never falls through to the native loader
+	(review of PR 76). execve() checks the same rule first, on the file it
+	found after the whole "#!" chain, and fails with EACCES; the claim is
+	what holds if the file is replaced between that check and the load
+	(the exec is then past its point of no return, and the team ends).
+
 	An entry lives only while its team is in an execve(), and cannot
 	outlive the team:
-	- renguin_exec_keep_root() makes it, before _user_exec();
-	- renguin_probe() marks it claimed when the new program is a Linux one
-	  (renguin_exec_claim_root());
+	- renguin_exec_keep() makes it, before _user_exec();
+	- renguin_probe() marks it claimed when the new program is a Linux one,
+	  or when the exec is confined (renguin_exec_claim());
 	- renguin_load() takes it;
 	- renguin_team_released() frees an unclaimed one: the kernel calls it
 	  when the exec turns out native (the team leaves the personality, and
 	  ~Team will not call it again), and when the team dies;
 	- a failed execve() frees it;
-	- as a last guard, renguin_exec_keep_root() frees entries of teams that
+	- as a last guard, renguin_exec_keep() frees entries of teams that
 	  no longer exist.
 	A native program therefore runs, and starts Linux programs, outside
 	the chroot: Haiku's own VFS knows nothing of it.
@@ -654,6 +670,8 @@ struct exec_root {
 	exec_root*	next;
 	team_id		team;
 	bool		claimed;
+	bool		refused;		// a confined exec of a non-Linux image
+	renguin_confinement confinement;
 	char		root[B_PATH_NAME_LENGTH];
 };
 
@@ -697,21 +715,28 @@ prune_exec_roots_locked()
 }
 
 
-/*!	Records \a root (NULL or "": none) as the root \a team's next program
-	gets. Fails with B_NO_MEMORY rather than lose a root: execve() then
-	fails, the program keeps running in its root.
+/*!	Records \a root (NULL or "": none) and \a confinement (NULL: none) as
+	what \a team's next program gets. Fails with B_NO_MEMORY rather than
+	lose either: execve() then fails, the program keeps running as it is.
 */
 status_t
-renguin_exec_keep_root(team_id team, const char* root)
+renguin_exec_keep(team_id team, const char* root,
+	const renguin_confinement* confinement)
 {
+	bool confined = confinement != NULL && renguin_confined(*confinement);
 	exec_root* entry = NULL;
-	if (root != NULL && root[0] != '\0') {
+	if ((root != NULL && root[0] != '\0') || confined) {
 		entry = (exec_root*)malloc(sizeof(exec_root));
 		if (entry == NULL)
 			return B_NO_MEMORY;
 		entry->team = team;
 		entry->claimed = false;
-		strlcpy(entry->root, root, sizeof(entry->root));
+		entry->refused = false;
+		entry->confinement.seccomp_mode = RENGUIN_SECCOMP_MODE_DISABLED;
+		entry->confinement.no_new_privs = false;
+		if (confinement != NULL)
+			entry->confinement = *confinement;
+		strlcpy(entry->root, root != NULL ? root : "", sizeof(entry->root));
 	}
 
 	exec_root* old;
@@ -730,25 +755,41 @@ renguin_exec_keep_root(team_id team, const char* root)
 }
 
 
-//! renguin_probe() claimed \a team's new program: renguin_load() follows.
-void
-renguin_exec_claim_root(team_id team)
+/*!	renguin_probe(): the kernel is about to load \a team's new program,
+	which probe_executable() found to be a Linux one or not
+	(\a linuxImage). Returns whether Renguin claims it: a Linux image, or
+	any image of a confined exec, which renguin_load() then refuses unless
+	it is a Linux one.
+*/
+bool
+renguin_exec_claim(team_id team, bool linuxImage)
 {
 	MutexLocker locker(sExecRootLock);
 	for (exec_root* entry = sExecRoots; entry != NULL; entry = entry->next) {
-		if (entry->team == team) {
+		if (entry->team != team)
+			continue;
+		if (linuxImage) {
 			entry->claimed = true;
-			break;
+			entry->refused = false;
+			return true;
 		}
+		if (renguin_confined(entry->confinement)) {
+			entry->claimed = true;
+			entry->refused = true;
+			return true;
+		}
+		return false;
 	}
+	return linuxImage;
 }
 
 
-/*!	Moves \a team's pending root into \a root (left unchanged when there is
-	none). Returns whether there was one.
+/*!	Moves \a team's pending root into \a root and its confinement into
+	\a confinement (both left unchanged when there is no entry).
 */
-bool
-renguin_exec_take_root(team_id team, char* root, size_t size)
+status_t
+renguin_exec_take(team_id team, char* root, size_t size,
+	renguin_confinement* confinement)
 {
 	exec_root* entry;
 	{
@@ -756,10 +797,12 @@ renguin_exec_take_root(team_id team, char* root, size_t size)
 		entry = unlink_exec_root_locked(team);
 	}
 	if (entry == NULL)
-		return false;
+		return B_ENTRY_NOT_FOUND;
+	bool refused = entry->refused;
 	strlcpy(root, entry->root, size);
+	*confinement = entry->confinement;
 	free(entry);
-	return true;
+	return refused ? B_NOT_ALLOWED : B_OK;
 }
 
 
@@ -813,7 +856,7 @@ renguin_exec_root_count()
 	The root is kept as a canonical host path string, not as a vnode
 	reference: nothing is pinned, nothing has to be released. fork()
 	copies it with the team data, execve() hands it to a new Linux program
-	(renguin_exec_keep_root()), team exit frees it with the team data. If
+	(renguin_exec_keep()), team exit frees it with the team data. If
 	the directory is removed, lookups under it fail.
 
 	Linux asks for CAP_SYS_CHROOT. Renguin lets any program do it, since

@@ -1280,17 +1280,31 @@ generate_pid_status(proc_buffer& out, team_id pid, thread_id tid)
 		"Threads:\t%" B_PRId32 "\n"
 		"SigQ:\t0/0\n"
 		"SigPnd:\t0000000000000000\n"
-		"ShdPnd:\t0000000000000000\n"
-		"Cpus_allowed_list:\t0-%" B_PRId32 "\n"
-		"voluntary_ctxt_switches:\t0\n"
-		"nonvoluntary_ctxt_switches:\t0\n",
+		"ShdPnd:\t0000000000000000\n",
 		comm, self ? renguin_current_umask() : 022,
 		self ? "R (running)" : "S (sleeping)", pid, tid > 0 ? tid : pid,
 		info.parent, (unsigned)info.real_uid, (unsigned)info.uid,
 		(unsigned)info.uid, (unsigned)info.uid, (unsigned)info.real_gid,
 		(unsigned)info.gid, (unsigned)info.gid, (unsigned)info.gid,
 		virtualSize / 1024, virtualSize / 1024, resident / 1024,
-		info.thread_count, smp_get_num_cpus() - 1);
+		info.thread_count);
+	// batch 17 (R1a): no_new_privs and the seccomp mode, in Linux's place
+	// (task_seccomp(), after the capability lines): the thread's for
+	// task/<tid>/status, the main thread's for <pid>/status, as Linux
+	// shows the thread group leader's there. Only for the reader's own
+	// team (seccomp.cpp, renguin_thread_confinement()). Seccomp_filters
+	// counts R1b's filters.
+	renguin_confinement confinement;
+	if (renguin_thread_confinement(pid, tid, &confinement)) {
+		out.Printf("NoNewPrivs:\t%d\n"
+			"Seccomp:\t%d\n"
+			"Seccomp_filters:\t0\n",
+			confinement.no_new_privs ? 1 : 0, confinement.seccomp_mode);
+	}
+	out.Printf("Cpus_allowed_list:\t0-%" B_PRId32 "\n"
+		"voluntary_ctxt_switches:\t0\n"
+		"nonvoluntary_ctxt_switches:\t0\n",
+		smp_get_num_cpus() - 1);
 	// batch 14: Renga's own line (Linux programs read status by key): the
 	// chroot() roots waiting for an exec, system-wide. libc-chroot checks
 	// that execs of native programs leave none behind.

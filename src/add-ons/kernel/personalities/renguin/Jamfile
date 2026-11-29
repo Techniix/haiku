@@ -60,5 +60,6 @@ if $(TARGET_ARCH) = x86_64 {
 		ipc.cpp
 		vdso.cpp
 		xattr.cpp
+		seccomp.cpp
 	;
 }
