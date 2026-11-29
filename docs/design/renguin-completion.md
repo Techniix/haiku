@@ -55,7 +55,7 @@ day of implementation and its partial run). "QEMU" means the acceptance test run
 
 | # | Item | What it means | Acceptance test | Where | Depends on | Size | Current state |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| R1 | seccomp-bpf | `prctl(PR_SET_NO_NEW_PRIVS)`, `seccomp()` strict and filter modes; a classic-BPF checker and interpreter run before dispatch; `RET_KILL_PROCESS/THREAD`, `RET_ERRNO`, `RET_TRAP` with SIGSYS (`si_syscall`, `si_arch`, `si_call_addr`), `RET_ALLOW`, `RET_LOG`; `TSYNC`; filters inherited on fork and clone, kept on exec | New `libc-seccomp`: each return action, a filter that reads `args[]` and `arch`, SIGSYS siginfo, TSYNC with threads, inheritance, rejected malformed programs; libseccomp's own tests from the Debian root | QEMU | none | L | R1a (2026-11-29, QEMU Tested, `libc-seccomp`): `no_new_privs`, strict mode, `(int)orig_rax` dispatch, native-exec rule; filter mode R1b, open |
+| R1 | seccomp-bpf | `prctl(PR_SET_NO_NEW_PRIVS)`, `seccomp()` strict and filter modes; a classic-BPF checker and interpreter run before dispatch; `RET_KILL_PROCESS/THREAD`, `RET_ERRNO`, `RET_TRAP` with SIGSYS (`si_syscall`, `si_arch`, `si_call_addr`), `RET_ALLOW`, `RET_LOG`; `TSYNC`; filters inherited on fork and clone, kept on exec | New `libc-seccomp`: each return action, a filter that reads `args[]` and `arch`, SIGSYS siginfo, TSYNC with threads, inheritance, rejected malformed programs; libseccomp's own tests from the Debian root | QEMU | none | L | R1a (2026-11-29, QEMU Tested, `libc-seccomp`): `no_new_privs`, strict mode, `(int)orig_rax` dispatch, native-exec rule. R1b (2026-11-29, QEMU Tested, `libc-seccomp-filter`): filter mode, checker, all actions but TRACE, TRAP with SIGSYS, inheritance; `TSYNC`, core files and libseccomp's tests R1c |
 | R2 | User namespace | `unshare/clone(CLONE_NEWUSER)`, `/proc/<pid>/uid_map`, `gid_map`, `setgroups`; capabilities inside the namespace; set-uid bits ignored under `no_new_privs` and in a chroot | New `libc-userns`: map writes, IDs seen inside and outside, `EPERM` cases, set-uid ignored | QEMU | R1 (`no_new_privs`) | M | Missing; IDs are a view, capget/capset from batch 16 |
 | R3 | Mount namespace | A per-team mount table over Renguin's path layer (generalises the batch 14 root): bind, read-only bind, tmpfs, `proc`, `pivot_root`, `umount2(MNT_DETACH)`, private propagation; `/proc/self/mountinfo` from it | New `libc-mountns`: binds and masks visible only inside, escapes by `..`, links and descriptors refused, fork/exec keep the table | QEMU | R2 | L | Missing; `chroot()` only |
 | R4 | PID, net, UTS, IPC, cgroup namespaces | PID 1 inside, `/proc` showing only the namespace; a network namespace with loopback only; hostname per namespace; SysV IPC per namespace; cgroup as a view | New `libc-ns`: one check per namespace kind, `setns()` through `/proc/<pid>/ns/*` | QEMU | R2, R3 | M | Missing |
@@ -93,8 +93,9 @@ boot run. Steps are small enough to revert alone.
    carries the boot-break risk (entry and signal paths of every program), it gives the whole batch's
    runs a chance to expose a regression, and it blocks R14-R16.
 3. **R1a** `no_new_privs`, seccomp strict mode, set-uid ignored under `no_new_privs`.
-4. **R1b** filter mode: BPF checker and interpreter, all return actions except `TRAP` and `TRACE`.
-5. **R1c** `RET_TRAP` with SIGSYS siginfo, `TSYNC`, inheritance; libseccomp's tests.
+4. **R1b** filter mode: BPF checker and interpreter, all return actions except `TRACE` (`TRAP` with
+   its SIGSYS siginfo moved here from R1c), inheritance at clone, fork and exec.
+5. **R1c** `TSYNC`, core files, libseccomp's tests.
 6. **R2** user namespace and ID maps.
 7. **R3a** mount table per team; bind and read-only bind; mountinfo from it.
 8. **R3b** tmpfs, `proc`, `pivot_root`, `umount2`; the chroot privilege rule.

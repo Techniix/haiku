@@ -72,8 +72,8 @@ tests what is listed as implemented (3rdparty/ce/README.md).
 `291 epoll_create1`, `292 dup3`, `293 pipe2`, `294 inotify_init1`
 `295 preadv`, `296 pwritev`, `297 rt_tgsigqueueinfo`, `299 recvmmsg`
 `302 prlimit64`, `306 syncfs`, `307 sendmmsg`, `309 getcpu`
-`316 renameat2`, `317 seccomp` (batch 17 R1a: strict mode;
-the filter mode is EINVAL until R1b), `318 getrandom`, `319 memfd_create`, `324 membarrier`
+`316 renameat2`, `317 seccomp` (batch 17: strict mode R1a,
+filter mode R1b; `TSYNC` is EINVAL until R1c), `318 getrandom`, `319 memfd_create`, `324 membarrier`
 `327 preadv2`
 `247 waitid`, `328 pwritev2`, `332 statx`, `435 clone3`,
 `436 close_range`, `439 faccessat2`
@@ -130,7 +130,7 @@ Next, by use in the application ladder (F-27): `execveat`, `restart_syscall`; th
 message queues (`mq_*`), which Renga has natively and only need mapping; `copy_file_range` and
 `splice`/`tee` (coreutils, cat and cp fall back today); `pidfd_open`,
 `pidfd_send_signal`, `pidfd_getfd` (with F-52); `getdents` (old ABI);
-`ptrace` (gdb, strace; a kernel addition); `seccomp` filter mode (R1b) and
+`ptrace` (gdb, strace; a kernel addition); `seccomp`'s `TSYNC` (R1c) and
 `unshare`/`setns` (sandboxes, Flatpak; docs/design/renguin-security-model.md); `io_uring` only if F-52 adds it.
 
 ## Beyond system calls

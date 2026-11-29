@@ -413,6 +413,31 @@ renguin_sys_capset(uint64 userHeader, uint64 userData)
 }
 
 
+/*!	batch 17 (R1b): whether the calling team holds \a capability in its
+	effective set, as capget() reports it (its user's capabilities, less
+	what capset() dropped). This is Linux's ns_capable(current_user_ns(),
+	...) for the first user namespace; R2 adds the namespace's own set.
+	Used by Renguin's own checks only (seccomp's install rule, section
+	3.2): Haiku enforces nothing by capabilities.
+*/
+bool
+renguin_capable(int capability)
+{
+	if (capability < 0 || capability > 40)
+		return false;
+	uint64 base;
+	if (capabilities_of(0, &base) != B_OK)
+		return false;
+	renguin_team* team = renguin_current_team();
+	if (team == NULL)
+		return false;
+	MutexLocker locker(team->lock);
+	uint64 effective = base & ~team->capabilities_dropped
+		& ~team->effective_dropped;
+	return (effective & (1ULL << capability)) != 0;
+}
+
+
 int64
 renguin_sys_getuid()
 {

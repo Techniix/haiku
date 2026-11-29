@@ -1292,14 +1292,17 @@ generate_pid_status(proc_buffer& out, team_id pid, thread_id tid)
 	// (task_seccomp(), after the capability lines): the thread's for
 	// task/<tid>/status, the main thread's for <pid>/status, as Linux
 	// shows the thread group leader's there. Only for the reader's own
-	// team (seccomp.cpp, renguin_thread_confinement()). Seccomp_filters
-	// counts R1b's filters.
+	// team (seccomp.cpp, renguin_thread_confinement()). R1b:
+	// Seccomp_filters is the length of the thread's filter chain (Linux's
+	// seccomp.filter_count).
 	renguin_confinement confinement;
-	if (renguin_thread_confinement(pid, tid, &confinement)) {
+	uint32 filterCount;
+	if (renguin_thread_confinement(pid, tid, &confinement, &filterCount)) {
 		out.Printf("NoNewPrivs:\t%d\n"
 			"Seccomp:\t%d\n"
-			"Seccomp_filters:\t0\n",
-			confinement.no_new_privs ? 1 : 0, confinement.seccomp_mode);
+			"Seccomp_filters:\t%" B_PRIu32 "\n",
+			confinement.no_new_privs ? 1 : 0, confinement.seccomp_mode,
+			filterCount);
 	}
 	out.Printf("Cpus_allowed_list:\t0-%" B_PRId32 "\n"
 		"voluntary_ctxt_switches:\t0\n"

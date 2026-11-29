@@ -680,6 +680,17 @@ static exec_root* sExecRoots = NULL;
 static int32 sExecRootCount = 0;
 
 
+//! Frees an entry (NULL: none) and its chain reference (R1b).
+static void
+free_exec_root(exec_root* entry)
+{
+	if (entry == NULL)
+		return;
+	renguin_confinement_put(&entry->confinement);
+	free(entry);
+}
+
+
 //! Unlinks and returns the team's entry; the caller holds sExecRootLock.
 static exec_root*
 unlink_exec_root_locked(team_id team)
@@ -708,7 +719,7 @@ prune_exec_roots_locked()
 		if (get_team_info(entry->team, &info) != B_OK) {
 			*link = entry->next;
 			sExecRootCount--;
-			free(entry);
+			free_exec_root(entry);
 		} else
 			link = &entry->next;
 	}
@@ -734,8 +745,11 @@ renguin_exec_keep(team_id team, const char* root,
 		entry->refused = false;
 		entry->confinement.seccomp_mode = RENGUIN_SECCOMP_MODE_DISABLED;
 		entry->confinement.no_new_privs = false;
-		if (confinement != NULL)
-			entry->confinement = *confinement;
+		entry->confinement.filter = NULL;
+		if (confinement != NULL) {
+			// R1b: the entry holds a reference to the filter chain
+			renguin_confinement_copy(&entry->confinement, confinement);
+		}
 		strlcpy(entry->root, root != NULL ? root : "", sizeof(entry->root));
 	}
 
@@ -750,7 +764,7 @@ renguin_exec_keep(team_id team, const char* root,
 			sExecRootCount++;
 		}
 	}
-	free(old);
+	free_exec_root(old);
 	return B_OK;
 }
 
@@ -801,6 +815,7 @@ renguin_exec_take(team_id team, char* root, size_t size,
 	bool refused = entry->refused;
 	strlcpy(root, entry->root, size);
 	*confinement = entry->confinement;
+		// with the entry's chain reference (R1b)
 	free(entry);
 	return refused ? B_NOT_ALLOWED : B_OK;
 }
@@ -824,7 +839,7 @@ renguin_exec_release_root(team_id team, bool dying)
 			}
 		}
 	}
-	free(entry);
+	free_exec_root(entry);
 }
 
 
