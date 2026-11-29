@@ -16,7 +16,12 @@
 	Every run of a renga-* image (second phase, no network):
 
 	  priorities   the configured priorities: Renga 1, HaikuPorts 2,
-	               Haiku 2 (BPackageRoster, as pkgman reads them)
+	               Haiku 2 or not configured (BPackageRoster, as pkgman
+	               reads them)
+	  image_pins   the image ships Renga's haikuwebkit 1.10.0-102, libsdl3
+	               and libsdl2 (vendor Techniix), and sqlite 3.53.4.0, lcms
+	               2.20 and libpng16 1.6.59 (HaikuPorts' current), which
+	               haikuwebkit 1.10.0-102 needs
 
 	Only in a "ce-test.py --package-integrity" run (the flag file below;
 	QEMU's user-mode network), once both servers resolve:
@@ -260,19 +265,23 @@ check_priorities()
 			config.Priority(), vendor.c_str());
 		found += line;
 	}
-	struct Wanted { const char* name; int priority; };
+	// Haiku's own repository may also be left out (its packages are all
+	// built from this tree, so Renga images need none of them).
+	struct Wanted { const char* name; int priority; bool optional; };
 	static const Wanted kWanted[] = {
-		{ "Renga", 1 }, { "HaikuPorts", 2 }, { "Haiku", 2 } };
+		{ "Renga", 1, false }, { "HaikuPorts", 2, false },
+		{ "Haiku", 2, true } };
 	std::string wrong;
 	for (const Wanted& wanted : kWanted) {
 		std::map<std::string, int>::iterator it = priorities.find(wanted.name);
-		if (it == priorities.end() || it->second != wanted.priority) {
+		if (it == priorities.end() ? !wanted.optional
+				: it->second != wanted.priority) {
 			wrong += std::string(wanted.name) + " ";
 		}
 	}
 	report("priorities", wrong.empty(), "%s%s", trimmed(found).c_str(),
 		wrong.empty() ? "" : (" (wrong or missing: " + trimmed(wrong)
-			+ "; want Renga 1, HaikuPorts 2, Haiku 2)").c_str());
+			+ "; want Renga 1, HaikuPorts 2, Haiku 2 or none)").c_str());
 }
 
 
@@ -329,6 +338,43 @@ compare_versions(const std::string& a, const std::string& b)
 		|| second.SetTo(b.c_str(), true) != B_OK)
 		return 0;
 	return first.Compare(second);
+}
+
+
+/*!	The Renga builds the image ships in place of HaikuPorts' (pinned in
+	3rdparty/ce/Jamfile and build/jam/repositories), with what they need
+	that upstream's package list has older.
+*/
+static void
+check_image_pins()
+{
+	struct Pin { const char* name; const char* version; const char* vendor; };
+	static const Pin kPins[] = {
+		{ "haikuwebkit", "1.10.0-102", kRengaVendor },
+		{ "libsdl3", "3.4.16-106", kRengaVendor },
+		{ "libsdl2", "2.32.74-100", kRengaVendor },
+		{ "sqlite", "3.53.4.0-1", NULL },
+		{ "lcms", "2.20-1", NULL },
+		{ "libpng16", "1.6.59-1", NULL },
+	};
+	std::map<std::string, Installed> packages = active_packages();
+	std::string found;
+	std::string wrong;
+	for (const Pin& pin : kPins) {
+		std::map<std::string, Installed>::iterator it
+			= packages.find(pin.name);
+		std::string what = it == packages.end() ? std::string("none")
+			: it->second.version + " (" + it->second.vendor + ")";
+		found += std::string(pin.name) + "-" + what + " ";
+		if (it == packages.end() || it->second.version != pin.version
+			|| (pin.vendor != NULL && it->second.vendor != pin.vendor)) {
+			wrong += std::string(pin.name) + " (want " + pin.version
+				+ (pin.vendor != NULL ? std::string(", ") + pin.vendor : "")
+				+ ") ";
+		}
+	}
+	report("image_pins", wrong.empty(), "%s%s", trimmed(found).c_str(),
+		wrong.empty() ? "" : ("; wrong: " + trimmed(wrong)).c_str());
 }
 
 
@@ -452,6 +498,32 @@ check_plan(const char* label, const std::string& command,
 		if (position != std::string::npos)
 			problem = output.substr(position, output.find('\n', position)
 				- position);
+		// What each solution of the first problem would plan (a user
+		// picks one): copied to the serial log, still answered "no".
+		int solutions = 0;
+		while (output.find("  solution " + std::to_string(solutions + 1)
+				+ ":") != std::string::npos && solutions < 4)
+			solutions++;
+		for (int k = 1; k <= solutions; k++) {
+			std::string answered;
+			run_command(command, std::to_string(k) + "\nq\nno\n", answered,
+				900);
+			std::string tag = std::string(label) + " solution "
+				+ std::to_string(k);
+			size_t start = answered.find("The following changes will be made:");
+			if (start == std::string::npos) {
+				size_t next = answered.find("problem ",
+					answered.find("select ["));
+				printf("CE-INFO %s: no plan%s%s\n", tag.c_str(),
+					next == std::string::npos ? "" : ", then: ",
+					next == std::string::npos ? "" : answered.substr(next,
+						answered.find('\n', next) - next).c_str());
+				continue;
+			}
+			std::string solutionPlan = answered.substr(start);
+			solutionPlan = solutionPlan.substr(0, solutionPlan.find("Continue?"));
+			log_lines(tag + " plan", solutionPlan, 200);
+		}
 		report(system.c_str(), false, "no plan: %s",
 			problem.empty() ? "pkgman failed" : problem.c_str());
 		report(techniix.c_str(), false, "no plan");
@@ -586,6 +658,7 @@ int
 main()
 {
 	check_priorities();
+	check_image_pins();
 
 	struct stat st;
 	if (stat(kFlagFile, &st) != 0) {
