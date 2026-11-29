@@ -1045,6 +1045,26 @@ x86_handle_debug_exception(iframe* frame)
 			// enable interrupts and notify the debugger
 			enable_interrupts();
 
+			// Renga (batch 17, R1a; docs/design/renguin-security-model.md
+			// section 6.3): a foreign-ABI (Linux) thread that set the trap
+			// flag itself (popf) gets its ABI's SIGTRAP (TRAP_TRACE, at the
+			// next instruction), as Linux's exc_debug_user() sends, and as
+			// its int3 does (x86_handle_breakpoint_exception()). Without
+			// this, a single step with no debugger installed started the
+			// debug_server, which offered the team's memory to Debugger and
+			// to the crash report: a way for a confined Linux team to reach
+			// native crash handling. With a debugger installed (one
+			// stepping the program), it stays a single-step event.
+			if ((thread->flags & THREAD_FLAGS_FOREIGN_ABI) != 0
+				&& (atomic_get(&thread->team->debug_info.flags)
+					& B_TEAM_DEBUG_DEBUGGER_INSTALLED) == 0) {
+				// (the exception type only matters to a debugger; there is
+				// none)
+				foreign_personality_fault(thread, SIGTRAP, TRAP_TRACE, B_OK,
+					(void*)frame->ip, B_INVALID_OPCODE_EXCEPTION);
+				return;
+			}
+
 			user_debug_single_stepped();
 		} else {
 			// Disable single-stepping -- the next "step" command will re-enable

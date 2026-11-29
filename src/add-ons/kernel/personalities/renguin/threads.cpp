@@ -154,6 +154,10 @@ allocate_thread_data(renguin_team* teamData, thread_id id)
 	if (data == NULL)
 		return NULL;
 	data->id = id;
+	// batch 17 (R1a): a thread's data made on demand starts with the
+	// confinement it has had since the team's fork() or exec; a clone()d
+	// thread's is set from its creator's (renguin_create_thread()).
+	data->confinement = teamData->initial_confinement;
 
 	MutexLocker locker(teamData->lock);
 	data->next = teamData->threads;
@@ -248,6 +252,9 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 	renguin_thread* parentData = (renguin_thread*)parent->personality_data;
 	if (parentData != NULL)
 		data->unmapped_blocked = parentData->unmapped_blocked;
+	// batch 17 (R1a): the creator's seccomp mode and no_new_privs (rule
+	// 2.5), set before the thread exists.
+	data->confinement = renguin_current_confinement();
 
 	// The register state the thread starts with. Freed by the new thread in
 	// enter_userspace(), or below if it is never started.
