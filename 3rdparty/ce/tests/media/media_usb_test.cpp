@@ -159,7 +159,15 @@ output_time_source(const char* name)
 	for (int32 i = 0; i < count; i++) {
 		if (strcmp(infos[i].name, name) == 0
 			&& (infos[i].node.kind & B_TIME_SOURCE) != 0) {
-			return BMediaRoster::Roster()->MakeTimeSourceFor(infos[i].node);
+			// The node's own clock, not one it is slaved to: a node slaved to
+			// the system clock would make the check pass without testing.
+			BTimeSource* clock
+				= BMediaRoster::Roster()->MakeTimeSourceFor(infos[i].node);
+			if (clock != NULL && clock->ID() != infos[i].node.node) {
+				clock->Release();
+				return NULL;
+			}
+			return clock;
 		}
 	}
 	return NULL;

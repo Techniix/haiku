@@ -1676,6 +1676,8 @@ Order (most used first, adjustable after the report): Tracker, Deskbar, Terminal
 
 **Status (2026-11-13):** fixed `linuxkpi.edu_*` on UEFI (`db11b3cd`), the SMP USB idle panic (`0cdb46ac`), the mixer's 15 s waits after an unplug (`6a47cc41`, fallback still 39-44 s: node release, open), "No handler" (`11ff9424`), `no_area_leak` (`b494bf9c`). The other intermittent timing checks stay on the retry-once list. The responsiveness suite and lean figures: deferred (maintainer, 2026-11-13).
 
+**Status (2026-11-29):** fixed the unplugged node's 14-21 s release in full runs (PR #70): multi_audio's clock leapt to real time when its output stopped, and slaved players caught up every missed buffer period; regression test `media_usb.unplug_clock_steady`. Unplug now 1.6 s in a full renga-raw run (QEMU Tested).
+
 #### F-62 BFS queries as the system's search: smart folders, tags, content index
 
 | Field | Value |
