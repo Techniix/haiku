@@ -1805,7 +1805,7 @@ run_ia32_native_checks()
 }
 
 
-#define RENGA_OLD_KERNEL_PROBE 0
+#define RENGA_OLD_KERNEL_PROBE 1
 	// wip/r13a-old-kernel-probes only: the probe this boot runs first
 
 int
