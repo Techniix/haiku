@@ -213,9 +213,11 @@ if $(HAIKU_RENGA_IMAGE) {
 	# SDL's HIDAPI drivers probed an 8BitDo pad's hidraw node); 106:
 	# SDL_GL_DestroyContext() deletes the BGLView on a window too (one leaked
 	# per context; with libglvnd's GL Kit, batch 15, the leaked views'
-	# display references stopped programs in the debugger at exit).
-	RengaPortsPackage libsdl3 : libsdl3-3.4.16-106-x86_64.hpkg
-		: 140fc0becbd2a0c0a9c6ab0762599c73c6d75fdda887b66a8eb59c775ba59c22 ;
+	# display references stopped programs in the debugger at exit); 107: the
+	# same build with "renga_package = 1" in its provides, the Renga package
+	# marker (M-4, docs/design/renga-package-boundary.md).
+	RengaPortsPackage libsdl3 : libsdl3-3.4.16-107-x86_64.hpkg
+		: 6ae32b8fc44000f7c31c743f90561d006853418b0d50b487d8044913cefa834c ;
 
 	# libsdl2 (2026-11-15): sdl2-compat 2.32.74 (SDL2's ABI, every call run
 	# on the libsdl3 above), so SDL2 programs see the same evdev gamepads
