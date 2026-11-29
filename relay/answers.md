@@ -52,3 +52,10 @@ Make an accidental swap impossible, not just unlikely: the package tools must kn
 - A switch in the GUI (on by default) per the standing rule.
 - Harness checks: a HaikuPorts package with a higher version than an installed Renga package is not taken by `pkgman update`; the override works and makes a restore point; HaikuPorter --get-dependencies cannot replace a Renga package.
 Kernel-free, but libpackage/package_daemon are system components: design note, review subagent, regression tests failing on the old code.
+
+## M-5 (2026-11-29 18:35 UTC)
+Add a roadmap item (new F-section, decisions-log row dated today): native Linux/BSD-style system APIs for Renga programs, to make future ports easier, extending what 3rdparty/ce/PORTING.md already lists (epoll, inotify, signalfd, memfd, eventfd, timerfd ...). Approach:
+- Evidence first: survey HaikuPorts recipes and patches (and the ports Renga cares about: Chromium, OBS, WebKit, Mesa, SDL, ffmpeg, Wine) for the APIs most often patched out or emulated on Haiku; rank by how many ports they would unpatch. Candidates to check, not a commitment: pidfd_open/pidfd_send_signal, getrandom, statx, copy_file_range/splice/sendfile, accept4/pipe2/dup3 gaps, sendmmsg/recvmmsg, fallocate/posix_fadvise, sched_setaffinity and CPU sets, mremap, process_vm_readv, renameat2/openat2, a /proc-like view, robust process-shared mutexes, futex-style waits.
+- Share implementation with Renguin where the kernel work overlaps (pidfd, namespaces, seccomp, /proc) so it is built once; schedule those pieces alongside batches 17-18 and the rest as its own batch after 18 (before or after the GPU item, your call, say which in the plan).
+- Rules: add-only ABI, Renga headers with feature macros so stock-Haiku builds are unaffected, each API documented in PORTING.md with a test, and the upstream-unacceptable parts kept clearly Renga-only.
+Post the ranked list and the proposed schedule as a Q for his OK before implementing the non-overlapping part.
