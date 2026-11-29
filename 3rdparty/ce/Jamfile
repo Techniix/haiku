@@ -237,7 +237,8 @@ if $(HAIKU_RENGA_IMAGE) {
 	# image's dependency resolution only sees upstream's list).
 	RengaPortsPackage haikuwebkit : haikuwebkit-1.10.0-102-x86_64.hpkg
 		: 4d9d8bc43535eb48fe52f63bc1c4bf780770a45d255468db6f3b100b2f04af96 ;
-	AddHaikuImageSystemPackages sqlite lcms libpng16 ;
+	# (libpng16 is added to every regular image by the top Jamfile.)
+	AddHaikuImageSystemPackages sqlite lcms ;
 
 	# Development files, active (maintainer, 2026-11-13: early users are
 	# porters): haiku_devel built from this tree, with every Renga header

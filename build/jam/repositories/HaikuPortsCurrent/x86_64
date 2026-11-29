@@ -30,7 +30,10 @@
 # libpng16 >= 16.59.0. So sqlite 3.53.4.0, lcms 2.20 and libpng16 1.6.59 come
 # from here, with libpng16_devel 1.6.59 so that the libpng build feature's
 # library and development files match (as for expat). The Renga images add
-# them by name next to HaikuWebKit; other images keep upstream's versions.
+# sqlite and lcms by name next to HaikuWebKit (3rdparty/ce/Jamfile); other
+# images keep upstream's sqlite and lcms. libpng16 is added by name to every
+# regular image (the top Jamfile), so the translators run on the libpng they
+# were built with; minimum images have no translators that use it.
 CurrentLayoutPackageRepository HaikuPortsCurrent
 	: x86_64
 	: https://eu.hpkg.haiku-os.org/haikuports/master
