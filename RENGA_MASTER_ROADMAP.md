@@ -387,7 +387,7 @@ The full entries are in the [Feature register](#feature-register). This table is
 | F-66 | Tracker modernisation | Designed | None |
 | F-67 | Quality engineering: Test Station, bisect, warnings, fuzzing, stress tests | Designed | None |
 | F-68 | First public release readiness: README, polish pass, licence audit, names and trademarks, release engineering | Planned | None |
-| F-69 | Native Linux/BSD-style system APIs for Renga programs (evidence-first survey, shared with Renguin) | Investigating | None |
+| F-69 | Native Linux/BSD-style system APIs for Renga programs (evidence-first survey, shared with Renguin) | Designed | None |
 | F-45 | RengaPorts (separate ports and package repository) | In Development (repository published; Renga image side pending) | None |
 
 ---
