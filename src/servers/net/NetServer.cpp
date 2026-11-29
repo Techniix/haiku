@@ -44,6 +44,7 @@
 
 #include <AutoDeleter.h>
 #include <WPASupplicant.h>
+#include <WirelessNetworkGroups.h>
 
 #include "AutoconfigLooper.h"
 #include "Services.h"
@@ -82,6 +83,7 @@ private:
 			bool				_QuitLooperForDevice(const char* device);
 			AutoconfigLooper*	_LooperForDevice(const char* device);
 			status_t			_ConfigureDevice(const char* path);
+			void				_ApplyBandPreference(const char* device);
 			void				_ConfigureDevices(const char* path,
 									BStringList& devicesAlreadyConfigured,
 									BMessage* suggestedInterface = NULL);
@@ -413,12 +415,31 @@ NetServer::_DisableInterface(const char* name)
 }
 
 
+/*!	Renga: gives a Wi-Fi driver the saved band preference
+	(WirelessNetworkGroups.h; net80211 ieee80211_band_preference.h). Called
+	when a device is configured (also after the driver was loaded again,
+	which resets the driver's copy to its default) and before each join.
+	Drivers without it (openbsd_wlan) refuse it; that is fine.
+*/
+void
+NetServer::_ApplyBandPreference(const char* device)
+{
+	BPrivate::wireless_settings settings;
+	BPrivate::read_wireless_settings(settings);
+	set_80211(device, IEEE80211_IOC_HAIKU_BAND_PREFERENCE, NULL, 0,
+		BPrivate::wireless_band_preference_value(settings));
+}
+
+
 status_t
 NetServer::_ConfigureInterface(BMessage& message)
 {
 	const char* name;
 	if (message.FindString("device", &name) != B_OK)
 		return B_BAD_VALUE;
+
+	if (BNetworkDevice(name).IsWireless())
+		_ApplyBandPreference(name);
 
 	bool startAutoConfig = false;
 
@@ -1073,6 +1094,17 @@ NetServer::_JoinNetwork(const BMessage& message, const BNetworkAddress* address,
 			askForConfig = true;
 		}
 	}
+
+	// Renga: the band preference of the Network preferences ("Prefer 5 and
+	// 6 GHz", WirelessNetworkGroups.h): net80211 joins a 5 or 6 GHz access
+	// point of the same network when wpa_supplicant chose a 2.4 GHz one and
+	// the faster band's signal is strong enough. The saved setting goes to
+	// the driver again before each join; a join of one chosen access point
+	// ("Show each access point") is pinned for that join only, the setting
+	// itself stays for wpa_supplicant's later reconnects.
+	_ApplyBandPreference(deviceName);
+	if (deviceAddress.Family() == AF_LINK)
+		set_80211(deviceName, IEEE80211_IOC_HAIKU_BAND_PIN, NULL, 0, 0);
 
 	// We always try to join via the wpa_supplicant. Even if we could join
 	// ourselves, we need to make sure that the wpa_supplicant knows about

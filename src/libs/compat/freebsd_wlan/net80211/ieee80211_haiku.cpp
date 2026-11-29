@@ -855,8 +855,10 @@ ieee80211_notify_node_join(struct ieee80211_node* ni, int newassoc)
 
 	TRACE("%s\n", __FUNCTION__);
 
-	if (ni == vap->iv_bss)
+	if (ni == vap->iv_bss) {
 		if_link_state_change(ifp, LINK_STATE_UP);
+		ieee80211_haiku_band_joined(ni->ni_bssid);	/* Renga */
+	}
 
 	if (sNotificationModule != NULL) {
 		char messageBuffer[512];
