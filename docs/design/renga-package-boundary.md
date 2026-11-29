@@ -99,7 +99,8 @@ parts.
    (replacement under another name); or
 3. A has any non-Renga package at all, and nothing in A takes r's place (a removal caused by a
    foreign install). "Takes r's place" means a Renga package in A that has r's name or lists r in its
-   `replaces`.
+   `replaces`. For rule 3 the pairs name r and each non-Renga package in A, one pair per foreign
+   package.
 
 *Shadowing.* Nothing in R has to be deactivated for a foreign package to take over:
 4. A non-Renga package f in A is a **shadow** if it provides a resolvable that a package r in R also
@@ -108,6 +109,16 @@ parts.
    - `data/system/boot/SetupEnvironment:31-32` puts `$HOME/config/lib` and `bin` first;
    - within one location, packagefs gives a file of a non-system package to the newer package
      (`PackageNode.cpp:131-148`).
+
+   Two cases are not shadows:
+   - **Same location, system package.** In the same location, r is shadowed only if r is not a
+     `system_package`: packagefs always gives the file to a system package over a non-system one
+     (`PackageNode.cpp:138-145`), so a HaikuPorts package that also provides, say, one of the
+     `cmd:` resolvables of Renga's `haiku` package (`src/data/package_infos/generic/haiku:19-55`) is
+     no shadow there. Home over system counts whatever the flag, because the search paths, not
+     packagefs, decide there.
+   - **An existing neighbour.** f is not a shadow if a package of f's name is in D and provided the
+     same resolvable: an update of a foreign package that already coexists with r adds nothing new.
 
    A shadow is refused like a crossing. The pair named in messages and confirmations is f and the
    shadowed r.
@@ -121,9 +132,13 @@ These are not crossings:
 **Two deliberate transactions, one after the other** (uninstall the Renga package, then install a
 foreign one with its name) are not an accident and are not refused. There is one exception, which
 I recommend because of A-7: the image writes the list of Renga system package names into the `haiku`
-package (read-only under packagefs). A foreign package with one of those names stays hidden and
-refused even when no Renga package of that name is active, so a system package changes only with a
-new image. The list is generated at build time, which touches `build/jam/` (PR 1).
+package (read-only under packagefs). The list holds the system packages the image ships, not every
+template in `src/data/package_infos`, so optional packages the image does not ship (`haiku_extras`,
+`haiku_unittests`, `netfs`, `userland_fs`, the cross-devel packages) are not affected by it. A
+foreign package with one of the listed names stays hidden and refused even when no Renga package of
+that name is active, so a system package changes only with a new image; a system package the user
+removed comes back only with a new image or by booting an old state. The list is generated at build
+time, which touches `build/jam/` (PR 1).
 
 **Layer 1: libpackage (`BPackageManager`). It covers pkgman, HaikuPorter, Depot, SoftwareUpdater and
 the daemon's own user-change handling.**
@@ -261,7 +276,8 @@ the daemon's own user-change handling.**
   *is* the system as it was just before the override.
 
 **What M-4 adds:**
-- **Before anything moves.** For a transaction with confirmations, the daemon writes the note right
+- **Before anything moves.** For a transaction with confirmations, or, with the switch off, with
+  crossings (section 5), the daemon writes the note right
   after `_CreateOldStateDirectory`. It has three lines: `replaced <time>`, `changes <count>` and
   `reason renga-replacement <count>`. If the note cannot be written, the transaction fails. Today's
   note failures are only logged (`:543-553`).
@@ -379,6 +395,8 @@ touches the image's own packages.
 | `haikuporter.get_dependencies` (M-4 check 3) | Exactly HaikuPorter's call, `pkgman install -y 'cetestrenga>=2'` (`DependencyResolver.py:239`): exit 1, stderr names the hidden candidate, 1-100 still active | Replaces: fails |
 | `shadow.home` | `pkgman install -H -y <cetestrenga-2-1.hpkg>` (home location): refused, and nothing is added to `~/config/packages` | Installed in home, shadowing: fails |
 | `shadow.provides` | `pkgman install -y <cetestshadow-1-1.hpkg>` (system location, other name, same `lib:`): refused | Installed: fails |
+| `shadow.system_package.allowed` | A foreign package providing the same `cmd:` as a `system_package` Renga test package, same location: installs | Allowed before too (guards against rule 4 over-blocking) |
+| `shadow.existing_update.allowed` | `pkgman update -y -R` a foreign package that already coexisted with the Renga one and shares a resolvable: updated | Allowed before too (guards against over-blocking) |
 | `override.replaces` (M-4 check 2) | `pkgman install -y --allow-non-renga=cetestrenga …`: 2-1 active; one confirmation pair is sent | Unknown option, exit 1. That fails, but only trivially ("where practical") |
 | `override.names_only` | `pkgman update -y -R --allow-non-renga=cetestfree cetestrenga cetestfree`: cetestrenga is still kept | Unknown option (trivial) |
 | `override.restore_point` | After the override, the newest state directory's note has `reason renga-replacement 1` after activation; `renga-replaced` holds the pair; the directory holds `cetestrenga-1-100-any.hpkg`; `restore_point_label` gives "Before replacing Renga packages, …" | No reason line: fails |
@@ -396,6 +414,8 @@ touches the image's own packages.
   directly, with `BPackageInfo` values built in memory and no solver. One case each:
   - rules 1-4 of section 2, including r's own conflicts and "takes r's place";
   - the home-before-system order for shadows;
+  - the two non-shadow cases of rule 4 (a same-location `system_package` r; an existing neighbour);
+  - rule 3's pairs (one per foreign package);
   - each allowed case;
   - the transition rule, including vendor Techniix alone, which is not Renga;
   - the system-package-name list;
