@@ -22,6 +22,21 @@ keep=$state/keep-haiku-repository
 logFile=/boot/system/var/log/renga-repository-migration.log
 identifier="tag:haiku-os.org,2001:repositories/haiku/"
 
+# Whether the config file $1 names Haiku's own repository. Plain sh: grep
+# is a HaikuPorts package, not part of every system (minimum images).
+is_haiku_repository()
+{
+	found=
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			"identifier=$identifier"*|"url=$identifier"*)
+				found=1
+				;;
+		esac
+	done < "$1"
+	[ -n "$found" ]
+}
+
 log()
 {
 	echo "repository migration: $*" > /dev/dprintf
@@ -34,7 +49,7 @@ log()
 mkdir -p "$state" /boot/system/var/log
 if [ -e "$keep" ]; then
 	log "kept Haiku's repository (built with HAIKU_RENGA_HAIKU_REPOSITORY = 1)"
-elif [ -f "$configs/Haiku" ] && grep -qF "$identifier" "$configs/Haiku"; then
+elif [ -f "$configs/Haiku" ] && is_haiku_repository "$configs/Haiku"; then
 	rm -f "$configs/Haiku" "$caches/Haiku"
 	if [ -e "$configs/Haiku" ]; then
 		log "could not remove $configs/Haiku"
