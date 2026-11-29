@@ -152,8 +152,12 @@ seccomp_kill(Thread* thread, int number, const char* mode)
 	}
 
 	Team* team = thread->team;
-	if (thread != team->main_thread)
-		renguin_thread_exit(SIGKILL);	// does not return
+	if (thread != team->main_thread) {
+		// The thread ends on its way back to userland (_user_exit_thread()
+		// returns, as for exit()), before any user instruction.
+		renguin_thread_exit(SIGKILL);
+		return;
+	}
 
 	Signal signal(SIGKILL, SI_USER, B_OK, team->id);
 	send_signal_to_team_id(team->id, signal, 0);

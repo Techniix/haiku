@@ -1001,6 +1001,40 @@ x86_handle_debug_exception(iframe* frame)
 
 	TRACE(("x86_handle_debug_exception(): DR6: %lx, DR7: %lx\n", dr6, dr7));
 
+	// Renga (batch 17, R1a; docs/design/renguin-security-model.md section
+	// 6.3): a debug exception of a foreign-ABI (Linux) thread with no
+	// debugger installed is one the program caused itself: a single step
+	// after it set the trap flag (popf), or int1. It gets its ABI's SIGTRAP,
+	// as Linux's exc_debug_user() sends it (TRAP_TRACE for a single step,
+	// TRAP_BRKPT otherwise), and as its int3 does
+	// (x86_handle_breakpoint_exception()). Haiku saves DR6 at kernel entry
+	// only for threads with debugger breakpoints or single-stepping, so for
+	// these threads the saved value was stale: the exception was taken as
+	// spurious and ignored, the trap flag stayed set and the thread trapped
+	// after every instruction; and a stale single-step bit from another
+	// thread's debugging sent it to user_debug_single_stepped(), which
+	// installs the debug_server, which offers the team's memory to Debugger
+	// and the crash report. So DR6 is read here, while it is still the
+	// thread's, and cleared (its status bits are sticky), as Linux does.
+	// With a debugger installed, the native handling below stays.
+	if (IFRAME_IS_USER(frame)
+		&& (thread->flags & THREAD_FLAGS_FOREIGN_ABI) != 0
+		&& (atomic_get(&thread->team->debug_info.flags)
+			& B_TEAM_DEBUG_DEBUGGER_INSTALLED) == 0) {
+		size_t status;
+		asm("mov %%dr6, %0" : "=r"(status));
+		size_t clear = 0xffff0ff0;	// DR6's reset value (Linux DR6_RESERVED)
+		asm volatile("mov %0, %%dr6" : : "r"(clear));
+		bool step = (status & (1 << X86_DR6_BS)) != 0
+			|| (frame->flags & (1 << X86_EFLAGS_TF)) != 0;
+		enable_interrupts();
+		// (the exception type only matters to a debugger; there is none)
+		foreign_personality_fault(thread, SIGTRAP,
+			step ? TRAP_TRACE : TRAP_BRKPT, B_OK, (void*)frame->ip,
+			B_INVALID_OPCODE_EXCEPTION);
+		return;
+	}
+
 	// check, which exception condition applies
 	if (dr6 & X86_DR6_BREAKPOINT_MASK) {
 		// breakpoint
@@ -1044,26 +1078,6 @@ x86_handle_debug_exception(iframe* frame)
 		if (IFRAME_IS_USER(frame)) {
 			// enable interrupts and notify the debugger
 			enable_interrupts();
-
-			// Renga (batch 17, R1a; docs/design/renguin-security-model.md
-			// section 6.3): a foreign-ABI (Linux) thread that set the trap
-			// flag itself (popf) gets its ABI's SIGTRAP (TRAP_TRACE, at the
-			// next instruction), as Linux's exc_debug_user() sends, and as
-			// its int3 does (x86_handle_breakpoint_exception()). Without
-			// this, a single step with no debugger installed started the
-			// debug_server, which offered the team's memory to Debugger and
-			// to the crash report: a way for a confined Linux team to reach
-			// native crash handling. With a debugger installed (one
-			// stepping the program), it stays a single-step event.
-			if ((thread->flags & THREAD_FLAGS_FOREIGN_ABI) != 0
-				&& (atomic_get(&thread->team->debug_info.flags)
-					& B_TEAM_DEBUG_DEBUGGER_INSTALLED) == 0) {
-				// (the exception type only matters to a debugger; there is
-				// none)
-				foreign_personality_fault(thread, SIGTRAP, TRAP_TRACE, B_OK,
-					(void*)frame->ip, B_INVALID_OPCODE_EXCEPTION);
-				return;
-			}
 
 			user_debug_single_stepped();
 		} else {
