@@ -2385,6 +2385,7 @@ fpu_exec_probe()
 	unsigned int mxcsr = 0;
 	asm volatile("fnstcw %0" : "=m"(cw));
 	asm volatile("stmxcsr %0" : "=m"(mxcsr));
+	printf("CE-INFO renguin: exec probe: FCW %#x MXCSR %#x\n", cw, mxcsr);
 	return (cw & kFpuCwBits) == 0x037F && (mxcsr & ~kFpuMxcsrStatus) == 0x1F80
 		? 0 : 1;
 }
