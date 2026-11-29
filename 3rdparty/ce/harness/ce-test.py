@@ -4449,7 +4449,12 @@ def repository_priorities(text):
 	for line in text[start:].splitlines()[1:]:
 		if runner_text(line) is not None:
 			break
-		name = re.match(r"^ (?:\[User\]| {6}) (\S+)\s*$", line)
+		# (batch 17) the name line too: package_daemon writes its prefix
+		# ("package_daemon: [<time>: <thread>] ") before its message, and
+		# pkgman's line can land between the two (20261129-123406:
+		# "package_daemon: [10236391:    72]         HaikuPorts").
+		name = re.match(r"^(?:package_daemon: \[[^\]]*\] )?"
+			r" (?:\[User\]| {6}) (\S+)\s*$", line)
 		if name:
 			current = name.group(1)
 			continue

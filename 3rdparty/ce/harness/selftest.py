@@ -401,6 +401,13 @@ expect("identity: HaikuPorts better than Renga fails",
 	not repository_priority({"Haiku": 2, "HaikuPorts": 1, "Renga": 3}))
 expect("identity: no Renga fails",
 	not repository_priority({"Haiku": 2, "HaikuPorts": 2}))
+expect("identity: a name line after package_daemon's prefix counts "
+	"(20261129-123406)",
+	ce_test.repository_priorities("CE-INFO pkgman list-repos:\r\n"
+		"package_daemon: [10236391:    72]         HaikuPorts\r\n"
+		"Doing first boot processing #64 for package zip.hpkg.\r\n"
+		"\t\tpriority:  2\r\n        Renga\r\n\t\tpriority:  1\r\n")
+		== {"HaikuPorts": 2, "Renga": 1})
 expect("identity: priority after the list (another CE- line) is ignored",
 	not repository_priority({"HaikuPorts": 2}, noise=False)
 	and ce_test.repository_priorities("CE-INFO pkgman list-repos:\r\n"
