@@ -137,16 +137,25 @@ parts.
    A shadow is refused like a crossing. The pair named in messages and confirmations is f and the
    shadowed r.
 
-**Three behaviours left open above, as PR 1 implements them** (`RengaBoundary::FindCrossings`):
+**Three behaviours left open above, as decided in the PR 1 review and implemented by
+`RengaBoundary::FindCrossings`:**
 - Rule 3 applies to r only when rules 1 and 2 did not already name r, so a same-name replacement
   gives one pair, not one per foreign package.
+  - It counts only foreign packages in A that are tied to r (r's name, `replaces` r, or a conflict
+    either way), or whose name is new: no package of that name is active in its location.
+  - An update between two foreign builds of a package that is already active is therefore no
+    "foreign install".
+  - The caller passes all active packages, not only R.
 - Rule 4 compares against the Renga set *after* the transaction: R minus the packages in D, plus
   the Renga packages in A. A Renga package being replaced is not shadowed, and a Renga package
   being activated is.
 - A foreign package refused only because its name is on the image's system package list (below)
   has no Renga package to pair with. It is reported as rule 5 (`RULE_LISTED_SYSTEM_NAME`) with no
-  Renga side, unless rule 1 already names it. PR 3 defines its confirmation format, since
-  `<renga file> -> <foreign file>` does not fit it.
+  Renga side, unless rule 1 already names it.
+  - It is confirmable like any crossing: the override (section 3) applies to it.
+  - Its confirmation pair is `system:<name> -> <foreign file>`. `RengaBoundary::ConfirmationPair`
+    and `IsConfirmed` accept that form.
+  - PR 3 implements the daemon side.
 
 These are not crossings:
 - a removal with nothing foreign activated (`pkgman uninstall`);
@@ -157,9 +166,22 @@ These are not crossings:
 **Two deliberate transactions, one after the other** (uninstall the Renga package, then install a
 foreign one with its name) are not an accident and are not refused. There is one exception, which
 I recommend because of A-7: the image writes the list of Renga system package names into the `haiku`
-package (read-only under packagefs). The list holds the system packages the image ships, not every
-template in `src/data/package_infos`, so optional packages the image does not ship (`haiku_extras`,
-`haiku_unittests`, `netfs`, `userland_fs`, the cross-devel packages) are not affected by it. A
+package (read-only under packagefs, `data/package-boundary/system-packages`). The list holds the
+system packages the image ships that are built from this tree's templates. It does not hold
+HaikuPorts' or RengaPorts' packages in the image, and it does not hold every template in
+`src/data/package_infos`. Optional packages the image does not ship (`haiku_extras`,
+`haiku_unittests` outside test builds, `netfs`, `userland_fs`, the cross-devel packages) are not
+affected by it.
+- Names come from the packages' preprocessed package infos, so a hybrid's `webpositive_x86` is
+  named correctly.
+- The list is written after the whole image definition, including `common-tail` and
+  `OptionalPackages`, has run.
+
+Which builds get what:
+- every non-official build gets the marker;
+- every non-official, non-bootstrap build also gets the list (the bootstrap build's `haiku`
+  package comes from `HaikuBootstrap`, which has no list);
+- official builds get neither. A
 foreign package with one of the listed names stays hidden and refused even when no Renga package of
 that name is active, so a system package changes only with a new image; a system package the user
 removed comes back only with a new image or by booting an old state. The list is generated at build
