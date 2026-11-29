@@ -63,3 +63,9 @@ Post the ranked list and the proposed schedule as a Q for his OK before implemen
 ## M-6 (2026-11-29 18:45 UTC)
 Standing rule (record it in the decisions log and CLAUDE.md's rules section via the usual PR): don't write system features from scratch when existing open-source code can be adapted. For every new API or subsystem (M-5's native APIs, Renguin's namespaces/seccomp/ptrace/procfs, drivers, tools), first look for an implementation to build on: FreeBSD (kernel and its Linuxulator), OpenBSD/NetBSD, illumos, musl, libraries such as epoll-shim or libinotify-kqueue, Linux, existing Haiku ports. State in the design note or PR what was reused, from where (repository, commit, path) and why, or why nothing suitable existed.
 Licences: keep the kernel and system libraries under licences compatible with Haiku's MIT code. Prefer MIT/BSD/ISC sources; CDDL only file-by-file; GPL code (most of the Linux kernel) only where it is already allowed today (separate modules such as LinuxKPI drivers under their own licences), never copied into the MIT kernel core or headers. Keep the original copyright headers, add a third-party notice, and list each import in a licences file. When the licence situation is unclear, ask in questions.md before importing.
+
+## A-8 (2026-11-29 19:45 UTC)
+A: the Renguin-overlapping native APIs in batches 17-18 as planned, then the native-API batch as batch 19 (before the GPU item, which becomes batch 20), followed by the pass removing now-unneeded patches.
+
+## A-9 (2026-11-29 19:45 UTC)
+All four recommendations: (1) B, replace server-decoration.xml with the MIT xdg-decoration protocol (keep the LGPL file with a notice only until that lands); (2) A, accept mt76's BSD-3-Clause-Clear in its separate driver module and correct the labels; (3) A, replace sys/rtprio.h with a small MIT header of our own; (4) A, keep the XInput device table with a note of its source.
