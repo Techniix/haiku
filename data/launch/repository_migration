@@ -1,0 +1,8 @@
+# Renga (batch 17, maintainer direction M-3): removes the config and cache
+# of Haiku's package repository once on Renga systems installed from an
+# older image (/boot/system/boot/RengaRepositoryMigration; it explains when
+# it does nothing).
+job x-vnd.Renga-repository_migration {
+	launch /bin/sh /boot/system/boot/RengaRepositoryMigration
+	on initial_volumes_mounted
+}
