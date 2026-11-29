@@ -19,8 +19,10 @@
 		                    or counts as Renga's through the transition rule;
 		                    the latter ("Renga (unmarked)") are listed
 		marker.system_list  the haiku package's list of system package
-		                    names exists, names haiku, and every name on it
-		                    is an installed, marked package
+		                    names exists, names haiku and haiku_loader, every
+		                    name on it is an installed, marked package, and
+		                    every installed package this tree built (vendor
+		                    Techniix, packager the build system) is on it
 
 	Output format: see 3rdparty/ce/README.md.
 */
@@ -116,6 +118,9 @@ static BPackageInfo* sRenga;			// cetestrenga-1-100, marked
 static BPackageInfo* sRenga101;			// cetestrenga-1-101, marked
 static BPackageInfo* sPortsRenga;		// cetestrenga-2-1, HaikuPorts
 static BPackageInfo* sFree;				// cetestfree-2-1, foreign
+static BPackageInfo* sFreeOld;			// cetestfree-1-1, foreign
+static BPackageInfo* sConflictsOld;		// foreign, conflicts cetestrenga < 2
+static BPackageInfo* sConflictsNew;		// foreign, conflicts cetestrenga >= 2
 static BPackageInfo* sOther;			// cetestother-1-1, foreign
 static BPackageInfo* sShadow;			// cetestshadow-1-1, lib: of renga
 static BPackageInfo* sReplacer;			// foreign, replaces cetestrenga
@@ -141,6 +146,11 @@ make_fixtures()
 	sPortsRenga = make("cetestrenga", "2-1", ports, "A porter",
 		"\tlib:libcetestrenga = 2");
 	sFree = make("cetestfree", "2-1", ports, "A porter");
+	sFreeOld = make("cetestfree", "1-1", ports, "A porter");
+	sConflictsOld = make("cetestvconf", "1-1", ports, "A porter", "",
+		"conflicts {\n\tcetestrenga < 2\n}");
+	sConflictsNew = make("cetestvconf", "2-1", ports, "A porter", "",
+		"conflicts {\n\tcetestrenga >= 2\n}");
 	sOther = make("cetestother", "1-1", ports, "A porter");
 	sShadow = make("cetestshadow", "1-1", ports, "A porter",
 		"\tlib:libcetestrenga = 1");
@@ -229,6 +239,17 @@ test_identity()
 			&& !RengaBoundary::IsRengaByTransitionRule(*sRenga),
 		"a package providing renga_package is Renga's, not by the "
 		"transition rule");
+	BPackageInfo* markerTwo = make("cetestm2", "1-1", "Someone", "Someone",
+		"\trenga_package = 2");
+	BPackageInfo* markerCompat = make("cetestmc", "1-1", "Someone", "Someone",
+		"\trenga_package = 1 compat >= 1");
+	report("unit.identity.marker_any_version",
+		RengaBoundary::HasMarker(*markerTwo)
+			&& RengaBoundary::HasMarker(*markerCompat),
+		"renga_package = 2 and renga_package = 1 compat >= 1 are the marker "
+		"too (the tools do not read its version)");
+	delete markerTwo;
+	delete markerCompat;
 	report("unit.identity.foreign",
 		!RengaBoundary::IsRengaPackage(*sPortsRenga),
 		"a HaikuPorts package of the same name is not Renga's");
@@ -344,6 +365,29 @@ test_rules()
 	expect("unit.rule2.renga_conflicts", active, deactivated, activated, 1,
 		RengaBoundary::RULE_REPLACED_UNDER_OTHER_NAME);
 
+	// Versioned conflicts use the plain operator semantics.
+	fill(active, sRenga, kSystem, END);
+	fill(deactivated, sRenga, kSystem, END);
+	fill(activated, sConflictsOld, kSystem, END);
+	expect("unit.rule2.versioned_conflict_matches", active, deactivated,
+		activated, 1, RengaBoundary::RULE_REPLACED_UNDER_OTHER_NAME);
+	fill(activated, sConflictsNew, kSystem, END);
+	expect("unit.rule2.versioned_conflict_other_version", active,
+		deactivated, activated, 1,
+		RengaBoundary::RULE_REMOVED_BY_FOREIGN_INSTALL);
+
+	// Rule 3 is not added when rule 1 named r, even with a second foreign
+	// package activated.
+	fill(activated, sPortsRenga, kSystem, sFree, kSystem, END);
+	expect("unit.rule3.not_after_rule1", active, deactivated, activated, 1,
+		RengaBoundary::RULE_SAME_NAME);
+	// An update of a foreign package already active is no foreign install.
+	fill(active, sRenga, kSystem, sFreeOld, kSystem, END);
+	fill(deactivated, sRenga, kSystem, sFreeOld, kSystem, END);
+	fill(activated, sFree, kSystem, END);
+	expect("unit.rule3.foreign_update_not_counted", active, deactivated,
+		activated, 0, 0);
+
 	// Rule 3: removed by a foreign install, one pair per foreign package.
 	fill(active, sRenga, kSystem, END);
 	fill(deactivated, sRenga, kSystem, END);
@@ -387,6 +431,12 @@ test_rules()
 	expect("unit.rule4.system_does_not_shadow_home", active, deactivated,
 		activated, 0, 0);
 
+	// A Renga package activated by the same transaction is shadowed too.
+	active.MakeEmpty();
+	fill(activated, sRenga101, kSystem, sShadow, kSystem, END);
+	expect("unit.rule4.renga_activated_shadowed", active, deactivated,
+		activated, 1, RengaBoundary::RULE_SHADOW);
+
 	// Rule 4's exceptions: a same-location system_package r ...
 	fill(active, sSystemRenga, kSystem, END);
 	fill(activated, sCmdForeign, kSystem, END);
@@ -402,6 +452,12 @@ test_rules()
 	fill(activated, sNeighbourNew, kSystem, END);
 	expect("unit.rule4.existing_neighbour_allowed", active, deactivated,
 		activated, 0, 0);
+	// A neighbour only counts in its own location.
+	fill(active, sRenga, kSystem, sNeighbourOld, kHome, END);
+	fill(deactivated, sNeighbourOld, kHome, END);
+	fill(activated, sNeighbourNew, kSystem, END);
+	expect("unit.rule4.neighbour_other_location_shadows", active,
+		deactivated, activated, 1, RengaBoundary::RULE_SHADOW);
 	deactivated.MakeEmpty();
 	fill(active, sRenga, kSystem, END);
 	expect("unit.rule4.new_neighbour_shadows", active, deactivated,
@@ -473,6 +529,7 @@ test_settings()
 		{ NULL, true, "missing" },
 		{ "guard on\n", true, "on" },
 		{ "guard off\n", false, "off" },
+		{ "guard OFF\n", false, "off_upper_case" },
 		{ "# set by the Repositories preference\nguard off\n", false,
 			"off_with_comment" },
 		{ "guard maybe\n", true, "unknown_value" },
@@ -506,6 +563,25 @@ test_pairs()
 		&& !RengaBoundary::IsConfirmed(BStringList(), renga, ports);
 	report("unit.pairs.match", pass, "\"%s\": the exact pair only",
 		pair.String());
+
+	// A refusal by the system package list: "system:<name> -> <file>".
+	RengaBoundary::Package foreign(sForeignLoader);
+	RengaBoundary::Crossing listed(NULL, &foreign,
+		RengaBoundary::RULE_LISTED_SYSTEM_NAME);
+	BString systemPair = RengaBoundary::ConfirmationPair(listed);
+	BStringList systemConfirmations;
+	systemConfirmations.Add(systemPair);
+	RengaBoundary::Package rengaPackage(sRenga);
+	RengaBoundary::Crossing named(&rengaPackage, &foreign,
+		RengaBoundary::RULE_SAME_NAME);
+	bool systemPass = systemPair == BString("system:haiku_loader -> ")
+			<< sForeignLoader->CanonicalFileName()
+		&& RengaBoundary::IsConfirmed(systemConfirmations, listed)
+		&& !RengaBoundary::IsConfirmed(systemConfirmations, named)
+		&& !RengaBoundary::IsConfirmed(confirmations, listed);
+	report("unit.pairs.system_name", systemPass,
+		"\"%s\" confirms the listed-name refusal only",
+		systemPair.String());
 }
 
 
@@ -517,7 +593,7 @@ test_image()
 	BDirectory directory(path.Path());
 	BEntry entry;
 	int32 marked = 0;
-	BStringList markedNames;
+	BStringList markedNames, builtHere;
 	BString unmarked, missing;
 	while (directory.GetNextEntry(&entry) == B_OK) {
 		BPath file;
@@ -528,6 +604,10 @@ test_image()
 		if (info.ReadFromPackageFile(file.Path()) != B_OK) {
 			missing << " " << file.Leaf() << " (unreadable)";
 			continue;
+		}
+		if (info.Packager() == RengaBoundary::kBuildSystemPackager
+			&& info.Vendor() == RengaBoundary::kRengaVendor) {
+			builtHere.Add(info.Name());
 		}
 		if (RengaBoundary::HasMarker(info)) {
 			marked++;
@@ -553,17 +633,27 @@ test_image()
 
 	BStringList names;
 	status_t error = RengaBoundary::ReadSystemPackageNames(names);
-	BString notMarked;
+	BString notMarked, notListed;
 	for (int32 i = 0; i < names.CountStrings(); i++) {
 		if (!markedNames.HasString(names.StringAt(i)))
 			notMarked << " " << names.StringAt(i);
 	}
+	// Every system package this tree built (vendor Techniix, packager the
+	// build system) must be on the list, or a foreign package of its name
+	// would not stay hidden after an uninstall.
+	for (int32 i = 0; i < builtHere.CountStrings(); i++) {
+		if (!names.HasString(builtHere.StringAt(i)))
+			notListed << " " << builtHere.StringAt(i);
+	}
 	report("marker.system_list", error == B_OK && names.HasString("haiku")
-			&& names.HasString("haiku_loader") && notMarked.IsEmpty(),
-		"%s: %s; not an installed marked package:%s",
+			&& names.HasString("haiku_loader") && notMarked.IsEmpty()
+			&& notListed.IsEmpty(),
+		"%s: %s; not an installed marked package:%s; installed system "
+		"package built here but not listed:%s",
 		RengaBoundary::kSystemPackageListPath,
 		error == B_OK ? names.Join(" ").String() : strerror(error),
-		notMarked.IsEmpty() ? " none" : notMarked.String());
+		notMarked.IsEmpty() ? " none" : notMarked.String(),
+		notListed.IsEmpty() ? " none" : notListed.String());
 }
 
 

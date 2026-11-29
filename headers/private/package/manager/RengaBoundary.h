@@ -55,7 +55,8 @@ public:
 		RULE_LISTED_SYSTEM_NAME			= 5
 			// A non-Renga f in A has the name of a system package the
 			// image ships (the image's list), with no Renga package of
-			// that name deactivated; Renga is NULL.
+			// that name deactivated; Renga is NULL, the confirmation pair
+			// is "system:<name> -> <foreign file>".
 	};
 
 	struct Package {
@@ -94,7 +95,6 @@ public:
 	// The marker resolvable and the names the rules compare.
 	static	const char* const	kMarkerName;
 									// "renga_package"
-	static	const int32			kMarkerScheme = 1;
 	static	const char* const	kRengaVendor;
 									// "Techniix"
 	static	const char* const	kHaikuVendor;
@@ -110,6 +110,9 @@ public:
 									// in B_SYSTEM_SETTINGS_DIRECTORY
 	static	const char* const	kSystemPackageListPath;
 									// in B_SYSTEM_DATA_DIRECTORY
+	static	const char* const	kSystemNamePrefix;
+									// "system:", the Renga side of a
+									// RULE_LISTED_SYSTEM_NAME pair
 
 	// Identity (section 1)
 	static	bool				HasMarker(const BPackageInfo& info);
@@ -149,10 +152,11 @@ public:
 									const PackageList& activated,
 									const BStringList* systemPackageNames,
 									CrossingList& _crossings);
-									// active: the packages active in the
+									// active: all packages active in the
 									// system and home locations before the
-									// transaction (only the Renga ones
-									// count)
+									// transaction (rule 3 reads the
+									// foreign ones' names, the rest only
+									// the Renga ones)
 
 	// The image's list of system package names (section 2, "Two deliberate
 	// transactions"): one name per line, "#" starts a comment.
@@ -167,12 +171,19 @@ public:
 	static	bool				ParseGuardSetting(const char* text);
 	static	bool				IsGuardEnabled();
 
-	// Confirmations (section 2, layer 2): "<renga file> -> <foreign file>".
+	// Confirmations (section 2, layer 2): "<renga file> -> <foreign file>",
+	// and "system:<name> -> <foreign file>" for RULE_LISTED_SYSTEM_NAME.
 	static	BString				ConfirmationPair(const BString& rengaFile,
 									const BString& foreignFile);
+	static	BString				SystemNameConfirmationPair(
+									const BString& systemPackageName,
+									const BString& foreignFile);
+	static	BString				ConfirmationPair(const Crossing& crossing);
 	static	bool				IsConfirmed(const BStringList& confirmations,
 									const BString& rengaFile,
 									const BString& foreignFile);
+	static	bool				IsConfirmed(const BStringList& confirmations,
+									const Crossing& crossing);
 };
 
 

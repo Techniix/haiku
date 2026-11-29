@@ -38,6 +38,7 @@ const char* const RengaBoundary::kHaikuPortsRepositoryPrefix
 const char* const RengaBoundary::kRengaRepositoryPrefix
 	= "tag:techniix.github.io,2026:RengaPorts/";
 const char* const RengaBoundary::kSettingsFileName = "package-boundary";
+const char* const RengaBoundary::kSystemNamePrefix = "system:";
 const char* const RengaBoundary::kSystemPackageListPath
 	= "package-boundary/system-packages";
 
@@ -79,6 +80,42 @@ lists_replacement_of(const BPackageInfo& candidate, const BString& name)
 }
 
 
+/*!	Whether \a version satisfies a conflicts entry's operator and version,
+	with the plain operator semantics. BPackageResolvableExpression::Matches()
+	is the requires rule: without a compatible version it only accepts an
+	exact match, so "conflicts { foo < 2 }" would never match foo 1.
+	An entry without a version matches every version; a resolvable without
+	a version matches only an entry without one.
+*/
+static bool
+conflict_matches(const BPackageResolvableExpression& conflict,
+	const BPackageVersion& version)
+{
+	if (conflict.Version().InitCheck() != B_OK)
+		return true;
+	if (version.InitCheck() != B_OK)
+		return false;
+
+	int compare = version.Compare(conflict.Version());
+	switch (conflict.Operator()) {
+		case B_PACKAGE_RESOLVABLE_OP_LESS:
+			return compare < 0;
+		case B_PACKAGE_RESOLVABLE_OP_LESS_EQUAL:
+			return compare <= 0;
+		case B_PACKAGE_RESOLVABLE_OP_EQUAL:
+			return compare == 0;
+		case B_PACKAGE_RESOLVABLE_OP_NOT_EQUAL:
+			return compare != 0;
+		case B_PACKAGE_RESOLVABLE_OP_GREATER_EQUAL:
+			return compare >= 0;
+		case B_PACKAGE_RESOLVABLE_OP_GREATER:
+			return compare > 0;
+		default:
+			return false;
+	}
+}
+
+
 //! \a info's conflicts name \a other (the package or one of its provides).
 static bool
 conflicts_with(const BPackageInfo& info, const BPackageInfo& other)
@@ -88,14 +125,17 @@ conflicts_with(const BPackageInfo& info, const BPackageInfo& other)
 	for (int32 i = 0; i < conflicts.CountItems(); i++) {
 		const BPackageResolvableExpression* conflict = conflicts.ItemAt(i);
 		if (conflict->Name() == other.Name()
-			&& conflict->Matches(other.Version(), BPackageVersion())) {
+			&& conflict_matches(*conflict, other.Version())) {
 			return true;
 		}
 		const BObjectList<BPackageResolvable, true>& provides
 			= other.ProvidesList();
 		for (int32 k = 0; k < provides.CountItems(); k++) {
-			if (conflict->Matches(*provides.ItemAt(k)))
+			const BPackageResolvable* resolvable = provides.ItemAt(k);
+			if (conflict->Name() == resolvable->Name()
+				&& conflict_matches(*conflict, resolvable->Version())) {
 				return true;
+			}
 		}
 	}
 	return false;
@@ -193,6 +233,31 @@ add_crossing(RengaBoundary::CrossingList& crossings,
 		return B_NO_MEMORY;
 	}
 	return B_OK;
+}
+
+
+/*!	Whether \a foreign counts for rule 3 against \a renga: it is tied to
+	renga (its name, replaces or conflicts), or its name is new, that is no
+	package of that name is active in its location. An update of a foreign
+	package that is already active is not a "foreign install".
+*/
+static bool
+counts_for_rule3(const RengaBoundary::Package& foreign,
+	const RengaBoundary::Package& renga,
+	const RengaBoundary::PackageList& active)
+{
+	if (foreign.info->Name() == renga.info->Name()
+		|| RengaBoundary::ReplacesUnderOtherName(*foreign.info, *renga.info)) {
+		return true;
+	}
+	for (int32 i = 0; i < active.CountItems(); i++) {
+		const RengaBoundary::Package* package = active.ItemAt(i);
+		if (package->location == foreign.location
+			&& package->info->Name() == foreign.info->Name()) {
+			return false;
+		}
+	}
+	return true;
 }
 
 
@@ -398,14 +463,6 @@ RengaBoundary::FindCrossings(const PackageList& active,
 	const PackageList& deactivated, const PackageList& activated,
 	const BStringList* systemPackageNames, CrossingList& _crossings)
 {
-	bool foreignActivated = false;
-	for (int32 i = 0; i < activated.CountItems(); i++) {
-		if (!IsRengaPackage(*activated.ItemAt(i)->info)) {
-			foreignActivated = true;
-			break;
-		}
-	}
-
 	// Replacement: rules 1 to 3, for each Renga package deactivated.
 	for (int32 i = 0; i < deactivated.CountItems(); i++) {
 		const Package* renga = deactivated.ItemAt(i);
@@ -436,15 +493,16 @@ RengaBoundary::FindCrossings(const PackageList& active,
 		}
 
 		// Rule 3: removed because of a foreign install. Only when rules 1
-		// and 2 did not already name it; one pair per foreign package.
-		if (!foreignActivated || takenPlace
-			|| has_crossing_for(_crossings, renga)) {
+		// and 2 did not already name it; one pair per foreign package that
+		// counts (counts_for_rule3()).
+		if (takenPlace || has_crossing_for(_crossings, renga))
 			continue;
-		}
 		for (int32 k = 0; k < activated.CountItems(); k++) {
 			const Package* candidate = activated.ItemAt(k);
-			if (IsRengaPackage(*candidate->info))
+			if (IsRengaPackage(*candidate->info)
+				|| !counts_for_rule3(*candidate, *renga, active)) {
 				continue;
+			}
 			status_t error = add_crossing(_crossings, renga, candidate,
 				RULE_REMOVED_BY_FOREIGN_INSTALL);
 			if (error != B_OK)
@@ -604,6 +662,37 @@ RengaBoundary::ConfirmationPair(const BString& rengaFile,
 	BString pair(rengaFile);
 	pair << " -> " << foreignFile;
 	return pair;
+}
+
+
+/*static*/ BString
+RengaBoundary::SystemNameConfirmationPair(const BString& systemPackageName,
+	const BString& foreignFile)
+{
+	BString renga(kSystemNamePrefix);
+	renga << systemPackageName;
+	return ConfirmationPair(renga, foreignFile);
+}
+
+
+/*static*/ BString
+RengaBoundary::ConfirmationPair(const Crossing& crossing)
+{
+	BString foreign = crossing.foreign->info->CanonicalFileName();
+	if (crossing.renga == NULL) {
+		return SystemNameConfirmationPair(crossing.foreign->info->Name(),
+			foreign);
+	}
+	return ConfirmationPair(crossing.renga->info->CanonicalFileName(),
+		foreign);
+}
+
+
+/*static*/ bool
+RengaBoundary::IsConfirmed(const BStringList& confirmations,
+	const Crossing& crossing)
+{
+	return confirmations.HasString(ConfirmationPair(crossing));
 }
 
 
