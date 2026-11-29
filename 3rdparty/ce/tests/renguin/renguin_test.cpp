@@ -2231,6 +2231,38 @@ main()
 		"%s", one_line(attributes).c_str());
 	run("rm -f /tmp/renguin-xattr-native");
 
+	// batch 17 (R1c): libc-seccomp-tsync's logname part ran a program named
+	// "rg-<ESC>[7m-\-<0x01>" under a LOG filter for getppid; the kernel's
+	// seccomp line names it with those bytes escaped (seccomp.cpp,
+	// log_action()), never raw
+	std::string logged = run("grep -c -F "
+		"'(rg-\\x1b[7m-\\x5c-\\x01): system call 110 ' /var/log/syslog "
+		"2>/dev/null");
+	report("seccomp_log_name", atoi(logged.c_str()) >= 1,
+		"%d escaped lines in the kernel log", atoi(logged.c_str()));
+
+	// batch 17 (R1c, security model section 8): libseccomp's own live
+	// tests (root/build-libseccomp-tests.sh), run by libseccomp-live as its
+	// tests/regression does. The pass count is recorded and never goes
+	// down: 9 of its 11 lines since R1c (API level 4; the two USER_NOTIF
+	// tests need level 5 and are skipped, as on a Linux kernel without
+	// SECCOMP_FILTER_FLAG_NEW_LISTENER).
+	const int kLibseccompLivePassed = 9;
+	std::string live = run(std::string("cd ") + kWork + "/libseccomp && "
+		"timeout 300 ../libseccomp-live . 2>&1");
+	int livePassed = -1, liveFailed = -1, liveSkipped = -1, liveApi = -1;
+	size_t summary = live.rfind("libseccomp live: api ");
+	if (summary != std::string::npos) {
+		sscanf(live.c_str() + summary, "libseccomp live: api %d, %d passed, "
+			"%d failed, %d skipped", &liveApi, &livePassed, &liveFailed,
+			&liveSkipped);
+	}
+	report("libseccomp_live", liveFailed == 0
+			&& livePassed >= kLibseccompLivePassed,
+		"api %d, %d passed (at least %d), %d failed, %d skipped: %s",
+		liveApi, livePassed, kLibseccompLivePassed, liveFailed, liveSkipped,
+		one_line(live).c_str());
+
 	// batch 17 (R13a): which path libc-ia32's SYSCALL probes took
 	std::string path = run("cat /tmp/renguin-ia32-path 2>&1");
 	while (!path.empty() && path.back() == '\n')
