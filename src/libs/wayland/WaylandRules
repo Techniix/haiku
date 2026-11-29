@@ -69,7 +69,6 @@ WAYLAND_CPP_NAME_presentation-time = PresentationTime ;
 WAYLAND_CPP_NAME_viewporter = Viewporter ;
 WAYLAND_CPP_NAME_xdg-activation-v1 = XdgActivationV1 ;
 WAYLAND_CPP_NAME_text-input-unstable-v3 = TextInputUnstableV3 ;
-WAYLAND_CPP_NAME_server-decoration = ServerDecoration ;
 WAYLAND_CPP_NAME_fractional-scale-v1 = FractionalScaleV1 ;
 WAYLAND_CPP_NAME_idle-inhibit-unstable-v1 = IdleInhibitUnstableV1 ;
 WAYLAND_CPP_NAME_xdg-decoration-unstable-v1 = XdgDecorationUnstableV1 ;

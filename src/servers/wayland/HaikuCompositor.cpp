@@ -8,7 +8,6 @@
 #include "HaikuDataDeviceManager.h"
 #include "HaikuOutput.h"
 #include "RengaProtocols.h"
-#include "HaikuServerDecoration.h"
 #include "HaikuGpuSync.h"
 #include <unistd.h>
 #include <Window.h>
@@ -455,15 +454,12 @@ void HaikuSurface::CallFrameCallbacks()
 
 bool HaikuSurface::WantsServerFrame()
 {
-	if (fXdgDecorationMode != decorationNone)
-		return fXdgDecorationMode == decorationServer;
-	return fServerDecoration != NULL
-		&& fServerDecoration->Mode() == OrgKdeKwinServerDecoration::modeServer;
+	return fXdgDecorationMode == decorationServer;
 }
 
 bool HaikuSurface::HasDecorationProtocol()
 {
-	return fXdgDecorationMode != decorationNone || fServerDecoration != NULL;
+	return fXdgDecorationMode != decorationNone;
 }
 
 void HaikuSurface::SetXdgDecorationMode(int32 mode)

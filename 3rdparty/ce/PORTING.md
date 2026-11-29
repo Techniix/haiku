@@ -1627,7 +1627,7 @@ and native programs linked against a socket-transport libwayland-client.
   area and shown through a `BBitmap` without a copy), `wp_viewporter`,
   `wl_output`, `wl_seat`, `wl_data_device_manager` (version 3),
   `zwp_text_input_manager_v3` (Haiku input methods), `xdg_wm_base`,
-  `xdg_activation_v1`, `org_kde_kwin_server_decoration_manager`, and since
+  `xdg_activation_v1`, and since
   the 2026-11-14 batch (core protocol XML from Wayland 1.24, the others
   from wayland-protocols 1.45):
   - `zwp_linux_dmabuf_v1` version 4 (2026-11-20): buffers whose descriptor
@@ -1640,9 +1640,16 @@ and native programs linked against a socket-transport libwayland-client.
     commit waits for its acquire point without blocking the compositor,
     release points are signalled once the buffer is off screen.
     linux-dmabuf buffers only (`unsupported_buffer` for `wl_shm`).
-  - `zxdg_decoration_manager_v1`: server-side mode by default (Renga's
-    frame); a client asking for client-side gets no frame. It takes
-    precedence over the KDE protocol for the same window.
+  - `zxdg_decoration_manager_v1` version 1, the only decoration protocol
+    (KDE's `org_kde_kwin_server_decoration_manager` was removed on
+    2026-11-29, decision A-9, because its protocol file is LGPL): a
+    toplevel with a decoration object gets server-side mode (Renga's
+    frame) by default and after `unset_mode`; `set_mode(client_side)` is
+    answered with server-side while Renguin's switch "server_frames" is on
+    (default; Renguin Manager) and honoured when it is off. A toplevel
+    without a decoration object has no frame and draws its own. A second
+    decoration object for one toplevel is `already_constructed`, posted on
+    the manager.
   - `wl_output` version 4, **one per screen** (name `RENGA-<n>`), with
     `zxdg_output_manager_v1` version 3 (logical position and size).
     Screens are checked every 2 s: added and removed screens add and

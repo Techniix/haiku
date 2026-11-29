@@ -14,7 +14,6 @@
 class HaikuXdgSurface;
 class HaikuSyncTimeline;
 class HaikuSyncobjSurface;
-class HaikuServerDecoration;
 class WaylandView;
 class BBitmap;
 class BWindow;
@@ -44,7 +43,6 @@ public:
 private:
 	friend class HaikuXdgSurface;
 	friend class HaikuXdgToplevel;
-	friend class HaikuServerDecoration;
 	friend class HaikuSubsurface;
 	friend class WaylandView;
 
@@ -123,7 +121,6 @@ private:
 	BRegion fDirty;
 	WaylandView *fView{};
 	HaikuXdgSurface *fXdgSurface{};
-	HaikuServerDecoration *fServerDecoration{};
 	HaikuSubsurface *fSubsurface{};
 
 	HaikuSubsurface::SurfaceList fSurfaceList;
@@ -162,13 +159,12 @@ public:
 	BSize Size() const;
 	HaikuXdgSurface *XdgSurface() {return fXdgSurface;}
 	HaikuSubsurface *Subsurface() {return fSubsurface;}
-	HaikuServerDecoration *ServerDecoration() {return fServerDecoration;}
 	int32 XdgDecorationMode() const {return fXdgDecorationMode;}
 	void SetXdgDecorationMode(int32 mode);
 	bool WantsServerFrame();
-		// Renga: the KDE protocol or xdg-decoration asked for Renga's frame
+		// Renga: xdg-decoration settled on Renga's frame (server_side)
 	bool HasDecorationProtocol();
-		// either protocol is in use for this surface
+		// the surface's toplevel has an xdg-decoration object
 	HaikuSubsurface::SurfaceList &SurfaceList() {return fSurfaceList;}
 	void AttachWindow(BWindow *window);
 	void AttachView(BView *view);

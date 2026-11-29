@@ -2,6 +2,12 @@
  * Renga: xdg-decoration (zxdg_decoration_manager_v1), server-side frames.
  * Copyright 2026, Renga contributors. Distributed under the terms of the
  * MIT License.
+ *
+ * Since A-9 (2026-11-29) the only decoration protocol of the compositor:
+ * KDE's org_kde_kwin_server_decoration (LGPL-2.1-or-later protocol file,
+ * HaikuServerDecoration.cpp) was removed. The error handling follows
+ * wlroots' wlr_xdg_decoration_v1.c (MIT): protocol errors of
+ * get_toplevel_decoration are posted on the manager. No code was copied.
  */
 #include "HaikuXdgDecoration.h"
 #include "HaikuCompositor.h"
@@ -81,8 +87,11 @@ void HaikuXdgDecorationManager::HandleGetToplevelDecoration(uint32_t id, struct 
 		wl_resource_post_error(ToResource(), 0, "toplevel has no surface");
 		return;
 	}
-	if (surface->XdgDecorationMode() != HaikuSurface::decorationNone) {
-		wl_resource_post_error(toplevelResource,
+	if (toplevel->fDecoration != NULL) {
+		// (on the manager, as in wlroots: the error belongs to the request;
+		// it used to be posted on the xdg_toplevel, whose error code 1 means
+		// something else there)
+		wl_resource_post_error(ToResource(),
 			ZxdgToplevelDecorationV1::errorAlreadyConstructed,
 			"the toplevel has a decoration object already");
 		return;
@@ -183,5 +192,6 @@ void HaikuXdgToplevelDecoration::HandleSetMode(uint32_t mode)
 
 void HaikuXdgToplevelDecoration::HandleUnsetMode()
 {
+	// The compositor's preference: Renga's frame.
 	Apply(modeServerSide);
 }

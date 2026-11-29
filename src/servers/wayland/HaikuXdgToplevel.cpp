@@ -3,7 +3,6 @@
 #include "HaikuXdgSurface.h"
 #include "HaikuCompositor.h"
 #include "HaikuSeat.h"
-#include "HaikuServerDecoration.h"
 #include "HaikuXdgDecoration.h"
 #include "HaikuOutput.h"
 #include "RengaProtocols.h"

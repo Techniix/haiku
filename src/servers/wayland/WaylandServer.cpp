@@ -12,7 +12,6 @@
 #include "HaikuDataDeviceManager.h"
 #include "HaikuSeat.h"
 #include "HaikuTextInput.h"
-#include "HaikuServerDecoration.h"
 #include "HaikuXdgDecoration.h"
 #include "RengaProtocols.h"
 #include "RengaClients.h"
@@ -303,7 +302,6 @@ create_globals(struct wl_display* display)
 	Assert((seat = HaikuSeatGlobal::Create(display)) != NULL);
 	Assert(HaikuTextInputGlobal::Create(display, seat) != NULL);
 	Assert(HaikuXdgShell::Create(display) != NULL);
-	Assert(HaikuServerDecorationManagerGlobal::Create(display) != NULL);
 }
 
 
