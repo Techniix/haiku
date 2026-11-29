@@ -77,6 +77,7 @@
 #include <linux/rculist.h>
 #ifdef __HAIKU__
 #include "lkpi_control_kern.h"	/* Renga: wifi-stats */
+#include "lkpi_key_fallback.h"	/* Renga: software fallback of a key */
 #endif
 #include "linux_80211.h"
 
@@ -116,6 +117,17 @@ SYSCTL_INT(_compat_linuxkpi_80211, OID_AUTO, suspend_type, CTLFLAG_RW,
 static bool lkpi_order_scanlist = false;
 SYSCTL_BOOL(_compat_linuxkpi_80211, OID_AUTO, order_scanlist, CTLFLAG_RW,
     &lkpi_order_scanlist, 0, "Enable LinuxKPI 802.11 scan list shuffeling");
+
+#ifdef __HAIKU__
+/*
+ * Renga: frames the card encrypted or decrypted, and received frames the
+ * driver marked for monitor interfaces only (its replay check), for
+ * wifi-stats (wlan.crypto.*).
+ */
+static uint64_t lkpi_crypto_tx_hw, lkpi_crypto_tx_sw, lkpi_crypto_rx_hw;
+static uint64_t lkpi_rx_only_monitor;
+#define	LKPI_CRYPTO_COUNT(c)	__atomic_fetch_add(&(c), 1, __ATOMIC_RELAXED)
+#endif
 
 #if defined(LKPI_80211_HW_CRYPTO)
 static bool lkpi_hwcrypto = false;
@@ -464,6 +476,90 @@ lkpi_haiku_add_rate(struct lkpi_reply *r, const char *key,
 	    (ri->flags & RATE_INFO_FLAGS_SHORT_GI) ? " short-GI" : "");
 }
 
+#if defined(LKPI_80211_HW_CRYPTO)
+/*
+ * Renga: where the link's keys are handled (wlan.key.<n>: cipher, pairwise
+ * or group, "card" when the driver's set_key took it, "software" when
+ * net80211 does the work) and the frames the card encrypted and decrypted
+ * (wlan.crypto.*), so a hardware test can tell that CCMP runs on the card.
+ */
+static const char *
+lkpi_haiku_cipher_name(const struct ieee80211_key *k)
+{
+	if (k->wk_cipher == NULL)
+		return ("none");
+	switch (k->wk_cipher->ic_cipher) {
+	case IEEE80211_CIPHER_AES_CCM:
+		return ("CCMP");
+	case IEEE80211_CIPHER_AES_GCM_128:
+		return ("GCMP");
+	case IEEE80211_CIPHER_TKIP:
+		return ("TKIP");
+	case IEEE80211_CIPHER_WEP:
+		return ("WEP");
+	case IEEE80211_CIPHER_NONE:
+		return ("none");
+	}
+	return ("other");
+}
+
+static bool
+lkpi_haiku_key_in_use(const struct ieee80211_key *k)
+{
+	return (k->wk_cipher != NULL &&
+	    k->wk_cipher->ic_cipher != IEEE80211_CIPHER_NONE &&
+	    k->wk_keylen != 0);
+}
+
+static void
+lkpi_haiku_key_stats(struct lkpi_reply *r, struct ieee80211vap *vap)
+{
+	struct ieee80211_node *ni;
+	struct lkpi_sta *lsta;
+	char key[32];
+	int i;
+
+	lkpi_control_add(r, "wlan.crypto.tx_card", "%llu",
+	    (unsigned long long)__atomic_load_n(&lkpi_crypto_tx_hw,
+	    __ATOMIC_RELAXED));
+	lkpi_control_add(r, "wlan.crypto.tx_software", "%llu",
+	    (unsigned long long)__atomic_load_n(&lkpi_crypto_tx_sw,
+	    __ATOMIC_RELAXED));
+	lkpi_control_add(r, "wlan.crypto.rx_card", "%llu",
+	    (unsigned long long)__atomic_load_n(&lkpi_crypto_rx_hw,
+	    __ATOMIC_RELAXED));
+	lkpi_control_add(r, "wlan.crypto.rx_dropped_by_card", "%llu",
+	    (unsigned long long)__atomic_load_n(&lkpi_rx_only_monitor,
+	    __ATOMIC_RELAXED));
+
+	if (vap->iv_bss == NULL)
+		return;
+	ni = ieee80211_ref_node(vap->iv_bss);
+	if (lkpi_haiku_key_in_use(&ni->ni_ucastkey)) {
+		lsta = ni->ni_drv_data;
+		lkpi_control_add(r, "wlan.key.pairwise", "%s, %s",
+		    lkpi_haiku_cipher_name(&ni->ni_ucastkey),
+		    (ni->ni_ucastkey.wk_flags & IEEE80211_KEY_SWCRYPT) == 0 &&
+		    lsta != NULL && ni->ni_ucastkey.wk_keyix < nitems(lsta->kc) &&
+		    lsta->kc[ni->ni_ucastkey.wk_keyix] != NULL ?
+		    "card" : "software");
+	}
+	for (i = 0; i < IEEE80211_WEP_NKID; i++) {
+		const struct ieee80211_key *k = &vap->iv_nw_keys[i];
+
+		if (!lkpi_haiku_key_in_use(k))
+			continue;
+		lsta = ni->ni_drv_data;
+		snprintf(key, sizeof(key), "wlan.key.group%d", i);
+		lkpi_control_add(r, key, "%s, %s", lkpi_haiku_cipher_name(k),
+		    (k->wk_flags & IEEE80211_KEY_SWCRYPT) == 0 && lsta != NULL &&
+		    k->wk_keyix < nitems(lsta->kc) &&
+		    lsta->kc[k->wk_keyix] != NULL ? "card" : "software");
+	}
+	ieee80211_free_node(ni);
+}
+#endif
+
 void
 lkpi_80211_haiku_sta_stats(struct lkpi_reply *r, struct ieee80211vap *vap)
 {
@@ -484,6 +580,10 @@ lkpi_80211_haiku_sta_stats(struct lkpi_reply *r, struct ieee80211vap *vap)
 	lkpi_control_add(r, "wlan.hw_crypto", "not built");
 #endif
 	wiphy_lock(hw->wiphy);
+#if defined(LKPI_80211_HW_CRYPTO)
+	/* Renga: under the wiphy lock, which lkpi_iv_key_set() holds */
+	lkpi_haiku_key_stats(r, vap);
+#endif
 	list_for_each_entry(lsta, &lvif->lsta_list, lsta_list) {
 		if (!lsta->added_to_drv)
 			continue;
@@ -1357,6 +1457,10 @@ lkpi_lsta_free(struct lkpi_sta *lsta, struct ieee80211_node *ni)
 	IMPROVE("Make sure everything is cleaned up.");
 
 	/* Free lsta. */
+#ifdef __HAIKU__
+	for (int i = 0; i < LKPI_KC_RETIRED; i++)	/* Renga */
+		free(lsta->kc_retired[i], M_LKPI80211);
+#endif
 	lsta->ni = NULL;
 	ni->ni_drv_data = NULL;
 	free(lsta, M_LKPI80211);
@@ -1719,6 +1823,62 @@ linuxkpi_ieee80211_get_channel(struct wiphy *wiphy, uint32_t freq)
 }
 
 #ifdef LKPI_80211_HW_CRYPTO
+#ifdef __HAIKU__
+/*
+ * Renga: a key the card cannot take is handled in software, as mac80211
+ * does when set_key fails or the cipher is not offered (-EOPNOTSUPP),
+ * instead of failing the key (lkpi_iv_key_set() returned 0, which net80211
+ * turned into EIO for wpa_supplicant: the connection failed). The key's
+ * software flags make net80211 encrypt and decrypt it, and TX sees no
+ * lsta->kc[] entry for it, so frames are not handed to the card's crypto.
+ */
+static int
+lkpi_key_cipher_setkey(void *key)
+{
+	struct ieee80211_key *wk = key;
+
+	return (wk->wk_cipher->ic_setkey(wk));
+}
+
+static int
+lkpi_iv_key_software(struct ieee80211com *ic, const struct ieee80211_key *k,
+    uint32_t lcipher, const char *why)
+{
+	struct ieee80211_key *wk = __DECONST(struct ieee80211_key *, k);
+
+	/* the flags, then the cipher's setkey again (lkpi_key_fallback.h) */
+	if (!lkpi_key_to_software(&wk->wk_flags, IEEE80211_KEY_SWCRYPT,
+	    IEEE80211_KEY_SWMIC, lcipher == WLAN_CIPHER_SUITE_TKIP,
+	    lkpi_key_cipher_setkey, wk)) {
+		ic_printf(ic, "key %u (%s): %s, and the software cipher refused "
+		    "it\n", k->wk_keyix, lkpi_cipher_suite_to_name(lcipher), why);
+		return (0);
+	}
+	ic_printf(ic, "key %u (%s): %s, done in software\n", k->wk_keyix,
+	    lkpi_cipher_suite_to_name(lcipher), why);
+	return (1);
+}
+
+/*
+ * Renga: a key conf that left lsta->kc[] (replaced on a rekey, or deleted)
+ * is not freed at once: frames queued in the driver still point at it
+ * (info->control.hw_key, read again by mt76's write_txwi when they are
+ * sent). It is kept for LKPI_KC_RETIRED further replacements, keys are
+ * replaced minutes to hours apart, and freed with the station at the
+ * latest (lkpi_lsta_free(), after the driver removed the station and its
+ * queues).
+ */
+static void
+lkpi_kc_retire(struct lkpi_sta *lsta, struct ieee80211_key_conf *kc)
+{
+	unsigned int slot = lsta->kc_retired_next++ % LKPI_KC_RETIRED;
+
+	if (lsta->kc_retired[slot] != NULL)
+		free(lsta->kc_retired[slot], M_LKPI80211);
+	lsta->kc_retired[slot] = kc;
+}
+#endif
+
 static int
 lkpi_sta_del_keys(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
     struct lkpi_sta *lsta)
@@ -1783,7 +1943,11 @@ lkpi_sta_del_keys(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 #endif
 
 		lsta->kc[keyix] = NULL;
+#ifdef __HAIKU__
+		lkpi_kc_retire(lsta, kc);	/* Renga: frames may still use it */
+#else
 		free(kc, M_LKPI80211);
+#endif
 	}
 	ieee80211_free_node(lsta->ni);
 	return (error);
@@ -1899,7 +2063,11 @@ lkpi_iv_key_delete(struct ieee80211vap *vap, const struct ieee80211_key *k)
 		    kc->keyidx, kc->hw_key_idx, kc->flags, IEEE80211_KEY_FLAG_BITS);
 #endif
 	lsta->kc[k->wk_keyix] = NULL;
+#ifdef __HAIKU__
+	lkpi_kc_retire(lsta, kc);	/* Renga: frames may still use it */
+#else
 	free(kc, M_LKPI80211);
+#endif
 	error = 1;
 out:
 	ieee80211_free_node(ni);
@@ -1964,14 +2132,30 @@ lkpi_iv_key_set(struct ieee80211vap *vap, const struct ieee80211_key *k)
 		keylen += ieee80211_crypto_get_key_rxmic_len(k);
 		break;
 	case WLAN_CIPHER_SUITE_CCMP:
-	case WLAN_CIPHER_SUITE_GCMP:
 		break;
+	case WLAN_CIPHER_SUITE_GCMP:
+#ifdef __HAIKU__
+		/*
+		 * Renga: GCMP stays in software. mt76 checks the packet numbers
+		 * of frames the card decrypted for CCMP keys only
+		 * (mt76_wcid_key_setup()), and with the IV stripped net80211
+		 * cannot, so a GCMP key on the card would have no replay check.
+		 */
+		ieee80211_free_node(ni);
+		return (lkpi_iv_key_software(ic, k, lcipher, "kept in software"));
+#else
+		break;
+#endif
 	default:
 		ic_printf(ic, "%s: CIPHER SUITE %#x (%s) not supported\n",
 		    __func__, lcipher, lkpi_cipher_suite_to_name(lcipher));
 		IMPROVE();
 		ieee80211_free_node(ni);
+#ifdef __HAIKU__
+		return (lkpi_iv_key_software(ic, k, lcipher, "not supported"));
+#else
 		return (0);
+#endif
 	}
 
 	if (lsta->kc[k->wk_keyix] != NULL) {
@@ -1980,7 +2164,11 @@ lkpi_iv_key_set(struct ieee80211vap *vap, const struct ieee80211_key *k)
 		    __func__, sta->addr, ":");
 		kc = lsta->kc[k->wk_keyix];
 		lsta->kc[k->wk_keyix] = NULL;
+#ifdef __HAIKU__
+		lkpi_kc_retire(lsta, kc);	/* Renga: frames may still use it */
+#else
 		free(kc, M_LKPI80211);
+#endif
 		kc = NULL;	/* safeguard */
 	}
 
@@ -2042,7 +2230,11 @@ lkpi_iv_key_set(struct ieee80211vap *vap, const struct ieee80211_key *k)
 		lsta->kc[k->wk_keyix] = NULL;
 		free(kc, M_LKPI80211);
 		ieee80211_free_node(ni);
+#ifdef __HAIKU__
+		return (lkpi_iv_key_software(ic, k, lcipher, "set_key failed"));
+#else
 		return (0);
+#endif
 	}
 
 #ifdef LINUXKPI_DEBUG_80211
@@ -6209,6 +6401,11 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
 				m_freem(m);
 				return;
 			}
+#if defined(__HAIKU__) && defined(LKPI_80211_HW_CRYPTO)
+			LKPI_CRYPTO_COUNT(lkpi_crypto_tx_sw);	/* Renga */
+		} else {
+			LKPI_CRYPTO_COUNT(lkpi_crypto_tx_hw);	/* Renga */
+#endif
 		}
 	}
 
@@ -8453,6 +8650,9 @@ lkpi_convert_rx_status(struct ieee80211_hw *hw, struct lkpi_sta *lsta,
 	 */
 #if defined(LKPI_80211_HW_CRYPTO) || 1
 	if (rx_status->flag & RX_FLAG_DECRYPTED) {
+#if defined(__HAIKU__) && defined(LKPI_80211_HW_CRYPTO)
+		LKPI_CRYPTO_COUNT(lkpi_crypto_rx_hw);	/* Renga */
+#endif
 		rx_stats->c_pktflags |= IEEE80211_RX_F_DECRYPTED;
 		/* Only valid if decrypted is set. */
 		if (rx_status->flag & RX_FLAG_PN_VALIDATED)
@@ -8575,6 +8775,23 @@ linuxkpi_ieee80211_rx(struct ieee80211_hw *hw, struct sk_buff *skb,
 		IMPROVE();
 		goto err;
 	}
+
+#ifdef __HAIKU__
+	/*
+	 * Renga: a frame the driver marked RX_FLAG_ONLY_MONITOR is for monitor
+	 * interfaces only; mac80211 never hands it to a station. mt76 marks
+	 * the frames that fail its CCMP replay check this way
+	 * (mt76_check_ccmp_pn()) when the card decrypted them and stripped the
+	 * IV, so net80211 cannot check them itself: passing them on let
+	 * replayed and duplicate frames through with hw_crypto on.
+	 */
+	_Static_assert(RX_FLAG_ONLY_MONITOR == LKPI_WC_RX_FLAG_ONLY_MONITOR,
+	    "lkpi_wifi_counters.h");
+	if (!lkpi_wc_rx_for_station(IEEE80211_SKB_RXCB(skb)->flag)) {
+		LKPI_CRYPTO_COUNT(lkpi_rx_only_monitor);
+		goto err;
+	}
+#endif
 
 	/*
 	 * For now do the data copy; we can later improve things. Might even
