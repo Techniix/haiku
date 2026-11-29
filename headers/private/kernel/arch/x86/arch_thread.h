@@ -38,6 +38,13 @@ void x86_complete_user_fpu_state(void* state);
 	// fills the x87/SSE parts of saved FPU state that XSAVE(C) skipped
 	// (components in their initial state) and marks them present, so that
 	// the state shows and restores what the registers hold
+void x86_syscall_user_fpu_state(void* state, size_t size);
+	// Renga: the current thread's user FPU state at a system call frame
+	// (frame->fpu NULL): the initial state with the live x87 control word
+	// and MXCSR, which a system call keeps
+void x86_load_user_initial_fpu_control(Thread* thread);
+	// Renga: loads the x87 control word and MXCSR a native thread enters
+	// userland with the first time (FNINIT, FLDCW, LDMXCSR)
 void x86_sanitize_user_fpu_state(void* state);
 	// makes FPU state from userland (the FXSAVE area and, with XSAVE, the
 	// header) safe for FXRSTOR/XRSTOR, which fault in the kernel on MXCSR

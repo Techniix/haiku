@@ -91,6 +91,7 @@ extern addr_t _xsavec;
 extern addr_t _xrstor;
 extern addr_t _vzeroall;
 extern addr_t _xrstor_initial;
+extern addr_t _xrstor_initial_end;
 uint64 gXsaveMask;
 uint64 gFPUSaveLength = 512;
 bool gHasXsave = false;
@@ -1704,8 +1705,10 @@ arch_cpu_init_post_vm(kernel_args* args)
 					&_vzeroall, 3);
 			} else {
 				// Otherwise, use XRSTOR to reset every supported state.
+				// (it keeps the x87 control word and MXCSR, Renga)
 				arch_altcodepatch_replace(ALTCODEPATCH_TAG_CLEAR_FPU,
-					&_xrstor_initial, 24);
+					&_xrstor_initial,
+					(addr_t)&_xrstor_initial_end - (addr_t)&_xrstor_initial);
 			}
 		}
 
