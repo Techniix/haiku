@@ -44,6 +44,7 @@
 
 #include <AutoDeleter.h>
 #include <WPASupplicant.h>
+#include <WirelessNetworkGroups.h>
 
 #include "AutoconfigLooper.h"
 #include "Services.h"
@@ -1072,6 +1073,22 @@ NetServer::_JoinNetwork(const BMessage& message, const BNetworkAddress* address,
 			fprintf(stderr, "%s: invalid authentication mode.\n", name);
 			askForConfig = true;
 		}
+	}
+
+	// Renga: the band preference of the Network preferences ("Prefer 5 and
+	// 6 GHz", WirelessNetworkGroups.h) goes to the driver before each join:
+	// net80211 then joins a 5 or 6 GHz access point of the same network
+	// when wpa_supplicant chose a 2.4 GHz one and the faster band's signal
+	// is strong enough. Off for a join of one chosen access point ("Show
+	// each access point"). Drivers without it (openbsd_wlan) refuse it.
+	{
+		BPrivate::wireless_settings settings;
+		BPrivate::read_wireless_settings(settings);
+		int32 preference = BPrivate::wireless_band_preference_value(settings);
+		if (deviceAddress.Family() == AF_LINK)
+			preference = 0;
+		set_80211(deviceName, IEEE80211_IOC_HAIKU_BAND_PREFERENCE, NULL, 0,
+			preference);
 	}
 
 	// We always try to join via the wpa_supplicant. Even if we could join

@@ -797,6 +797,13 @@ struct ieee80211_haiku_join_req {
 	uint8 i_key[];
 #endif
 };
+
+/*
+	Renga: prefer 5 and 6 GHz among the access points of one network
+	(ieee80211_band_preference.h). i_val: the signal threshold in dBm
+	(-95 to -1), 0 for off. Set by net_server from the Network preferences.
+*/
+#define IEEE80211_IOC_HAIKU_BAND_PREFERENCE		0x6003
 #endif /* __HAIKU__ */
 
 /*

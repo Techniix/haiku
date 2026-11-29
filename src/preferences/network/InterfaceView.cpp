@@ -20,6 +20,8 @@
 #include <Catalog.h>
 #include <ControlLook.h>
 #include <LayoutBuilder.h>
+#include <MenuItem.h>
+#include <PopUpMenu.h>
 #include <NetworkAddress.h>
 #include <StringForSize.h>
 #include <StringView.h>
@@ -36,6 +38,11 @@ static const uint32 kMsgInterfaceToggle = 'onof';
 static const uint32 kMsgInterfaceRenegotiate = 'redo';
 static const uint32 kMsgJoinNetwork = 'join';
 static const uint32 kMsgShowAccessPoints = 'shap';
+static const uint32 kMsgPreferFastBands = 'pfbd';
+static const uint32 kMsgFastBandSignal = 'fbsg';
+
+// Renga: the choices for the signal a 5 or 6 GHz access point needs
+static const int32 kFastBandSignals[] = { -60, -65, -70, -75, -80 };
 
 
 #undef B_TRANSLATION_CONTEXT
@@ -93,6 +100,39 @@ InterfaceView::InterfaceView()
 		"joining it lets the system choose the access point. Turn this on "
 		"to see and choose each access point."));
 
+	// Renga: prefer the 5 and 6 GHz access points of a network (a mesh,
+	// or a router with two radios) when their signal is strong enough;
+	// net_server passes the setting to the driver before each join.
+	BPrivate::wireless_settings settings;
+	BPrivate::read_wireless_settings(settings);
+	fPreferFastBands = new BCheckBox("prefer fast bands",
+		B_TRANSLATE("Prefer 5 and 6 GHz"), new BMessage(kMsgPreferFastBands));
+	fPreferFastBands->SetValue(settings.prefer_fast_bands
+		? B_CONTROL_ON : B_CONTROL_OFF);
+	fPreferFastBands->SetToolTip(B_TRANSLATE("When a network has access "
+		"points on several bands, join a 5 or 6 GHz one instead of 2.4 GHz "
+		"if its signal is at least the minimum below. These bands are much "
+		"faster; a weak signal on them is not."));
+	BPopUpMenu* signalMenu = new BPopUpMenu("signal");
+	for (size_t i = 0; i < B_COUNT_OF(kFastBandSignals); i++) {
+		BString label;
+		if (kFastBandSignals[i] == BPrivate::kWirelessFastBandMinSignalDefault)
+			label.SetToFormat(B_TRANSLATE("%d dBm (default)"),
+				(int)kFastBandSignals[i]);
+		else
+			label.SetToFormat(B_TRANSLATE("%d dBm"), (int)kFastBandSignals[i]);
+		BMessage* message = new BMessage(kMsgFastBandSignal);
+		message->AddInt32("signal", kFastBandSignals[i]);
+		BMenuItem* item = new BMenuItem(label.String(), message);
+		item->SetMarked(kFastBandSignals[i] == settings.fast_band_min_signal);
+		signalMenu->AddItem(item);
+	}
+	fFastBandSignalField = new BMenuField("fast band signal",
+		B_TRANSLATE("Minimum signal:"), signalMenu);
+	fFastBandSignalField->SetEnabled(settings.prefer_fast_bands);
+	fFastBandSignalField->SetToolTip(B_TRANSLATE("A 5 or 6 GHz access point "
+		"with a weaker signal is not preferred. -60 is strong, -80 weak."));
+
 	// Construct the BButtons
 	fToggleButton = new BButton("onoff", B_TRANSLATE("Disable"),
 		new BMessage(kMsgInterfaceToggle));
@@ -107,14 +147,16 @@ InterfaceView::InterfaceView()
 			.Add(fStatusField, 1, 0)
 			.AddMenuField(fNetworkMenuField, 0, 1, B_ALIGN_RIGHT, 1, 2)
 			.Add(fShowAccessPoints, 1, 2)
-			.Add(macAddressLabel, 0, 3)
-			.Add(fMacAddressField, 1, 3)
-			.Add(linkSpeedLabel, 0, 4)
-			.Add(fLinkSpeedField, 1, 4)
-			.Add(linkTxLabel, 0, 5)
-			.Add(fLinkTxField, 1, 5)
-			.Add(linkRxLabel, 0, 6)
-			.Add(fLinkRxField, 1, 6)
+			.Add(fPreferFastBands, 1, 3)
+			.AddMenuField(fFastBandSignalField, 0, 4, B_ALIGN_RIGHT, 1, 2)
+			.Add(macAddressLabel, 0, 5)
+			.Add(fMacAddressField, 1, 5)
+			.Add(linkSpeedLabel, 0, 6)
+			.Add(fLinkSpeedField, 1, 6)
+			.Add(linkTxLabel, 0, 7)
+			.Add(fLinkTxField, 1, 7)
+			.Add(linkRxLabel, 0, 8)
+			.Add(fLinkRxField, 1, 8)
 		.End()
 		.AddGlue()
 		.AddGroup(B_HORIZONTAL)
@@ -146,6 +188,8 @@ InterfaceView::AttachedToWindow()
 	fToggleButton->SetTarget(this);
 	fRenegotiateButton->SetTarget(this);
 	fShowAccessPoints->SetTarget(this);
+	fPreferFastBands->SetTarget(this);
+	fFastBandSignalField->Menu()->SetTargetForItems(this);
 }
 
 
@@ -180,6 +224,22 @@ InterfaceView::MessageReceived(BMessage* message)
 			while (BMenuItem* item = menu->RemoveItem((int32)0))
 				delete item;
 			_Update();
+			break;
+		}
+		case kMsgPreferFastBands:
+		case kMsgFastBandSignal:
+		{
+			bool prefer = fPreferFastBands->Value() == B_CONTROL_ON;
+			int32 signal = 0;
+			if (message->FindInt32("signal", &signal) != B_OK) {
+				BMenuItem* marked = fFastBandSignalField->Menu()->FindMarked();
+				if (marked == NULL || marked->Message() == NULL
+					|| marked->Message()->FindInt32("signal", &signal)
+						!= B_OK)
+					signal = BPrivate::kWirelessFastBandMinSignalDefault;
+			}
+			BPrivate::set_wireless_band_preference(prefer, signal);
+			fFastBandSignalField->SetEnabled(prefer);
 			break;
 		}
 		case kMsgInterfaceToggle:
@@ -268,10 +328,14 @@ InterfaceView::_Update(bool updateWirelessNetworks)
 	if (fNetworkMenuField->IsHidden(fNetworkMenuField) && isWireless) {
 		fNetworkMenuField->Show();
 		fShowAccessPoints->Show();
+		fPreferFastBands->Show();
+		fFastBandSignalField->Show();
 	} else if (!fNetworkMenuField->IsHidden(fNetworkMenuField)
 		&& !isWireless) {
 		fNetworkMenuField->Hide();
 		fShowAccessPoints->Hide();
+		fPreferFastBands->Hide();
+		fFastBandSignalField->Hide();
 	}
 
 	if (isWireless && updateWirelessNetworks) {

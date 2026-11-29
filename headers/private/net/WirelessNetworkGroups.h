@@ -31,6 +31,10 @@
 	the Network preferences (off by default), read here through
 	wireless_show_access_points() from ~/config/settings/network_wireless.
 
+	Which access point wpa_supplicant's choice ends at is steered by the
+	band preference ("Prefer 5 and 6 GHz", on by default, with its minimum
+	signal), kept in the same file (read_wireless_settings()).
+
 	Header-only, so that NetworkStatus, the Network preferences and the
 	harness's unit test share the same code without a new library.
 */
@@ -42,6 +46,7 @@
 #include <Path.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <set>
@@ -125,29 +130,62 @@ wireless_settings_path(BPath& path)
 }
 
 
-//!	"Show each access point" (Network preferences); off by default.
-static inline bool
-wireless_show_access_points()
+/*!	Renga: the settings of ~/config/settings/network_wireless, all kept
+	when one changes:
+	  show_access_points  "Show each access point" (off by default)
+	  prefer_fast_bands   prefer 5 and 6 GHz access points of a network
+	                      (on by default; net_server passes it to the
+	                      driver, net80211 ieee80211_band_preference.h)
+	  fast_band_min_signal  the signal (dBm) a 5 or 6 GHz access point
+	                      needs to be preferred (-70 by default)
+*/
+struct wireless_settings {
+	bool	show_access_points;
+	bool	prefer_fast_bands;
+	int32	fast_band_min_signal;
+};
+
+static const int32 kWirelessFastBandMinSignalDefault = -70;
+static const int32 kWirelessFastBandMinSignalLowest = -95;
+
+
+static inline void
+wireless_default_settings(wireless_settings& settings)
 {
+	settings.show_access_points = false;
+	settings.prefer_fast_bands = true;
+	settings.fast_band_min_signal = kWirelessFastBandMinSignalDefault;
+}
+
+
+static inline void
+read_wireless_settings(wireless_settings& settings)
+{
+	wireless_default_settings(settings);
 	BPath path;
 	if (!wireless_settings_path(path))
-		return false;
+		return;
 	FILE* file = fopen(path.Path(), "r");
 	if (file == NULL)
-		return false;
+		return;
 	char line[128];
-	bool show = false;
 	while (fgets(line, sizeof(line), file) != NULL) {
 		if (strncmp(line, "show_access_points", 18) == 0)
-			show = strstr(line + 18, "true") != NULL;
+			settings.show_access_points = strstr(line + 18, "true") != NULL;
+		else if (strncmp(line, "prefer_fast_bands", 17) == 0)
+			settings.prefer_fast_bands = strstr(line + 17, "false") == NULL;
+		else if (strncmp(line, "fast_band_min_signal", 20) == 0) {
+			int value = atoi(line + 20);
+			if (value < 0 && value >= kWirelessFastBandMinSignalLowest)
+				settings.fast_band_min_signal = value;
+		}
 	}
 	fclose(file);
-	return show;
 }
 
 
 static inline status_t
-set_wireless_show_access_points(bool show)
+write_wireless_settings(const wireless_settings& settings)
 {
 	BPath path;
 	if (!wireless_settings_path(path))
@@ -156,9 +194,56 @@ set_wireless_show_access_points(bool show)
 	if (file == NULL)
 		return B_ERROR;
 	fprintf(file, "# Network preferences: wireless networks\n"
-		"show_access_points %s\n", show ? "true" : "false");
+		"show_access_points %s\n"
+		"prefer_fast_bands %s\n"
+		"fast_band_min_signal %d\n",
+		settings.show_access_points ? "true" : "false",
+		settings.prefer_fast_bands ? "true" : "false",
+		(int)settings.fast_band_min_signal);
 	fclose(file);
 	return B_OK;
+}
+
+
+//!	"Show each access point" (Network preferences); off by default.
+static inline bool
+wireless_show_access_points()
+{
+	wireless_settings settings;
+	read_wireless_settings(settings);
+	return settings.show_access_points;
+}
+
+
+static inline status_t
+set_wireless_show_access_points(bool show)
+{
+	wireless_settings settings;
+	read_wireless_settings(settings);
+	settings.show_access_points = show;
+	return write_wireless_settings(settings);
+}
+
+
+/*!	The driver's band preference value (IEEE80211_IOC_HAIKU_BAND_PREFERENCE):
+	the threshold in dBm, or 0 when "Prefer 5 and 6 GHz" is off.
+*/
+static inline int32
+wireless_band_preference_value(const wireless_settings& settings)
+{
+	return settings.prefer_fast_bands ? settings.fast_band_min_signal : 0;
+}
+
+
+static inline status_t
+set_wireless_band_preference(bool prefer, int32 minSignal)
+{
+	wireless_settings settings;
+	read_wireless_settings(settings);
+	settings.prefer_fast_bands = prefer;
+	if (minSignal < 0 && minSignal >= kWirelessFastBandMinSignalLowest)
+		settings.fast_band_min_signal = minSignal;
+	return write_wireless_settings(settings);
 }
 
 
