@@ -22,6 +22,11 @@
 	                             maintainer's 264 ms loaded ping)
 	  wlan_reorder.timeout_idle  a lost frame and then no traffic: the
 	                             frames behind it still leave on time
+	  wlan_reorder.timeout_race  as timeout_busy, but a frame is buffered by
+	                             the RX path while the reorder work runs
+	                             (between its unlock and its re-arm): the
+	                             work's shorter re-arm still wins (it was
+	                             ignored, 200 ms)
 	  wlan_reorder.bar           a block-ack request moves the window and
 	                             releases the waiting frames at once
 	  wlan_reorder.window        a gap with fast traffic: the window move
@@ -104,7 +109,10 @@ static unsigned long jiffies;
 typedef struct { int unused; } spinlock_t;
 #define spin_lock_init(l)	do { } while (0)
 #define spin_lock(l)		do { } while (0)
-#define spin_unlock(l)		do { } while (0)
+/* the reorder work's unlock: where the RX path can come in (race test) */
+static void (*sUnlockHook)(void);
+#define spin_unlock(l)		do { if (sUnlockHook != NULL) sUnlockHook(); } \
+				while (0)
 #define spin_lock_bh(l)		do { } while (0)
 #define spin_unlock_bh(l)	do { } while (0)
 
@@ -112,6 +120,7 @@ struct rcu_head { int unused; };
 
 struct work_struct {
 	void (*func)(struct work_struct *);
+	void *work_queue;
 };
 
 struct delayed_work {
@@ -134,6 +143,10 @@ ieee80211_queue_delayed_work(void *hw, struct delayed_work *dw,
 	dw->pending = true;
 	dw->expires = jiffies + delay;
 }
+
+/* mod_delayed_work(): (re)arms whatever the state */
+#define mod_delayed_work(wq, dw, delay) \
+	((void)(wq), (dw)->pending = true, (dw)->expires = jiffies + (delay))
 
 static void
 cancel_delayed_work_sync(struct delayed_work *dw)
@@ -566,6 +579,48 @@ test_timeout_busy(void)
 	    TIMEOUT_BOUND);
 }
 
+static int sRaceArmed;
+
+static void
+race_hook(void)
+{
+	if (!sRaceArmed)
+		return;
+	sRaceArmed = 0;
+	sUnlockHook = NULL;
+	receive(40);	/* out of order, arms the work for a whole timeout */
+}
+
+static void
+test_timeout_race(void)
+{
+	bool arrived[MAX_FRAMES] = { false };
+	int i;
+
+	reset();
+	start_session(0);
+	for (i = 0; i < 60; i++) {
+		if (i != 10) {
+			receive(i);
+			arrived[i] = true;
+		}
+		if (i == 11) {
+			/* the next run of the work gets the RX path in its way */
+			sRaceArmed = 1;
+			sUnlockHook = race_hook;
+		}
+		advance(7);
+	}
+	advance(400);
+	sUnlockHook = NULL;
+	stop_session();
+	report("timeout_race", missing(arrived, 60) == 0 && sOrderErrors == 0
+	    && sMaxHold <= TIMEOUT_BOUND && !sRaceArmed, "%d frames released, "
+	    "%d never, longest wait %ld ms (want 0 never, at most %d), race %s",
+	    sReleasedCount, missing(arrived, 60), sMaxHold, TIMEOUT_BOUND,
+	    sRaceArmed ? "not reached" : "reached");
+}
+
 static void
 test_timeout_idle(void)
 {
@@ -748,6 +803,7 @@ main(void)
 	test_in_order();
 	test_swapped();
 	test_timeout_busy();
+	test_timeout_race();
 	test_timeout_idle();
 	test_bar();
 	test_window();

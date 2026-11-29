@@ -970,7 +970,8 @@ also selects `mesa_upgrade_test` and is refused, see above).
   into the test with stand-ins for lists, locks, jiffies and delayed work)
   on a simulated clock: frames in order and swapped, a lost frame with
   slow traffic and with none (released after the 100 ms timeout, at most
-  103 ms), a block-ack request, a window move, dropped duplicates, 3000
+  103 ms), the same with the RX path buffering a frame while the reorder
+  work runs, a block-ack request, a window move, dropped duplicates, 3000
   frames with 2 % loss, and the `wlan.reorder.*` counters.
 
 - **linuxkpi** (every image, `linuxkpi_test`): the LinuxKPI core

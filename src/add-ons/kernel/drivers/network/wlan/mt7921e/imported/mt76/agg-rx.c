@@ -182,9 +182,23 @@ mt76_rx_aggr_reorder_work(struct work_struct *work)
 		next = mt76_rx_aggr_next_timeout(tid);	/* Renga */
 	spin_unlock(&tid->lock);
 
+#if defined(__HAIKU__)
+	/*
+	 * Renga: mod, not queue. Between the unlock above and here the RX
+	 * path may buffer a frame and arm the work for a whole timeout; a
+	 * queue_delayed_work() would then be ignored and the frames due now
+	 * would wait for that timeout too. The RX path itself keeps
+	 * queue_delayed_work(), so a pending work is not pushed out.
+	 * (work_queue: set by the first queueing of the work, LinuxKPI.)
+	 */
+	if (nframes)
+		mod_delayed_work(tid->reorder_work.work.work_queue,
+				 &tid->reorder_work, next);
+#else
 	if (nframes)
 		ieee80211_queue_delayed_work(tid->dev->hw, &tid->reorder_work,
 					     next);
+#endif
 	mt76_rx_complete(dev, &frames, NULL);
 
 	rcu_read_unlock();
