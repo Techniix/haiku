@@ -39,6 +39,11 @@ void	lkpi_perf_rxq(uint64_t start, int frames);
 void	lkpi_note_device_reset(const char *reason);
 void	lkpi_perf_addba_deferred(void);
 void	lkpi_perf_addba_done(void);
+/*
+ * Renga: the driver's A-MPDU receive reordering (mt76 agg-rx.c,
+ * RENGA_REORDER_* events; held_ms for frames that left the buffer).
+ */
+void	lkpi_perf_reorder(int event, unsigned int held_ms);
 void	lkpi_control_add(struct lkpi_reply *r, const char *key,
 	    const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 

@@ -202,6 +202,41 @@ lkpi_perf_addba_done(void)
 	atomic_add64(&lkpi_addba_done, 1);
 }
 
+/*
+ * Renga: the driver's A-MPDU receive reordering (mt76 agg-rx.c): events by
+ * kind (the RENGA_REORDER_* numbers there) and how long buffered frames
+ * waited before they were released (keys wlan.reorder.*).
+ */
+#define LKPI_REORDER_EVENTS	8
+static int64 lkpi_reorder_events[LKPI_REORDER_EVENTS];
+static int64 lkpi_reorder_held_frames, lkpi_reorder_held_ms;
+static int64 lkpi_reorder_held_max_ms, lkpi_reorder_held_over_50ms;
+
+void
+lkpi_perf_reorder(int event, unsigned int held_ms)
+{
+	int64 max;
+
+	if (event < 0 || event >= LKPI_REORDER_EVENTS)
+		return;
+	atomic_add64(&lkpi_reorder_events[event], 1);
+	/* 1-4: a buffered frame left the buffer (in order, timeout, window
+	 * move, block-ack request) */
+	if (event < 1 || event > 4)
+		return;
+	atomic_add64(&lkpi_reorder_held_frames, 1);
+	atomic_add64(&lkpi_reorder_held_ms, held_ms);
+	if (held_ms > 50)
+		atomic_add64(&lkpi_reorder_held_over_50ms, 1);
+	max = atomic_get64(&lkpi_reorder_held_max_ms);
+	while ((int64)held_ms > max) {
+		if (atomic_test_and_set64(&lkpi_reorder_held_max_ms, held_ms, max)
+				== max)
+			break;
+		max = atomic_get64(&lkpi_reorder_held_max_ms);
+	}
+}
+
 static void
 build_stats(struct lkpi_reply *r)
 {
@@ -258,6 +293,27 @@ build_stats(struct lkpi_reply *r)
 	    (long long)atomic_get64(&lkpi_addba_deferred));
 	reply_add(r, "wlan.addba_done", "%lld",
 	    (long long)atomic_get64(&lkpi_addba_done));
+	{
+		static const char *const names[LKPI_REORDER_EVENTS] = {
+			"buffered", "in_order", "timeout", "window", "bar",
+			"lost", "drop_old", "drop_dup" };
+		char key[48];
+		int i;
+
+		for (i = 0; i < LKPI_REORDER_EVENTS; i++) {
+			snprintf(key, sizeof(key), "wlan.reorder.%s", names[i]);
+			reply_add(r, key, "%lld",
+			    (long long)atomic_get64(&lkpi_reorder_events[i]));
+		}
+		reply_add(r, "wlan.reorder.held_frames", "%lld",
+		    (long long)atomic_get64(&lkpi_reorder_held_frames));
+		reply_add(r, "wlan.reorder.held_ms", "%lld",
+		    (long long)atomic_get64(&lkpi_reorder_held_ms));
+		reply_add(r, "wlan.reorder.held_max_ms", "%lld",
+		    (long long)atomic_get64(&lkpi_reorder_held_max_ms));
+		reply_add(r, "wlan.reorder.held_over_50ms", "%lld",
+		    (long long)atomic_get64(&lkpi_reorder_held_over_50ms));
+	}
 	if (lkpi_control_stats_provider != NULL)
 		lkpi_control_stats_provider(r);
 }
