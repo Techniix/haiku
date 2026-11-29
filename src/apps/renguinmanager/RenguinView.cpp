@@ -319,7 +319,8 @@ static const renguin_switch kSwitches[] = {
 	{ "linux_user", true, B_TRANSLATE_MARK("Linux programs run as a normal "
 		"user, not as root (\"linux --root\" and \"sudo\" for root)") },
 	{ "chromium_flags", false, B_TRANSLATE_MARK("Start Linux Chromium with "
-		"the flags Renguin needs (no sandbox, zygote or GPU process yet)") },
+		"the flags Renguin needs (web content runs without Chromium's "
+		"sandbox)") },
 	{ "hidpi", false, B_TRANSLATE_MARK("Scale Linux programs like Renga "
 		"(HiDPI from the font size: GTK and Qt)") },
 	// batch 12
