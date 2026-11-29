@@ -49,6 +49,21 @@
 	                          menu has "Network preferences..."; the check's
 	                          switch is followed
 
+	"lkpictl wifi-stats" counters (LinuxKPI lkpi_wifi_counters.h, the code
+	the mt7921e driver's LinuxKPI 802.11 layer runs), on synthetic frames:
+
+	  wifi.counters_rx        packets and bytes of the data frames received
+	                          from the access point (beacons and null frames
+	                          not counted), and only unicast data sets the
+	                          receive rate: before, every beacon did, so the
+	                          rate read "legacy 1000 kbit/s" on 2.4 GHz
+	  wifi.counters_tx        data frames sent, acknowledged and failed, with
+	                          their retries; only an acknowledged unicast data
+	                          frame sets the transmit rate
+	  wifi.counters_signal    the signal: none until a frame had one (was
+	                          0 dBm), invalid values ignored, a running
+	                          average of the frames' signal
+
 	The grouping code is WirelessNetworkGroups.h, the one NetworkStatus and
 	the Network preferences use.
 */
@@ -75,6 +90,9 @@
 
 #include <netinet/in.h>
 #include <sys/socket.h>
+
+#include <stdint.h>
+#include "../../../../src/libs/compat/linuxkpi/haiku/include/lkpi_wifi_counters.h"
 
 #include <NetworkConnectivity.h>
 #include <NetworkStatusIcon.h>
@@ -661,6 +679,103 @@ test_status_state()
 }
 
 
+// #pragma mark - lkpictl wifi-stats counters
+
+
+static uint32
+frame(uint8* buffer, uint16 frameControl, bool group, uint32 length)
+{
+	memset(buffer, 0, length);
+	buffer[0] = frameControl & 0xff;
+	buffer[1] = frameControl >> 8;
+	buffer[4] = group ? 0xff : 0x02;	// addr1
+	return length;
+}
+
+
+static void
+test_counters()
+{
+	uint8 beacon[200], data[1500], group[300], null[24], mgmt[60];
+	frame(beacon, 0x0080, true, sizeof(beacon));	// beacon, broadcast
+	frame(data, 0x0288, false, sizeof(data));	// QoS data, from DS
+	frame(group, 0x0208, true, sizeof(group));	// data, multicast
+	frame(null, 0x0148, false, sizeof(null));	// null function
+	frame(mgmt, 0x00d0, false, sizeof(mgmt));	// action
+
+	lkpi_wifi_counters rx;
+	memset(&rx, 0, sizeof(rx));
+	bool beaconRate = false, dataRate = true, groupRate = false;
+	for (int i = 0; i < 10; i++) {
+		lkpi_wc_rx(&rx, beacon, sizeof(beacon), true, -48);
+		beaconRate = beaconRate
+			|| lkpi_wc_rate_frame(beacon, sizeof(beacon));
+	}
+	for (int i = 0; i < 5; i++) {
+		lkpi_wc_rx(&rx, data, sizeof(data), true, -50);
+		dataRate = dataRate && lkpi_wc_rate_frame(data, sizeof(data));
+	}
+	lkpi_wc_rx(&rx, group, sizeof(group), true, -50);
+	groupRate = lkpi_wc_rate_frame(group, sizeof(group));
+	lkpi_wc_rx(&rx, null, sizeof(null), true, -50);
+	bool shortFrame = lkpi_wc_rate_frame(data, 10);
+	report("counters_rx", rx.rx_packets == 6
+			&& rx.rx_bytes == 5 * sizeof(data) + sizeof(group)
+			&& !beaconRate && dataRate && !groupRate && !shortFrame,
+		"%llu packets, %llu bytes (want 6, %u); rate from beacons %s, "
+		"unicast data %s, multicast %s, a 10-byte frame %s",
+		(unsigned long long)rx.rx_packets, (unsigned long long)rx.rx_bytes,
+		(unsigned)(5 * sizeof(data) + sizeof(group)),
+		beaconRate ? "yes (wrong)" : "no", dataRate ? "yes" : "no (wrong)",
+		groupRate ? "yes (wrong)" : "no", shortFrame ? "yes (wrong)" : "no");
+
+	lkpi_wifi_counters tx;
+	memset(&tx, 0, sizeof(tx));
+	frame(data, 0x0188, false, sizeof(data));	// QoS data, to DS
+	for (int i = 0; i < 4; i++)
+		lkpi_wc_tx(&tx, data, sizeof(data));
+	lkpi_wc_tx(&tx, mgmt, sizeof(mgmt));
+	lkpi_wc_tx(&tx, null, sizeof(null));
+	bool rate1 = lkpi_wc_tx_status(&tx, data, sizeof(data), true, 1);
+	bool rate2 = lkpi_wc_tx_status(&tx, data, sizeof(data), true, 3);
+	bool rate3 = lkpi_wc_tx_status(&tx, data, sizeof(data), true, 0);
+	bool rate4 = lkpi_wc_tx_status(&tx, data, sizeof(data), false, 8);
+	bool rateMgmt = lkpi_wc_tx_status(&tx, mgmt, sizeof(mgmt), true, 1);
+	report("counters_tx", tx.tx_packets == 4 && tx.tx_bytes == 4 * sizeof(data)
+			&& tx.tx_acked == 3 && tx.tx_failed == 1 && tx.tx_retries == 9
+			&& rate1 && rate2 && rate3 && !rate4 && !rateMgmt,
+		"%llu sent (%llu bytes), %llu acknowledged, %llu failed, %llu "
+		"retries (want 4, %u, 3, 1, 9); rate from acked data %s, failed "
+		"data %s, management %s", (unsigned long long)tx.tx_packets,
+		(unsigned long long)tx.tx_bytes, (unsigned long long)tx.tx_acked,
+		(unsigned long long)tx.tx_failed, (unsigned long long)tx.tx_retries,
+		(unsigned)(4 * sizeof(data)),
+		rate1 && rate2 && rate3 ? "yes" : "no (wrong)",
+		rate4 ? "yes (wrong)" : "no", rateMgmt ? "yes (wrong)" : "no");
+
+	lkpi_wifi_counters sig;
+	memset(&sig, 0, sizeof(sig));
+	int none = lkpi_wc_signal(&sig);
+	lkpi_wc_rx(&sig, beacon, sizeof(beacon), false, -40);
+	lkpi_wc_rx(&sig, beacon, sizeof(beacon), true, 0);
+	lkpi_wc_rx(&sig, beacon, sizeof(beacon), true, 12);
+	int invalid = lkpi_wc_signal(&sig);
+	lkpi_wc_rx(&sig, beacon, sizeof(beacon), true, -60);
+	int first = lkpi_wc_signal(&sig);
+	for (int i = 0; i < 40; i++)
+		lkpi_wc_rx(&sig, beacon, sizeof(beacon), true, -44);
+	int settled = lkpi_wc_signal(&sig);
+	lkpi_wc_rx(&sig, beacon, sizeof(beacon), true, -80);
+	int afterDip = lkpi_wc_signal(&sig);
+	report("counters_signal", none == 0 && invalid == 0 && first == -60
+			&& settled >= -46 && settled <= -44 && afterDip < settled
+			&& afterDip > -52 && sig.last_signal == -80,
+		"none %d, after invalid values %d (want 0, 0), first %d (want -60), "
+		"after 40 frames at -44: %d, one at -80: %d average, last %d",
+		none, invalid, first, settled, afterDip, (int)sig.last_signal);
+}
+
+
 int
 main()
 {
@@ -676,6 +791,7 @@ main()
 	test_connectivity_reply();
 	test_connectivity_local();
 	test_status_state();
+	test_counters();
 	printf("CE-SUITE " SUITE " DONE failures=%d\n", sFailures);
 	return sFailures == 0 ? 0 : 1;
 }
