@@ -58,6 +58,28 @@
 #include <net80211/ieee80211_ioctl.h>
 #include <net80211/ieee80211_regdomain.h>
 #include <net80211/ieee80211_input.h>
+#ifdef __HAIKU__
+#include <net80211/ieee80211_band_preference.h>
+#endif
+
+#ifdef __HAIKU__
+/*
+ * Renga: prefer 5 and 6 GHz among the access points of one network
+ * (ieee80211_band_preference.h, band_preferred() below). The threshold in
+ * dBm, or IEEE80211_BAND_PREFERENCE_OFF; set by net_server from the
+ * Network preferences before each join (IEEE80211_IOC_HAIKU_BAND_PREFERENCE).
+ */
+static int ieee80211_haiku_band_threshold = IEEE80211_BAND_PREFERENCE_DEFAULT;
+/* failed steered joins, a pinned join, a steering under way */
+static struct ieee80211_band_history ieee80211_haiku_band_history;
+
+/* Renga: a link came up (ieee80211_notify_node_join(), ieee80211_haiku.cpp) */
+void
+ieee80211_haiku_band_joined(const uint8_t *bssid)
+{
+	ieee80211_band_note_joined(&ieee80211_haiku_band_history, bssid);
+}
+#endif
 
 #define	IS_UP_AUTO(_vap) \
 	(IFNET_IS_UP_RUNNING((_vap)->iv_ifp) && \
@@ -1075,6 +1097,11 @@ ieee80211_ioctl_get80211(struct ieee80211vap *vap, u_long cmd,
 	case IEEE80211_IOC_TXPARAMS:
 		error = ieee80211_ioctl_gettxparams(vap, ireq);
 		break;
+#ifdef __HAIKU__
+	case IEEE80211_IOC_HAIKU_BAND_PREFERENCE:	/* Renga */
+		ireq->i_val = ieee80211_haiku_band_threshold;
+		break;
+#endif
 	case IEEE80211_IOC_HTCOMPAT:
 		ireq->i_val = (vap->iv_flags_ht & IEEE80211_FHT_HTCOMPAT) != 0;
 		break;
@@ -1566,6 +1593,117 @@ mlmelookup(void *arg, const struct ieee80211_scan_entry *se)
 		look->found = true;
 }
 
+#ifdef __HAIKU__
+/* Renga: the access points of the requested network
+ * (ieee80211_band_add(), ieee80211_band_preference.h) */
+struct bandlookup {
+	struct ieee80211_band_network wanted;
+	struct ieee80211_band_list list;
+};
+
+static int
+band_signal_dbm(const struct ieee80211_scan_entry *se)
+{
+	/* se_rssi: 0.5 dB steps above the noise floor (ieee80211_node.h) */
+	return se->se_noise + se->se_rssi / 2;
+}
+
+static void
+band_network(const struct ieee80211_scan_entry *se,
+    struct ieee80211_band_network *network)
+{
+	network->ssid = se->se_ssid + 2;
+	network->ssid_len = se->se_ssid[1];
+	network->privacy = (se->se_capinfo & IEEE80211_CAPINFO_PRIVACY) != 0;
+	network->rsn_ie = se->se_ies.rsn_ie;
+	network->wpa_ie = se->se_ies.wpa_ie;
+}
+
+static void
+band_mac_string(const uint8_t *mac, char *buffer, size_t size)
+{
+	snprintf(buffer, size, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1],
+	    mac[2], mac[3], mac[4], mac[5]);
+}
+
+static void
+bandlookup(void *arg, const struct ieee80211_scan_entry *se)
+{
+	struct bandlookup *look = arg;
+	struct ieee80211_band_network network;
+
+	if (se->se_chan == NULL || se->se_chan == IEEE80211_CHAN_ANYC)
+		return;
+	band_network(se, &network);
+	ieee80211_band_add(&look->list, &look->wanted, &network, se->se_macaddr,
+	    se->se_chan->ic_freq, band_signal_dbm(se));
+}
+
+/*
+ * Renga: replaces *lookup (wpa_supplicant's choice) with the access point
+ * of the same network that the band preference picks, if any; on success
+ * *lookup holds a copy with its own se_ies, as mlmelookup() makes.
+ */
+static int
+band_preferred(struct ieee80211vap *vap, struct scanlookup *lookup)
+{
+	struct bandlookup *look;
+	struct scanlookup other;
+	const uint8_t *current = NULL;
+	char from[18], to[18];
+	int best;
+
+	if (ieee80211_haiku_band_threshold >= 0 || lookup->se.se_ssid[1] == 0
+	    || lookup->se.se_chan == NULL
+	    || lookup->se.se_chan == IEEE80211_CHAN_ANYC)
+		return 0;
+
+	look = IEEE80211_MALLOC(sizeof(*look), M_TEMP,
+	    IEEE80211_M_NOWAIT | IEEE80211_M_ZERO);
+	if (look == NULL)
+		return 0;
+	band_network(&lookup->se, &look->wanted);
+	/* the chosen one first, so it always has a slot */
+	ieee80211_band_add(&look->list, &look->wanted, &look->wanted,
+	    lookup->se.se_macaddr, lookup->se.se_chan->ic_freq,
+	    band_signal_dbm(&lookup->se));
+	ieee80211_scan_iterate(vap, bandlookup, look);
+
+	if (vap->iv_state == IEEE80211_S_RUN && vap->iv_bss != NULL)
+		current = vap->iv_bss->ni_bssid;
+	best = ieee80211_band_decide(&ieee80211_haiku_band_history, &look->list,
+	    0, ieee80211_haiku_band_threshold, current, ticks);
+	if (best <= 0) {
+		IEEE80211_FREE(look, M_TEMP);
+		return 0;
+	}
+
+	other.mac = look->list.mac[best];
+	other.esslen = look->wanted.ssid_len;
+	other.essid = lookup->se.se_ssid + 2;
+	memset(&other.se, 0, sizeof(other.se));
+	other.found = false;
+	ieee80211_scan_iterate(vap, mlmelookup, &other);
+	if (!other.found) {
+		ieee80211_haiku_band_history.steered = 0;
+		IEEE80211_FREE(look, M_TEMP);
+		return 0;
+	}
+	band_mac_string(look->list.mac[best], to, sizeof(to));
+	band_mac_string(look->list.mac[0], from, sizeof(from));
+	if_printf(vap->iv_ifp, "band preference: joining %s (%u MHz, %d dBm) "
+	    "instead of %s (%u MHz, %d dBm), threshold %d dBm\n", to,
+	    look->list.candidate[best].freq,
+	    look->list.candidate[best].signal_dbm, from,
+	    look->list.candidate[0].freq, look->list.candidate[0].signal_dbm,
+	    ieee80211_haiku_band_threshold);
+	ieee80211_ies_cleanup(&lookup->se.se_ies);
+	*lookup = other;
+	IEEE80211_FREE(look, M_TEMP);
+	return 1;
+}
+#endif
+
 static int
 setmlme_assoc_sta(struct ieee80211vap *vap,
 	const uint8_t mac[IEEE80211_ADDR_LEN], int ssid_len,
@@ -1587,6 +1725,9 @@ setmlme_assoc_sta(struct ieee80211vap *vap,
 	ieee80211_scan_iterate(vap, mlmelookup, &lookup);
 	if (!lookup.found)
 		return ENOENT;
+#ifdef __HAIKU__
+	band_preferred(vap, &lookup);	/* Renga */
+#endif
 	mlmedebug(vap, mac, IEEE80211_MLME_ASSOC, 0);
 	rv = ieee80211_sta_join(vap, lookup.se.se_chan, &lookup.se);
 	ieee80211_ies_cleanup(&lookup.se.se_ies);
@@ -3347,6 +3488,17 @@ ieee80211_ioctl_set80211(struct ieee80211vap *vap, u_long cmd, struct ieee80211r
 	case IEEE80211_IOC_TXPARAMS:
 		error = ieee80211_ioctl_settxparams(vap, ireq);
 		break;
+#ifdef __HAIKU__
+	case IEEE80211_IOC_HAIKU_BAND_PREFERENCE:	/* Renga */
+		if (ireq->i_val > 0 || (ireq->i_val != 0
+		    && ireq->i_val < IEEE80211_BAND_PREFERENCE_MIN))
+			return EINVAL;
+		ieee80211_haiku_band_threshold = ireq->i_val;
+		break;
+	case IEEE80211_IOC_HAIKU_BAND_PIN:	/* Renga */
+		ieee80211_band_pin(&ieee80211_haiku_band_history, ticks);
+		break;
+#endif
 	case IEEE80211_IOC_HTCOMPAT:
 		if (ireq->i_val) {
 			if ((vap->iv_flags_ht & IEEE80211_FHT_HT) == 0)

@@ -3,8 +3,11 @@ SubDir HAIKU_TOP 3rdparty ce tests wifi ;
 # Wi-Fi without a Wi-Fi card (F-34): the network list grouped by name
 # (WirelessNetworkGroups.h, used by NetworkStatus and the Network
 # preferences), on Renga images wpa_supplicant being there, and the
-# Deskbar network icon (NetworkStatusIcon.h, NetworkConnectivity.h).
+# Deskbar network icon (NetworkStatusIcon.h, NetworkConnectivity.h), and
+# the 5/6 GHz band preference (net80211 ieee80211_band_preference.h).
 UsePrivateHeaders net ;
+# the band preference the driver uses (net80211, header only)
+UseHeaders [ FDirName $(HAIKU_TOP) src libs compat freebsd_wlan ] : true ;
 Application wifi_test :
 	wifi_test.cpp
 	: be bnetapi $(TARGET_NETWORK_LIBS) [ TargetLibstdc++ ]

@@ -566,6 +566,9 @@ int	ieee80211_add_toa_params(struct mbuf *m,
 int	ieee80211_get_toa_params(struct mbuf *m,
 		struct ieee80211_toa_params *p);
 
+/* Renga: band preference history (ieee80211_ioctl.c) */
+void	ieee80211_haiku_band_joined(const uint8_t *bssid);
+
 #ifdef __cplusplus
 }
 #endif

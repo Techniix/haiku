@@ -20,6 +20,31 @@
 	  wifi.option_setting     the option's setting written and read back
 	                          (~/config/settings/network_wireless; put back
 	                          as it was)
+	  wifi.band_mesh          the band preference (net80211
+	                          ieee80211_band_preference.h, the code the
+	                          driver runs when wpa_supplicant asks to
+	                          join) on synthetic scans of one network:
+	                          a mesh with a strong 2.4 GHz and a usable
+	                          5 GHz access point joins the 5 GHz one
+	  wifi.band_weak          a 5 GHz signal below the minimum never beats
+	                          a strong 2.4 GHz one; the threshold is
+	                          inclusive
+	  wifi.band_six           6 GHz above 5 GHz when both are strong enough
+	  wifi.band_keep          never a lower band, never another access
+	                          point of the same band, and off means off
+	  wifi.band_filter        the candidates: same SSID, privacy and RSN
+	                          element only, no duplicates, at most 16 with
+	                          the chosen one always first
+	  wifi.band_backoff       a steered join that did not come up is not
+	                          steered to again for 60 s (synthetic failure)
+	  wifi.band_roam          no steering back to the access point the link
+	                          is on when wpa_supplicant roams away from it;
+	                          a pinned join (one chosen access point) is not
+	                          steered and leaves the setting alone
+	  wifi.band_setting       "Prefer 5 and 6 GHz" and its minimum signal
+	                          written and read back with the other
+	                          settings kept, and the value net_server gives
+	                          the driver (0 when off)
 	  wifi.wpa_supplicant     Renga images: the wpa_supplicant package is
 	                          installed and the supplicant can be launched
 	                          (net_server launches it to join a protected
@@ -98,6 +123,8 @@
 #include <NetworkStatusIcon.h>
 #include <WPASupplicant.h>
 #include <WirelessNetworkGroups.h>
+
+#include <net80211/ieee80211_band_preference.h>
 
 
 #define SUITE "wifi"
@@ -201,6 +228,271 @@ test_groups()
 	report("groups_each", groups.size() == 5 && groups[4].associated
 			&& !groups[0].associated, "%zu entries (want 5, the joined one "
 		"marked)", groups.size());
+}
+
+
+static int
+band_choice(const ieee80211_band_candidate* candidates, int count, int chosen,
+	int threshold = IEEE80211_BAND_PREFERENCE_DEFAULT)
+{
+	return ieee80211_band_prefer(candidates, count, chosen, threshold);
+}
+
+
+static void
+test_band()
+{
+	// wpa_supplicant chose the strongest: the 2.4 GHz radio of the nearest
+	// mesh node (index 0)
+	const ieee80211_band_candidate mesh[] = {
+		{ 2437, -41 }, { 5180, -63 }, { 2462, -58 }, { 5500, -74 },
+	};
+	int mesh_choice = band_choice(mesh, 4, 0);
+	report("band_mesh", mesh_choice == 1, "chose %d (%u MHz, %d dBm), want "
+		"1 (5180 MHz, -63 dBm) over the chosen 2437 MHz at -41 dBm",
+		mesh_choice, mesh[mesh_choice].freq, mesh[mesh_choice].signal_dbm);
+
+	const ieee80211_band_candidate weak[] = {
+		{ 2412, -38 }, { 5745, -78 }, { 5200, -71 },
+	};
+	const ieee80211_band_candidate edge[] = {
+		{ 2412, -38 }, { 5745, -70 },
+	};
+	int weak_choice = band_choice(weak, 3, 0);
+	int edge_choice = band_choice(edge, 2, 0);
+	int strict_choice = band_choice(edge, 2, 0, -65);
+	report("band_weak", weak_choice == 0 && edge_choice == 1
+			&& strict_choice == 0,
+		"5 GHz at -78 and -71 dBm against 2.4 GHz at -38: %d (want 0); "
+		"-70 dBm at the -70 threshold: %d (want 1); at -65: %d (want 0)",
+		weak_choice, edge_choice, strict_choice);
+
+	const ieee80211_band_candidate six[] = {
+		{ 2437, -45 }, { 5180, -52 }, { 5955, -66 }, { 6415, -69 },
+	};
+	const ieee80211_band_candidate six_weak[] = {
+		{ 2437, -45 }, { 5180, -52 }, { 5955, -79 },
+	};
+	int six_choice = band_choice(six, 4, 0);
+	int six_weak_choice = band_choice(six_weak, 3, 0);
+	report("band_six", six_choice == 2 && six_weak_choice == 1,
+		"6 GHz at -66 and -69, 5 GHz at -52: %d (want 2); 6 GHz at -79: %d "
+		"(want 1, the 5 GHz one)", six_choice, six_weak_choice);
+
+	const ieee80211_band_candidate lower[] = {
+		{ 5180, -72 }, { 2437, -35 },
+	};
+	const ieee80211_band_candidate same[] = {
+		{ 2412, -50 }, { 5180, -69 }, { 5240, -48 },
+	};
+	const ieee80211_band_candidate same5[] = {
+		{ 5180, -69 }, { 5240, -48 },
+	};
+	int lower_choice = band_choice(lower, 2, 0);
+	int same_choice = band_choice(same, 3, 0);
+	int same5_choice = band_choice(same5, 2, 0);
+	int off_choice = band_choice(mesh, 4, 0, IEEE80211_BAND_PREFERENCE_OFF);
+	int bad_choice = band_choice(mesh, 4, -1);
+	report("band_keep", lower_choice == 0 && same_choice == 2
+			&& same5_choice == 0 && off_choice == 0 && bad_choice == -1,
+		"chosen 5 GHz with a stronger 2.4: %d (want 0); two 5 GHz: the "
+		"stronger %d (want 2); chosen 5 GHz, another 5 GHz: %d (want 0); "
+		"off: %d (want 0); no choice: %d (want -1)", lower_choice,
+		same_choice, same5_choice, off_choice, bad_choice);
+}
+
+
+static ieee80211_band_network
+band_network(const char* ssid, bool privacy, const unsigned char* rsn)
+{
+	ieee80211_band_network network;
+	network.ssid = (const unsigned char*)ssid;
+	network.ssid_len = strlen(ssid);
+	network.privacy = privacy;
+	network.rsn_ie = rsn;
+	network.wpa_ie = NULL;
+	return network;
+}
+
+
+static void
+band_mac(unsigned char* mac, int last)
+{
+	static const unsigned char base[6] = { 0x02, 0x00, 0x5e, 0x10, 0xe9, 0 };
+	memcpy(mac, base, 6);
+	mac[5] = last;
+}
+
+
+static void
+test_band_filter()
+{
+	static const unsigned char rsn[] = { 48, 4, 1, 0, 0x0f, 0xac };
+	static const unsigned char rsnCopy[] = { 48, 4, 1, 0, 0x0f, 0xac };
+	static const unsigned char rsnOther[] = { 48, 4, 1, 0, 0x0f, 0xad };
+	ieee80211_band_network wanted = band_network("Home Mesh", true, rsn);
+	ieee80211_band_list list;
+	memset(&list, 0, sizeof(list));
+	unsigned char mac[6];
+
+	band_mac(mac, 1);
+	int chosen = ieee80211_band_add(&list, &wanted, &wanted, mac, 2437, -40);
+	ieee80211_band_network same = band_network("Home Mesh", true, rsnCopy);
+	ieee80211_band_network otherName = band_network("Home Mesh2", true, rsn);
+	ieee80211_band_network otherRsn = band_network("Home Mesh", true, rsnOther);
+	ieee80211_band_network noRsn = band_network("Home Mesh", true, NULL);
+	ieee80211_band_network open = band_network("Home Mesh", false, rsn);
+	band_mac(mac, 2);
+	int sameAdded = ieee80211_band_add(&list, &wanted, &same, mac, 5180, -60);
+	int duplicate = ieee80211_band_add(&list, &wanted, &same, mac, 5180, -60);
+	band_mac(mac, 3);
+	int rejected = ieee80211_band_add(&list, &wanted, &otherName, mac, 5180, -50)
+		+ ieee80211_band_add(&list, &wanted, &otherRsn, mac, 5180, -50)
+		+ ieee80211_band_add(&list, &wanted, &noRsn, mac, 5180, -50)
+		+ ieee80211_band_add(&list, &wanted, &open, mac, 5180, -50);
+	int added = 0;
+	for (int i = 10; i < 40; i++) {
+		band_mac(mac, i);
+		added += ieee80211_band_add(&list, &wanted, &same, mac, 5500, -55);
+	}
+	report("band_filter", chosen == 1 && sameAdded == 1 && duplicate == 0
+			&& rejected == 0 && list.count == IEEE80211_BAND_MAX_CANDIDATES
+			&& added == IEEE80211_BAND_MAX_CANDIDATES - 2
+			&& list.candidate[0].freq == 2437,
+		"chosen added %d, same network %d, duplicate %d, other name/RSN/no "
+		"RSN/open %d (want 1, 1, 0, 0); 30 more: %d added, %d in all (want "
+		"%d, %d), first %u MHz (want 2437)", chosen, sameAdded, duplicate,
+		rejected, added, list.count, IEEE80211_BAND_MAX_CANDIDATES - 2,
+		IEEE80211_BAND_MAX_CANDIDATES, list.candidate[0].freq);
+}
+
+
+static void
+test_band_history()
+{
+	// a mesh: wpa_supplicant chose 2.4 GHz (index 0), 5 GHz usable
+	ieee80211_band_list list;
+	memset(&list, 0, sizeof(list));
+	list.count = 2;
+	band_mac(list.mac[0], 1);
+	band_mac(list.mac[1], 2);
+	list.candidate[0].freq = 2437;
+	list.candidate[0].signal_dbm = -40;
+	list.candidate[1].freq = 5180;
+	list.candidate[1].signal_dbm = -62;
+	const int threshold = IEEE80211_BAND_PREFERENCE_DEFAULT;
+
+	ieee80211_band_history history;
+	memset(&history, 0, sizeof(history));
+	int now = 0x7ffff000;	// wraps during the test
+	int first = ieee80211_band_decide(&history, &list, 0, threshold, NULL, now);
+	// the join on 5 GHz failed: wpa_supplicant asks again, no link came up
+	now += 3000;
+	int retry = ieee80211_band_decide(&history, &list, 0, threshold, NULL, now);
+	now += 30000;
+	int during = ieee80211_band_decide(&history, &list, 0, threshold, NULL,
+		now);
+	now += 31000;
+	int after = ieee80211_band_decide(&history, &list, 0, threshold, NULL, now);
+	ieee80211_band_note_joined(&history, list.mac[1]);
+	now += 1000;
+	int later = ieee80211_band_decide(&history, &list, 0, threshold, NULL, now);
+	report("band_backoff", first == 1 && retry == 0 && during == 0
+			&& after == 1 && later == 1,
+		"first join %d, again after a failure %d, 30 s later %d (want 1, 0, "
+		"0); after 61 s %d, after a working join %d (want 1, 1)", first, retry,
+		during, after, later);
+
+	// on 5 GHz now; wpa_supplicant roams to the stronger 2.4 GHz one
+	memset(&history, 0, sizeof(history));
+	int roam = ieee80211_band_decide(&history, &list, 0, threshold,
+		list.mac[1], now);
+	bool noFailure = !history.steered
+		&& !ieee80211_band_failed(&history, list.mac[1], now);
+	// a join of one chosen access point, pinned
+	ieee80211_band_pin(&history, now);
+	int pinned = ieee80211_band_decide(&history, &list, 0, threshold, NULL,
+		now + 1000);
+	ieee80211_band_note_joined(&history, list.mac[0]);
+	int unpinned = ieee80211_band_decide(&history, &list, 0, threshold, NULL,
+		now + 2000);
+	ieee80211_band_note_joined(&history, list.mac[1]);
+	ieee80211_band_pin(&history, now);
+	int expired = ieee80211_band_decide(&history, &list, 0, threshold, NULL,
+		now + IEEE80211_BAND_PIN_MS + 1);
+	report("band_roam", roam == 0 && noFailure && pinned == 0 && unpinned == 1
+			&& expired == 1,
+		"roam away from the current 5 GHz AP: %d (want 0, stands)%s; pinned "
+		"join %d (want 0); after the link came up %d, pin expired %d (want "
+		"1, 1)", roam, noFailure ? "" : ", wrongly marked", pinned, unpinned,
+		expired);
+}
+
+
+static void
+test_band_setting()
+{
+	BPath path;
+	BPrivate::wireless_settings_path(path);
+	BString saved;
+	bool existed = false;
+	FILE* file = fopen(path.Path(), "r");
+	if (file != NULL) {
+		existed = true;
+		char buffer[512];
+		size_t length = fread(buffer, 1, sizeof(buffer) - 1, file);
+		buffer[length] = '\0';
+		saved = buffer;
+		fclose(file);
+	}
+
+	BPrivate::wireless_settings defaults;
+	BPrivate::wireless_default_settings(defaults);
+	BPrivate::wireless_settings before;
+	BPrivate::read_wireless_settings(before);
+
+	BPrivate::set_wireless_show_access_points(true);
+	BPrivate::set_wireless_band_preference(false, -75);
+	BPrivate::wireless_settings off;
+	BPrivate::read_wireless_settings(off);
+	BPrivate::set_wireless_band_preference(true, -65);
+	BPrivate::wireless_settings on;
+	BPrivate::read_wireless_settings(on);
+	BPrivate::set_wireless_band_preference(true, 12);	// refused value
+	BPrivate::wireless_settings refused;
+	BPrivate::read_wireless_settings(refused);
+
+	if (existed) {
+		file = fopen(path.Path(), "w");
+		if (file != NULL) {
+			fputs(saved.String(), file);
+			fclose(file);
+		}
+	} else
+		unlink(path.Path());
+
+	bool good = defaults.prefer_fast_bands
+		&& defaults.fast_band_min_signal == -70
+		&& !defaults.show_access_points
+		&& (existed || (before.prefer_fast_bands
+			&& before.fast_band_min_signal == -70))
+		&& !off.prefer_fast_bands && off.fast_band_min_signal == -75
+		&& off.show_access_points
+		&& BPrivate::wireless_band_preference_value(off) == 0
+		&& on.prefer_fast_bands && on.fast_band_min_signal == -65
+		&& on.show_access_points
+		&& BPrivate::wireless_band_preference_value(on) == -65
+		&& refused.fast_band_min_signal == -65;
+	report("band_setting", good, "default %s at %d dBm; off: %s, %d dBm, "
+		"driver value %d, access points still %s; on: %d dBm, driver value "
+		"%d; 12 dBm refused: %d (%s)", defaults.prefer_fast_bands ? "on"
+			: "off", (int)defaults.fast_band_min_signal,
+		off.prefer_fast_bands ? "on" : "off", (int)off.fast_band_min_signal,
+		(int)BPrivate::wireless_band_preference_value(off),
+		off.show_access_points ? "shown" : "lost",
+		(int)on.fast_band_min_signal,
+		(int)BPrivate::wireless_band_preference_value(on),
+		(int)refused.fast_band_min_signal, path.Path());
 }
 
 
@@ -784,6 +1076,10 @@ main()
 	fflush(stdout);
 	test_groups();
 	test_setting();
+	test_band();
+	test_band_filter();
+	test_band_history();
+	test_band_setting();
 	test_supplicant();
 	test_icon_logic();
 	test_icon_kind();

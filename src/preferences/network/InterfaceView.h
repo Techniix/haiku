@@ -51,6 +51,8 @@ private:
 
 			BMenuField*			fNetworkMenuField;
 			BCheckBox*			fShowAccessPoints;
+			BCheckBox*			fPreferFastBands;
+			BMenuField*			fFastBandSignalField;
 
 			BButton*			fToggleButton;
 			BButton*			fRenegotiateButton;
