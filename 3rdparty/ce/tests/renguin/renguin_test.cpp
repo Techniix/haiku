@@ -1896,6 +1896,8 @@ x87_debugger_check()
 	close(pipeFds[1]);
 	snooze(200000);
 
+	unsigned int readControl = 0;
+	uint64 readXstateBV = 0;
 	port_id port = create_port(10, "x87 debugger");
 	port_id nub = install_team_debugger(child, port);
 	bool stopped = false, set = false;
@@ -1922,6 +1924,8 @@ x87_debugger_check()
 		}
 		delete_port(reply);
 		if (set) {
+			readControl = state.cpu_state.extended_registers.fp_fxsave.control;
+			readXstateBV = state.cpu_state.extended_registers.fp_xstate.bv;
 			debug_nub_set_cpu_state change;
 			change.thread = thread;
 			change.cpu_state = state.cpu_state;
@@ -1942,8 +1946,9 @@ x87_debugger_check()
 	report("x87.debugger_initial_cw", stopped && set
 			&& WIFEXITED(status) && WEXITSTATUS(status) == 67,
 		"stopped %d, state set %d, wait status %#x (want exit 67: control "
-		"word 0x037F, no SIGFPE; 11 another control word, 12 SIGFPE)",
-		stopped, set, status);
+		"word 0x037F, no SIGFPE; 11 another control word, 12 SIGFPE); the "
+		"state read: control word %#x, XSTATE_BV %#lx", stopped, set, status,
+		readControl, (unsigned long)readXstateBV);
 }
 
 
