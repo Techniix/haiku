@@ -33,3 +33,4 @@ libc-link||0|link\nlinkat\ntimes\nexists\nln\nok
 libc-memgrow||0|grow_mapped\nremap\nsteps\nmincore\nok
 libc-madvise||0|anon_zero\npartial\nfile_private\nshared\nfork\nfree\nhints\nerrors\nok
 libc-chroot||0|errors\ncreate\nroot\nlink\ndotdot\nsymlinks\nfchdir\nfork\nexec\nnative\nnative_live\nthread_exec\nok
+libc-seccomp||0|nnp_args\nnnp_sticky\nnnp_thread\nnnp_fork\nnnp_exec\nnative_plain\nnative_nnp\nnative_script\nnative_fd\nstrict_args\nstrict_allowed\nstrict_kill\nstrict_thread\nfilter_einval\nhigh_bits\ntrap_flag\nok
