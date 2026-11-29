@@ -224,6 +224,21 @@ if $(HAIKU_RENGA_IMAGE) {
 	RengaPortsPackage libsdl2 : libsdl2-2.32.74-100-x86_64.hpkg
 		: fe4cc715eab0c0de9284104b90e24612727590e233001f017f22f757ec030db1 ;
 
+	# haikuwebkit (maintainer direction M-3, 2026-11-29): Renga's build
+	# 1.10.0-102 in place of HaikuPorts' 1.10.0-2, which the image took from
+	# upstream's list although the Renga repository has it. 101: HTML5 sound
+	# without gaps, a current user agent; 102: a blocking media data source,
+	# video timed by its PTS, seeks off the main thread (RengaPorts
+	# haiku-libs/haikuwebkit). Its headers are the same as 1.10.0-2's, and
+	# WebPositive's imports from it are all exported by 102, so the webkit
+	# build feature keeps HaikuPorts' haikuwebkit_devel. It requires newer
+	# sqlite, lcms and libpng16 than upstream's list has: those are pinned in
+	# build/jam/repositories/HaikuPortsCurrent and added by name here (the
+	# image's dependency resolution only sees upstream's list).
+	RengaPortsPackage haikuwebkit : haikuwebkit-1.10.0-102-x86_64.hpkg
+		: 4d9d8bc43535eb48fe52f63bc1c4bf780770a45d255468db6f3b100b2f04af96 ;
+	AddHaikuImageSystemPackages sqlite lcms libpng16 ;
+
 	# Development files, active (maintainer, 2026-11-13: early users are
 	# porters): haiku_devel built from this tree, with every Renga header
 	# and library, and the compiler (from HaikuPorts, in the profile). The
