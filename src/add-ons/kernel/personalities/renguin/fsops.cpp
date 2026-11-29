@@ -226,7 +226,7 @@ renguin_sys_statx(int dirfd, uint64 path, uint64 flags, uint64 mask,
 	out.stx_blksize = st.st_blksize;
 	out.stx_nlink = st.st_nlink;
 	out.stx_uid = renguin_linux_id(st.st_uid);
-	out.stx_gid = renguin_linux_id(st.st_gid);
+	out.stx_gid = renguin_linux_gid(st.st_gid);
 	out.stx_mode = st.st_mode & 0177777;
 	out.stx_ino = st.st_ino;
 	out.stx_size = st.st_size;
@@ -417,12 +417,18 @@ renguin_sys_fchownat(int dirfd, uint64 path, uint64 owner, uint64 group,
 	struct stat st;
 	memset(&st, 0, sizeof(st));
 	int mask = 0;
+	// R2: an ID the user namespace does not map is EINVAL (chown_common())
+	uint32 hostID;
 	if ((uint32)owner != (uint32)-1) {
-		st.st_uid = (uid_t)renguin_host_id((uint32)owner);
+		if (!renguin_host_uid((uint32)owner, &hostID))
+			return -LX_EINVAL;
+		st.st_uid = (uid_t)hostID;
 		mask |= B_STAT_UID;
 	}
 	if ((uint32)group != (uint32)-1) {
-		st.st_gid = (gid_t)renguin_host_id((uint32)group);
+		if (!renguin_host_gid((uint32)group, &hostID))
+			return -LX_EINVAL;
+		st.st_gid = (gid_t)hostID;
 		mask |= B_STAT_GID;
 	}
 	bool traverse = (flags & LX_AT_SYMLINK_NOFOLLOW) == 0;
@@ -445,12 +451,18 @@ renguin_sys_fchown(int fd, uint64 owner, uint64 group)
 	struct stat st;
 	memset(&st, 0, sizeof(st));
 	int mask = 0;
+	// R2: an ID the user namespace does not map is EINVAL (chown_common())
+	uint32 hostID;
 	if ((uint32)owner != (uint32)-1) {
-		st.st_uid = (uid_t)renguin_host_id((uint32)owner);
+		if (!renguin_host_uid((uint32)owner, &hostID))
+			return -LX_EINVAL;
+		st.st_uid = (uid_t)hostID;
 		mask |= B_STAT_UID;
 	}
 	if ((uint32)group != (uint32)-1) {
-		st.st_gid = (gid_t)renguin_host_id((uint32)group);
+		if (!renguin_host_gid((uint32)group, &hostID))
+			return -LX_EINVAL;
+		st.st_gid = (gid_t)hostID;
 		mask |= B_STAT_GID;
 	}
 	if (mask == 0) {

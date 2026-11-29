@@ -390,6 +390,11 @@ Linux's `__seccomp_filter(…, recheck_after_trace)` does:
 - A namespace belongs to a set of teams and is reference-counted.
 - It has an inode number, shown in `/proc/<pid>/ns/<kind>` as a link `kind:[number]`.
 - Opening that link needs ptrace read access to the team (section 6.2).
+  - **R2:** until R7 brings `ptrace_may_access()`, the check for another team is its
+    same-user test: the caller's effective IDs are the target's real, effective and saved IDs,
+    or the caller holds `CAP_SYS_PTRACE` over the target's user namespace. A native team never
+    passes. Every Linux team counts as dumpable, because `PR_SET_DUMPABLE` is not kept yet
+    (section 7).
 
 **Creating one.** `unshare()`, `clone()` and `clone3()` take the same `CLONE_NEW*` flags.
 
@@ -436,32 +441,68 @@ From now on, every new handler states which namespaces it consults.
 - needs a caller that is not chrooted, or it fails with `EPERM`. "Chrooted" is Linux's
   `current_chrooted()`: the team's root differs from its mount namespace's root, so children of a
   `pivot_root()` keep `CLONE_NEWUSER`. This matters because Renguin's `chroot()` is unprivileged;
-- may nest at most 32 levels deep, or it fails with `EUSERS`.
+- may nest at most 33 levels below the first namespace, or it fails with `ENOSPC`.
+  **Correction (R2):** this note said 32 levels and `EUSERS`. Linux 6.1's `create_user_ns()`
+  refuses a namespace whose parent's level is above 32, so the 34th level is the first refused,
+  and the error has been `ENOSPC` since Linux 4.9 (`EUSERS` before). `libc-userns`'s `depth` part
+  shows 33 and `ENOSPC` on a Linux host;
+- needs the creator's effective IDs mapped in the parent, or it fails with `EPERM`. A namespace
+  whose maps are not written yet therefore cannot have a child.
+
+`clone()` and `clone3()` with `CLONE_NEWUSER` make the child's namespace with the same checks,
+except the single-threaded one.
 
 **Maps:** `/proc/<pid>/uid_map` and `/proc/<pid>/gid_map`.
 
-- **Writing.** Each map is written once, in one `write()`. The writer is a team in the parent
-  namespace or in the namespace itself.
+- **Writing.** Each map is written once, in one `write()`. A second write to a written map fails
+  with `EPERM`, a second write through the same open file with `EINVAL` (its position is no
+  longer 0), and `pwrite()` with `ESPIPE`. The opener is a team in the parent namespace or in the
+  namespace itself.
+  **Correction (R2):** this note said "the writer". Linux's `proc_uid_map_write()` compares the
+  namespace of the file's opener (`seq_user_ns()`), so a map opened before `unshare()` is the
+  first namespace's, and writing it fails with `EPERM`.
 - **Permission.** The check uses the credentials of the team that opened the file (Linux's
-  `f_cred`), not those of the writer.
+  `f_cred`). The opener needs `CAP_SYS_ADMIN` over the namespace. The privileged form below also
+  needs the writer's capability.
 - **Size.** A map has at most 340 lines.
 - **Ranges.** Ranges may not overlap, and every outer ID must be mapped in the parent.
 - **Unprivileged writers.** A writer without `CAP_SETUID` (or `CAP_SETGID`) in the parent may write
   only one line, with count 1. The opener's effective user ID must equal the namespace owner's; the
   line maps the opener's effective user ID (`uid_map`) or effective group ID (`gid_map`).
   - For `gid_map`, that unprivileged writer must first write `deny` to `/proc/<pid>/setgroups`.
-  - A privileged writer does not need to.
-- **Implementation.** Today procfs `open()` returns a snapshot in a temporary file. These three
-  files need a real write path.
+  - A privileged writer does not need to. Privileged means that both the writer and the opener
+    hold `CAP_SETUID` (`CAP_SETGID`) over the parent.
+  - Mapping the parent's ID 0 needs `CAP_SETFCAP` (Linux 5.12's `verify_root_map()`): the
+    creator's at `unshare()` time when it writes its own map, otherwise the opener's over the
+    parent.
+- **`setgroups`.** Opening it for writing needs `CAP_SYS_ADMIN` over the namespace. `deny` is
+  permanent and refused once `gid_map` is written; `allow` is refused after `deny`. A new
+  namespace inherits its parent's setting, so every namespace below a `deny` starts denied.
+  `setgroups()` inside works only with a written `gid_map`, `allow`, and `CAP_SETGID` there.
+- **Implementation (R2).** procfs `open()` still returns a snapshot in a temporary file, opened
+  read-only underneath, so a write path that Renguin does not intercept fails with `EBADF`.
+  `write()`, `pwrite()` and `writev()` look the file up in a table of handles, which carries the
+  namespace and the opener's credentials. The handle follows the open file through `dup()`,
+  `fork()`, exec and `SCM_RIGHTS`. A reader that opened a map before it was written sees the
+  snapshot from before. **Deviation:** Linux shows the map as it is at read time.
 
 **Inside the namespace:**
 
-- The creator holds the full capability set.
-- Capabilities are recomputed at `execve()`, as on Linux. They are kept only for effective ID 0 in
-  the namespace.
-- `PR_CAPBSET_DROP` and the secure bits are honoured.
+- The creator holds the full capability set, and so does a team that joins with `setns()`.
+- Capabilities are recomputed at `execve()`, as on Linux. A real or effective ID of 0 in the
+  namespace gives the bounding and inheritable sets as the permitted set; the effective set is
+  that only for effective ID 0. Any other ID gives none: Renguin has no file capabilities and no
+  ambient set. Under `no_new_privs`, the exec gains nothing over what was permitted before.
+- `PR_CAPBSET_DROP` and the secure bits are honoured. `SECBIT_NOROOT` takes root's capabilities at
+  exec away; `SECBIT_KEEP_CAPS` and `SECBIT_NO_SETUID_FIXUP` change what `setuid()` takes away, as
+  Linux's `cap_emulate_setxuid()`.
 - An unmapped ID reads as the overflow ID 65534.
-- `setuid()` and the other ID calls accept only mapped IDs.
+- `setuid()` and the other ID calls accept only mapped IDs (`EINVAL`). Without `CAP_SETUID`
+  (`CAP_SETGID`) in the namespace, they accept only the caller's own real, effective and saved
+  IDs (`EPERM`).
+- IDs are mapped wherever they cross the boundary: `getuid()` and the rest, `stat()`,
+  `/proc/<pid>/status`, the auxiliary vector, `SO_PEERCRED`, `SCM_CREDENTIALS` (an unmapped one is
+  `EINVAL` to send), `si_uid`, `getgroups()`, `chown()`.
 
 **On the host:**
 
@@ -473,7 +514,16 @@ From now on, every new handler states which namespaces it consults.
 **`no_new_privs` and set-uid.** Exec ignores the set-uid bit in two cases:
 
 - under `no_new_privs`;
-- for a file owned by an ID that is unmapped in the namespace.
+- for a file owned by an ID that is unmapped in the namespace. As in Linux's `bprm_fill_uid()`,
+  an unmapped owner or group makes Renguin ignore both bits.
+
+**R2:** Haiku's exec applies the bits by path (`update_set_id_user_and_group()`) after its point
+of no return. Renguin's load then decides again on the open file it maps and replaces Haiku's
+result: the bits are ignored or honoured as above, and the saved IDs become the effective ones,
+as on Linux. No user code of the team runs in between. That is the first time the bits are
+ignored at all: before R2, Haiku honoured them for every Linux program, under `no_new_privs`
+too. A set-uid file owned by another user then changed the team's host IDs, which takes power
+away and never adds any.
 
 ### 4.3 Mount namespace (R3)
 
@@ -1007,6 +1057,7 @@ therefore runs again from user mode and goes through the filter again. Restartin
 
 | Feature | State | Effect and reason |
 | --- | --- | --- |
+| `PR_SET_DUMPABLE` | Accepted and ignored; `PR_GET_DUMPABLE` always 1 | Dumpability is a condition of the ptrace check (section 5.1). R7 keeps it. Until then the interim check of `/proc/<pid>/ns/user` treats every Linux team as dumpable (section 4.1) |
 | `personality()` | Returns 0 for every value today | It breaks rule 2.1, though it is harmless for security. R13 makes it report `PER_LINUX`; `personality(0xffffffff)` returns the current value. Refusing unsupported values with `EINVAL` is a **deviation** (Linux accepts them) |
 
 **Deviations from Linux:**
@@ -1015,6 +1066,9 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | --- | --- | --- |
 | Unknown flags of legacy `clone()` | Refused (`EINVAL`) | Safe: Linux ignores them |
 | Raw sockets in a network namespace | `EPERM` | Section 4.4 |
+| `unshare(CLONE_FS)` or `CLONE_FILES` from a multi-threaded team | `EINVAL` | Haiku's teams share the working directory and the descriptors; Linux gives the calling thread its own copies. From a single-threaded team both change nothing, as on Linux. Section 4.1 |
+| A user namespace's map read through a descriptor opened before the write | The snapshot from the open | Linux shows the map at read time. Section 4.2 |
+| `capget()` of another process, inside or into a user namespace | Reads as no capabilities | Another team's sets are not modelled across namespaces; the sets are only reported. Section 4.2 |
 | Attach by a filtered tracer to a less filtered team | Refused | Section 5.1 |
 | `chroot()` in the first table | Unprivileged | Section 4.3 |
 | `restart_syscall` number | The original number is reissued | Section 6.1; tested both ways in R1c (`restart_block`) |

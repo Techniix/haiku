@@ -2368,6 +2368,13 @@ control_to_haiku(renguin_scratch* scratch, uint64 control,
 				return -LX_EINVAL;
 			linux_ucred credentials;
 			memcpy(&credentials, data, sizeof(credentials));
+			// R2: IDs as the sender's user namespace sees them; one it
+			// does not map is EINVAL (scm_check_creds())
+			uint32 hostID;
+			if (!renguin_host_uid(credentials.uid, &hostID)
+				|| !renguin_host_gid(credentials.gid, &hostID)) {
+				return -LX_EINVAL;
+			}
 			Team* team = thread_get_current_thread()->team;
 			uint32 uids[] = { team->real_uid, team->effective_uid,
 				team->saved_set_uid };
@@ -2376,7 +2383,7 @@ control_to_haiku(renguin_scratch* scratch, uint64 control,
 			bool uidOK = false, gidOK = false;
 			for (int i = 0; i < 3; i++) {
 				uidOK |= credentials.uid == renguin_linux_id(uids[i]);
-				gidOK |= credentials.gid == renguin_linux_id(gids[i]);
+				gidOK |= credentials.gid == renguin_linux_gid(gids[i]);
 			}
 			if (credentials.pid != team->id || !uidOK || !gidOK)
 				return -LX_EPERM;
@@ -2467,7 +2474,7 @@ control_to_linux(uint64 haikuControl, socklen_t haikuLength, uint64 control,
 				type = LX_SCM_CREDENTIALS;
 				memcpy(&credentials, data, sizeof(credentials));
 				credentials.uid = renguin_linux_id(credentials.uid);
-				credentials.gid = renguin_linux_id(credentials.gid);
+				credentials.gid = renguin_linux_gid(credentials.gid);
 				data = (const uint8*)&credentials;
 			} else if (type == SCM_TIMESTAMP)
 				type = LX_SO_TIMESTAMP;
@@ -3236,7 +3243,7 @@ renguin_sys_getsockopt(int fd, int64 level, int64 option, uint64 value,
 		if (renguin_copy_in(&credentials, value, sizeof(credentials))
 				== B_OK) {
 			credentials.uid = renguin_linux_id(credentials.uid);
-			credentials.gid = renguin_linux_id(credentials.gid);
+			credentials.gid = renguin_linux_gid(credentials.gid);
 			renguin_copy_out(value, &credentials, sizeof(credentials));
 		}
 	}

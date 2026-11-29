@@ -45,6 +45,7 @@
 #include <thread.h>
 #include <user_runtime.h>
 #include <util/AutoLock.h>
+#include <util/ThreadAutoLock.h>
 #include <fs/fd.h>
 #include <vfs.h>
 #include <vm/vm.h>
@@ -73,6 +74,14 @@
 #define LX_CLONE_DETACHED		0x00400000
 #define LX_CLONE_UNTRACED		0x00800000
 #define LX_CLONE_CHILD_SETTID	0x01000000
+#define LX_CLONE_NEWTIME		0x00000080	// clone3() only (CSIGNAL's bits)
+#define LX_CLONE_NEWNS			0x00020000
+#define LX_CLONE_NEWCGROUP		0x02000000
+#define LX_CLONE_NEWUTS			0x04000000
+#define LX_CLONE_NEWIPC			0x08000000
+#define LX_CLONE_NEWUSER		0x10000000
+#define LX_CLONE_NEWPID			0x20000000
+#define LX_CLONE_NEWNET			0x40000000
 
 // wait4() options.
 #define LX_WNOHANG		0x00000001
@@ -97,6 +106,8 @@ static const uint32 kMaxArgs = 128 * 1024;
 struct renguin_fork_request {
 	uint64	flags;
 	uint64	child_tid;
+	struct renguin_userns* userns;
+		// R2: clone(CLONE_NEWUSER)'s new namespace for the child, or NULL
 };
 
 
@@ -130,6 +141,28 @@ renguin_team_forked(Team* parent, Team* child)
 		// TSYNC or after it, never a mix.
 		const renguin_confinement forking = renguin_current_confinement();
 		renguin_confinement_copy(&data->initial_confinement, &forking);
+	}
+
+	// R2: the child's user namespace: its parent's, or the one clone()
+	// made for it (security model section 4.2), whose capabilities it
+	// then holds. The membership list (userns.cpp) holds the reference;
+	// a fork that fails later releases it with the team
+	// (renguin_team_released()).
+	{
+		renguin_thread* forkingData = (renguin_thread*)
+			thread_get_current_thread()->personality_data;
+		renguin_fork_request* request = forkingData != NULL
+			? forkingData->fork_request : NULL;
+		renguin_userns* ns = request != NULL && request->userns != NULL
+			? request->userns : parentData->userns;
+		if (renguin_userns_forked(child->id, ns) != B_OK) {
+			renguin_confinement_put(&data->initial_confinement);
+			free(data);
+			return B_NO_MEMORY;
+		}
+		data->userns = ns;
+		if (request != NULL && request->userns != NULL)
+			renguin_userns_enter_new(data, child);
 	}
 
 	// Area and image IDs differ in the child. The heap area is at the same
@@ -166,10 +199,52 @@ renguin_team_forked(Team* parent, Team* child)
 }
 
 
+/*!	R2 (security model section 4.1): copy_process()'s checks of the
+	namespace flags, for clone() and clone3() alike, before anything else
+	looks at them: CLONE_NEWUSER or CLONE_NEWNS with CLONE_FS, and
+	CLONE_NEWUSER or CLONE_NEWPID with CLONE_THREAD, are EINVAL as on
+	Linux; the kinds R3 and R4 bring are EINVAL until then (rule 2.1).
+	CLONE_NEWTIME shares CSIGNAL's bit in clone() and is checked by
+	clone3() only.
+*/
+int64
+renguin_clone_namespace_check(uint64 flags, bool clone3)
+{
+	if ((flags & (LX_CLONE_NEWNS | LX_CLONE_FS))
+			== (LX_CLONE_NEWNS | LX_CLONE_FS)
+		|| (flags & (LX_CLONE_NEWUSER | LX_CLONE_FS))
+			== (LX_CLONE_NEWUSER | LX_CLONE_FS)) {
+		return -LX_EINVAL;
+	}
+	if ((flags & LX_CLONE_THREAD) != 0
+		&& (flags & (LX_CLONE_NEWUSER | LX_CLONE_NEWPID)) != 0) {
+		return -LX_EINVAL;
+	}
+	uint64 later = LX_CLONE_NEWNS | LX_CLONE_NEWCGROUP | LX_CLONE_NEWUTS
+		| LX_CLONE_NEWIPC | LX_CLONE_NEWPID | LX_CLONE_NEWNET;
+	if (clone3)
+		later |= LX_CLONE_NEWTIME;
+	if ((flags & later) != 0)
+		return -LX_EINVAL;
+	return 0;
+}
+
+
 int64
 renguin_sys_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	uint64 childTid, uint64 tls)
 {
+	return renguin_clone(flags, newStack, parentTid, childTid, tls, false);
+}
+
+
+int64
+renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
+	uint64 childTid, uint64 tls, bool clone3)
+{
+	int64 checked = renguin_clone_namespace_check(flags, clone3);
+	if (checked != 0)
+		return checked;
 	if (renguin_is_thread_clone(flags))
 		return renguin_clone_thread(flags, newStack, parentTid, childTid, tls);
 
@@ -185,7 +260,7 @@ renguin_sys_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 		== (LX_CLONE_VM | LX_CLONE_VFORK);
 	uint64 supported = LX_CLONE_VFORK | LX_CLONE_PARENT_SETTID
 		| LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID | LX_CLONE_DETACHED
-		| LX_CLONE_UNTRACED | LX_CLONE_PTRACE;
+		| LX_CLONE_UNTRACED | LX_CLONE_PTRACE | LX_CLONE_NEWUSER;
 	if (vforkSpawn)
 		supported |= LX_CLONE_VM;
 	if ((cloneFlags & ~supported) != 0) {
@@ -201,12 +276,28 @@ renguin_sys_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	if (frame == NULL)
 		return -LX_EINVAL;
 
+	// R2: CLONE_NEWUSER makes the child's namespace now, with the
+	// caller's credentials (create_user_ns(): nesting, chroot(), the
+	// creator mapped); the fork hook gives it to the child. The reference
+	// made here goes once the fork is done.
+	renguin_userns* newNamespace = NULL;
+	if ((cloneFlags & LX_CLONE_NEWUSER) != 0) {
+		status_t created = renguin_userns_create_for_clone(&newNamespace);
+		if (created != 0)
+			return created;
+	}
+	struct NamespacePutter {
+		renguin_userns* ns;
+		~NamespacePutter() { renguin_userns_put(ns); }
+	} namespacePutter = { newNamespace };
+
 	// The child resumes from a copy of this syscall frame
 	// (arch_store_fork_frame()). Give it the new stack, if any, and tell the
 	// fork hook what was asked for.
-	renguin_fork_request request = { cloneFlags, childTid };
+	renguin_fork_request request = { cloneFlags, childTid, newNamespace };
 	renguin_thread* threadData = NULL;
-	if ((cloneFlags & (LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID)) != 0) {
+	if ((cloneFlags & (LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID
+			| LX_CLONE_NEWUSER)) != 0) {
 		threadData = renguin_current_thread_data(true);
 		if (threadData == NULL)
 			return -LX_ENOMEM;
@@ -449,7 +540,7 @@ renguin_sys_waitid(int idType, int64 id, uint64 infoPtr, uint64 options,
 		linuxSignal = LX_SIGKILL;
 	linuxInfo.signo = 17;		// SIGCHLD
 	linuxInfo.pid = info.si_pid;
-	linuxInfo.uid = info.si_uid;
+	linuxInfo.uid = renguin_linux_id(info.si_uid);
 	linuxInfo.utime = usage.user_time / 10000;		// clock ticks (100 Hz)
 	linuxInfo.stime = usage.kernel_time / 10000;
 	switch (info.si_code) {
@@ -855,7 +946,18 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 	// "#!" chain ended at, with the probe the kernel's load uses; the
 	// probe repeats it on the file the kernel opens (renguin_probe()), so
 	// a file replaced in between is still never started natively.
-	const renguin_confinement confinement = renguin_current_confinement();
+	// R1c review: a consistent copy with its own chain reference, taken
+	// under the team lock that TSYNC writes under (an unlocked, borrowed
+	// snapshot could mix two states of another thread's TSYNC, and the
+	// record's reference would be taken from it outside the lock). Given
+	// up on every return below; on success _user_exec() does not return,
+	// so it is given up before.
+	renguin_confinement confinement;
+	renguin_current_confinement_copy(&confinement);
+	struct ConfinementPutter {
+		renguin_confinement* confinement;
+		~ConfinementPutter() { renguin_confinement_put(confinement); }
+	} confinementPutter = { &confinement };
 	if (renguin_confined(confinement)) {
 		int fd = _kern_open(-1, hostPath, O_RDONLY, 0);
 		if (fd < 0)
@@ -929,14 +1031,32 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 	// (hostPath is free again: the user area has its copy.)
 	char* root = hostPath;
 	root[0] = '\0';
+	// R2: and what the new program's capabilities and IDs are computed
+	// from (userns.cpp, renguin_exec_apply_creds())
+	renguin_exec_creds creds;
+	memset(&creds, 0, sizeof(creds));
 	if (data != NULL) {
+		uint64 permitted, effective;
+		renguin_current_capabilities(&permitted, &effective);
+		Team* haikuTeam = thread_get_current_thread()->team;
+		{
+			TeamLocker teamLocker(haikuTeam);
+			creds.effective_uid = haikuTeam->effective_uid;
+			creds.effective_gid = haikuTeam->effective_gid;
+		}
 		MutexLocker locker(data->lock);
 		strlcpy(root, data->root, B_PATH_NAME_LENGTH);
+		creds.valid = true;
+		creds.bounding = data->cap_bounding;
+		creds.inheritable = data->cap_inheritable;
+		creds.permitted = permitted;
+		creds.securebits = data->securebits;
 	}
-	if (renguin_exec_keep(team, root, &confinement) != B_OK) {
+	if (renguin_exec_keep(team, root, &confinement, &creds) != B_OK) {
 		vm_delete_area(team, area, true);
 		return -LX_ENOMEM;
 	}
+	renguin_confinement_put(&confinement);
 
 	// _user_exec() does not return on success, so nothing on this stack
 	// is destroyed after it. Free the kernel copies first; everything exec

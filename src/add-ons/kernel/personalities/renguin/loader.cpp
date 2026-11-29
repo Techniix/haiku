@@ -705,9 +705,9 @@ build_stack(Thread* thread, const foreign_exec_args* args,
 	// batch 11: a normal user unless RENGUIN_ROOT=1 asks for root
 	data->as_user = renguin_user_default();
 	// batch 16: a new program has its user's capabilities again (as on
-	// Linux, where root regains them at exec)
-	data->capabilities_dropped = 0;
-	data->effective_dropped = 0;
+	// Linux, where root regains them at exec); R2: as far as the bounding
+	// set, SECBIT_NOROOT and no_new_privs allow, which
+	// renguin_exec_apply_creds() set before this
 	for (uint32 i = 0; i < envCount; i++) {
 		if (strcmp(envp[i], "RENGUIN_ROOT=1") == 0)
 			data->as_user = false;
@@ -761,14 +761,11 @@ build_stack(Thread* thread, const foreign_exec_args* args,
 		{ RENGUIN_AT_BASE,		data->interpreter_base },
 		{ RENGUIN_AT_FLAGS,		0 },
 		{ RENGUIN_AT_ENTRY,		data->entry },
-		{ RENGUIN_AT_UID,		(uint64)(data->as_user && team->real_uid == 0
-			? 1000 : team->real_uid) },
-		{ RENGUIN_AT_EUID,		(uint64)(data->as_user && team->effective_uid == 0
-			? 1000 : team->effective_uid) },
-		{ RENGUIN_AT_GID,		(uint64)(data->as_user && team->real_gid == 0
-			? 1000 : team->real_gid) },
-		{ RENGUIN_AT_EGID,		(uint64)(data->as_user && team->effective_gid == 0
-			? 1000 : team->effective_gid) },
+		// R2: as the team's user namespace sees them
+		{ RENGUIN_AT_UID,		renguin_uid_view(data, team->real_uid) },
+		{ RENGUIN_AT_EUID,		renguin_uid_view(data, team->effective_uid) },
+		{ RENGUIN_AT_GID,		renguin_gid_view(data, team->real_gid) },
+		{ RENGUIN_AT_EGID,		renguin_gid_view(data, team->effective_gid) },
 		{ RENGUIN_AT_SECURE,	0 },
 		{ RENGUIN_AT_CLKTCK,	100 },
 		{ RENGUIN_AT_HWCAP,		0 },
@@ -883,11 +880,17 @@ renguin_load(foreign_exec_args* args)
 	// that a confined exec claimed (renguin_probe()): such an image is
 	// never started, the team ends here as by SIGSEGV (the exec is past its
 	// point of no return; execve() refuses it with EACCES first).
+	renguin_exec_creds creds;
 	if (renguin_exec_take(team->id, data->root, sizeof(data->root),
-			&data->initial_confinement) == B_NOT_ALLOWED) {
+			&data->initial_confinement, &creds) == B_NOT_ALLOWED) {
 		renguin_exec_refused(team, "a confined thread");
 		return B_NOT_ALLOWED;
 	}
+	// R2 (security model section 4.2): the user namespace stays across the
+	// exec (userns.cpp's membership); set-uid and set-gid bits and the
+	// capabilities are decided on the image the kernel opened.
+	data->userns = renguin_userns_member(team->id);
+	renguin_exec_apply_creds(team, data, &creds, args->fd);
 	struct stat rootStat;
 	data->have_linux_root = vfs_read_stat(-1, data->root[0] != '\0'
 			? data->root : RENGUIN_LINUX_ROOT, true, &rootStat, true) == B_OK
@@ -1022,8 +1025,12 @@ renguin_team_released(Team* team)
 	// comes before the load of a Linux program (renguin_exec_claim()).
 	// A native exec releases the personality here for good: ~Team will
 	// not call this again, so its entry must go now (path.cpp).
-	renguin_exec_release_root(team->id,
+	bool loading = renguin_exec_release_root(team->id,
 		team->state >= TEAM_STATE_SHUTDOWN);
+	// R2: the user namespace membership goes with the team, or when it
+	// leaves the personality; a Linux program's exec keeps it
+	if (!loading)
+		renguin_userns_team_gone(team->id);
 
 	renguin_team* data = (renguin_team*)team->personality_data;
 	if (data != NULL) {

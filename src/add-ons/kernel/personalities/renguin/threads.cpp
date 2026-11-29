@@ -119,6 +119,26 @@ renguin_team_threads_init(renguin_team* data)
 }
 
 
+/*!	R2 (security model section 4.2): Linux's thread_group_empty() for
+	unshare(CLONE_NEWUSER) and setns(): the caller is the team's only
+	thread, and no clone() is making another (its data is listed, under
+	this lock, before the thread exists). The caller holds data->lock.
+*/
+bool
+renguin_team_single_threaded_locked(Team* team, renguin_team* data)
+{
+	Thread* current = thread_get_current_thread();
+	if (team->num_threads != 1)
+		return false;
+	for (renguin_thread* thread = data->threads; thread != NULL;
+			thread = thread->next) {
+		if (thread->id != current->id && (thread->id < 0 || thread->starting))
+			return false;
+	}
+	return true;
+}
+
+
 /*!	Frees the data of all of the team's threads. Called when the team stops
 	using the personality: it is being deleted (no threads are left) or its
 	main thread is executing a new program (the other threads have been
@@ -459,13 +479,10 @@ renguin_sys_clone3(uint64 userArgs, uint64 size)
 			return -LX_EINVAL;
 	}
 
-	if (renguin_is_thread_clone(args.flags)) {
-		return renguin_clone_thread(args.flags, stackTop, args.parent_tid,
-			args.child_tid, args.tls);
-	}
-
-	return renguin_sys_clone(args.flags | (args.exit_signal & LX_CSIGNAL),
-		stackTop, args.parent_tid, args.child_tid, args.tls);
+	// R2: the namespace flags first (renguin_clone() checks them before
+	// it tells a thread from a process)
+	return renguin_clone(args.flags | (args.exit_signal & LX_CSIGNAL),
+		stackTop, args.parent_tid, args.child_tid, args.tls, true);
 }
 
 

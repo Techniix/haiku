@@ -260,6 +260,7 @@ no_confinement()
 	renguin_confinement confinement;
 	confinement.seccomp_mode = RENGUIN_SECCOMP_MODE_DISABLED;
 	confinement.no_new_privs = false;
+	confinement.namespaced = false;
 	confinement.filter = NULL;
 	return confinement;
 }
@@ -1284,8 +1285,21 @@ tsync_check_locked(Team* team, renguin_team* teamData,
 			data = data->next) {
 		if (data == caller || data->id < 0)
 			continue;
-		if (!can_sync(data->confinement, chain))
-			return data->id;
+		if (!can_sync(data->confinement, chain)) {
+			// R1c review: only a thread that still exists in the team can
+			// make TSYNC fail. Every Linux way a thread ends unlinks its
+			// data (renguin_thread_exit(); a team's end and exec free the
+			// whole list), but a native kill_thread() of one of its
+			// threads (a native debugger, another native team) ends it
+			// without Renguin: its data stays listed until the team ends,
+			// and its chain must not stand for a live thread's.
+			Thread* thread = Thread::Get(data->id);
+			bool alive = thread != NULL && thread->team == team;
+			if (thread != NULL)
+				thread->ReleaseReference();
+			if (alive)
+				return data->id;
+		}
 	}
 	if (!can_sync(teamData->initial_confinement, chain)) {
 		Thread* mainThread = team->main_thread;

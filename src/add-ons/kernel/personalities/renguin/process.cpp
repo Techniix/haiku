@@ -37,6 +37,7 @@
 #include <team.h>
 #include <thread.h>
 #include <util/AutoLock.h>
+#include <util/ThreadAutoLock.h>
 
 #include <signal.h>
 #include <sys/resource.h>
@@ -192,7 +193,6 @@ renguin_sys_setsid()
 	start programs with RENGUIN_ROOT=1.
 */
 static bool sLinuxUser = true;
-static const uint32 kLinuxUserID = 1000;
 
 
 void
@@ -209,25 +209,35 @@ renguin_user_default()
 }
 
 
-static bool
-as_user()
-{
-	renguin_team* data = renguin_current_team();
-	return data != NULL && data->as_user;
-}
-
-
+/*!	R2: through the team's user namespace (userns.cpp). In the first one
+	this is the batch 11 view above; in another, the namespace's uid_map
+	and gid_map, with the overflow ID 65534 for what they do not map.
+*/
 uint32
 renguin_linux_id(uint32 hostID)
 {
-	return hostID == 0 && as_user() ? kLinuxUserID : hostID;
+	return renguin_uid_view(renguin_current_team(), hostID);
 }
 
 
 uint32
-renguin_host_id(uint32 linuxID)
+renguin_linux_gid(uint32 hostID)
 {
-	return linuxID == kLinuxUserID && as_user() ? 0 : linuxID;
+	return renguin_gid_view(renguin_current_team(), hostID);
+}
+
+
+bool
+renguin_host_uid(uint32 linuxID, uint32* _hostID)
+{
+	return renguin_uid_host(renguin_current_team(), linuxID, _hostID);
+}
+
+
+bool
+renguin_host_gid(uint32 linuxID, uint32* _hostID)
+{
+	return renguin_gid_host(renguin_current_team(), linuxID, _hostID);
 }
 
 
@@ -255,7 +265,8 @@ renguin_host_id(uint32 linuxID)
 static const uint32 kLinuxCapabilityVersion1 = 0x19980330;
 static const uint32 kLinuxCapabilityVersion2 = 0x20071026;
 static const uint32 kLinuxCapabilityVersion3 = 0x20080522;
-static const uint64 kLinuxAllCapabilities = (1ULL << 41) - 1;
+static const uint64 kLinuxAllCapabilities = RENGUIN_ALL_CAPABILITIES;
+static const int kCapSetPcap = 8;	// CAP_SETPCAP
 
 struct linux_cap_header {
 	uint32	version;
@@ -285,7 +296,9 @@ capability_words(uint32 version)
 
 /*!	The capabilities of the process or thread \a pid (0: the caller's), as
 	Linux would report them, before drops; B_BAD_VALUE if there is no such
-	process.
+	process. R2: another process inside a user namespace other than the
+	first, or any other process when the caller is in one, is not modelled
+	and reads as having none (fail closed: the sets are only reported).
 */
 static status_t
 capabilities_of(int32 pid, uint64* _capabilities)
@@ -302,10 +315,53 @@ capabilities_of(int32 pid, uint64* _capabilities)
 		team_info info;
 		if (get_team_info(team, &info) != B_OK)
 			return B_BAD_VALUE;
+		renguin_userns* ns = renguin_team_userns(team);
+		renguin_userns_put(ns);
+		renguin_team* data = renguin_current_team();
+		if (ns != NULL || (data != NULL && data->userns != NULL)) {
+			*_capabilities = 0;
+			return B_OK;
+		}
 		uid = info.uid;
 	}
 	*_capabilities = renguin_linux_id(uid) == 0 ? kLinuxAllCapabilities : 0;
 	return B_OK;
+}
+
+
+static bool
+is_self(int32 pid)
+{
+	Thread* current = thread_get_current_thread();
+	return pid == 0 || pid == current->team->id || pid == current->id;
+}
+
+
+/*!	R2: the calling team's permitted and effective sets: inside a user
+	namespace other than the first, kept as Linux keeps them (full for the
+	creator, recomputed at exec, changed by capset() and setuid());
+	in the first, its user's set less what capset() dropped (batch 16).
+*/
+void
+renguin_current_capabilities(uint64* _permitted, uint64* _effective)
+{
+	renguin_team* team = renguin_current_team();
+	if (team != NULL && team->userns != NULL) {
+		MutexLocker locker(team->lock);
+		*_permitted = team->ns_permitted;
+		*_effective = team->ns_effective & team->ns_permitted;
+		return;
+	}
+	uint64 base;
+	capabilities_of(0, &base);
+	uint64 permitted = base, effective = base;
+	if (team != NULL) {
+		MutexLocker locker(team->lock);
+		permitted &= ~team->capabilities_dropped;
+		effective &= ~team->effective_dropped & permitted;
+	}
+	*_permitted = permitted;
+	*_effective = effective;
 }
 
 
@@ -333,15 +389,12 @@ renguin_sys_capget(uint64 userHeader, uint64 userData)
 		return 0;
 
 	uint64 effective = capabilities;
-	Thread* current = thread_get_current_thread();
-	if (header.pid == 0 || header.pid == current->team->id
-		|| header.pid == current->id) {
+	uint64 inheritable = 0;
+	if (is_self(header.pid)) {
+		renguin_current_capabilities(&capabilities, &effective);
 		renguin_team* team = renguin_current_team();
-		if (team != NULL) {
-			MutexLocker locker(team->lock);
-			capabilities &= ~team->capabilities_dropped;
-			effective &= ~team->effective_dropped & capabilities;
-		}
+		if (team != NULL)
+			inheritable = team->cap_inheritable;
 	}
 
 	linux_cap_data data[2];
@@ -349,6 +402,7 @@ renguin_sys_capget(uint64 userHeader, uint64 userData)
 	for (int i = 0; i < words; i++) {
 		data[i].permitted = (uint32)(capabilities >> (32 * i));
 		data[i].effective = (uint32)(effective >> (32 * i));
+		data[i].inheritable = (uint32)(inheritable >> (32 * i));
 	}
 	if (renguin_copy_out(userData, data, sizeof(linux_cap_data) * words)
 			!= B_OK) {
@@ -371,12 +425,9 @@ renguin_sys_capset(uint64 userHeader, uint64 userData)
 			return -LX_EFAULT;
 		return -LX_EINVAL;
 	}
-	Thread* current = thread_get_current_thread();
 	// only one's own (Linux: "may only affect current now")
-	if (header.pid != 0 && header.pid != current->team->id
-		&& header.pid != current->id) {
+	if (!is_self(header.pid))
 		return -LX_EPERM;
-	}
 
 	linux_cap_data data[2];
 	memset(data, 0, sizeof(data));
@@ -396,11 +447,31 @@ renguin_sys_capset(uint64 userHeader, uint64 userData)
 	permitted &= kLinuxAllCapabilities;
 	inheritable &= kLinuxAllCapabilities;
 
-	uint64 base;
-	capabilities_of(0, &base);
 	renguin_team* team = renguin_current_team();
 	if (team == NULL)
 		return -LX_EPERM;
+	if (team->userns != NULL) {
+		// R2: cap_capset() on the namespace's sets
+		MutexLocker locker(team->lock);
+		const uint64 oldPermitted = team->ns_permitted;
+		const uint64 oldInheritable = team->cap_inheritable;
+		const bool setpcap
+			= (team->ns_effective & (1ULL << kCapSetPcap)) != 0;
+		if ((!setpcap
+				&& (inheritable & ~(oldInheritable | oldPermitted)) != 0)
+			|| (inheritable & ~(oldInheritable | team->cap_bounding)) != 0
+			|| (permitted & ~oldPermitted) != 0
+			|| (effective & ~permitted) != 0) {
+			return -LX_EPERM;
+		}
+		team->ns_permitted = permitted;
+		team->ns_effective = effective;
+		team->cap_inheritable = inheritable;
+		return 0;
+	}
+
+	uint64 base;
+	capabilities_of(0, &base);
 	MutexLocker locker(team->lock);
 	uint64 remaining = base & ~team->capabilities_dropped;
 	if ((permitted & ~remaining) != 0 || (inheritable & ~remaining) != 0
@@ -409,32 +480,121 @@ renguin_sys_capset(uint64 userHeader, uint64 userData)
 	}
 	team->capabilities_dropped = base & ~permitted;
 	team->effective_dropped = base & ~effective;
+	team->cap_inheritable = inheritable;
 	return 0;
 }
 
 
 /*!	batch 17 (R1b): whether the calling team holds \a capability in its
-	effective set, as capget() reports it (its user's capabilities, less
-	what capset() dropped). This is Linux's ns_capable(current_user_ns(),
-	...) for the first user namespace; R2 adds the namespace's own set.
-	Used by Renguin's own checks only (seccomp's install rule, section
-	3.2): Haiku enforces nothing by capabilities.
+	effective set, as capget() reports it. This is Linux's
+	ns_capable(current_user_ns(), ...): R2 makes it the set of the team's
+	own user namespace. Used by Renguin's own checks only (seccomp's
+	install rule, section 3.2; the namespace checks of userns.cpp): Haiku
+	enforces nothing by capabilities.
 */
 bool
 renguin_capable(int capability)
 {
 	if (capability < 0 || capability > 40)
 		return false;
-	uint64 base;
-	if (capabilities_of(0, &base) != B_OK)
+	if (renguin_current_team() == NULL)
 		return false;
+	uint64 permitted, effective;
+	renguin_current_capabilities(&permitted, &effective);
+	return (effective & (1ULL << capability)) != 0;
+}
+
+
+/*!	R2: the bounding set and the secure bits (prctl(); Linux's
+	cap_task_prctl()). The bounding set limits what an exec gives
+	(userns.cpp, renguin_exec_apply_creds()); SECBIT_NOROOT takes root's
+	capabilities at exec away, SECBIT_NO_SETUID_FIXUP and SECBIT_KEEP_CAPS
+	change what setuid() takes (renguin_setuid_capabilities()). The lock
+	bits are kept and honoured. SECBIT_NO_CAP_AMBIENT_RAISE is accepted
+	and has nothing to act on: there is no ambient set (PR_CAP_AMBIENT is
+	refused).
+*/
+int64
+renguin_capability_prctl(int option, uint64 arg2)
+{
 	renguin_team* team = renguin_current_team();
 	if (team == NULL)
-		return false;
+		return -LX_EINVAL;
+	switch (option) {
+		case 23:	// PR_CAPBSET_READ
+			if (arg2 > 40)
+				return -LX_EINVAL;
+			return (team->cap_bounding >> arg2) & 1;
+		case 24:	// PR_CAPBSET_DROP
+		{
+			if (!renguin_capable(kCapSetPcap))
+				return -LX_EPERM;
+			if (arg2 > 40)
+				return -LX_EINVAL;
+			MutexLocker locker(team->lock);
+			team->cap_bounding &= ~(1ULL << arg2);
+			return 0;
+		}
+		case 27:	// PR_GET_SECUREBITS
+			return team->securebits;
+		case 28:	// PR_SET_SECUREBITS
+		{
+			const uint64 allBits = 0x55, allLocks = 0xaa;
+			const bool privileged = renguin_capable(kCapSetPcap);
+			MutexLocker locker(team->lock);
+			const uint64 old = team->securebits;
+			if ((((old & allLocks) >> 1) & (old ^ arg2)) != 0
+				|| (old & allLocks & ~arg2) != 0
+				|| (arg2 & ~(allLocks | allBits)) != 0 || !privileged) {
+				return -LX_EPERM;
+			}
+			team->securebits = (uint32)arg2;
+			return 0;
+		}
+	}
+	return -LX_EINVAL;
+}
+
+
+/*!	R2: Linux's cap_emulate_setxuid() after a successful setuid() & co.
+	inside a user namespace other than the first, with the IDs as the
+	namespace sees them: leaving every root ID drops the permitted and
+	effective sets (unless SECBIT_KEEP_CAPS), leaving effective root the
+	effective set, and becoming it again raises the effective set to the
+	permitted one. SECBIT_NO_SETUID_FIXUP turns all of it off.
+*/
+void
+renguin_setuid_capabilities(uint32 oldReal, uint32 oldEffective,
+	uint32 oldSaved)
+{
+	renguin_team* team = renguin_current_team();
+	if (team == NULL || team->userns == NULL)
+		return;
+	Team* haikuTeam = thread_get_current_thread()->team;
+	uint32 real, effective, saved;
+	{
+		TeamLocker teamLocker(haikuTeam);
+		real = haikuTeam->real_uid;
+		effective = haikuTeam->effective_uid;
+		saved = haikuTeam->saved_set_uid;
+	}
+	real = renguin_linux_id(real);
+	effective = renguin_linux_id(effective);
+	saved = renguin_linux_id(saved);
+
 	MutexLocker locker(team->lock);
-	uint64 effective = base & ~team->capabilities_dropped
-		& ~team->effective_dropped;
-	return (effective & (1ULL << capability)) != 0;
+	if ((team->securebits & (1u << 2)) != 0)	// SECBIT_NO_SETUID_FIXUP
+		return;
+	if ((oldReal == 0 || oldEffective == 0 || oldSaved == 0)
+		&& real != 0 && effective != 0 && saved != 0
+		&& (team->securebits & (1u << 4)) == 0) {	// SECBIT_KEEP_CAPS
+		team->ns_permitted = 0;
+		team->ns_effective = 0;
+	}
+	if (oldEffective == 0 && effective != 0)
+		team->ns_effective = 0;
+	if (oldEffective != 0 && effective == 0)
+		team->ns_effective = team->ns_permitted;
 }
 
 
@@ -456,14 +616,14 @@ renguin_sys_geteuid()
 int64
 renguin_sys_getgid()
 {
-	return renguin_linux_id(thread_get_current_thread()->team->real_gid);
+	return renguin_linux_gid(thread_get_current_thread()->team->real_gid);
 }
 
 
 int64
 renguin_sys_getegid()
 {
-	return renguin_linux_id(
+	return renguin_linux_gid(
 		thread_get_current_thread()->team->effective_gid);
 }
 
@@ -495,9 +655,9 @@ int64
 renguin_sys_getresgid(uint64 rgid, uint64 egid, uint64 sgid)
 {
 	Team* team = thread_get_current_thread()->team;
-	return copy_out_ids(rgid, egid, sgid, renguin_linux_id(team->real_gid),
-		renguin_linux_id(team->effective_gid),
-		renguin_linux_id(team->saved_set_gid));
+	return copy_out_ids(rgid, egid, sgid, renguin_linux_gid(team->real_gid),
+		renguin_linux_gid(team->effective_gid),
+		renguin_linux_gid(team->saved_set_gid));
 }
 
 

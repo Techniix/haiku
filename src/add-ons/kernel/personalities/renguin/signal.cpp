@@ -323,12 +323,14 @@ siginfo_from_haiku(const siginfo_t& info, int linuxSignal,
 	// si_errno stays 0: Linux doesn't set it for the signals Haiku sends
 	// (Haiku puts EFAULT into its SIGSEGV).
 
+	// R2: a sender's uid as the receiver's user namespace sees it (the
+	// conversion runs in the receiving thread).
 	// As Linux's siginfo_layout(): signals sent by a process (SI_USER,
 	// SI_TKILL, SI_QUEUE, ...) carry the sender; kernel-generated ones carry
 	// what the signal is about.
 	if (_info->si_code <= 0) {
 		_info->rt.pid = info.si_pid;
-		_info->rt.uid = info.si_uid;
+		_info->rt.uid = renguin_linux_id(info.si_uid);
 		_info->rt.value = (uint64)(addr_t)info.si_value.sival_ptr;
 		return;
 	}
@@ -345,7 +347,7 @@ siginfo_from_haiku(const siginfo_t& info, int linuxSignal,
 		case LX_SIGCHLD:
 		{
 			_info->child.pid = info.si_pid;
-			_info->child.uid = info.si_uid;
+			_info->child.uid = renguin_linux_id(info.si_uid);
 			int status = info.si_status;
 			if (info.si_code != CLD_EXITED) {
 				// a signal number
@@ -363,7 +365,7 @@ siginfo_from_haiku(const siginfo_t& info, int linuxSignal,
 
 		default:
 			_info->rt.pid = info.si_pid;
-			_info->rt.uid = info.si_uid;
+			_info->rt.uid = renguin_linux_id(info.si_uid);
 			_info->rt.value = (uint64)(addr_t)info.si_value.sival_ptr;
 			break;
 	}

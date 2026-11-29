@@ -27,6 +27,11 @@
  * uptime, loadavg, stat, version, filesystems, mounts, the process
  * directories (stat, status, statm, cmdline, environ, comm, maps, mounts,
  * mountinfo, cgroup, exe, cwd, root, fd/, task/) and a few /proc/sys values.
+ *
+ * batch 17 (R2): uid_map, gid_map and setgroups, and ns/user, belong to the
+ * user namespaces (userns.cpp), which opens them: the map and setgroups
+ * files have a write path there (one write() per open file, checked with
+ * the opener's credentials), ns/user descriptors are what setns() takes.
  */
 
 
@@ -102,7 +107,9 @@ enum proc_kind {
 	KIND_PID_FD,		// fd in node.fd
 	KIND_PID_TASK_DIR,
 	KIND_TASK_DIR,		// tid in node.tid
-	KIND_TASK_FILE		// name in node.name
+	KIND_TASK_FILE,		// name in node.name
+	KIND_PID_NS_DIR,	// R2: /proc/<pid>/ns
+	KIND_PID_NS			// R2: /proc/<pid>/ns/user
 };
 
 struct proc_node {
@@ -123,8 +130,18 @@ static const char* const kRootFiles[] = {
 
 static const char* const kPidFiles[] = {
 	"cmdline", "comm", "environ", "maps", "mounts", "mountinfo", "stat",
-	"statm", "status", "cgroup", "oom_score_adj", NULL
+	"statm", "status", "cgroup", "oom_score_adj", "uid_map", "gid_map",
+	"setgroups", NULL
 };
+
+
+//! R2: the files userns.cpp opens
+static bool
+is_userns_file(const char* name)
+{
+	return strcmp(name, "uid_map") == 0 || strcmp(name, "gid_map") == 0
+		|| strcmp(name, "setgroups") == 0;
+}
 
 static const char* const kTaskFiles[] = {
 	"comm", "stat", "status", NULL
@@ -604,6 +621,8 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 				node->kind = KIND_PID_FD_DIR;
 			else if (strcmp(second, "task") == 0)
 				node->kind = KIND_PID_TASK_DIR;
+			else if (strcmp(second, "ns") == 0)
+				node->kind = KIND_PID_NS_DIR;
 			else
 				return false;
 		}
@@ -637,6 +656,16 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 		node->type = PROC_LINK;
 		node->kind = KIND_PID_FD;
 		node->fd = fd;
+		return true;
+	}
+
+	// R2: the user namespace's link; the other kinds come with R3 and R4
+	if (strcmp(second, "ns") == 0 && expandedCount == 3) {
+		if (strcmp(expanded[2], "user") != 0)
+			return false;
+		node->type = PROC_LINK;
+		node->kind = KIND_PID_NS;
+		strlcpy(node->name, "user", sizeof(node->name));
 		return true;
 	}
 
@@ -816,6 +845,9 @@ link_target(const proc_node& node, char* target, size_t size)
 		case KIND_PID_FD:
 			describe_fd(node.pid, node.fd, target, size);
 			return 0;
+		case KIND_PID_NS:
+			// R2: "user:[inode]", behind the ptrace read check
+			return renguin_userns_ns_link(node.pid, target, size);
 		default:
 			return -LX_EINVAL;
 	}
@@ -1283,9 +1315,14 @@ generate_pid_status(proc_buffer& out, team_id pid, thread_id tid)
 		"ShdPnd:\t0000000000000000\n",
 		comm, self ? renguin_current_umask() : 022,
 		self ? "R (running)" : "S (sleeping)", pid, tid > 0 ? tid : pid,
-		info.parent, (unsigned)info.real_uid, (unsigned)info.uid,
-		(unsigned)info.uid, (unsigned)info.uid, (unsigned)info.real_gid,
-		(unsigned)info.gid, (unsigned)info.gid, (unsigned)info.gid,
+		info.parent, (unsigned)renguin_linux_id(info.real_uid),
+		(unsigned)renguin_linux_id(info.uid),
+		(unsigned)renguin_linux_id(info.uid),
+		(unsigned)renguin_linux_id(info.uid),
+		(unsigned)renguin_linux_gid(info.real_gid),
+		(unsigned)renguin_linux_gid(info.gid),
+		(unsigned)renguin_linux_gid(info.gid),
+		(unsigned)renguin_linux_gid(info.gid),
 		virtualSize / 1024, virtualSize / 1024, resident / 1024,
 		info.thread_count);
 	// batch 17 (R1a): no_new_privs and the seccomp mode, in Linux's place
@@ -1720,6 +1757,10 @@ list_directory(const proc_node& node, entry_list& list)
 			list.Add("root", LX_DT_LNK);
 			list.Add("fd", LX_DT_DIR);
 			list.Add("task", LX_DT_DIR);
+			list.Add("ns", LX_DT_DIR);
+			break;
+		case KIND_PID_NS_DIR:
+			list.Add("user", LX_DT_LNK);
 			break;
 		case KIND_PID_FD_DIR:
 		{
@@ -1936,12 +1977,14 @@ fill_stat(const proc_node& node, struct stat* st)
 		default:
 			st->st_mode = S_IFREG
 				| (node.kind == KIND_PID_FILE
-					&& strcmp(node.name, "oom_score_adj") == 0 ? 0644 : 0444);
+					&& (strcmp(node.name, "oom_score_adj") == 0
+						|| is_userns_file(node.name)) ? 0644 : 0444);
 			st->st_nlink = 1;
 			break;
 	}
 	team_info info;
 	if (node.pid > 0 && get_team_info(node.pid, &info) == B_OK) {
+		// host IDs: stat_to_linux() shows them as the reader sees them
 		st->st_uid = info.uid;
 		st->st_gid = info.gid;
 	}
@@ -2023,6 +2066,13 @@ renguin_proc_stat(const char* procPath, bool followLeaf, struct stat* st)
 			status_t status = vfs_read_stat(-1, host, true, st, true);
 			free(host);
 			return status == B_OK ? 0 : renguin_encode(status);
+		}
+		if (node.kind == KIND_PID_NS) {
+			// R2: the namespace's nsfs inode (the number in the link)
+			if (!renguin_may_read_team(node.pid))
+				return -LX_EACCES;
+			renguin_userns_proc_stat(node.pid, st);
+			return 0;
 		}
 	}
 	fill_stat(node, st);
@@ -2107,6 +2157,8 @@ renguin_proc_open(const char* procPath, uint64 flags)
 				_user_fcntl(fd, F_SETFD, FD_CLOEXEC);
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
+		if (node.kind == KIND_PID_NS)
+			return renguin_userns_proc_open(node.pid, "ns", flags);
 		return -LX_ENOENT;
 	}
 
@@ -2118,6 +2170,8 @@ renguin_proc_open(const char* procPath, uint64 flags)
 
 	if ((flags & LX_O_DIRECTORY) != 0)
 		return -LX_ENOTDIR;
+	if (node.kind == KIND_PID_FILE && is_userns_file(node.name))
+		return renguin_userns_proc_open(node.pid, node.name, flags);
 	bool writable = node.kind == KIND_PID_FILE
 		&& strcmp(node.name, "oom_score_adj") == 0;
 	if (access != LX_O_RDONLY && !writable)
@@ -2154,7 +2208,8 @@ renguin_proc_access(const char* procPath, int mode)
 		return 0;
 	}
 	if ((mode & 2) != 0 && !(node.kind == KIND_PID_FILE
-			&& strcmp(node.name, "oom_score_adj") == 0)) {
+			&& (strcmp(node.name, "oom_score_adj") == 0
+				|| is_userns_file(node.name)))) {
 		return -LX_EACCES;
 	}
 	if ((mode & 1) != 0 && node.type != PROC_DIR)
@@ -2278,9 +2333,19 @@ renguin_proc_closed(int fd)
 }
 
 
+int64
+renguin_proc_content_fd(const char* content, size_t size, bool closeOnExec)
+{
+	return open_content(content, size, false, closeOnExec);
+}
+
+
 bool
 renguin_proc_fstat(int fd, struct stat* st)
 {
+	// R2: an ns/user descriptor
+	if (renguin_userns_fstat(fd, st))
+		return true;
 	char procPath[kMaxProcPath];
 	if (!proc_dir_for_fd(fd, procPath, sizeof(procPath)))
 		return false;
