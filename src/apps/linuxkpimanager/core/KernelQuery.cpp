@@ -214,6 +214,26 @@ KernelQuery::WifiReport(const char* interface, BString& out)
 		? BString("none (no A-MPDU in either direction)") : aggregation);
 	add_line(out, "Hardware encryption",
 		value_of(keys, values, "wlan.hw_crypto"));
+	// Renga: where each key is handled and what the card did with it
+	// (wlan.key.*, wlan.crypto.*): CCMP on the card shows "card" for the
+	// keys and growing card counts.
+	BString keyText;
+	for (int32 i = 0; i < keys.CountStrings(); i++) {
+		const BString& key = keys.StringAt(i);
+		if (!key.StartsWith("wlan.key."))
+			continue;
+		if (!keyText.IsEmpty())
+			keyText << "; ";
+		keyText << (key.String() + 9) << ": " << values.StringAt(i);
+	}
+	add_line(out, "Keys", keyText.IsEmpty() ? BString("none") : keyText);
+	add_line(out, "Card encrypted / decrypted", value_of(keys, values,
+		"wlan.crypto.tx_card", "0") << " sent / " << value_of(keys, values,
+		"wlan.crypto.rx_card", "0") << " received, "
+		<< value_of(keys, values, "wlan.crypto.tx_software", "0")
+		<< " sent encrypted by the CPU, "
+		<< value_of(keys, values, "wlan.crypto.rx_replays", "0")
+		<< " replays dropped");
 	add_line(out, "skb low memory (297121)", value_of(tunKeys, tunValues,
 		"compat.linuxkpi.skb.mem_limit", "default (off)"));
 	add_line(out, "DMA maps / bounces", value_of(keys, values, "dma.maps")

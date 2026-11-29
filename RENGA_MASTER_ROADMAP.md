@@ -648,7 +648,7 @@ Each entry is the single source of status for its component. Fields: Upstream ma
 | Dependencies | `F-26`; real hardware |
 | Difficulty | 9 (LinuxKPI Wi-Fi, Tier 5); WPA3 7 |
 | Risk | Medium |
-| Testing status | No Wi-Fi device in QEMU: only packaging is checked there (`linuxkpi.mt7921e_packaged`, `linuxkpi.firmware_packaged`). Hardware: LinuxKPI_HaikuOS `stage-c` on the MT7922 `14c3:0616`, 2026-11-07 |
+| Testing status | No Wi-Fi device in QEMU: only packaging is checked there (`linuxkpi.mt7921e_packaged`, `linuxkpi.firmware_packaged`). Hardware: LinuxKPI_HaikuOS `stage-c` on the MT7922 `14c3:0616`, 2026-11-07 Batch 16: hardware CCMP key path reviewed (wired as in Linux); replays the card marks for monitors only are dropped; wifi-stats shows where each key is handled and the card's encrypt/decrypt counts; needs the hardware test with "Card does the encryption" on. |
 | Next milestone | Hardware Tested with the Renga build |
 | Recommended next action | Maintainer: `WIFI-HARDWARE-TEST.md` |
 | Links | `F-26`; LinuxKPI_HaikuOS `docs/TESTING.md` |
