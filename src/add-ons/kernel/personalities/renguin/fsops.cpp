@@ -369,7 +369,7 @@ renguin_sys_statfs(uint64 path, uint64 buffer)
 int64
 renguin_sys_fstatfs(int fd, uint64 buffer)
 {
-	if (renguin_proc_is_dir_fd(fd))
+	if (renguin_proc_is_dir_fd(fd) || renguin_proc_is_file_fd(fd))
 		return statfs_proc(buffer);
 	struct stat st;
 	status_t status = vfs_read_stat(fd, NULL, false, &st, false);

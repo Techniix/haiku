@@ -242,12 +242,10 @@ renguin_sys_read(int fd, uint64 buffer, uint64 count)
 int64
 renguin_sys_write(int fd, uint64 buffer, uint64 count)
 {
-	// R2: /proc/<pid>/uid_map, gid_map and setgroups (userns.cpp)
-	int64 result;
-	if (renguin_userns_write(fd, buffer, count, -1, &result))
-		return result;
+	// (R2: /proc/<pid>/uid_map, gid_map and setgroups are written through
+	// their descriptor's own write hook, procfs.cpp's content_write())
 	bool handled;
-	result = renguin_netlink_write(fd, buffer, count, false, &handled);
+	int64 result = renguin_netlink_write(fd, buffer, count, false, &handled);
 	if (handled)
 		return result;
 	return renguin_encode(_user_write(fd, -1, (const void*)(addr_t)buffer,
@@ -270,9 +268,6 @@ renguin_sys_pwrite64(int fd, uint64 buffer, uint64 count, int64 offset)
 {
 	if (offset < 0)
 		return -LX_EINVAL;
-	int64 result;
-	if (renguin_userns_write(fd, buffer, count, offset, &result))
-		return result;
 	return renguin_encode(_user_write(fd, offset, (const void*)(addr_t)buffer,
 		(size_t)count));
 }
@@ -286,20 +281,9 @@ do_vector_io(int fd, uint64 iov, uint64 count, bool write, off_t position = -1)
 	if ((int64)count < 0 || count > 1024)	// UIO_MAXIOV
 		return -LX_EINVAL;
 
-	if (write && count > 0) {
-		// R2: a map or setgroups file takes one write(); Linux's loop over
-		// the vector stops at the second piece (the position is no longer
-		// 0), so the first piece is what is written
-		linux_iovec vec;
-		if (renguin_copy_in(&vec, iov, sizeof(vec)) == B_OK) {
-			int64 result;
-			if (renguin_userns_write(fd, vec.iov_base, vec.iov_len, position,
-					&result)) {
-				return result;
-			}
-		}
-	}
-
+	// (R2: a map or setgroups file takes one write(); as in Linux's loop
+	// over the vector, the second piece fails with EINVAL because the
+	// position is no longer 0, and the first piece's count is returned)
 	int64 total = 0;
 	for (uint64 i = 0; i < count; i++) {
 		linux_iovec vec;

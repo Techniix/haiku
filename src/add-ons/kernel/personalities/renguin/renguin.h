@@ -182,6 +182,9 @@ renguin_confined(const renguin_confinement& confinement)
 // namespace (userns.cpp). Reference-counted; a team's is on userns.cpp's
 // membership list, which holds the reference.
 struct renguin_userns;
+struct renguin_userns_handle;	// userns.cpp: what an open map, setgroups or
+								// ns/user file carries (procfs.cpp)
+struct file_descriptor;
 
 /*!	R2: what execve() hands the new program besides its root and its
 	confinement (path.cpp's record): the capability sets the exec
@@ -258,6 +261,8 @@ struct renguin_team {
 								// where they are kept as Linux keeps them
 								// (process.cpp); the first namespace's
 								// stay computed from the effective uid
+	bool	secure_exec;		// R2 review: AT_SECURE of the running
+								// program (renguin_exec_apply_creds())
 	uint32	umask;				// file creation mask. Haiku's kernel does not
 								// apply one (libroot does, in userland), so
 								// Renguin applies it for Linux programs
@@ -593,17 +598,19 @@ bool		renguin_userns_setgroups_allowed();
 int64		renguin_sys_unshare(uint64 flags);
 int64		renguin_sys_setns(int fd, int type);
 int64		renguin_userns_proc_open(team_id pid, const char* name,
-				uint64 flags);
-	// /proc/<pid>/uid_map, gid_map, setgroups (name), and ns/user ("ns")
+				uint64 flags, const struct stat* st, const char* procPath);
+	// /proc/<pid>/uid_map, gid_map, setgroups (name; \a st and \a procPath
+	// are what fstat() and readlink() of the descriptor say), and ns/user
+	// ("ns"; both NULL)
 bool		renguin_userns_proc_stat(team_id pid, struct stat* st);
 	// what stat() of /proc/<pid>/ns/user, followed, reports
 int64		renguin_userns_ns_link(team_id pid, char* target, size_t size);
-bool		renguin_userns_write(int fd, uint64 buffer, uint64 count,
-				int64 offset, int64* _result);
-	// write() and pwrite64() of a map or setgroups file opened for writing:
-	// true with the result; false for any other descriptor
-bool		renguin_userns_fstat(int fd, struct stat* st);
-	// fstat() of an ns/user descriptor
+int64		renguin_userns_handle_write(struct renguin_userns_handle* handle,
+				uint64 buffer, size_t count, off_t position);
+	// write() of a map or setgroups file at the open file's \a position
+	// (procfs.cpp's write hook, under its lock): the count or -errno
+void		renguin_userns_handle_free(struct renguin_userns_handle* handle);
+	// the descriptor holding \a handle is freed
 void		renguin_exec_apply_creds(Team* team, struct renguin_team* data,
 				const struct renguin_exec_creds* creds, int fd);
 	// renguin_load(): set-uid and set-gid bits ignored or honoured
@@ -851,8 +858,19 @@ int64		renguin_proc_readlink(const char* procPath, char* target,
 int64		renguin_proc_open(const char* procPath, uint64 linuxFlags);
 int64		renguin_proc_access(const char* procPath, int mode);
 int64		renguin_proc_content_fd(const char* content, size_t size,
-				bool closeOnExec);
-	// R2: a read-only descriptor of a snapshot file holding \a content
+				uint64 access, bool closeOnExec, const struct stat* st,
+				const char* link, const char* reopen,
+				struct renguin_userns_handle* handle);
+	// R2: a new descriptor of an open /proc file holding \a content, with
+	// \a handle (owned by the descriptor on success), Linux access mode
+	// \a access, fstat() \a st, readlink() \a link and the /proc path
+	// that reopening it opens (NULL: it is duplicated)
+bool		renguin_proc_is_file_fd(int fd);
+	// an open /proc file of the calling team (fstatfs(): procfs)
+struct renguin_userns_handle* renguin_proc_userns_handle(int fd,
+				struct file_descriptor** _descriptor);
+	// the handle of the calling team's descriptor \a fd, NULL for any
+	// other; the caller then puts *_descriptor (put_fd())
 bool		renguin_proc_getdents(int fd, uint64 buffer, uint64 count,
 				int64* _result);
 bool		renguin_proc_lseek(int fd, int64 offset, int whence,

@@ -53,6 +53,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 
+#include <fs/fd.h>
 #include <kernel.h>
 #include <syscalls.h>
 #include <team.h>
@@ -70,8 +71,8 @@
 #define PROC_SUPER_MAGIC		0x9fa0
 #define PROC_DEVICE				((dev_t)0x70726f63)	// "proc"
 
-// Where generated files and the directory placeholder live: Haiku's system
-// temporary directory (/tmp is a link to it).
+// Where the directory placeholder lives: Haiku's system temporary directory
+// (/tmp is a link to it). Generated files have no name (open_content()).
 #define PROC_TEMP_DIR			"/boot/system/cache/tmp"
 #define PROC_PLACEHOLDER		PROC_TEMP_DIR "/.renguin-proc-dir"
 
@@ -79,7 +80,8 @@ static const size_t kMaxProcPath = RENGUIN_PROC_PATH_MAX;
 static const size_t kMaxContent = 1024 * 1024;
 static const char* const kInvalidPath = "/proc/\x01";	// never exists
 
-static int32 sTempCounter;
+static bool content_names(int fd, char* path, size_t size, char* reopen,
+	size_t reopenSize);
 static char sBootID[37];
 
 
@@ -765,6 +767,8 @@ describe_fd(team_id pid, int fd, char* path, size_t size)
 	struct stat st;
 	status_t status = B_ERROR;
 	if (pid == thread_get_current_thread()->team->id) {
+		if (content_names(fd, path, size, NULL, 0))
+			return;
 		status = vfs_read_stat(fd, NULL, false, &st, false);
 	} else {
 		uint32 cookie = 0;
@@ -1793,79 +1797,292 @@ list_directory(const proc_node& node, entry_list& list)
 }
 
 
-// #pragma mark - temporary files
+// #pragma mark - open files
 
 
-/*!	Puts \a size bytes into a new, already unlinked temporary file and
-	returns an FD for it, at offset 0: read-only unless \a writable.
+/*!	What a program's open /proc file is: an open file description of
+	Renguin's own (the descriptor's ops below), holding the snapshot taken
+	at open() in kernel memory. It has no name and no node, so no other
+	team can open, read or change it (before R2 review it was an unlinked
+	temporary file, reachable by name until the unlink). dup(), fork(),
+	exec and SCM_RIGHTS share the descriptor, as Linux's struct file.
+
+	R2: a user namespace's map, setgroups and ns/user files carry a handle
+	(userns.cpp) that lives and dies with the descriptor: writes reach it
+	through this descriptor's write hook only, so a write to any other
+	descriptor costs nothing extra, and a descriptor number reused by
+	dup2() in another thread cannot take it over.
+
+	The position is the content's own (descriptor->pos stays -1), so that
+	the write hook tells write() (position -1) from pwrite() (an offset),
+	as Linux's seq_file does by clearing FMODE_PWRITE.
+*/
+struct proc_content {
+	mutex		lock;
+	char*		data;
+	size_t		size;
+	size_t		capacity;
+	off_t		position;		// read() and write(); under the lock
+	bool		writable;		// oom_score_adj: writes change the content
+	struct stat	st;				// what fstat() reports
+	char		link[kMaxProcPath];		// readlink() of /proc/<pid>/fd/<n>
+	char		reopen[kMaxProcPath];	// "": reopening it duplicates it
+	struct renguin_userns_handle* handle;
+};
+
+static const size_t kMaxWritableContent = 4096;
+
+
+static status_t
+content_close(struct file_descriptor* descriptor)
+{
+	return B_OK;
+}
+
+
+static void
+content_free(struct file_descriptor* descriptor)
+{
+	proc_content* content = (proc_content*)descriptor->cookie;
+	if (content == NULL)
+		return;
+	if (content->handle != NULL)
+		renguin_userns_handle_free(content->handle);
+	mutex_destroy(&content->lock);
+	free(content->data);
+	free(content);
+}
+
+
+static status_t
+content_read(struct file_descriptor* descriptor, off_t pos, void* buffer,
+	size_t* _length)
+{
+	proc_content* content = (proc_content*)descriptor->cookie;
+	MutexLocker locker(content->lock);
+	off_t position = pos == -1 ? content->position : pos;
+	size_t length = 0;
+	if (position >= 0 && (uint64)position < content->size) {
+		length = min_c(*_length, content->size - (size_t)position);
+		if (user_memcpy(buffer, content->data + position, length) != B_OK)
+			return B_BAD_ADDRESS;
+	}
+	if (pos == -1)
+		content->position += length;
+	*_length = length;
+	return B_OK;
+}
+
+
+//! Linux's errno for the write hook: the Haiku code renguin_encode() maps
+//! back to it.
+static status_t
+status_from_linux(int64 error)
+{
+	switch (-error) {
+		case LX_EPERM:
+			return EPERM;
+		case LX_ESPIPE:
+			return ESPIPE;
+		case LX_ENOMEM:
+			return ENOMEM;
+		case LX_EFAULT:
+			return EFAULT;
+		case LX_EBADF:
+			return EBADF;
+		default:
+			return EINVAL;
+	}
+}
+
+
+static status_t
+content_write(struct file_descriptor* descriptor, off_t pos,
+	const void* buffer, size_t* _length)
+{
+	proc_content* content = (proc_content*)descriptor->cookie;
+	MutexLocker locker(content->lock);
+	if (content->handle != NULL) {
+		// a map or setgroups file: map_write(), proc_setgroups_write()
+		if (pos != -1)
+			return ESPIPE;
+		int64 result = renguin_userns_handle_write(content->handle,
+			(uint64)(addr_t)buffer, *_length, content->position);
+		if (result < 0)
+			return status_from_linux(result);
+		content->position += result;
+		*_length = (size_t)result;
+		return B_OK;
+	}
+	if (!content->writable)
+		return EBADF;
+
+	off_t position = pos == -1 ? content->position : pos;
+	size_t length = *_length;
+	if (position < 0 || (uint64)position + length > kMaxWritableContent)
+		return EINVAL;
+	size_t end = (size_t)position + length;
+	if (end > content->capacity) {
+		char* data = (char*)realloc(content->data, end);
+		if (data == NULL)
+			return ENOMEM;
+		content->data = data;
+		content->capacity = end;
+	}
+	if (end > content->size) {
+		if ((size_t)position > content->size)
+			memset(content->data + content->size, 0, position - content->size);
+	}
+	if (user_memcpy(content->data + position, buffer, length) != B_OK)
+		return B_BAD_ADDRESS;
+	if (end > content->size)
+		content->size = end;
+	if (pos == -1)
+		content->position = end;
+	return B_OK;
+}
+
+
+static off_t
+content_seek(struct file_descriptor* descriptor, off_t pos, int seekType)
+{
+	proc_content* content = (proc_content*)descriptor->cookie;
+	MutexLocker locker(content->lock);
+	off_t position;
+	switch (seekType) {
+		case SEEK_SET:
+			position = pos;
+			break;
+		case SEEK_CUR:
+			position = content->position + pos;
+			break;
+		case SEEK_END:
+			position = (off_t)content->size + pos;
+			break;
+		default:
+			return B_BAD_VALUE;
+	}
+	if (position < 0)
+		return B_BAD_VALUE;
+	content->position = position;
+	return position;
+}
+
+
+static status_t
+content_set_flags(struct file_descriptor* descriptor, int flags)
+{
+	return B_OK;
+}
+
+
+static status_t
+content_read_stat(struct file_descriptor* descriptor, struct stat* st)
+{
+	proc_content* content = (proc_content*)descriptor->cookie;
+	*st = content->st;
+	return B_OK;
+}
+
+
+static struct fd_ops sContentOps = {
+	&content_close,
+	&content_free,
+	&content_read,
+	&content_write,
+	NULL,	// readv: the loop over content_read()
+	NULL,	// writev: the loop over content_write()
+	&content_seek,
+	NULL,	// ioctl
+	&content_set_flags,
+	NULL,	// select: always ready, as for a file
+	NULL,	// deselect
+	NULL,	// read_dir
+	NULL,	// rewind_dir
+	&content_read_stat,
+	NULL,	// write_stat
+};
+
+
+/*!	A new descriptor in the calling team for \a size bytes of \a data. The
+	descriptor is complete, \a handle included, before it is installed in
+	the team's table, so no other thread sees it half made. \a access is
+	the Linux access mode; \a st what fstat() reports; \a link what
+	readlink() of /proc/<pid>/fd/<n> says; \a reopen the /proc path that
+	opening that link opens again (NULL: none). On success the descriptor
+	owns \a handle; on failure the caller still does.
 */
 static int64
-open_content(const char* content, size_t size, bool writable, bool closeOnExec)
+open_content(const char* data, size_t size, uint64 access, bool writable,
+	bool closeOnExec, const struct stat* st, const char* link,
+	const char* reopen, struct renguin_userns_handle* handle)
 {
-	renguin_scratch scratch;
-	renguin_scratch_init(&scratch);
-	uint64 userPath = renguin_scratch_alloc(&scratch, 96);
-	if (userPath == 0)
-		return -LX_EFAULT;
-
-	// A unique name; a leftover from before a crash may hold one.
-	int fd = B_FILE_EXISTS;
-	for (int attempt = 0; attempt < 8 && fd == B_FILE_EXISTS; attempt++) {
-		char path[96];
-		snprintf(path, sizeof(path), PROC_TEMP_DIR "/.renguin-proc-%" B_PRId32
-			"-%" B_PRId32, thread_get_current_thread()->team->id,
-			atomic_add(&sTempCounter, 1));
-		if (renguin_copy_out(userPath, path, strlen(path) + 1) != B_OK)
-			return -LX_EFAULT;
-		fd = _user_open(-1, (const char*)(addr_t)userPath,
-			O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	proc_content* content = (proc_content*)calloc(1, sizeof(proc_content));
+	if (content == NULL)
+		return -LX_ENOMEM;
+	content->data = (char*)malloc(size > 0 ? size : 1);
+	if (content->data == NULL) {
+		free(content);
+		return -LX_ENOMEM;
 	}
-	if (fd < 0)
+	memcpy(content->data, data, size);
+	content->size = content->capacity = size;
+	content->writable = writable;
+	content->st = *st;
+	strlcpy(content->link, link, sizeof(content->link));
+	if (reopen != NULL)
+		strlcpy(content->reopen, reopen, sizeof(content->reopen));
+	mutex_init(&content->lock, "renguin /proc file");
+
+	file_descriptor* descriptor = alloc_fd();
+	if (descriptor == NULL) {
+		mutex_destroy(&content->lock);
+		free(content->data);
+		free(content);
+		return -LX_ENOMEM;
+	}
+	content->handle = handle;
+	descriptor->ops = &sContentOps;
+	descriptor->cookie = content;
+	descriptor->open_mode = access == LX_O_WRONLY ? O_WRONLY
+		: access == LX_O_RDWR ? O_RDWR : O_RDONLY;
+
+	io_context* context = get_current_io_context(false);
+	rw_lock_write_lock(&context->lock);
+	int fd = new_fd(context, descriptor);
+	if (fd < 0) {
+		rw_lock_write_unlock(&context->lock);
+		// the handle stays the caller's: detach the cookie, then free
+		// it here (not content_free())
+		descriptor->ops = NULL;
+		descriptor->cookie = NULL;
+		put_fd(descriptor);
+		mutex_destroy(&content->lock);
+		free(content->data);
+		free(content);
 		return renguin_encode(fd);
+	}
+	fd_set_close_on_exec(context, fd, closeOnExec);
+	fd_set_close_on_fork(context, fd, false);
+	rw_lock_write_unlock(&context->lock);
+	return fd;
+}
 
-	// Copy through the scratch space, a piece at a time (smaller pieces if
-	// the stack has little room).
-	size_t chunk = 8192;
-	uint64 userBuffer = 0;
-	while (chunk >= 256
-		&& (userBuffer = renguin_scratch_alloc(&scratch, chunk)) == 0) {
-		chunk /= 4;
-	}
-	status_t error = userBuffer == 0 ? B_BAD_ADDRESS : B_OK;
-	for (size_t offset = 0; error == B_OK && offset < size; offset += chunk) {
-		size_t length = min_c(chunk, size - offset);
-		ssize_t written = B_BAD_ADDRESS;
-		if (renguin_copy_out(userBuffer, content + offset, length) == B_OK) {
-			written = _user_write(fd, -1, (const void*)(addr_t)userBuffer,
-				length);
-		}
-		if (written != (ssize_t)length)
-			error = written < 0 ? (status_t)written : B_IO_ERROR;
-	}
 
-	// Programs get a read-only FD, as for Linux's /proc files: writes fail.
-	int result = fd;
-	if (error == B_OK && !writable) {
-		int readOnly = _user_open(-1, (const char*)(addr_t)userPath,
-			O_RDONLY | (closeOnExec ? O_CLOEXEC : 0), 0);
-		if (readOnly < 0)
-			error = readOnly;
-		else
-			result = readOnly;
+/*!	The open /proc file \a fd of the calling team, with a reference the
+	caller puts (put_fd()), or NULL.
+*/
+static file_descriptor*
+get_content(int fd)
+{
+	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	if (descriptor == NULL)
+		return NULL;
+	if (descriptor->ops != &sContentOps) {
+		put_fd(descriptor);
+		return NULL;
 	}
-	_user_unlink(-1, (const char*)(addr_t)userPath);
-	if (error != B_OK) {
-		_user_close(fd);
-		return renguin_encode(error);
-	}
-	if (result != fd)
-		_user_close(fd);
-	else {
-		if (!closeOnExec)
-			_user_fcntl(fd, F_SETFD, 0);
-		_user_seek(fd, 0, SEEK_SET);
-	}
-	return result;
+	return descriptor;
 }
 
 
@@ -2117,6 +2334,14 @@ renguin_proc_open(const char* procPath, uint64 flags)
 			// directory FDs and descriptors that cannot be reopened
 			// (sockets, pipes' other objects) fall back to a duplicate,
 			// which shares the position and the access mode.
+			// An open /proc file is opened again by its path (Linux's
+			// proc_reg_open() for the same inode), with the caller's
+			// credentials; one with none (ns/user) is duplicated.
+			char reopen[kMaxProcPath];
+			if (content_names(node.fd, NULL, 0, reopen, sizeof(reopen))
+				&& reopen[0] != '\0') {
+				return renguin_proc_open(reopen, flags);
+			}
 			int fd = ENXIO;
 			if (!renguin_proc_is_dir_fd(node.fd)) {
 				int mode = (int)access
@@ -2158,7 +2383,7 @@ renguin_proc_open(const char* procPath, uint64 flags)
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
 		if (node.kind == KIND_PID_NS)
-			return renguin_userns_proc_open(node.pid, "ns", flags);
+			return renguin_userns_proc_open(node.pid, "ns", flags, NULL, NULL);
 		return -LX_ENOENT;
 	}
 
@@ -2170,8 +2395,12 @@ renguin_proc_open(const char* procPath, uint64 flags)
 
 	if ((flags & LX_O_DIRECTORY) != 0)
 		return -LX_ENOTDIR;
-	if (node.kind == KIND_PID_FILE && is_userns_file(node.name))
-		return renguin_userns_proc_open(node.pid, node.name, flags);
+	struct stat st;
+	fill_stat(node, &st);
+	if (node.kind == KIND_PID_FILE && is_userns_file(node.name)) {
+		return renguin_userns_proc_open(node.pid, node.name, flags, &st,
+			node.path);
+	}
 	bool writable = node.kind == KIND_PID_FILE
 		&& strcmp(node.name, "oom_score_adj") == 0;
 	if (access != LX_O_RDONLY && !writable)
@@ -2182,7 +2411,8 @@ renguin_proc_open(const char* procPath, uint64 flags)
 	if (content.failed)
 		return -LX_ENOMEM;
 	return open_content(content.data != NULL ? content.data : "",
-		content.size, writable, closeOnExec);
+		content.size, access, writable, closeOnExec, &st, node.path,
+		node.path, NULL);
 }
 
 
@@ -2334,18 +2564,56 @@ renguin_proc_closed(int fd)
 
 
 int64
-renguin_proc_content_fd(const char* content, size_t size, bool closeOnExec)
+renguin_proc_content_fd(const char* content, size_t size, uint64 access,
+	bool closeOnExec, const struct stat* st, const char* link,
+	const char* reopen, struct renguin_userns_handle* handle)
 {
-	return open_content(content, size, false, closeOnExec);
+	return open_content(content, size, access, false, closeOnExec, st, link,
+		reopen, handle);
+}
+
+
+struct renguin_userns_handle*
+renguin_proc_userns_handle(int fd, struct file_descriptor** _descriptor)
+{
+	file_descriptor* descriptor = get_content(fd);
+	if (descriptor == NULL)
+		return NULL;
+	proc_content* content = (proc_content*)descriptor->cookie;
+	if (content->handle == NULL) {
+		put_fd(descriptor);
+		return NULL;
+	}
+	*_descriptor = descriptor;
+	return content->handle;
+}
+
+
+/*!	readlink() of /proc/self/fd/<fd> for an open /proc file (into \a path),
+	and the /proc path that opening the link opens again (into \a reopen,
+	"" for none; may be NULL). False for any other descriptor.
+*/
+static bool
+content_names(int fd, char* path, size_t size, char* reopen,
+	size_t reopenSize)
+{
+	file_descriptor* descriptor = get_content(fd);
+	if (descriptor == NULL)
+		return false;
+	proc_content* content = (proc_content*)descriptor->cookie;
+	if (path != NULL)
+		strlcpy(path, content->link, size);
+	if (reopen != NULL)
+		strlcpy(reopen, content->reopen, reopenSize);
+	put_fd(descriptor);
+	return true;
 }
 
 
 bool
 renguin_proc_fstat(int fd, struct stat* st)
 {
-	// R2: an ns/user descriptor
-	if (renguin_userns_fstat(fd, st))
-		return true;
+	// (an open /proc file answers fstat() itself: content_read_stat())
 	char procPath[kMaxProcPath];
 	if (!proc_dir_for_fd(fd, procPath, sizeof(procPath)))
 		return false;
@@ -2390,6 +2658,17 @@ renguin_proc_is_dir_fd(int fd)
 {
 	char procPath[kMaxProcPath];
 	return proc_dir_for_fd(fd, procPath, sizeof(procPath));
+}
+
+
+bool
+renguin_proc_is_file_fd(int fd)
+{
+	file_descriptor* descriptor = get_content(fd);
+	if (descriptor == NULL)
+		return false;
+	put_fd(descriptor);
+	return true;
 }
 
 

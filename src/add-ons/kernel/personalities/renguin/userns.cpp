@@ -35,12 +35,13 @@
  * by a native one.
  *
  * Map and setgroups files opened for writing, and ns/user descriptors,
- * are snapshot files like the rest of Renguin's /proc (procfs.cpp), opened
- * read-only, so that no write path Renguin does not intercept reaches
- * them (a write() it does not handle fails with EBADF: fail closed, rule
- * 2.1). A table of handles (below) knows each one by its unlinked file's
- * node and creation time and carries what Linux keeps with the open
- * file: the namespace and the opener's credentials (f_cred).
+ * are open /proc files like the rest of Renguin's (procfs.cpp's
+ * open_content(): a snapshot in an open file description of Renguin's
+ * own, with no name). Each carries a handle (below) with what Linux keeps
+ * with the open file: the namespace and the opener's credentials
+ * (f_cred). Every write path of the kernel reaches the descriptor's write
+ * hook, which hands map and setgroups writes to this file; an ns/user
+ * descriptor is read-only (EBADF).
  */
 
 
@@ -57,6 +58,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 
+#include <fs/fd.h>
 #include <kernel.h>
 #include <syscalls.h>
 #include <team.h>
@@ -97,7 +99,6 @@ static const int32 kMaxLevel = 32;			// create_user_ns(): level > 32
 static const uint32 kInitInode = 0xeffffffd;	// PROC_USER_INIT_INO
 static const uint32 kFirstInode = 0xf0000000;	// PROC_DYNAMIC_FIRST
 static const dev_t kNsfsDevice = (dev_t)0x6e736673;	// "nsfs"
-static const int32 kMaxHandles = 64;
 static const uint32 kLinuxUserID = 1000;	// process.cpp's batch 11 view
 
 
@@ -124,17 +125,115 @@ struct renguin_userns {
 	int32			setgroups_allowed;	// USERNS_SETGROUPS_ALLOWED
 	id_map*			uid_map;	// written once, published with release
 	id_map*			gid_map;	// ordering; NULL until then
+	renguin_userns*	live_next;	// sLiveList, under sCountLock
+	renguin_userns*	live_previous;
 };
 
 // The first namespace: its maps are the identity ("0 0 4294967295"), seen
 // through the reader's batch 11 view.
 static renguin_userns sInitUserNS = {
-	1, NULL, 0, 0, 0, kInitInode, true, 1, NULL, NULL
+	1, NULL, 0, 0, 0, kInitInode, true, 1, NULL, NULL, NULL, NULL
 };
 
 // Linux's userns_state_mutex: map writes and setgroups.
 static mutex sStateLock = MUTEX_INITIALIZER("renguin userns state");
-static int32 sNextInode = 0;
+
+/*!	R2 review: how many namespaces a user may own, and their inode numbers.
+	Linux's max_user_namespaces (/proc/sys/user/max_user_namespaces) counts
+	the namespaces a user created, at every level (inc_user_namespaces()),
+	against a limit that defaults to half of max_threads; creating one
+	more fails with ENOSPC. Renguin's limit is per creating host user, the
+	same for all namespaces: kMaxUserNamespaces, far above what sandboxes
+	use (Chromium, bubblewrap and Flatpak make a few), and small enough to
+	bound the memory a team can pin (each namespace holds up to two maps of
+	340 lines). Inode numbers come from PROC_DYNAMIC_FIRST up and, after a
+	wrap, skip the ones in use, so a live namespace's number is never given
+	to another (Linux's ns_alloc_inum() takes a free one from an IDA).
+*/
+static const int32 kMaxUserNamespaces = 1024;
+static const int32 kMaxNamespaceOwners = 64;
+
+struct owner_count {
+	uint32	uid;
+	int32	count;		// 0: a free slot
+};
+
+static mutex sCountLock = MUTEX_INITIALIZER("renguin userns count");
+static owner_count sOwnerCounts[kMaxNamespaceOwners];
+static renguin_userns* sLiveList = NULL;
+static uint32 sNextInode = kFirstInode;
+static bool sInodesWrapped = false;
+
+
+static bool
+inode_in_use_locked(uint32 inode)
+{
+	for (renguin_userns* ns = sLiveList; ns != NULL; ns = ns->live_next) {
+		if (ns->inode == inode)
+			return true;
+	}
+	return false;
+}
+
+
+/*!	Counts \a ns against its owner's limit and gives it an inode number:
+	B_OK, or ENOSPC (the limit, or no owner slot left).
+*/
+static status_t
+account_ns(renguin_userns* ns)
+{
+	MutexLocker locker(sCountLock);
+	owner_count* slot = NULL;
+	for (int32 i = 0; i < kMaxNamespaceOwners; i++) {
+		if (sOwnerCounts[i].count > 0 && sOwnerCounts[i].uid == ns->owner) {
+			slot = &sOwnerCounts[i];
+			break;
+		}
+		if (slot == NULL && sOwnerCounts[i].count == 0)
+			slot = &sOwnerCounts[i];
+	}
+	if (slot == NULL || slot->count >= kMaxUserNamespaces)
+		return ENOSPC;
+	slot->uid = ns->owner;
+	slot->count++;
+
+	uint32 inode;
+	do {
+		inode = sNextInode;
+		if (sNextInode == 0xffffffff) {
+			sNextInode = kFirstInode;
+			sInodesWrapped = true;
+		} else
+			sNextInode++;
+	} while (sInodesWrapped && inode_in_use_locked(inode));
+	ns->inode = inode;
+
+	ns->live_previous = NULL;
+	ns->live_next = sLiveList;
+	if (sLiveList != NULL)
+		sLiveList->live_previous = ns;
+	sLiveList = ns;
+	return B_OK;
+}
+
+
+static void
+unaccount_ns(renguin_userns* ns)
+{
+	MutexLocker locker(sCountLock);
+	for (int32 i = 0; i < kMaxNamespaceOwners; i++) {
+		if (sOwnerCounts[i].count > 0 && sOwnerCounts[i].uid == ns->owner) {
+			sOwnerCounts[i].count--;
+			break;
+		}
+	}
+	if (ns->live_previous != NULL)
+		ns->live_previous->live_next = ns->live_next;
+	else
+		sLiveList = ns->live_next;
+	if (ns->live_next != NULL)
+		ns->live_next->live_previous = ns->live_previous;
+}
 
 
 static inline renguin_userns*
@@ -160,6 +259,7 @@ renguin_userns_put(renguin_userns* ns)
 		if (atomic_add(&ns->refs, -1) != 1)
 			return;
 		renguin_userns* parent = ns->parent;
+		unaccount_ns(ns);
 		free(ns->uid_map);
 		free(ns->gid_map);
 		free(ns);
@@ -533,21 +633,27 @@ create_ns(const ns_creds& c, renguin_userns** _ns)
 	// create_user_ns(), in its order
 	if (c.ns->level > kMaxLevel)
 		return -LX_ENOSPC;
+	renguin_userns* ns = (renguin_userns*)calloc(1, sizeof(renguin_userns));
+	if (ns == NULL)
+		return -LX_ENOMEM;
+	ns->owner = c.euid;
+	ns->group = c.egid;
+	// inc_user_namespaces(): ENOSPC over the limit
+	if (account_ns(ns) != B_OK) {
+		free(ns);
+		return -LX_ENOSPC;
+	}
 	// The creator's IDs must be mapped in the parent (the first maps all).
 	uint32 id;
 	if (!view(c.ns, c.as_user, false, c.euid, &id)
 		|| !view(c.ns, c.as_user, true, c.egid, &id)) {
+		unaccount_ns(ns);
+		free(ns);
 		return -LX_EPERM;
 	}
-	renguin_userns* ns = (renguin_userns*)calloc(1, sizeof(renguin_userns));
-	if (ns == NULL)
-		return -LX_ENOMEM;
 	ns->refs = 1;
 	ns->parent = c.ns == &sInitUserNS ? NULL : renguin_userns_acquire(c.ns);
 	ns->level = c.ns->level + 1;
-	ns->owner = c.euid;
-	ns->group = c.egid;
-	ns->inode = kFirstInode + (uint32)atomic_add(&sNextInode, 1);
 	ns->parent_could_setfcap = (c.effective & (1ULL << LX_CAP_SETFCAP)) != 0;
 	ns->setgroups_allowed
 		= __atomic_load_n(&c.ns->setgroups_allowed, __ATOMIC_ACQUIRE);
@@ -700,25 +806,42 @@ enum handle_kind {
 	HANDLE_NS_USER
 };
 
-struct proc_handle {
-	proc_handle*	next;
-	dev_t			device;
-	ino_t			node;
-	timespec		created;
+/*!	What Linux keeps with an open map, setgroups or ns/user file: the
+	namespace and the opener's credentials (f_cred). Owned by the open file
+	description (procfs.cpp's open_content()): it is made before the
+	descriptor is installed in the opener's table and freed with the
+	descriptor, so dup(), fork(), exec and SCM_RIGHTS carry it, and nothing
+	about descriptor numbers or file nodes can point at another one. Whether
+	the file was written (map_write()'s position check) is the open file's
+	position.
+*/
+struct renguin_userns_handle {
 	uint8			kind;
-	bool			written;	// the file position is past 0 (map_write())
-	renguin_userns*	ns;			// with a reference
+	renguin_userns*	ns;			// with a reference (NULL: the first)
 	ns_creds		opener;		// with a reference to its namespace
 };
 
-static mutex sHandlesLock = MUTEX_INITIALIZER("renguin userns handles");
-static proc_handle* sHandles = NULL;	// newest first
-static int32 sHandleCount = 0;
-static bigtime_t sLastPrune = 0;
+typedef renguin_userns_handle proc_handle;
 
 
-static void
-free_handle(proc_handle* handle)
+static proc_handle*
+new_handle(uint8 kind, renguin_userns* ns, const ns_creds& opener)
+{
+	proc_handle* handle = (proc_handle*)malloc(sizeof(proc_handle));
+	if (handle == NULL)
+		return NULL;
+	handle->kind = kind;
+	handle->ns = renguin_userns_acquire(real_ns(ns));
+	if (handle->ns == &sInitUserNS)
+		handle->ns = NULL;
+	handle->opener = opener;
+	handle->opener.ns = renguin_userns_acquire(opener.ns);
+	return handle;
+}
+
+
+void
+renguin_userns_handle_free(proc_handle* handle)
 {
 	renguin_userns_put(handle->ns);
 	put_creds(&handle->opener);
@@ -726,147 +849,20 @@ free_handle(proc_handle* handle)
 }
 
 
-/*!	Unlinks the handles whose file is gone: no descriptor is open on it any
-	more (the unlinked file was freed with its last one), or its node now
-	belongs to another file (another creation time, or linked). They go on
-	\a _freed, for the caller to free without the lock. Keeps a write()
-	from paying for a handle nobody can use any more: with no handle left,
-	the write path checks nothing (find_handle_locked()).
-*/
-static void
-prune_handles_locked(proc_handle** _freed)
-{
-	sLastPrune = system_time();
-	for (proc_handle** link = &sHandles; *link != NULL;) {
-		proc_handle* handle = *link;
-		struct stat st;
-		if (vfs_stat_node_ref(handle->device, handle->node, &st) == B_OK
-			&& st.st_crtim.tv_sec == handle->created.tv_sec
-			&& st.st_crtim.tv_nsec == handle->created.tv_nsec) {
-			link = &handle->next;
-			continue;
-		}
-		*link = handle->next;
-		handle->next = *_freed;
-		*_freed = handle;
-		sHandleCount--;
-	}
-}
-
-
-static void
-free_handles(proc_handle* handle)
-{
-	while (handle != NULL) {
-		proc_handle* next = handle->next;
-		free_handle(handle);
-		handle = next;
-	}
-}
-
-
-/*!	Registers a handle for the snapshot file open as \a fd. The oldest go
-	when there are too many: a write() through one of those then fails as
-	for any read-only file (EBADF), a setns() with EINVAL.
-*/
-static status_t
-add_handle(int fd, uint8 kind, renguin_userns* ns, const ns_creds& opener)
-{
-	struct stat st;
-	status_t status = vfs_read_stat(fd, NULL, false, &st, false);
-	if (status != B_OK)
-		return status;
-	proc_handle* handle = (proc_handle*)malloc(sizeof(proc_handle));
-	if (handle == NULL)
-		return B_NO_MEMORY;
-	handle->device = st.st_dev;
-	handle->node = st.st_ino;
-	handle->created = st.st_crtim;
-	handle->kind = kind;
-	handle->written = false;
-	handle->ns = renguin_userns_acquire(real_ns(ns));
-	if (handle->ns == &sInitUserNS)
-		handle->ns = NULL;
-	handle->opener = opener;
-	handle->opener.ns = renguin_userns_acquire(opener.ns);
-
-	proc_handle* evicted = NULL;
-	{
-		MutexLocker locker(sHandlesLock);
-		prune_handles_locked(&evicted);
-		// a stale entry for the same node (cannot be in use)
-		for (proc_handle** link = &sHandles; *link != NULL;
-				link = &(*link)->next) {
-			proc_handle* old = *link;
-			if (old->device == handle->device && old->node == handle->node) {
-				*link = old->next;
-				old->next = evicted;
-				evicted = old;
-				sHandleCount--;
-				break;
-			}
-		}
-		handle->next = sHandles;
-		sHandles = handle;
-		if (++sHandleCount > kMaxHandles) {
-			proc_handle** link = &sHandles;
-			while ((*link)->next != NULL)
-				link = &(*link)->next;
-			proc_handle* oldest = *link;
-			*link = NULL;
-			oldest->next = evicted;
-			evicted = oldest;
-			sHandleCount--;
-		}
-	}
-	free_handles(evicted);
-	return B_OK;
-}
-
-
-/*!	The handle of \a fd, locked by sHandlesLock (which the caller then
-	holds), or NULL (the lock not held): a regular file with the node and
-	creation time of one.
-*/
-static proc_handle*
-find_handle_locked(int fd, struct stat* _st)
-{
-	if (__atomic_load_n(&sHandleCount, __ATOMIC_RELAXED) == 0)
-		return NULL;
-	if (system_time() - sLastPrune > 1000000) {
-		// drop the handles that are gone, at most once a second
-		proc_handle* freed = NULL;
-		mutex_lock(&sHandlesLock);
-		prune_handles_locked(&freed);
-		mutex_unlock(&sHandlesLock);
-		free_handles(freed);
-		if (__atomic_load_n(&sHandleCount, __ATOMIC_RELAXED) == 0)
-			return NULL;
-	}
-	struct stat st;
-	// (an unlinked file; BFS still reports one link for it, so the node
-	// and its creation time tell it apart, not st_nlink)
-	if (vfs_read_stat(fd, NULL, false, &st, false) != B_OK
-		|| !S_ISREG(st.st_mode)) {
-		return NULL;
-	}
-	if (_st != NULL)
-		*_st = st;
-	mutex_lock(&sHandlesLock);
-	for (proc_handle* handle = sHandles; handle != NULL;
-			handle = handle->next) {
-		if (handle->device == st.st_dev && handle->node == st.st_ino
-			&& handle->created.tv_sec == st.st_crtim.tv_sec
-			&& handle->created.tv_nsec == st.st_crtim.tv_nsec) {
-			return handle;
-		}
-	}
-	mutex_unlock(&sHandlesLock);
-	return NULL;
-}
-
-
 // #pragma mark - /proc files
+
+
+//! What stat() of an nsfs file of \a ns says.
+static void
+ns_stat(renguin_userns* ns, struct stat* st)
+{
+	memset(st, 0, sizeof(*st));
+	st->st_dev = kNsfsDevice;
+	st->st_ino = real_ns(ns)->inode;
+	st->st_mode = S_IFREG | 0444;
+	st->st_nlink = 1;
+	st->st_blksize = 4096;
+}
 
 
 static void
@@ -901,7 +897,8 @@ print_map(char* buffer, size_t size, renguin_userns* ns, bool gid,
 
 
 int64
-renguin_userns_proc_open(team_id pid, const char* name, uint64 flags)
+renguin_userns_proc_open(team_id pid, const char* name, uint64 flags,
+	const struct stat* fileStat, const char* procPath)
 {
 	bool closeOnExec = (flags & LX_O_CLOEXEC) != 0;
 	uint64 access = flags & LX_O_ACCMODE;
@@ -954,16 +951,30 @@ renguin_userns_proc_open(team_id pid, const char* name, uint64 flags)
 			content[0] = '\0';
 	}
 
+	// The handle goes with the descriptor from the start
+	// (renguin_proc_content_fd() installs it complete).
+	proc_handle* handle = NULL;
+	if (result == 0 && (kind == HANDLE_NS_USER || access != LX_O_RDONLY)) {
+		handle = new_handle(kind, ns, opener);
+		if (handle == NULL)
+			result = -LX_ENOMEM;
+	}
 	if (result == 0) {
-		result = renguin_proc_content_fd(content, strlen(content),
-			closeOnExec);
-		if (result >= 0 && (kind == HANDLE_NS_USER || access != LX_O_RDONLY)) {
-			status_t status = add_handle((int)result, kind, ns, opener);
-			if (status != B_OK) {
-				_kern_close((int)result);
-				result = renguin_encode(status);
-			}
+		struct stat st;
+		char link[48];
+		if (kind == HANDLE_NS_USER) {
+			// what fstat() and readlink() of an nsfs file say
+			ns_stat(ns, &st);
+			snprintf(link, sizeof(link), "user:[%u]", real_ns(ns)->inode);
+			fileStat = &st;
+			procPath = link;
 		}
+		result = renguin_proc_content_fd(content, strlen(content),
+			kind == HANDLE_NS_USER ? (uint64)LX_O_RDONLY : access,
+			closeOnExec, fileStat, procPath,
+			kind == HANDLE_NS_USER ? NULL : procPath, handle);
+		if (result < 0 && handle != NULL)
+			renguin_userns_handle_free(handle);
 	}
 	free(content);
 	renguin_userns_put(ns);
@@ -976,12 +987,7 @@ bool
 renguin_userns_proc_stat(team_id pid, struct stat* st)
 {
 	renguin_userns* ns = renguin_team_userns(pid);
-	memset(st, 0, sizeof(*st));
-	st->st_dev = kNsfsDevice;
-	st->st_ino = real_ns(ns)->inode;
-	st->st_mode = S_IFREG | 0444;
-	st->st_nlink = 1;
-	st->st_blksize = 4096;
+	ns_stat(ns, st);
 	renguin_userns_put(ns);
 	return true;
 }
@@ -996,27 +1002,6 @@ renguin_userns_ns_link(team_id pid, char* target, size_t size)
 	snprintf(target, size, "user:[%u]", real_ns(ns)->inode);
 	renguin_userns_put(ns);
 	return 0;
-}
-
-
-bool
-renguin_userns_fstat(int fd, struct stat* st)
-{
-	proc_handle* handle = find_handle_locked(fd, NULL);
-	if (handle == NULL)
-		return false;
-	bool isNS = handle->kind == HANDLE_NS_USER;
-	uint32 inode = real_ns(handle->ns)->inode;
-	mutex_unlock(&sHandlesLock);
-	if (!isNS)
-		return false;
-	memset(st, 0, sizeof(*st));
-	st->st_dev = kNsfsDevice;
-	st->st_ino = inode;
-	st->st_mode = S_IFREG | 0444;
-	st->st_nlink = 1;
-	st->st_blksize = 4096;
-	return true;
 }
 
 
@@ -1129,8 +1114,11 @@ idmap_permitted(const proc_handle& handle, renguin_userns* ns, bool gid,
 	const int capSetID = gid ? LX_CAP_SETGID : LX_CAP_SETUID;
 
 	if (!gid) {
-		// mapping the parent's ID 0 needs CAP_SETFCAP: the creator's, when
-		// it writes its own map, else the opener's over the parent
+		// mapping the parent's ID 0 needs CAP_SETFCAP (verify_root_map()):
+		// when the opener is inside the namespace (its creator, a child of
+		// it, or a team that joined with setns()), the creator's at the
+		// time it made the namespace; when the opener is in the parent,
+		// the opener's over the parent
 		bool zero = false;
 		for (uint32 i = 0; i < map.count; i++)
 			zero |= map.extents[i].lower == 0;
@@ -1167,7 +1155,8 @@ idmap_permitted(const proc_handle& handle, renguin_userns* ns, bool gid,
 
 
 static int64
-write_map(proc_handle* handle, bool gid, char* text, size_t count)
+write_map(proc_handle* handle, bool gid, char* text, size_t count,
+	off_t position)
 {
 	renguin_userns* ns = real_ns(handle->ns);
 	// proc_uid_map_write(): not the first namespace's; the opener in it or
@@ -1176,7 +1165,7 @@ write_map(proc_handle* handle, bool gid, char* text, size_t count)
 		return -LX_EPERM;
 	if (handle->opener.ns != ns && handle->opener.ns != real_ns(ns->parent))
 		return -LX_EPERM;
-	if (handle->written || count >= B_PAGE_SIZE)
+	if (position != 0 || count >= B_PAGE_SIZE)
 		return -LX_EINVAL;
 
 	ns_creds writer;
@@ -1229,9 +1218,10 @@ write_map(proc_handle* handle, bool gid, char* text, size_t count)
 
 
 static int64
-write_setgroups(proc_handle* handle, const char* text, size_t count)
+write_setgroups(proc_handle* handle, const char* text, size_t count,
+	off_t position)
 {
-	if (handle->written || count >= 8)
+	if (position != 0 || count >= 8)
 		return -LX_EINVAL;
 	const char* p = text;
 	bool allow;
@@ -1263,33 +1253,27 @@ write_setgroups(proc_handle* handle, const char* text, size_t count)
 }
 
 
-bool
-renguin_userns_write(int fd, uint64 buffer, uint64 count, int64 offset,
-	int64* _result)
+/*!	write() of an open map or setgroups file at its \a position (procfs.cpp's
+	write hook, which has refused pwrite() with ESPIPE already: Linux's
+	ksys_pwrite64() refuses a seq_file, which has no FMODE_PWRITE). A
+	native team holding such a descriptor (passed to it, or kept across a
+	native exec) is refused: it has no credentials in Linux's sense.
+*/
+int64
+renguin_userns_handle_write(proc_handle* handle, uint64 buffer, size_t count,
+	off_t position)
 {
-	proc_handle* handle = find_handle_locked(fd, NULL);
-	if (handle == NULL)
-		return false;
-	if (handle->kind == HANDLE_NS_USER) {
-		mutex_unlock(&sHandlesLock);
-		return false;
-	}
-	// The handle may be evicted once the lock is dropped: work on a copy
-	// with references of its own.
-	proc_handle copy = *handle;
-	renguin_userns_acquire(copy.ns);
-	renguin_userns_acquire(copy.opener.ns);
-	mutex_unlock(&sHandlesLock);
+	if (handle->kind == HANDLE_NS_USER)
+		return -LX_EBADF;
+	if (renguin_current_team() == NULL)
+		return -LX_EPERM;
 
 	int64 result;
-	if (offset >= 0) {
-		// pwrite(): the files are not seekable (seq_file), and Linux's
-		// ksys_pwrite64() refuses a file without FMODE_PWRITE
-		result = -LX_ESPIPE;
-	} else if (count >= B_PAGE_SIZE) {
+	if (count >= B_PAGE_SIZE) {
 		// too much for either: the checks before the copy, in their order
-		result = copy.kind == HANDLE_SETGROUPS ? -LX_EINVAL
-			: write_map(&copy, copy.kind == HANDLE_GID_MAP, NULL, count);
+		result = handle->kind == HANDLE_SETGROUPS ? -LX_EINVAL
+			: write_map(handle, handle->kind == HANDLE_GID_MAP, NULL, count,
+				position);
 	} else {
 		char* text = (char*)malloc(count + 1);
 		if (text == NULL)
@@ -1298,29 +1282,16 @@ renguin_userns_write(int fd, uint64 buffer, uint64 count, int64 offset,
 			result = -LX_EFAULT;
 		else {
 			text[count] = '\0';
-			if (copy.kind == HANDLE_SETGROUPS)
-				result = write_setgroups(&copy, text, count);
+			if (handle->kind == HANDLE_SETGROUPS)
+				result = write_setgroups(handle, text, count, position);
 			else {
-				result = write_map(&copy, copy.kind == HANDLE_GID_MAP, text,
-					count);
+				result = write_map(handle, handle->kind == HANDLE_GID_MAP,
+					text, count, position);
 			}
 		}
 		free(text);
 	}
-
-	if (result > 0) {
-		// the file position is past 0 now: a second write() of the same
-		// open file fails with EINVAL (map_write(), proc_setgroups_write())
-		MutexLocker locker(sHandlesLock);
-		for (proc_handle* h = sHandles; h != NULL; h = h->next) {
-			if (h->device == copy.device && h->node == copy.node)
-				h->written = true;
-		}
-	}
-	renguin_userns_put(copy.ns);
-	renguin_userns_put(copy.opener.ns);
-	*_result = result;
-	return true;
+	return result;
 }
 
 
@@ -1335,18 +1306,18 @@ renguin_userns_write(int fd, uint64 buffer, uint64 count, int64 offset,
 int64
 renguin_sys_setns(int fd, int type)
 {
-	struct stat st;
-	if (vfs_read_stat(fd, NULL, false, &st, false) != B_OK)
+	if (!fd_is_valid(fd, false))
 		return -LX_EBADF;
-	proc_handle* handle = find_handle_locked(fd, NULL);
+	file_descriptor* descriptor;
+	proc_handle* handle = renguin_proc_userns_handle(fd, &descriptor);
 	if (handle == NULL)
 		return -LX_EINVAL;
 	if (handle->kind != HANDLE_NS_USER) {
-		mutex_unlock(&sHandlesLock);
+		put_fd(descriptor);
 		return -LX_EINVAL;
 	}
 	renguin_userns* target = renguin_userns_acquire(real_ns(handle->ns));
-	mutex_unlock(&sHandlesLock);
+	put_fd(descriptor);
 
 	int64 result = 0;
 	renguin_team* data = renguin_current_team();
@@ -1406,16 +1377,21 @@ renguin_exec_apply_creds(Team* team, renguin_team* data,
 	data->ns_permitted = data->ns_effective = 0;
 	data->capabilities_dropped = 0;
 	data->effective_dropped = 0;
+	data->secure_exec = false;
 	if (!creds->valid) {
 		// No record of what execve() saw: a thread that was confined only
 		// after it (another thread's TSYNC, path.cpp's
 		// renguin_exec_refresh()). Its set-uid bits are refused: the
-		// effective IDs become the real ones (fail closed).
+		// effective IDs become the real ones (fail closed). Otherwise (a
+		// native program's exec of a Linux one) Haiku's set-uid decision
+		// stands, and AT_SECURE says whether it changed an ID.
+		TeamLocker teamLocker(team);
 		if (renguin_confined(data->initial_confinement)) {
-			TeamLocker teamLocker(team);
 			team->effective_uid = team->saved_set_uid = team->real_uid;
 			team->effective_gid = team->saved_set_gid = team->real_gid;
 		}
+		data->secure_exec = team->effective_uid != team->real_uid
+			|| team->effective_gid != team->real_gid;
 		return;
 	}
 	data->cap_bounding = creds->bounding;
@@ -1424,7 +1400,11 @@ renguin_exec_apply_creds(Team* team, renguin_team* data,
 
 	const bool noNewPrivs = data->initial_confinement.no_new_privs;
 	struct stat st;
-	bool haveStat = vfs_read_stat(fd, NULL, false, &st, false) == B_OK;
+	// \a fd is the kernel's descriptor of the image (foreign_exec_args::fd,
+	// read with _kern_read()): stat it in the kernel's table. (R2 review:
+	// this looked in the team's table, where the same number may be any
+	// file the team kept open across the exec, a set-uid one included.)
+	bool haveStat = vfs_read_stat(fd, NULL, false, &st, true) == B_OK;
 	bool ignore = noNewPrivs || !haveStat;
 	if (!ignore && data->userns != NULL) {
 		uint32 id;
@@ -1445,6 +1425,11 @@ renguin_exec_apply_creds(Team* team, renguin_team* data,
 		ruid = team->real_uid;
 		rgid = team->real_gid;
 	}
+	// AT_SECURE (cap_bprm_creds_from_file()'s secureexec): the new effective
+	// IDs differ from the real ones, decided before a no_new_privs
+	// downgrade, as Linux's is_setid is; or (below) capabilities gained by
+	// a team whose real ID is not root in its namespace
+	data->secure_exec = euid != ruid || egid != rgid;
 
 	const bool noRoot = (data->securebits & LX_SECBIT_NOROOT) != 0;
 	const uint64 fromRoot = data->cap_bounding | data->cap_inheritable;
@@ -1465,6 +1450,10 @@ renguin_exec_apply_creds(Team* team, renguin_team* data,
 		}
 		data->ns_permitted = permitted;
 		data->ns_effective = !noRoot && effectiveID == 0 ? permitted : 0;
+		// "!__is_real(root_uid) && (effective || permitted grew over the
+		// ambient set)": Renguin has no ambient set
+		if (realID != 0 && (permitted != 0 || (!noRoot && effectiveID == 0)))
+			data->secure_exec = true;
 		return;
 	}
 
