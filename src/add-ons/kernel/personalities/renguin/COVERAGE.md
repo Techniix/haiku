@@ -151,9 +151,10 @@ message queues (`mq_*`), which Renga has natively and only need mapping; `copy_f
   namespace. Haiku's own IDs never change by it: a team's power over Haiku is its host IDs'.
   Labelled: the other `/proc/<pid>/ns/*` kinds and `setns()` for them (R3, R4);
   `unshare(CLONE_FS)` and `CLONE_FILES` from a multi-threaded process (`EINVAL`: Haiku's teams
-  share them); the map and `setgroups` files are snapshots, opened read-only underneath (a
-  write path Renguin does not intercept fails with `EBADF`; a reader opened before a write sees
-  the map from before it); another process's capabilities read as none from or into a namespace;
+  share them); the map and `setgroups` files are snapshots, like every open `/proc` file an
+  open file description of Renguin's own with no name, which carries the opener's handle (a
+  reader opened before a write sees the map from before it); `unshare(CLONE_SYSVSEM)` is
+  `EINVAL`; another process's capabilities read as none from or into a namespace;
   `/proc/<pid>/ns/user` of another process is checked as the same user or `CAP_SYS_PTRACE`
   until R7.
 

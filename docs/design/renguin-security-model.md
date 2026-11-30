@@ -472,19 +472,34 @@ except the single-threaded one.
   - For `gid_map`, that unprivileged writer must first write `deny` to `/proc/<pid>/setgroups`.
   - A privileged writer does not need to. Privileged means that both the writer and the opener
     hold `CAP_SETUID` (`CAP_SETGID`) over the parent.
-  - Mapping the parent's ID 0 needs `CAP_SETFCAP` (Linux 5.12's `verify_root_map()`): the
-    creator's at `unshare()` time when it writes its own map, otherwise the opener's over the
-    parent.
+  - Mapping the parent's ID 0 needs `CAP_SETFCAP` (Linux 5.12's `verify_root_map()`). When the
+    opener is inside the namespace (its creator, a child of it, or a team that joined it with
+    `setns()`), the creator's `CAP_SETFCAP` at the time it made the namespace counts. When the
+    opener is in the parent, the opener's `CAP_SETFCAP` over the parent counts.
+    **Correction (R2 review):** this note said "the creator's when it writes its own map".
 - **`setgroups`.** Opening it for writing needs `CAP_SYS_ADMIN` over the namespace. `deny` is
   permanent and refused once `gid_map` is written; `allow` is refused after `deny`. A new
   namespace inherits its parent's setting, so every namespace below a `deny` starts denied.
   `setgroups()` inside works only with a written `gid_map`, `allow`, and `CAP_SETGID` there.
-- **Implementation (R2).** procfs `open()` still returns a snapshot in a temporary file, opened
-  read-only underneath, so a write path that Renguin does not intercept fails with `EBADF`.
-  `write()`, `pwrite()` and `writev()` look the file up in a table of handles, which carries the
-  namespace and the opener's credentials. The handle follows the open file through `dup()`,
-  `fork()`, exec and `SCM_RIGHTS`. A reader that opened a map before it was written sees the
-  snapshot from before. **Deviation:** Linux shows the map as it is at read time.
+- **Implementation (R2, changed by the R2 review).** Every `/proc` file a program opens is an open
+  file description of Renguin's own: the snapshot taken at `open()`, in kernel memory, with no name
+  and no node, so no other team can open or read it. A map, `setgroups` or ns/user file also carries
+  a handle with the namespace and the opener's credentials. The handle is made before the
+  descriptor is installed in the opener's table and is freed with the descriptor, so it follows the
+  open file through `dup()`, `fork()`, exec and `SCM_RIGHTS`, as Linux's `struct file` does, and
+  nothing about descriptor numbers or file nodes can attach it to another file. Every write path
+  reaches the descriptor's own write hook; writes to other descriptors cost nothing extra. The
+  "written" check is the open file's position, as in Linux. **Before the review** the snapshot was a
+  temporary file reachable by name until it was unlinked, and a global table of 64 handles keyed by
+  descriptor number at open and by file node afterwards: a racing `dup2()` could attach a handle to
+  any readable file, and a team holding many descriptors evicted another team's handles. A reader
+  that opened a map before it was written sees the snapshot from before. **Deviation:** Linux
+  shows the map as it is at read time.
+- **Limit (R2 review).** A host user may own at most 1024 user namespaces at a time, at every level
+  together; one more fails with `ENOSPC`, as Linux's `max_user_namespaces` does (its default is
+  half of `max_threads`, and its count is per user too). The limit bounds the kernel memory a team
+  can pin (each namespace holds up to two maps of 340 lines); sandboxes use a few. Namespace inode
+  numbers are never reused while a namespace with that number is alive.
 
 **Inside the namespace:**
 
@@ -502,7 +517,8 @@ except the single-threaded one.
   IDs (`EPERM`).
 - IDs are mapped wherever they cross the boundary: `getuid()` and the rest, `stat()`,
   `/proc/<pid>/status`, the auxiliary vector, `SO_PEERCRED`, `SCM_CREDENTIALS` (an unmapped one is
-  `EINVAL` to send), `si_uid`, `getgroups()`, `chown()`.
+  `EINVAL` to send), `si_uid` and signalfd's `ssi_uid`, `getgroups()`, `chown()`, and System V
+  IPC's `IPC_STAT` (`IPC_SET` of an unmapped ID is `EINVAL`, as Linux's `ipc_update_perm()`).
 
 **On the host:**
 
@@ -524,6 +540,12 @@ as on Linux. No user code of the team runs in between. That is the first time th
 ignored at all: before R2, Haiku honoured them for every Linux program, under `no_new_privs`
 too. A set-uid file owned by another user then changed the team's host IDs, which takes power
 away and never adds any.
+
+**`AT_SECURE` (R2 review).** The auxiliary vector's `AT_SECURE` is 1, as Linux's
+`bprm->secureexec`, when the new effective user or group ID differs from the real one (decided
+before a `no_new_privs` downgrade, as Linux's `is_setid`), or when a team whose real ID is not 0 in
+its namespace gains capabilities at the exec. glibc then runs in secure mode and drops
+`LD_PRELOAD` and the other unsafe variables. Before the review it was always 0.
 
 ### 4.3 Mount namespace (R3)
 
@@ -560,7 +582,7 @@ implement, fails with `EINVAL`.
   again.
 - Haiku's per-team `io_context` root is also set to the namespace's root, as defence in depth only.
 - The internal host-path strings Renguin uses today change to vnode-based calls inside a
-  confinement: the `_user_exec` host path in exec.cpp, procfs temporary files, and
+  confinement: the `_user_exec` host path in exec.cpp, the procfs directory placeholder, and
   `renguin_root_prefix()` lookups.
 - R3 touches the kernel's VFS (and R7's copy-on-write path in 5.2 the VM), which are protected
   paths: each such change follows the protected-path process.
@@ -1065,6 +1087,7 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | Feature | State | Effect and reason |
 | --- | --- | --- |
 | Unknown flags of legacy `clone()` | Refused (`EINVAL`) | Safe: Linux ignores them |
+| `unshare(CLONE_SYSVSEM)` | Refused (`EINVAL`) | Linux accepts it and detaches the caller from the System V semaphore undo list; Renguin does not model that list per process. Safe, and no target uses it. Section 4.1 |
 | Raw sockets in a network namespace | `EPERM` | Section 4.4 |
 | `unshare(CLONE_FS)` or `CLONE_FILES` from a multi-threaded team | `EINVAL` | Haiku's teams share the working directory and the descriptors; Linux gives the calling thread its own copies. From a single-threaded team both change nothing, as on Linux. Section 4.1 |
 | A user namespace's map read through a descriptor opened before the write | The snapshot from the open | Linux shows the map at read time. Section 4.2 |
