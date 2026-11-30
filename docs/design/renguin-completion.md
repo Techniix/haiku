@@ -3,8 +3,9 @@
 Plan for batches 17 and 18 (Renguin only), maintainer request M-2 and decision A-5 (2026-11-28):
 the real Chromium sandbox, with namespaces and seccomp-bpf (SIGSYS) in the Renguin module. Roadmap
 `F-27`; system call status in `src/add-ons/kernel/personalities/renguin/COVERAGE.md`; Flatpak and Steam
-detail in [flatpak-and-steam-under-renguin.md](flatpak-and-steam-under-renguin.md). Status: proposal,
-waiting for the maintainer's OK. Nothing here is implemented by this note.
+detail in [flatpak-and-steam-under-renguin.md](flatpak-and-steam-under-renguin.md). Status: approved
+(A-6, 2026-11-29); the native-API work that rides with the R items and the batch 19/20 order added by
+A-8 (2026-11-29, roadmap `F-69`). Progress is kept in the checklist's last column.
 
 ## What "full featured" means
 
@@ -55,7 +56,7 @@ day of implementation and its partial run). "QEMU" means the acceptance test run
 
 | # | Item | What it means | Acceptance test | Where | Depends on | Size | Current state |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| R1 | seccomp-bpf | `prctl(PR_SET_NO_NEW_PRIVS)`, `seccomp()` strict and filter modes; a classic-BPF checker and interpreter run before dispatch; `RET_KILL_PROCESS/THREAD`, `RET_ERRNO`, `RET_TRAP` with SIGSYS (`si_syscall`, `si_arch`, `si_call_addr`), `RET_ALLOW`, `RET_LOG`; `TSYNC`; filters inherited on fork and clone, kept on exec | New `libc-seccomp`: each return action, a filter that reads `args[]` and `arch`, SIGSYS siginfo, TSYNC with threads, inheritance, rejected malformed programs; libseccomp's own tests from the Debian root | QEMU | none | L | R1a (2026-11-29, QEMU Tested, `libc-seccomp`): `no_new_privs`, strict mode, `(int)orig_rax` dispatch, native-exec rule. R1b (2026-11-29, QEMU Tested, `libc-seccomp-filter`): filter mode, checker, all actions but TRACE, TRAP with SIGSYS, inheritance; `TSYNC`, core files and libseccomp's tests R1c |
+| R1 | seccomp-bpf | `prctl(PR_SET_NO_NEW_PRIVS)`, `seccomp()` strict and filter modes; a classic-BPF checker and interpreter run before dispatch; `RET_KILL_PROCESS/THREAD`, `RET_ERRNO`, `RET_TRAP` with SIGSYS (`si_syscall`, `si_arch`, `si_call_addr`), `RET_ALLOW`, `RET_LOG`; `TSYNC`; filters inherited on fork and clone, kept on exec | New `libc-seccomp`: each return action, a filter that reads `args[]` and `arch`, SIGSYS siginfo, TSYNC with threads, inheritance, rejected malformed programs; libseccomp's own tests from the Debian root | QEMU | none | L | R1a (2026-11-29, QEMU Tested, `libc-seccomp`): `no_new_privs`, strict mode, `(int)orig_rax` dispatch, native-exec rule. R1b (2026-11-29, QEMU Tested, `libc-seccomp-filter`): filter mode, checker, all actions but TRACE, TRAP with SIGSYS, inheritance; `TSYNC`, core files and libseccomp's tests R1c. R1c (QEMU Tested, `libc-seccomp-tsync`, `libseccomp_live` 9/11): `TSYNC`, `TSYNC_ESRCH`; core files open (none written, no flag) |
 | R2 | User namespace | `unshare/clone(CLONE_NEWUSER)`, `/proc/<pid>/uid_map`, `gid_map`, `setgroups`; capabilities inside the namespace; set-uid bits ignored under `no_new_privs` and in a chroot | New `libc-userns`: map writes, IDs seen inside and outside, `EPERM` cases, set-uid ignored | QEMU | R1 (`no_new_privs`) | M | Missing; IDs are a view, capget/capset from batch 16 |
 | R3 | Mount namespace | A per-team mount table over Renguin's path layer (generalises the batch 14 root): bind, read-only bind, tmpfs, `proc`, `pivot_root`, `umount2(MNT_DETACH)`, private propagation; `/proc/self/mountinfo` from it | New `libc-mountns`: binds and masks visible only inside, escapes by `..`, links and descriptors refused, fork/exec keep the table | QEMU | R2 | L | Missing; `chroot()` only |
 | R4 | PID, net, UTS, IPC, cgroup namespaces | PID 1 inside, `/proc` showing only the namespace; a network namespace with loopback only; hostname per namespace; SysV IPC per namespace; cgroup as a view | New `libc-ns`: one check per namespace kind, `setns()` through `/proc/<pid>/ns/*` | QEMU | R2, R3 | M | Missing |
@@ -96,13 +97,18 @@ boot run. Steps are small enough to revert alone.
 4. **R1b** filter mode: BPF checker and interpreter, all return actions except `TRACE` (`TRAP` with
    its SIGSYS siginfo moved here from R1c), inheritance at clone, fork and exec.
 5. **R1c** `TSYNC`, core files, libseccomp's tests.
+   - Native API (`F-69`, A-8): the `prctl` subset for native programs, on R1c's `prctl` code.
 6. **R2** user namespace and ID maps.
 7. **R3a** mount table per team; bind and read-only bind; mountinfo from it.
+   - Native API (`F-69`, A-8): `statfs`/`getmntent` and `openat2` on the same mount table.
 8. **R3b** tmpfs, `proc`, `pivot_root`, `umount2`; the chroot privilege rule.
+   - Native API (`F-69`, A-8): one `/proc` shared by native programs and Renguin (`/proc/self/exe`, `/proc/<pid>` stats).
 9. **R4** PID, network, UTS, IPC and cgroup namespaces.
+   - Native API (`F-69`, A-8): pidfd (`pidfd_open`, `pidfd_send_signal`, poll on exit) for native programs.
 10. **R5** real bubblewrap; sandboxed Flatpak; `xdg-dbus-proxy`; Flathub and the GUI.
 11. **R6** Chromium sandbox on by default (switch to turn it off, named plainly).
 12. **R7** ptrace in two steps (attach, memory, registers; then syscall stops, events, `RET_TRACE`).
+   - Native API (`F-69`, A-8): `process_vm_readv`/`process_vm_writev` for native programs.
 13. **R8** `/sys` and uevents; **R9** SDL gamepads on top.
 14. Four-way sweep, image, hardware list: Chromium sandbox browsing, a Flathub app, `gdb` on a
     Linux program, a real gamepad in a Linux game, a normal boot of the image (R13a).
@@ -116,14 +122,25 @@ boot run. Steps are small enough to revert alone.
    `modify_ldt`; (e) dynamic i386 glibc.
 4. **R14** multilib root; **R15** Steam client and one game (hardware).
 5. **R16** Wine, then Proton (hardware).
+   - Native API (`F-69`, A-8): native `futex()` and robust mutexes from Renguin's futex code.
 6. **R17** native feel; **R18** Manager polish; **R19** coverage; **R20** performance.
 7. Four-way sweep, image, hardware list: Steam login and a game, a Proton game, webcam and
    microphone in Chromium, audio in a game, the look of GTK and Qt programs, the benchmark numbers.
 
 Rough total, from the sizes in the table: batch 17 about 25-38 sessions, batch 18 about 36-54. Batch
-18 is the larger risk: if it runs long, R16 (Proton part), R19 and R20 move to a batch 19, keeping
-Steam and Wine's first steps in 18. Hardware lists go through `status.md` at the end of each batch,
-and after R6, R13 and R15 if a QEMU result leaves doubt.
+18 is the larger risk: if it runs long, R16 (Proton part), R19 and R20 move to batch 19, beside the
+native-API work, keeping Steam and Wine's first steps in 18. Hardware lists go through `status.md` at
+the end of each batch, and after R6, R13 and R15 if a QEMU result leaves doubt.
+
+### Batch 19: native APIs (A-8)
+
+The rest of roadmap `F-69` (the ranked list in relay Q-8), mostly libroot, libgnu and libbsd and
+QEMU-testable, then a pass removing patches in RengaPorts and the partner ports that these APIs and
+the batch 17-18 pieces make unnecessary. Not Renguin work; listed here because it shares the order.
+
+### Batch 20: GPU for Linux programs (A-6, moved by A-8)
+
+The GPU item below: a DRM render node and Vulkan through Quasar (`F-35`, `F-47`).
 
 ## Decision needed: GPU for Linux programs
 
@@ -138,6 +155,10 @@ most Proton games unplayable (R16). Choices:
 
 Recommendation: (b) in batch 19, after R13-R16 make a game launchable at all, so the GPU work has a
 real game to be measured on; batches 17 and 18 run on (a) meanwhile.
+
+Decided: (b) (A-6, 2026-11-29), scheduled as batch 20 (A-8, 2026-11-29: batch 19 is the native-API
+batch, which the GPU work partly uses: Quasar's clocks, Chromium's GPU-process memory and `/proc`
+calls). Batches 17-19 run on software rendering.
 
 ## Risks
 

@@ -1,0 +1,8 @@
+Licences of the protocol descriptions in this directory
+
+All files here come from wayland-protocols (freedesktop.org) and are covered
+by COPYING (MIT); text-input-unstable-v3.xml carries its own permission notice
+in its <copyright> element. KDE's server-decoration.xml (LGPL-2.1-or-later)
+was removed under decision A-9 (2026-11-29).
+
+The list of Renga's third-party imports is docs/THIRD-PARTY-IMPORTS.md.

@@ -341,6 +341,21 @@ probe_executable(const foreign_exec_args* args)
 status_t
 renguin_probe(const foreign_exec_args* args)
 {
+	// R1c: the team's own exec (its other threads are gone) records the
+	// exec'ing thread's confinement as it is now, which a TSYNC from
+	// another thread may have changed since execve() (path.cpp).
+	Thread* current = thread_get_current_thread();
+	if (args->team != NULL && args->team == current->team
+		&& args->team->personality_data != NULL) {
+		renguin_confinement confinement;
+		renguin_current_confinement_copy(&confinement);
+		status_t refreshed = renguin_exec_refresh(args->team->id,
+			&confinement);
+		renguin_confinement_put(&confinement);
+		if (refreshed != B_OK)
+			return refreshed;
+	}
+
 	status_t status = probe_executable(args);
 	if (args->team != NULL
 		&& renguin_exec_claim(args->team->id, status == B_OK)) {

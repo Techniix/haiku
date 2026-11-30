@@ -8,8 +8,8 @@
  * unfiltered. The expectations were written from the Linux 6.1 sources
  * (kernel/seccomp.c, net/core/filter.c) and checked by running this program
  * natively on a Linux host: "libc-seccomp-filter --host" expects Linux's
- * answer where Renguin deviates on purpose (USER_NOTIF, NEW_LISTENER, and
- * TSYNC until R1c).
+ * answer where Renguin deviates on purpose (USER_NOTIF, NEW_LISTENER).
+ * TSYNC itself is tested by libc-seccomp-tsync (R1c).
  *
  *  avail       SECCOMP_GET_ACTION_AVAIL: 0 for every action but USER_NOTIF
  *              (EOPNOTSUPP), EOPNOTSUPP for an action with data or an
@@ -23,8 +23,8 @@
  *              works, PR_GET_SECCOMP is 2, strict mode is refused (EINVAL);
  *              with CAP_SYS_ADMIN (a root view) it works without the flag
  *  flags       LOG and SPEC_ALLOW accepted; unknown flags and
- *              WAIT_KILLABLE_RECV EINVAL; NEW_LISTENER, TSYNC and
- *              TSYNC_ESRCH EINVAL on Renguin (TSYNC is R1c)
+ *              WAIT_KILLABLE_RECV EINVAL; NEW_LISTENER EINVAL on
+ *              Renguin; TSYNC and TSYNC_ESRCH accepted (R1c)
  *  checker     Linux's bpf_check_classic(), check_load_and_stores() and
  *              seccomp_check_filter(), case by case (see kCases)
  *  actions     ALLOW, ERRNO (and its clamping to 4095), LOG, TRACE and
@@ -538,10 +538,10 @@ child_flags(void* unused)
 		"WAIT_KILLABLE_RECV without NEW_LISTENER");
 	cexpect(install_flags(allow, 1, FLAG_TSYNC | FLAG_NEW_LISTENER), -EINVAL,
 		"TSYNC | NEW_LISTENER");
-	cexpect(install_flags(allow, 1, FLAG_TSYNC), sHost ? 0 : -EINVAL,
-		"TSYNC (R1c)");
-	cexpect(install_flags(allow, 1, FLAG_TSYNC_ESRCH), sHost ? 0 : -EINVAL,
-		"TSYNC_ESRCH (R1c)");
+	cexpect(install_flags(allow, 1, FLAG_TSYNC), 0, "TSYNC");
+	cexpect(install_flags(allow, 1, FLAG_TSYNC_ESRCH), 0, "TSYNC_ESRCH");
+	cexpect(install_flags(allow, 1, FLAG_TSYNC | FLAG_TSYNC_ESRCH), 0,
+		"TSYNC | TSYNC_ESRCH");
 	long listener = install_flags(allow, 1, FLAG_NEW_LISTENER);
 	if (sHost)
 		cexpect(listener >= 0, 1, "NEW_LISTENER gives a descriptor");

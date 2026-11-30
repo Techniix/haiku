@@ -103,6 +103,16 @@ programs += [ RenguinLinuxProgram libc-seccomp : libc-seccomp.c : libc
 # (docs/design/renguin-security-model.md sections 3.2-3.6).
 programs += [ RenguinLinuxProgram libc-seccomp-filter : libc-seccomp-filter.c
 	: libc : -static -pthread ] ;
+# batch 17 (R1c): SECCOMP_FILTER_FLAG_TSYNC and TSYNC_ESRCH, restarted calls
+# under a filter, TRAP's SIGSYS in handlers and with defer_signals, core
+# files of confined teams, the escaped name in the log
+# (docs/design/renguin-security-model.md sections 3.2, 3.5, 3.6, 6.1, 6.3).
+programs += [ RenguinLinuxProgram libc-seccomp-tsync : libc-seccomp-tsync.c
+	: libc : -static -pthread ] ;
+# libseccomp's own live tests, run as its tests/regression does (R1c,
+# security model section 8; root/build-libseccomp-tests.sh builds them).
+programs += [ RenguinLinuxProgram libseccomp-live : libseccomp-live.c : libc
+	: -static ] ;
 # Hard links as copies on BFS (batch 11).
 programs += [ RenguinLinuxProgram libc-link : libc-link.c : libc
 	: -static ] ;
@@ -253,6 +263,26 @@ actions BuildRenguinFlatpakRoot
 }
 BuildRenguinFlatpakRoot $(flatpakRoot) : $(flatpakInputs) ;
 
+# libseccomp's live tests (batch 17, R1c; root/build-libseccomp-tests.sh,
+# which documents them): libseccomp 2.6.0's tests/*-live-*.c built
+# statically against Debian 13's libseccomp.a (root/libseccomp.pins; under
+# 1 MB to download once), extracted beside the test programs, run by
+# linux/libseccomp-live.c (renguin_test, renguin.libseccomp_live).
+local libseccompTests = <renguin-linux>renguin-libseccomp-tests.tar.gz ;
+MakeLocate $(libseccompTests) : $(outputDir) ;
+local libseccompInputs = <renguin-root>build-libseccomp-tests.sh
+	<renguin-root>libseccomp.pins <renguin-root>unpack-deb.py ;
+SEARCH on $(libseccompInputs) = $(rootDir) ;
+Depends $(libseccompTests) : $(libseccompInputs) ;
+RENGUIN_ROOT_CACHE on $(libseccompTests)
+	= [ FDirName $(HAIKU_DOWNLOAD_DIR) renguin-linux-root ] ;
+
+actions BuildRenguinLibseccompTests
+{
+	sh $(2[1]) $(1) "$(HOST_CC)" $(2[2]) $(RENGUIN_ROOT_CACHE) $(2[3])
+}
+BuildRenguinLibseccompTests $(libseccompTests) : $(libseccompInputs) ;
+
 local expected = <renguin-linux-src>expected.txt ;
 SEARCH on $(expected) = $(linuxDir) ;
 
@@ -314,6 +344,8 @@ if $(CE_HARNESS) && $(TARGET_ARCH) = x86_64 {
 		: $(flatpakRoot) ;
 	ExtractArchiveToHaikuImage system non-packaged compat linux-roots debian
 		: $(debianRoot) ;
+	ExtractArchiveToHaikuImage system non-packaged data renguin-tests
+		: $(libseccompTests) ;
 	if $(chromiumRoot) {
 		ExtractArchiveToHaikuImage system non-packaged compat linux
 			: $(chromiumRoot) ;

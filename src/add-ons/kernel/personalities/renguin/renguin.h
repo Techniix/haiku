@@ -229,8 +229,9 @@ struct renguin_team {
 		// batch 17 (R1a): the confinement of a thread of this team that has
 		// no renguin_thread yet (its data is made on demand): the main
 		// thread after fork() (the forking thread's) or exec (the exec'ing
-		// thread's). Set before the team's first thread runs and never
-		// changed after; a thread's own data starts from it.
+		// thread's). Set before the team's first thread runs; after that
+		// only TSYNC (R1c) changes it, under the lock below, to a chain it
+		// is an ancestor of. A thread's own data starts from it.
 
 	// Directory FDs standing for /proc directories (procfs.cpp). The FD is
 	// open on an empty placeholder directory; getdents64 on it lists the
@@ -243,8 +244,10 @@ struct renguin_team {
 		char	path[48];		// "/proc", "/proc/123/fd", ...
 	} proc_dirs[16];
 
-	mutex	lock;				// guards threads, the program break (brk_*)
-								// and sigactions
+	mutex	lock;				// guards threads, the program break (brk_*),
+								// sigactions, and (R1c) every write of a
+								// confinement of the team and the copies
+								// that keep one (seccomp.cpp)
 	struct renguin_thread* threads;
 		// per-thread data of this team's threads (threads.cpp); freed with
 		// the team, whichever way its threads ended
@@ -286,9 +289,9 @@ struct renguin_thread {
 	bool		nice_set;			// nice_set
 	struct renguin_confinement confinement;
 		// batch 17 (R1a): this thread's seccomp mode and no_new_privs; R1b:
-		// its filter chain. Changed only by the thread itself (TSYNC, R1c,
-		// will be the one exception); read by the system call entry
-		// without a lock.
+		// its filter chain. Changed by the thread itself and by another
+		// thread's TSYNC (R1c), always under renguin_team::lock; read by
+		// the system call entry without a lock.
 };
 
 
@@ -461,6 +464,10 @@ int64		renguin_sys_msgctl(uint64 id, uint64 command, uint64 buffer);
 // section 3): no_new_privs, strict mode and the seccomp() entry
 struct renguin_confinement renguin_current_confinement();
 	// the calling thread's
+void		renguin_current_confinement_copy(
+				struct renguin_confinement* to);
+	// R1c: a consistent copy with a chain reference, read under the
+	// team's lock (TSYNC may change the calling thread's confinement)
 bool		renguin_thread_confinement(team_id team, thread_id thread,
 				struct renguin_confinement* confinement,
 				uint32* filterCount);
@@ -516,6 +523,12 @@ status_t	renguin_exec_take(team_id team, char* root, size_t size,
 				struct renguin_confinement* confinement);
 	// B_OK, B_ENTRY_NOT_FOUND (no record: root and confinement unchanged),
 	// or B_NOT_ALLOWED (a confined thread's exec of a native program)
+status_t	renguin_exec_refresh(team_id team,
+				const struct renguin_confinement* confinement);
+	// R1c: renguin_probe() of the team's own exec, once its other threads
+	// are gone: the record gets the exec'ing thread's confinement as it is
+	// now (another thread's TSYNC may have changed it after execve() made
+	// the record); a record is made for a confined thread that has none
 bool		renguin_exec_claim(team_id team, bool linuxImage);
 	// renguin_probe(): whether Renguin claims the image (a Linux one, or
 	// any image the team's confined exec must not start natively)

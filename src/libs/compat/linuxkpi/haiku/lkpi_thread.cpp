@@ -708,8 +708,9 @@ lkpi_jiffies_uninit(void)
 
 /* rtprio(2) for LinuxKPI's sched_set_fifo[_low]() (mt76 worker threads).
  * Haiku has no real-time FIFO class that is safe for a busy driver thread;
- * use normal priority, like lkpi_sched_prio(). (sys/rtprio.h
- * declares it without extern "C", so it is not included here.) */
+ * use normal priority, like lkpi_sched_prio(). The prototype is in
+ * freebsd/include/sys/rtprio.h (Renga's own MIT header); the forward
+ * declaration here keeps this file independent of the FreeBSD overlays. */
 struct rtprio;
 extern "C" int
 rtp_to_pri(struct rtprio* rtp, struct thread* td)

@@ -1,5 +1,5 @@
 /* Haiku overlay: extends compat/sys/priority.h with FreeBSD priority classes
- * (values as FreeBSD sys/priority.h), used by imported sys/rtprio.h. Mapping
+ * (values as FreeBSD sys/priority.h), used by sys/rtprio.h. Mapping
  * to Haiku thread priorities is in haiku/lkpi_thread.c (rtp_to_pri).
  * Copyright 2026, LinuxKPI_HaikuOS contributors. MIT. */
 #ifndef _LKPI_HAIKU_SYS_PRIORITY_H_

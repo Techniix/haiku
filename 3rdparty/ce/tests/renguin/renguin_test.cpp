@@ -72,6 +72,21 @@
 	                           0x027F: a signal handler's return gives
 	                           0x037F, not the stale 0x027F
 	  x87.debugger_initial_cw  the same through a debugger's get/set
+	  fpu_signal.<how>_<when>  (fix/native-signal-fpu) the x87 control
+	                           word and MXCSR after a signal handler: kept
+	                           (keep), not the handler's live ones (live),
+	                           the context's edited ones (edit); delivered
+	                           at a blocking read()'s return with
+	                           SA_RESTART (restart), without (eintr), and
+	                           by an interrupt (async). The handler's
+	                           context must show the program's values;
+	                           syscall_keep: kept across getuid() and a
+	                           blocking read() without a signal;
+	                           exec_initial: exec starts the program with
+	                           the initial ones; first_entry_signal,
+	                           thread_inherit, fork_inherit: a new thread
+	                           (also one signalled before it first runs)
+	                           and a fork child start with the creator's
 	  linux_command            the linux command's clean environment: the
 	                           Linux PATH, apk found, Wayland variables
 	  dyn.apk_update           apk update from a local repository on a
@@ -141,6 +156,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <fenv.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2073,6 +2089,597 @@ x87_debugger_check()
 }
 
 
+// fix/native-signal-fpu: the x87 control word and MXCSR are callee-saved
+// (SysV ABI), so a native signal handler's return must give the interrupted
+// code its own control state: kept when the handler leaves it alone, not
+// the handler's live changes, and the context's values when the handler
+// edits them (as on Linux). Three deliveries: at a blocking system call's
+// return with SA_RESTART (the call goes on after the handler) and without
+// (it fails with EINTR), and through an interrupt while the thread spins.
+
+enum {
+	FPU_SIGNAL_KEEP,	// the handler leaves the FPU alone
+	FPU_SIGNAL_LIVE,	// it loads other control words itself
+	FPU_SIGNAL_EDIT		// it changes the context's control words
+};
+
+enum {
+	FPU_DELIVERY_RESTART,
+	FPU_DELIVERY_EINTR,
+	FPU_DELIVERY_ASYNC
+};
+
+static const unsigned short kFpuProgramCw = 0x0E7F;
+	// round toward zero, 53-bit precision, all exceptions masked
+static const unsigned int kFpuProgramMxcsr = 0xFFC0;
+	// FTZ, round toward zero, all exceptions masked, DAZ
+static const unsigned short kFpuEditCw = 0x087F;
+	// round up, 24-bit precision
+static const unsigned int kFpuEditMxcsr = 0x5F80;
+	// round up
+static const unsigned short kFpuCwBits = 0x1F3F;
+	// the control word's defined bits
+static const unsigned int kFpuMxcsrStatus = 0x3F;
+	// MXCSR's exception flags: caller-saved, not compared
+
+static volatile int sFpuMode;
+static volatile int sFpuHandled;
+static volatile unsigned int sFpuContextCw;
+static volatile unsigned int sFpuContextMxcsr;
+static int sFpuPipe[2];
+static pthread_t sFpuTarget;
+
+
+struct fpu_signal_result {
+	unsigned int	cw_after;
+	unsigned int	mxcsr_after;
+	unsigned int	context_cw;
+	unsigned int	context_mxcsr;
+	int				handled;
+	int				read_result;
+	int				read_errno;
+};
+
+
+static void
+fpu_signal_handler(int, siginfo_t*, void* _context)
+{
+	ucontext_t* context = (ucontext_t*)_context;
+	sFpuContextCw = context->uc_mcontext.fpu.fp_fxsave.control;
+	sFpuContextMxcsr = context->uc_mcontext.fpu.fp_fxsave.mxcsr;
+	if (sFpuMode == FPU_SIGNAL_LIVE) {
+		unsigned short cw = 0x037F;
+		unsigned int mxcsr = 0x1F80;
+		asm volatile("fldcw %0" : : "m"(cw));
+		asm volatile("ldmxcsr %0" : : "m"(mxcsr));
+	} else if (sFpuMode == FPU_SIGNAL_EDIT) {
+		context->uc_mcontext.fpu.fp_fxsave.control = kFpuEditCw;
+		context->uc_mcontext.fpu.fp_fxsave.mxcsr = kFpuEditMxcsr;
+	}
+	sFpuHandled = 1;
+}
+
+
+//! The other thread: signals the target, then (for a read) writes a byte.
+static void*
+fpu_signal_sender(void* cookie)
+{
+	bool write = cookie != NULL;
+	usleep(150000);
+	pthread_kill(sFpuTarget, SIGUSR2);
+	if (write) {
+		usleep(150000);
+		char byte = 1;
+		::write(sFpuPipe[1], &byte, 1);
+	}
+	return NULL;
+}
+
+
+static void
+fpu_signal_child(int fd, int mode, int delivery)
+{
+	sFpuMode = mode;
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = fpu_signal_handler;
+	action.sa_flags = SA_SIGINFO
+		| (delivery == FPU_DELIVERY_RESTART ? SA_RESTART : 0);
+	sigaction(SIGUSR2, &action, NULL);
+	if (pipe(sFpuPipe) != 0)
+		_exit(7);
+	sFpuTarget = pthread_self();
+
+	pthread_t sender;
+	if (pthread_create(&sender, NULL, fpu_signal_sender,
+			delivery == FPU_DELIVERY_ASYNC ? NULL : (void*)1) != 0)
+		_exit(8);
+
+	fpu_signal_result result = {};
+	unsigned short cw = kFpuProgramCw;
+	unsigned int mxcsr = kFpuProgramMxcsr & mxcsr_mask();
+	asm volatile("fldcw %0" : : "m"(cw));
+	asm volatile("ldmxcsr %0" : : "m"(mxcsr));
+	if (delivery == FPU_DELIVERY_ASYNC) {
+		// no system call until the handler ran: it comes in an interrupt
+		// (system_time() reads the TSC in userland)
+		bigtime_t end = system_time() + 5000000;
+		while (!sFpuHandled && system_time() < end)
+			asm volatile("pause");
+	} else {
+		char byte;
+		result.read_result = read(sFpuPipe[0], &byte, 1);
+		result.read_errno = result.read_result < 0 ? errno : 0;
+	}
+	unsigned short cwAfter = 0;
+	unsigned int mxcsrAfter = 0;
+	asm volatile("fnstcw %0" : "=m"(cwAfter));
+	asm volatile("stmxcsr %0" : "=m"(mxcsrAfter));
+	result.cw_after = cwAfter;
+	result.mxcsr_after = mxcsrAfter;
+	result.context_cw = sFpuContextCw;
+	result.context_mxcsr = sFpuContextMxcsr;
+	result.handled = sFpuHandled;
+
+	pthread_join(sender, NULL);
+	write(fd, &result, sizeof(result));
+	_exit(0);
+}
+
+
+static void
+fpu_signal_check(int mode, int delivery)
+{
+	static const char* kModes[] = { "keep", "live", "edit" };
+	static const char* kDeliveries[] = { "restart", "eintr", "async" };
+	char name[64];
+	snprintf(name, sizeof(name), "fpu_signal.%s_%s", kModes[mode],
+		kDeliveries[delivery]);
+
+	int fds[2];
+	if (pipe(fds) != 0) {
+		report(name, false, "pipe: %s", strerror(errno));
+		return;
+	}
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		close(fds[0]);
+		fpu_signal_child(fds[1], mode, delivery);
+	}
+	close(fds[1]);
+	fpu_signal_result result = {};
+	bool ran = child >= 0
+		&& read(fds[0], &result, sizeof(result)) == sizeof(result);
+	close(fds[0]);
+	int status = -1;
+	while (child >= 0 && waitpid(child, &status, 0) < 0 && errno == EINTR)
+		;
+	if (!ran || !result.handled) {
+		report(name, false, "the probe did not finish (handler ran %d, "
+			"wait status %#x)", result.handled, status);
+		return;
+	}
+
+	unsigned int mask = mxcsr_mask();
+	unsigned int programMxcsr = kFpuProgramMxcsr & mask;
+	unsigned int wantCw = mode == FPU_SIGNAL_EDIT ? kFpuEditCw : kFpuProgramCw;
+	unsigned int wantMxcsr = mode == FPU_SIGNAL_EDIT
+		? kFpuEditMxcsr & mask : programMxcsr;
+	bool contextRight = (result.context_cw & kFpuCwBits)
+			== (kFpuProgramCw & kFpuCwBits)
+		&& (result.context_mxcsr & ~kFpuMxcsrStatus) == programMxcsr;
+	bool afterRight = (result.cw_after & kFpuCwBits) == (wantCw & kFpuCwBits)
+		&& (result.mxcsr_after & ~kFpuMxcsrStatus) == wantMxcsr;
+	bool readRight = delivery == FPU_DELIVERY_ASYNC
+		|| (delivery == FPU_DELIVERY_RESTART ? result.read_result == 1
+			: result.read_result < 0 && result.read_errno == EINTR);
+	report(name, contextRight && afterRight && readRight,
+		"after the return: FCW %#x MXCSR %#x (want %#x %#x); the handler's "
+		"context: FCW %#x MXCSR %#x (want the program's %#x %#x); read %d "
+		"(%s)", result.cw_after, result.mxcsr_after, wantCw, wantMxcsr,
+		result.context_cw, result.context_mxcsr, kFpuProgramCw, programMxcsr,
+		result.read_result, delivery == FPU_DELIVERY_ASYNC ? "no read"
+			: result.read_result < 0 ? strerror(result.read_errno) : "data");
+}
+
+
+//! The other thread of fpu_syscall_child(): writes a byte after a while.
+static void*
+fpu_syscall_writer(void*)
+{
+	usleep(150000);
+	char byte = 1;
+	write(sFpuPipe[1], &byte, 1);
+	return NULL;
+}
+
+
+/*!	No signal: the control words must survive a system call that returns
+	at once and one that blocks while another thread runs (on CPUs with
+	state beyond AVX the return reset them). Exit 0 when they did, else
+	1 (after getuid()) or 2 (after the blocking read()).
+*/
+static void
+fpu_syscall_child(int fd)
+{
+	if (pipe(sFpuPipe) != 0)
+		_exit(7);
+	pthread_t writer;
+	if (pthread_create(&writer, NULL, fpu_syscall_writer, NULL) != 0)
+		_exit(8);
+	unsigned short cw = kFpuProgramCw;
+	unsigned int mxcsr = kFpuProgramMxcsr & mxcsr_mask();
+	asm volatile("fldcw %0" : : "m"(cw));
+	asm volatile("ldmxcsr %0" : : "m"(mxcsr));
+
+	fpu_signal_result result = {};
+	getuid();
+	unsigned short cwAfter = 0;
+	unsigned int mxcsrAfter = 0;
+	asm volatile("fnstcw %0" : "=m"(cwAfter));
+	asm volatile("stmxcsr %0" : "=m"(mxcsrAfter));
+	result.context_cw = cwAfter;
+	result.context_mxcsr = mxcsrAfter;
+		// (the values after the quick call)
+	char byte;
+	result.read_result = read(sFpuPipe[0], &byte, 1);
+	asm volatile("fnstcw %0" : "=m"(cwAfter));
+	asm volatile("stmxcsr %0" : "=m"(mxcsrAfter));
+	result.cw_after = cwAfter;
+	result.mxcsr_after = mxcsrAfter;
+	result.handled = 1;
+	pthread_join(writer, NULL);
+	write(fd, &result, sizeof(result));
+	_exit(0);
+}
+
+
+static void
+fpu_syscall_check()
+{
+	const char* name = "fpu_signal.syscall_keep";
+	int fds[2];
+	if (pipe(fds) != 0) {
+		report(name, false, "pipe: %s", strerror(errno));
+		return;
+	}
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		close(fds[0]);
+		fpu_syscall_child(fds[1]);
+	}
+	close(fds[1]);
+	fpu_signal_result result = {};
+	bool ran = child >= 0
+		&& read(fds[0], &result, sizeof(result)) == sizeof(result);
+	close(fds[0]);
+	int status = -1;
+	while (child >= 0 && waitpid(child, &status, 0) < 0 && errno == EINTR)
+		;
+	if (!ran) {
+		report(name, false, "the probe did not finish (wait status %#x)",
+			status);
+		return;
+	}
+	unsigned int programMxcsr = kFpuProgramMxcsr & mxcsr_mask();
+	bool quickRight = (result.context_cw & kFpuCwBits)
+			== (kFpuProgramCw & kFpuCwBits)
+		&& (result.context_mxcsr & ~kFpuMxcsrStatus) == programMxcsr;
+	bool blockRight = (result.cw_after & kFpuCwBits)
+			== (kFpuProgramCw & kFpuCwBits)
+		&& (result.mxcsr_after & ~kFpuMxcsrStatus) == programMxcsr;
+	report(name, quickRight && blockRight && result.read_result == 1,
+		"after getuid(): FCW %#x MXCSR %#x; after a blocking read() (%d): "
+		"FCW %#x MXCSR %#x (want %#x %#x)", result.context_cw,
+		result.context_mxcsr, result.read_result, result.cw_after,
+		result.mxcsr_after, kFpuProgramCw, programMxcsr);
+}
+
+
+static const char* kFpuExecProbe = "--fpu-exec-probe";
+
+
+//! The program run by exec in fpu_exec_check(): exit 0 for the initial state.
+static int
+fpu_exec_probe()
+{
+	unsigned short cw = 0;
+	unsigned int mxcsr = 0;
+	asm volatile("fnstcw %0" : "=m"(cw));
+	asm volatile("stmxcsr %0" : "=m"(mxcsr));
+	printf("CE-INFO renguin: exec probe: FCW %#x MXCSR %#x\n", cw, mxcsr);
+	return (cw & kFpuCwBits) == (0x037F & kFpuCwBits)
+			&& (mxcsr & ~kFpuMxcsrStatus) == 0x1F80
+		? 0 : 1;
+}
+
+
+static void
+fpu_exec_child()
+{
+	image_info info;
+	int32 cookie = 0;
+	while (get_next_image_info(0, &cookie, &info) == B_OK) {
+		if (info.type != B_APP_IMAGE)
+			continue;
+		unsigned short cw = kFpuProgramCw;
+		unsigned int mxcsr = kFpuProgramMxcsr & mxcsr_mask();
+		asm volatile("fldcw %0" : : "m"(cw));
+		asm volatile("ldmxcsr %0" : : "m"(mxcsr));
+		char* arguments[] = { info.name, (char*)kFpuExecProbe, NULL };
+		execv(info.name, arguments);
+		_exit(9);
+	}
+	_exit(8);
+}
+
+
+static void
+fpu_exec_check()
+{
+	int status = in_child(fpu_exec_child);
+	report("fpu_signal.exec_initial",
+		WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		"wait status %#x (want exit 0: a program started by exec has the "
+		"initial x87 control word and MXCSR, not its caller's; 1 means it "
+		"had the caller's)", status);
+}
+
+
+// fix/native-signal-fpu, architect's decision of 2026-11-29: a new thread
+// (spawn_thread(), pthread_create()) and a fork child start with their
+// creator's x87 control word and MXCSR (POSIX, Linux); exec starts from the
+// initial ones (fpu_signal.exec_initial).
+
+static const unsigned short kFpuNoiseCw = 0x047F;
+	// round down, 24-bit precision: a third value, another thread's
+static const unsigned int kFpuNoiseMxcsr = 0x3F80;
+	// round down
+
+static volatile int sFpuNoiseStop;
+static volatile unsigned int sFpuEntryCw;
+static volatile unsigned int sFpuEntryMxcsr;
+static volatile int sFpuEntryRound;
+
+
+static bool
+fpu_words_are(unsigned int cw, unsigned int mxcsr, unsigned int wantCw,
+	unsigned int wantMxcsr)
+{
+	return (cw & kFpuCwBits) == (wantCw & kFpuCwBits)
+		&& (mxcsr & ~kFpuMxcsrStatus) == (wantMxcsr & mxcsr_mask());
+}
+
+
+static void
+fpu_read_words(unsigned int* cw, unsigned int* mxcsr)
+{
+	unsigned short control = 0;
+	unsigned int sse = 0;
+	asm volatile("fnstcw %0" : "=m"(control));
+	asm volatile("stmxcsr %0" : "=m"(sse));
+	*cw = control;
+	*mxcsr = sse;
+}
+
+
+static void
+fpu_load_words(unsigned short cw, unsigned int mxcsr)
+{
+	mxcsr &= mxcsr_mask();
+	asm volatile("fldcw %0" : : "m"(cw));
+	asm volatile("ldmxcsr %0" : : "m"(mxcsr));
+}
+
+
+//! Another thread of the team with a third value, so that a leak shows.
+static status_t
+fpu_noise_thread(void*)
+{
+	fpu_load_words(kFpuNoiseCw, kFpuNoiseMxcsr);
+	while (!sFpuNoiseStop)
+		asm volatile("pause");
+	return 0;
+}
+
+
+static void
+fpu_entry_handler(int, siginfo_t*, void* _context)
+{
+	ucontext_t* context = (ucontext_t*)_context;
+	sFpuContextCw = context->uc_mcontext.fpu.fp_fxsave.control;
+	sFpuContextMxcsr = context->uc_mcontext.fpu.fp_fxsave.mxcsr;
+	sFpuHandled = 1;
+}
+
+
+static status_t
+fpu_entry_thread(void*)
+{
+	unsigned int cw, mxcsr;
+	fpu_read_words(&cw, &mxcsr);
+	sFpuEntryCw = cw;
+	sFpuEntryMxcsr = mxcsr;
+	sFpuEntryRound = fegetround();
+	return 0;
+}
+
+
+/*!	fpu_signal.first_entry_signal: a thread created suspended and signalled
+	before it runs: the handler runs at its first entry to userland. Its
+	context and the thread's state after it must show the creator's words,
+	not another thread's (a noise thread with a third value spins on the
+	team's CPUs meanwhile) and not the initial ones.
+*/
+static void
+fpu_first_entry_child(int fd)
+{
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = fpu_entry_handler;
+	action.sa_flags = SA_SIGINFO;
+	sigaction(SIGUSR2, &action, NULL);
+
+	system_info info;
+	get_system_info(&info);
+	int noiseCount = info.cpu_count > 0 ? (int)info.cpu_count : 1;
+	if (noiseCount > 8)
+		noiseCount = 8;
+	thread_id noise[8];
+	for (int i = 0; i < noiseCount; i++) {
+		noise[i] = spawn_thread(fpu_noise_thread, "fpu noise",
+			B_NORMAL_PRIORITY, NULL);
+		resume_thread(noise[i]);
+	}
+	snooze(50000);
+
+	fpu_load_words(kFpuProgramCw, kFpuProgramMxcsr);
+	thread_id thread = spawn_thread(fpu_entry_thread, "fpu first entry",
+		B_NORMAL_PRIORITY, NULL);
+	fpu_signal_result result = {};
+	if (thread >= 0 && send_signal(thread, SIGUSR2) == B_OK
+		&& resume_thread(thread) == B_OK) {
+		status_t ignored;
+		wait_for_thread(thread, &ignored);
+	}
+	sFpuNoiseStop = 1;
+	for (int i = 0; i < noiseCount; i++) {
+		status_t ignored;
+		wait_for_thread(noise[i], &ignored);
+	}
+	result.handled = sFpuHandled;
+	result.context_cw = sFpuContextCw;
+	result.context_mxcsr = sFpuContextMxcsr;
+	result.cw_after = sFpuEntryCw;
+	result.mxcsr_after = sFpuEntryMxcsr;
+	write(fd, &result, sizeof(result));
+	_exit(0);
+}
+
+
+static void*
+fpu_entry_pthread(void*)
+{
+	fpu_entry_thread(NULL);
+	return NULL;
+}
+
+
+//! fpu_signal.thread_inherit: pthread_create() after fesetround() and MXCSR.
+static void
+fpu_thread_inherit_child(int fd)
+{
+	fpu_load_words(kFpuProgramCw, kFpuProgramMxcsr);
+	fesetround(FE_TOWARDZERO);
+		// (already the rounding of both words; as a program would do it)
+	pthread_t thread;
+	fpu_signal_result result = {};
+	if (pthread_create(&thread, NULL, fpu_entry_pthread, NULL) == 0) {
+		pthread_join(thread, NULL);
+		result.handled = 1;
+	}
+	result.cw_after = sFpuEntryCw;
+	result.mxcsr_after = sFpuEntryMxcsr;
+	result.read_result = sFpuEntryRound;
+	write(fd, &result, sizeof(result));
+	_exit(0);
+}
+
+
+//! fpu_signal.fork_inherit: the fork child's words.
+static void
+fpu_fork_inherit_child(int fd)
+{
+	fpu_load_words(kFpuProgramCw, kFpuProgramMxcsr);
+	pid_t child = fork();
+	if (child == 0) {
+		fpu_signal_result result = {};
+		unsigned int cw, mxcsr;
+		fpu_read_words(&cw, &mxcsr);
+		result.cw_after = cw;
+		result.mxcsr_after = mxcsr;
+		result.read_result = fegetround();
+		result.handled = 1;
+		write(fd, &result, sizeof(result));
+		_exit(0);
+	}
+	int status;
+	while (child > 0 && waitpid(child, &status, 0) < 0 && errno == EINTR)
+		;
+	_exit(0);
+}
+
+
+//! Runs \a function in a forked child and reads its result.
+static bool
+fpu_run_child(void (*function)(int), fpu_signal_result& result, int& status)
+{
+	int fds[2];
+	if (pipe(fds) != 0)
+		return false;
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		close(fds[0]);
+		function(fds[1]);
+	}
+	close(fds[1]);
+	bool ran = child >= 0
+		&& read(fds[0], &result, sizeof(result)) == sizeof(result);
+	close(fds[0]);
+	status = -1;
+	while (child >= 0 && waitpid(child, &status, 0) < 0 && errno == EINTR)
+		;
+	return ran && result.handled;
+}
+
+
+static void
+fpu_inherit_checks()
+{
+	fpu_signal_result result = {};
+	int status;
+	bool ran = fpu_run_child(fpu_first_entry_child, result, status);
+	report("fpu_signal.first_entry_signal", ran
+		&& fpu_words_are(result.context_cw, result.context_mxcsr,
+			kFpuProgramCw, kFpuProgramMxcsr)
+		&& fpu_words_are(result.cw_after, result.mxcsr_after, kFpuProgramCw,
+			kFpuProgramMxcsr),
+		"handler ran %d (wait status %#x); its context: FCW %#x MXCSR %#x; "
+		"the thread after it: FCW %#x MXCSR %#x (want the creator's %#x %#x; "
+		"another thread's are %#x %#x, the initial ones 0x37f 0x1f80)",
+		result.handled, status, result.context_cw, result.context_mxcsr,
+		result.cw_after, result.mxcsr_after, kFpuProgramCw,
+		kFpuProgramMxcsr & mxcsr_mask(), kFpuNoiseCw, kFpuNoiseMxcsr);
+
+	result = fpu_signal_result();
+	ran = fpu_run_child(fpu_thread_inherit_child, result, status);
+	report("fpu_signal.thread_inherit", ran
+		&& fpu_words_are(result.cw_after, result.mxcsr_after, kFpuProgramCw,
+			kFpuProgramMxcsr)
+		&& result.read_result == FE_TOWARDZERO,
+		"the new thread: FCW %#x MXCSR %#x, fegetround() %#x (want the "
+		"creator's %#x %#x, FE_TOWARDZERO %#x; wait status %#x)",
+		result.cw_after, result.mxcsr_after, result.read_result,
+		kFpuProgramCw, kFpuProgramMxcsr & mxcsr_mask(), FE_TOWARDZERO,
+		status);
+
+	result = fpu_signal_result();
+	ran = fpu_run_child(fpu_fork_inherit_child, result, status);
+	report("fpu_signal.fork_inherit", ran
+		&& fpu_words_are(result.cw_after, result.mxcsr_after, kFpuProgramCw,
+			kFpuProgramMxcsr)
+		&& result.read_result == FE_TOWARDZERO,
+		"the fork child: FCW %#x MXCSR %#x, fegetround() %#x (want the "
+		"parent's %#x %#x, FE_TOWARDZERO %#x; wait status %#x)",
+		result.cw_after, result.mxcsr_after, result.read_result,
+		kFpuProgramCw, kFpuProgramMxcsr & mxcsr_mask(), FE_TOWARDZERO,
+		status);
+}
+
+
 static void
 run_ia32_native_checks()
 {
@@ -2118,12 +2725,24 @@ run_ia32_native_checks()
 
 	x87_signal_check();
 	x87_debugger_check();
+
+	for (int mode = FPU_SIGNAL_KEEP; mode <= FPU_SIGNAL_EDIT; mode++) {
+		for (int delivery = FPU_DELIVERY_RESTART;
+				delivery <= FPU_DELIVERY_ASYNC; delivery++)
+			fpu_signal_check(mode, delivery);
+	}
+	fpu_syscall_check();
+	fpu_exec_check();
+	fpu_inherit_checks();
 }
 
 
 int
-main()
+main(int argc, char** argv)
 {
+	if (argc > 1 && strcmp(argv[1], kFpuExecProbe) == 0)
+		return fpu_exec_probe();
+
 	printf("CE-SUITE %s START\n", SUITE);
 	fflush(stdout);
 
@@ -2230,6 +2849,48 @@ main()
 			&& attributes.find("text/x-renguin") != std::string::npos,
 		"%s", one_line(attributes).c_str());
 	run("rm -f /tmp/renguin-xattr-native");
+
+	// batch 17 (R1c): libc-seccomp-tsync's logname part ran a program named
+	// "rg-<ESC>[7m-\-<0x01>" under a LOG filter for getppid; the kernel's
+	// seccomp line names it with those bytes escaped (seccomp.cpp,
+	// log_action()), never raw
+	// (syslog_daemon may write the line a little later: up to 20 s; read
+	// here, minimum images have no grep)
+	const char* kSyslog = "/boot/system/var/log/syslog";
+	const char* kEscaped = "(rg-\\x1b[7m-\\x5c-\\x01): system call 110 ";
+	const char* kRaw = "(rg-\x1b[7m-\\-\x01): system call 110 ";
+	bool escaped = false;
+	for (int attempt = 0; attempt < 20 && !escaped; attempt++) {
+		if (attempt > 0)
+			sleep(1);
+		escaped = file_has(kSyslog, kEscaped);
+	}
+	bool raw = file_has(kSyslog, kRaw);
+	report("seccomp_log_name", escaped && !raw,
+		"the name escaped in %s: %s; raw: %s", kSyslog,
+		escaped ? "yes" : "no", raw ? "yes" : "no");
+
+	// batch 17 (R1c, security model section 8): libseccomp's own live
+	// tests (root/build-libseccomp-tests.sh), run by libseccomp-live as its
+	// tests/regression does. The pass count is recorded and never goes
+	// down: 9 of its 11 lines since R1c (API level 4; the two USER_NOTIF
+	// tests need level 5 and are skipped, as on a Linux kernel without
+	// SECCOMP_FILTER_FLAG_NEW_LISTENER).
+	const int kLibseccompLivePassed = 9;
+	std::string live = run(std::string("cd ") + kWork + "/libseccomp && "
+		"timeout 300 ../libseccomp-live . 2>&1");
+	int livePassed = -1, liveFailed = -1, liveSkipped = -1, liveApi = -1;
+	size_t summary = live.rfind("libseccomp live: api ");
+	if (summary != std::string::npos) {
+		sscanf(live.c_str() + summary, "libseccomp live: api %d, %d passed, "
+			"%d failed, %d skipped", &liveApi, &livePassed, &liveFailed,
+			&liveSkipped);
+	}
+	report("libseccomp_live", liveFailed == 0
+			&& livePassed >= kLibseccompLivePassed,
+		"api %d, %d passed (at least %d), %d failed, %d skipped: %s",
+		liveApi, livePassed, kLibseccompLivePassed, liveFailed, liveSkipped,
+		one_line(live).c_str());
 
 	// batch 17 (R13a): which path libc-ia32's SYSCALL probes took
 	std::string path = run("cat /tmp/renguin-ia32-path 2>&1");
