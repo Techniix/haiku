@@ -13,6 +13,7 @@
 #include "HaikuSeat.h"
 #include "HaikuTextInput.h"
 #include "HaikuXdgDecoration.h"
+#include "HaikuServerDecoration.h"
 #include "RengaProtocols.h"
 #include "RengaClients.h"
 #include "HaikuGpuSync.h"
@@ -302,6 +303,8 @@ create_globals(struct wl_display* display)
 	Assert((seat = HaikuSeatGlobal::Create(display)) != NULL);
 	Assert(HaikuTextInputGlobal::Create(display, seat) != NULL);
 	Assert(HaikuXdgShell::Create(display) != NULL);
+	Assert(HaikuServerDecorationManagerGlobal::Create(display) != NULL);
+		// Renga (A-10): the server decoration interface GTK 3 uses
 }
 
 

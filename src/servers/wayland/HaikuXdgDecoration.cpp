@@ -3,9 +3,10 @@
  * Copyright 2026, Renga contributors. Distributed under the terms of the
  * MIT License.
  *
- * Since A-9 (2026-11-29) the only decoration protocol of the compositor:
- * KDE's org_kde_kwin_server_decoration (LGPL-2.1-or-later protocol file,
- * HaikuServerDecoration.cpp) was removed. The error handling follows
+ * A-9/A-10 (2026-11-29): KDE's LGPL protocol file is gone; the interface
+ * GTK 3 uses is served from Renga's own MIT description
+ * (HaikuServerDecoration.cpp), and on a toplevel with both protocols
+ * xdg-decoration decides. The error handling follows
  * wlroots' wlr_xdg_decoration_v1.c (MIT): protocol errors of
  * get_toplevel_decoration are posted on the manager. No code was copied.
  */

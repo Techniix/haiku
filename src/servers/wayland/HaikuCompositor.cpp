@@ -8,6 +8,7 @@
 #include "HaikuDataDeviceManager.h"
 #include "HaikuOutput.h"
 #include "RengaProtocols.h"
+#include "HaikuServerDecoration.h"
 #include "HaikuGpuSync.h"
 #include <unistd.h>
 #include <Window.h>
@@ -337,6 +338,8 @@ HaikuSurface::~HaikuSurface()
 
 	HaikuOutputSurfaceGone(this);
 	HaikuPointerConstraintsSurfaceGone(this);
+	HaikuServerDecorationSurfaceGone(fServerDecoration);
+	fServerDecoration = NULL;
 
 	HaikuSeatGlobal *seat = HaikuGetSeat(Client());
 	if (seat != NULL) {
@@ -454,12 +457,15 @@ void HaikuSurface::CallFrameCallbacks()
 
 bool HaikuSurface::WantsServerFrame()
 {
-	return fXdgDecorationMode == decorationServer;
+	if (fXdgDecorationMode != decorationNone)
+		return fXdgDecorationMode == decorationServer;
+	return fServerDecorationMode == decorationServer;
 }
 
 bool HaikuSurface::HasDecorationProtocol()
 {
-	return fXdgDecorationMode != decorationNone;
+	return fXdgDecorationMode != decorationNone
+		|| fServerDecorationMode != decorationNone;
 }
 
 void HaikuSurface::SetXdgDecorationMode(int32 mode)
@@ -467,6 +473,24 @@ void HaikuSurface::SetXdgDecorationMode(int32 mode)
 	if (mode == fXdgDecorationMode)
 		return;
 	fXdgDecorationMode = mode;
+	UpdateDecorationLook();
+	// The server decoration object (if any) reports the mode in effect.
+	// Not when the xdg-decoration object goes: that also happens while a
+	// client that went away is torn down, when no events may be sent.
+	if (mode != decorationNone)
+		HaikuServerDecorationModeChanged(fServerDecoration);
+}
+
+void HaikuSurface::SetServerDecorationMode(int32 mode)
+{
+	if (mode == fServerDecorationMode)
+		return;
+	fServerDecorationMode = mode;
+	UpdateDecorationLook();
+}
+
+void HaikuSurface::UpdateDecorationLook()
+{
 	// A window already on screen changes its look now; one not shown yet
 	// gets it at its first commit (XdgSurfaceHook::HandleCommit()).
 	if (fXdgSurface == NULL || fXdgSurface->Window() == NULL

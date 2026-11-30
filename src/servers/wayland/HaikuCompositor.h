@@ -12,6 +12,7 @@
 #include <optional>
 
 class HaikuXdgSurface;
+class HaikuServerDecoration;
 class HaikuSyncTimeline;
 class HaikuSyncobjSurface;
 class WaylandView;
@@ -43,6 +44,8 @@ public:
 private:
 	friend class HaikuXdgSurface;
 	friend class HaikuXdgToplevel;
+	friend class HaikuServerDecoration;
+	friend class HaikuServerDecorationManager;
 	friend class HaikuSubsurface;
 	friend class WaylandView;
 
@@ -127,6 +130,11 @@ private:
 
 	int32 fXdgDecorationMode = 0;
 		// Renga: DecorationMode from xdg-decoration (HaikuXdgDecoration.cpp)
+	int32 fServerDecorationMode = 0;
+		// Renga: DecorationMode from the server decoration interface GTK 3
+		// uses (HaikuServerDecoration.cpp, A-10)
+	HaikuServerDecoration *fServerDecoration{};
+	void UpdateDecorationLook();
 
 	friend class HaikuSyncobjSurface;
 	friend class HaikuSyncobjManager;
@@ -161,10 +169,13 @@ public:
 	HaikuSubsurface *Subsurface() {return fSubsurface;}
 	int32 XdgDecorationMode() const {return fXdgDecorationMode;}
 	void SetXdgDecorationMode(int32 mode);
+	void SetServerDecorationMode(int32 mode);
 	bool WantsServerFrame();
-		// Renga: xdg-decoration settled on Renga's frame (server_side)
+		// Renga: the decoration protocols settled on Renga's frame;
+		// xdg-decoration takes precedence over the server decoration
+		// interface (GTK 3) when a toplevel has both
 	bool HasDecorationProtocol();
-		// the surface's toplevel has an xdg-decoration object
+		// the surface has an object of either decoration protocol
 	HaikuSubsurface::SurfaceList &SurfaceList() {return fSurfaceList;}
 	void AttachWindow(BWindow *window);
 	void AttachView(BView *view);

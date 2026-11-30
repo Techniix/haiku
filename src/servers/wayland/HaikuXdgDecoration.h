@@ -3,15 +3,15 @@
 #include "XdgDecorationUnstableV1.h"
 
 
-/*	Renga: zxdg_decoration_manager_v1 (xdg-decoration-unstable-v1), the
-	compositor's only decoration protocol (A-9, 2026-11-29: KDE's
-	server-decoration protocol was removed). A toplevel with a decoration
+/*	Renga: zxdg_decoration_manager_v1 (xdg-decoration-unstable-v1); it
+	takes precedence over the server decoration interface GTK 3 uses
+	(HaikuServerDecoration.cpp) on a toplevel with both. A toplevel with a decoration
 	object gets Renga's window frame (server_side) when its client asks
 	for it, does not ask, or unsets its mode; a request for client_side is
 	answered with server_side while Renguin's switch "server_frames" is on
 	(the default) and honoured when it is off. A toplevel without a
-	decoration object has no frame: its client draws its own, as the
-	protocol says.
+	decoration object of either protocol has no frame: its client draws
+	its own.
 */
 class HaikuXdgToplevelDecoration;
 
