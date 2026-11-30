@@ -45,7 +45,14 @@
 	                      mode Server, the window has Renga's tab
 	  decoration_gtk3_client  it asks for Client (a header bar window):
 	                      mode Client, no tab, also with "server_frames" on
+	  decoration_gtk3_none    after Server, it asks for None: mode None,
+	                      no tab (as before A-9; review of #85)
 	  decoration_gtk3_release release: the window has no frame
+	  decoration_gtk3_lifetime the surface and toplevel destroyed while the
+	                      decoration object lives, then request_mode and
+	                      release; a second create on one surface; a
+	                      client leaving with live objects: the
+	                      compositor keeps running and answers
 	  decoration_both     (A-10) one toplevel with both protocols: the
 	                      server decoration object asks for Client, then
 	                      xdg-decoration (server_side) decides: tab, and
@@ -1256,6 +1263,22 @@ test_decoration_gtk3()
 		kde.mode == ORG_KDE_KWIN_SERVER_DECORATION_MODE_CLIENT && tab == 0,
 		"mode %u, window tab height %.0f", kde.mode, tab);
 
+	// None (no decoration at all): no frame, mode None (review of #85:
+	// it gave Renga's frame and reported Server)
+	org_kde_kwin_server_decoration_request_mode(decoration,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER);
+	wl_display_roundtrip(connection.display);
+	float serverTab = wait_for_tab(connection, kGtkTitle, true);
+	org_kde_kwin_server_decoration_request_mode(decoration,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_NONE);
+	wl_display_roundtrip(connection.display);
+	tab = wait_for_tab(connection, kGtkTitle, false);
+	report("decoration_gtk3_none", serverTab > 0
+			&& kde.mode == ORG_KDE_KWIN_SERVER_DECORATION_MODE_NONE
+			&& tab == 0,
+		"tab %.0f with Server; after None: mode %u, tab %.0f", serverTab,
+		kde.mode, tab);
+
 	org_kde_kwin_server_decoration_request_mode(decoration,
 		ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER);
 	wl_display_roundtrip(connection.display);
@@ -1273,6 +1296,82 @@ test_decoration_gtk3()
 	wl_buffer_destroy(buffer);
 	wl_display_roundtrip(connection.display);
 	wl_display_disconnect(connection.display);
+}
+
+
+/*!	Lifetimes of server decoration objects (review of #85): the surface
+	goes first, a second object for one surface, a client that leaves
+	with live objects.
+*/
+static void
+test_decoration_gtk3_lifetime()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("decoration_gtk3_lifetime", false,
+			"wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	org_kde_kwin_server_decoration_manager* manager
+		= (org_kde_kwin_server_decoration_manager*)connection.Bind(
+			"org_kde_kwin_server_decoration_manager",
+			&org_kde_kwin_server_decoration_manager_interface, 1);
+	if (compositor == NULL || wmBase == NULL || manager == NULL) {
+		report("decoration_gtk3_lifetime", false, "missing globals");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	team_id compositorTeam = be_roster->TeamFor(kCompositorSignature);
+
+	// 1. The surface and toplevel go first; the object is used after.
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	org_kde_kwin_server_decoration* orphan
+		= org_kde_kwin_server_decoration_manager_create(manager, surface);
+	wl_display_roundtrip(connection.display);
+	xdg_toplevel_destroy(toplevel);
+	xdg_surface_destroy(xdgSurface);
+	wl_surface_destroy(surface);
+	wl_display_roundtrip(connection.display);
+	org_kde_kwin_server_decoration_request_mode(orphan,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_CLIENT);
+	org_kde_kwin_server_decoration_request_mode(orphan, 7);
+		// unknown value: ignored
+	org_kde_kwin_server_decoration_release(orphan);
+	bool orphanOK = connection_ok(connection);
+
+	// 2. Two objects for one surface, both used; 3. the client leaves
+	// with the surface and both objects alive.
+	surface = wl_compositor_create_surface(compositor);
+	org_kde_kwin_server_decoration* first
+		= org_kde_kwin_server_decoration_manager_create(manager, surface);
+	org_kde_kwin_server_decoration* second
+		= org_kde_kwin_server_decoration_manager_create(manager, surface);
+	org_kde_kwin_server_decoration_request_mode(first,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_CLIENT);
+	org_kde_kwin_server_decoration_request_mode(second,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER);
+	bool twiceOK = connection_ok(connection);
+	wl_display_disconnect(connection.display);
+
+	// The compositor is the same team and still answers.
+	snooze(300000);
+	Connection after;
+	bool answers = connect(after) && connection_ok(after);
+	if (after.display != NULL)
+		wl_display_disconnect(after.display);
+	team_id teamAfter = be_roster->TeamFor(kCompositorSignature);
+	report("decoration_gtk3_lifetime", orphanOK && twiceOK && answers
+			&& teamAfter == compositorTeam,
+		"surface gone first: %s; two objects on one surface: %s; after the "
+		"client left: compositor team %d (was %d), answers %s",
+		orphanOK ? "ok" : "error", twiceOK ? "ok" : "error",
+		(int)teamAfter, (int)compositorTeam, answers ? "yes" : "no");
 }
 
 
@@ -2497,6 +2596,7 @@ main()
 	test_window(a);
 	test_decoration_none();
 	test_decoration_gtk3();
+	test_decoration_gtk3_lifetime();
 	test_decoration_both();
 	test_unshown_toplevel_gone();
 	test_decoration_twice();
