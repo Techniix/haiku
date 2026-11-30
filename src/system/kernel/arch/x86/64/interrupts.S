@@ -580,6 +580,13 @@ FUNCTION(x86_64_syscall_entry):
 	// On this return path it is possible that the frame has been modified,
 	// for example to execute a signal handler. In this case it is safer to
 	// return via IRET.
+	// A frame with FPU state (restore_signal_frame, a debugger's
+	// set_cpu_state) returns with it: sigreturn takes this path whenever a
+	// signal is pending, the call is restarted or a debugger is installed,
+	// and clearing only the vector registers here kept the handler's live
+	// x87 and MXCSR state and dropped the restored context (Renga).
+	cmpq	$0, IFRAME_fpu(%rbp)
+	jne		.Lrestore_fpu
 	CLEAR_FPU_STATE()
 	jmp .Liret
 
@@ -692,12 +699,15 @@ FUNCTION(x86_64_syscall_entry):
 FUNCTION_END(x86_64_syscall_entry)
 
 
-// A thread entering userland for the first time (or after a modified frame)
-// gets cleared vector registers, except threads of foreign ABI teams (see
-// foreign_personality.h): they get the FPU state their personality prepared
-// in Thread::arch_info::user_fpu_state, e.g. the state inherited from the
-// parent. The registers can't be relied on here: x86-64 Haiku does not
-// switch FPU state between threads that are inside the kernel.
+// A thread entering userland for the first time (a new thread, exec, a fork
+// child) gets cleared vector registers, except threads of foreign ABI teams
+// (see foreign_personality.h): they get the FPU state their personality
+// prepared in Thread::arch_info::user_fpu_state, e.g. the state inherited
+// from the parent. The registers can't be relied on here: x86-64 Haiku does
+// not switch FPU state between threads that are inside the kernel. (Renga:
+// x86_initial_return_to_userland() has loaded the native thread's x87
+// control word and MXCSR, its creator's or the initial ones, and emptied the
+// x87 registers; CLEAR_FPU_STATE() keeps the control words.)
 #define RETURN_TO_USERLAND_FPU_STATE() \
 	testl	$THREAD_FLAGS_FOREIGN_ABI, THREAD_flags(%r12); \
 	jz		5f; \
