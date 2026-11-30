@@ -49,6 +49,7 @@
 #include "linux_defs.h"
 
 #include <ctype.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -138,28 +139,25 @@ static renguin_userns sInitUserNS = {
 // Linux's userns_state_mutex: map writes and setgroups.
 static mutex sStateLock = MUTEX_INITIALIZER("renguin userns state");
 
-/*!	R2 review: how many namespaces a user may own, and their inode numbers.
+/*!	R2 review: how many user namespaces may exist, and their inode numbers.
 	Linux's max_user_namespaces (/proc/sys/user/max_user_namespaces) counts
-	the namespaces a user created, at every level (inc_user_namespaces()),
-	against a limit that defaults to half of max_threads; creating one
-	more fails with ENOSPC. Renguin's limit is per creating host user, the
-	same for all namespaces: kMaxUserNamespaces, far above what sandboxes
-	use (Chromium, bubblewrap and Flatpak make a few), and small enough to
-	bound the memory a team can pin (each namespace holds up to two maps of
-	340 lines). Inode numbers come from PROC_DYNAMIC_FIRST up and, after a
-	wrap, skip the ones in use, so a live namespace's number is never given
-	to another (Linux's ns_alloc_inum() takes a free one from an IDA).
+	the namespaces each user created, at every level (inc_user_namespaces()),
+	against a limit that defaults to half of max_threads; one more fails
+	with ENOSPC. Every Renga team runs as host user 0, so a per-user count
+	would be one pool anyway: Renguin counts all namespaces together against
+	kMaxUserNamespaces, of Linux's order of magnitude. A namespace costs
+	about 150 bytes plus its maps, which are kept at their written size
+	(write_map()); the limit bounds the total (about 130 MiB in the worst
+	case of every namespace holding two maps of 340 lines, which only a
+	privileged writer can make; a few MiB for ordinary one-line maps).
+	Inode numbers come from PROC_DYNAMIC_FIRST up and, after a wrap, skip
+	the ones in use, so a live namespace's number is never given to
+	another (Linux's ns_alloc_inum() takes a free one from an IDA).
 */
-static const int32 kMaxUserNamespaces = 1024;
-static const int32 kMaxNamespaceOwners = 64;
-
-struct owner_count {
-	uint32	uid;
-	int32	count;		// 0: a free slot
-};
+static const int32 kMaxUserNamespaces = 16384;
 
 static mutex sCountLock = MUTEX_INITIALIZER("renguin userns count");
-static owner_count sOwnerCounts[kMaxNamespaceOwners];
+static int32 sNamespaceCount = 0;
 static renguin_userns* sLiveList = NULL;
 static uint32 sNextInode = kFirstInode;
 static bool sInodesWrapped = false;
@@ -176,26 +174,16 @@ inode_in_use_locked(uint32 inode)
 }
 
 
-/*!	Counts \a ns against its owner's limit and gives it an inode number:
-	B_OK, or ENOSPC (the limit, or no owner slot left).
+/*!	Counts \a ns against the limit and gives it an inode number: B_OK, or
+	ENOSPC.
 */
 static status_t
 account_ns(renguin_userns* ns)
 {
 	MutexLocker locker(sCountLock);
-	owner_count* slot = NULL;
-	for (int32 i = 0; i < kMaxNamespaceOwners; i++) {
-		if (sOwnerCounts[i].count > 0 && sOwnerCounts[i].uid == ns->owner) {
-			slot = &sOwnerCounts[i];
-			break;
-		}
-		if (slot == NULL && sOwnerCounts[i].count == 0)
-			slot = &sOwnerCounts[i];
-	}
-	if (slot == NULL || slot->count >= kMaxUserNamespaces)
+	if (sNamespaceCount >= kMaxUserNamespaces)
 		return ENOSPC;
-	slot->uid = ns->owner;
-	slot->count++;
+	sNamespaceCount++;
 
 	uint32 inode;
 	do {
@@ -221,12 +209,7 @@ static void
 unaccount_ns(renguin_userns* ns)
 {
 	MutexLocker locker(sCountLock);
-	for (int32 i = 0; i < kMaxNamespaceOwners; i++) {
-		if (sOwnerCounts[i].count > 0 && sOwnerCounts[i].uid == ns->owner) {
-			sOwnerCounts[i].count--;
-			break;
-		}
-	}
+	sNamespaceCount--;
 	if (ns->live_previous != NULL)
 		ns->live_previous->live_next = ns->live_next;
 	else
@@ -1206,6 +1189,12 @@ write_map(proc_handle* handle, bool gid, char* text, size_t count,
 		}
 	}
 	if (result == 0) {
+		// kept at its written size: a one-line map costs 16 bytes, not
+		// the 4 KiB of 340 lines
+		id_map* shrunk = (id_map*)realloc(map,
+			offsetof(id_map, extents) + map->count * sizeof(id_extent));
+		if (shrunk != NULL)
+			map = shrunk;
 		__atomic_store_n(target, map, __ATOMIC_RELEASE);
 		map = NULL;
 		result = count;

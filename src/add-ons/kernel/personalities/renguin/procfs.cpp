@@ -1828,9 +1828,98 @@ struct proc_content {
 	char		link[kMaxProcPath];		// readlink() of /proc/<pid>/fd/<n>
 	char		reopen[kMaxProcPath];	// "": reopening it duplicates it
 	struct renguin_userns_handle* handle;
+	team_id		charged_team;	// whose budget \a charged is counted in
+	size_t		charged;
 };
 
 static const size_t kMaxWritableContent = 4096;
+
+
+/*!	R2 review (second round): what open /proc files may hold. Each keeps its
+	snapshot in kernel heap until its descriptor is freed, and descriptors
+	outlive their opener (fork(), SCM_RIGHTS), so the bytes are counted:
+	against the team that opened the file, kTeamContentBudget, and against
+	all teams together, kContentBudget. An open() past either fails with
+	ENOMEM, as Linux's does when seq_file cannot get memory; the bytes come
+	back when the descriptor is freed, whoever holds it last. A budget, not
+	a pageable area or generation per read: the snapshot stays what the
+	open saw (section 4.2's documented behaviour) and the reads stay
+	cheap, and the bound holds without depending on swap. A team charged
+	to the limit can still fork() children, each with a budget of its own,
+	so the global budget is the bound on what Linux teams can pin together;
+	it is far above what programs keep open (a /proc/self/maps is a few
+	KiB to a few hundred, read and closed).
+*/
+static const size_t kTeamContentBudget = 8 * 1024 * 1024;
+static const size_t kContentBudget = 64 * 1024 * 1024;
+static const size_t kContentOverhead = sizeof(proc_content) + 64;
+
+struct content_charge {
+	content_charge*	next;
+	team_id			team;
+	size_t			bytes;
+};
+
+static mutex sContentBudgetLock = MUTEX_INITIALIZER("renguin /proc budget");
+static content_charge* sContentCharges = NULL;
+static size_t sContentCharged = 0;
+
+
+//! Counts \a bytes for \a team: false (ENOMEM) past either budget.
+static bool
+charge_content(team_id team, size_t bytes)
+{
+	content_charge* fresh = (content_charge*)malloc(sizeof(content_charge));
+	MutexLocker locker(sContentBudgetLock);
+	content_charge* charge = sContentCharges;
+	while (charge != NULL && charge->team != team)
+		charge = charge->next;
+	size_t teamBytes = charge != NULL ? charge->bytes : 0;
+	if (bytes > kContentBudget - sContentCharged
+		|| bytes > kTeamContentBudget - teamBytes
+		|| (charge == NULL && fresh == NULL)) {
+		locker.Unlock();
+		free(fresh);
+		return false;
+	}
+	if (charge == NULL) {
+		charge = fresh;
+		fresh = NULL;
+		charge->team = team;
+		charge->bytes = 0;
+		charge->next = sContentCharges;
+		sContentCharges = charge;
+	}
+	charge->bytes += bytes;
+	sContentCharged += bytes;
+	locker.Unlock();
+	free(fresh);
+	return true;
+}
+
+
+static void
+uncharge_content(team_id team, size_t bytes)
+{
+	content_charge* gone = NULL;
+	{
+		MutexLocker locker(sContentBudgetLock);
+		sContentCharged -= bytes;
+		for (content_charge** link = &sContentCharges; *link != NULL;
+				link = &(*link)->next) {
+			content_charge* charge = *link;
+			if (charge->team != team)
+				continue;
+			charge->bytes -= bytes;
+			if (charge->bytes == 0) {
+				*link = charge->next;
+				gone = charge;
+			}
+			break;
+		}
+	}
+	free(gone);
+}
 
 
 static status_t
@@ -1850,6 +1939,7 @@ content_free(struct file_descriptor* descriptor)
 		renguin_userns_handle_free(content->handle);
 	mutex_destroy(&content->lock);
 	free(content->data);
+	uncharge_content(content->charged_team, content->charged);
 	free(content);
 }
 
@@ -2017,12 +2107,24 @@ open_content(const char* data, size_t size, uint64 access, bool writable,
 	bool closeOnExec, const struct stat* st, const char* link,
 	const char* reopen, struct renguin_userns_handle* handle)
 {
-	proc_content* content = (proc_content*)calloc(1, sizeof(proc_content));
-	if (content == NULL)
+	// the budget first: what the descriptor will hold, a writable file's
+	// room to grow included
+	team_id team = thread_get_current_thread()->team->id;
+	size_t charged = kContentOverhead + size
+		+ (writable ? kMaxWritableContent : 0);
+	if (!charge_content(team, charged))
 		return -LX_ENOMEM;
+	proc_content* content = (proc_content*)calloc(1, sizeof(proc_content));
+	if (content == NULL) {
+		uncharge_content(team, charged);
+		return -LX_ENOMEM;
+	}
+	content->charged_team = team;
+	content->charged = charged;
 	content->data = (char*)malloc(size > 0 ? size : 1);
 	if (content->data == NULL) {
 		free(content);
+		uncharge_content(team, charged);
 		return -LX_ENOMEM;
 	}
 	memcpy(content->data, data, size);
@@ -2039,6 +2141,7 @@ open_content(const char* data, size_t size, uint64 access, bool writable,
 		mutex_destroy(&content->lock);
 		free(content->data);
 		free(content);
+		uncharge_content(team, charged);
 		return -LX_ENOMEM;
 	}
 	content->handle = handle;
@@ -2060,6 +2163,7 @@ open_content(const char* data, size_t size, uint64 access, bool writable,
 		mutex_destroy(&content->lock);
 		free(content->data);
 		free(content);
+		uncharge_content(team, charged);
 		return renguin_encode(fd);
 	}
 	fd_set_close_on_exec(context, fd, closeOnExec);

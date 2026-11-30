@@ -495,11 +495,18 @@ except the single-threaded one.
   any readable file, and a team holding many descriptors evicted another team's handles. A reader
   that opened a map before it was written sees the snapshot from before. **Deviation:** Linux
   shows the map as it is at read time.
-- **Limit (R2 review).** A host user may own at most 1024 user namespaces at a time, at every level
-  together; one more fails with `ENOSPC`, as Linux's `max_user_namespaces` does (its default is
-  half of `max_threads`, and its count is per user too). The limit bounds the kernel memory a team
-  can pin (each namespace holds up to two maps of 340 lines); sandboxes use a few. Namespace inode
-  numbers are never reused while a namespace with that number is alive.
+- **Limit (R2 review).** At most 16384 user namespaces exist at a time, all levels together; one
+  more fails with `ENOSPC`, as Linux's `max_user_namespaces` does. Linux counts per user (its default
+  is half of `max_threads`); every Renga team runs as host user 0, so Renguin counts one pool, of
+  Linux's order of magnitude. The limit bounds the kernel memory all namespaces take together, not
+  what one team can pin: about 150 bytes each plus their maps, kept at their written size (about
+  130 MiB in the worst case of two 340-line maps each, which only a privileged writer can make).
+  Namespace inode numbers are never reused while a namespace with that number is alive.
+- **Open `/proc` files are budgeted (R2 review).** Each keeps its snapshot in kernel memory until
+  its descriptor is freed, and descriptors outlive their opener (`fork()`, `SCM_RIGHTS`), so the
+  bytes count against the opening team (8 MiB) and all teams together (64 MiB). An `open()` past
+  either fails with `ENOMEM`; the bytes come back when the last holder closes the descriptor.
+  **Deviation:** Linux generates the content at read time and pins none of it.
 
 **Inside the namespace:**
 
@@ -584,6 +591,12 @@ implement, fails with `EINVAL`.
 - The internal host-path strings Renguin uses today change to vnode-based calls inside a
   confinement: the `_user_exec` host path in exec.cpp, the procfs directory placeholder, and
   `renguin_root_prefix()` lookups.
+- Open items for R3, from the R2 review: `memfd_create()` (fds.cpp) still creates its file by
+  name in `/var/shared_memory` and unlinks it afterwards, so another team that polls the directory
+  can open it `O_RDWR` in between, as it could the old `/proc` snapshots; it gets the same
+  anonymous-descriptor design. `/proc` directory descriptors still open one fixed placeholder
+  directory, `/boot/system/cache/tmp/.renguin-proc-dir`, in a world-writable directory, and are
+  tracked by descriptor number; they become descriptors of Renguin's own too.
 - R3 touches the kernel's VFS (and R7's copy-on-write path in 5.2 the VM), which are protected
   paths: each such change follows the protected-path process.
 
@@ -1091,6 +1104,7 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | Raw sockets in a network namespace | `EPERM` | Section 4.4 |
 | `unshare(CLONE_FS)` or `CLONE_FILES` from a multi-threaded team | `EINVAL` | Haiku's teams share the working directory and the descriptors; Linux gives the calling thread its own copies. From a single-threaded team both change nothing, as on Linux. Section 4.1 |
 | A user namespace's map read through a descriptor opened before the write | The snapshot from the open | Linux shows the map at read time. Section 4.2 |
+| Open `/proc` files | Snapshots in kernel memory, budgeted: 8 MiB per opening team, 64 MiB in all; `ENOMEM` past it | Linux generates the content at read time. Section 4.2 |
 | `capget()` of another process, inside or into a user namespace | Reads as no capabilities | Another team's sets are not modelled across namespaces; the sets are only reported. Section 4.2 |
 | Attach by a filtered tracer to a less filtered team | Refused | Section 5.1 |
 | `chroot()` in the first table | Unprivileged | Section 4.3 |
