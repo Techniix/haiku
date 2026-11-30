@@ -78,6 +78,9 @@
  *               AT_SECURE 1, and glibc drops LD_PRELOAD; a plain exec: 0
  *  ipc_ids      IPC_STAT and signalfd's ssi_uid show the IDs as the
  *               namespace sees them; IPC_SET of an unmapped ID is EINVAL
+ *  proc_budget  a large /proc/self/maps opened again and again: ENOMEM once
+ *               the team's 8 MiB are spent (Linux: no limit), another team
+ *               still opens /proc files, and opens work after the close
  */
 
 #define _GNU_SOURCE
@@ -93,6 +96,7 @@
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/ipc.h>
+#include <sys/mman.h>
 #include <sys/msg.h>
 #include <sys/prctl.h>
 #include <sys/shm.h>
@@ -1992,6 +1996,74 @@ child_ipc_ids(void* argument)
 }
 
 
+/*!	Open /proc files hold their snapshots in kernel memory until their
+	descriptors go (R2 review, second round): a team that opens a large
+	/proc/self/maps again and again is refused with ENOMEM once its budget
+	is spent, another team still opens /proc files, and after the close the
+	opens work again. On Linux nothing is pinned: 256 opens all work.
+*/
+static int
+child_proc_budget(void* argument)
+{
+	static char text[1024 * 1024];
+	long size = 0;
+	for (int i = 0; i < 20000 && size < 300 * 1024; i++) {
+		void* page = mmap(NULL, 4096, i % 2 == 0 ? PROT_READ
+			: PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (page == MAP_FAILED)
+			return 2;
+		if (i % 500 == 499)
+			size = read_file("/proc/self/maps", text, sizeof(text));
+	}
+	if (size < 128 * 1024) {
+		fprintf(stderr, "FAIL %s: /proc/self/maps has only %ld bytes\n",
+			sPart, size);
+		return 3;
+	}
+
+	static int fds[256];
+	int count = 0;
+	long error = 0;
+	for (int i = 0; i < 256; i++) {
+		int fd = open("/proc/self/maps", O_RDONLY);
+		if (fd < 0) {
+			error = -errno;
+			break;
+		}
+		fds[count++] = fd;
+	}
+	if (sHost)
+		cexpect(error, 0, "256 opens of a large /proc/self/maps");
+	else {
+		cexpect(error, -ENOMEM, "opens past the budget");
+		if (count < 8 || count > 64) {
+			fprintf(stderr, "FAIL %s: %d opens of %ld bytes before ENOMEM, "
+				"want 8 to 64 (8 MiB)\n", sPart, count, size);
+			sChildFailures++;
+		}
+	}
+
+	pid_t pid = fork();
+	if (pid == 0) {
+		char status[4096];
+		_exit(read_file("/proc/self/status", status, sizeof(status)) > 0
+			? 0 : 1);
+	}
+	cexpect(wait_status(pid), 0, "another team's /proc open meanwhile");
+
+	for (int i = 0; i < count; i++)
+		close(fds[i]);
+	for (int i = 0; i < 8; i++) {
+		long again = read_file("/proc/self/maps", text, sizeof(text));
+		if (again <= 0) {
+			cexpect(again, 1, "an open after the close");
+			break;
+		}
+	}
+	return 0;
+}
+
+
 // #pragma mark -
 
 
@@ -2130,6 +2202,10 @@ main(int argc, char** argv)
 
 	begin_part("ipc_ids");
 	expect_exit(in_child(child_ipc_ids, NULL), 0, "the checks");
+	end_part();
+
+	begin_part("proc_budget");
+	expect_exit(in_child(child_proc_budget, NULL), 0, "the checks");
 	end_part();
 
 	if (sFailures == 0)
