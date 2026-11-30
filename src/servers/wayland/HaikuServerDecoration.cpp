@@ -11,9 +11,11 @@
  * 3rdparty/ce/PORTING.md):
  * - binding the manager sends default_mode Server: Renga draws frames;
  * - a new decoration object puts the surface in Server mode and sends
- *   mode Server; request_mode Server or Client is applied and answered
- *   with a mode event, request_mode None counts as the default (Server);
- * - Client is honoured also while Renguin's "server_frames" switch is on:
+ *   mode Server; request_mode Server, Client or None is applied and
+ *   answered with a mode event carrying that mode; None, like Client,
+ *   gives no frame (as before A-9); other values are ignored;
+ * - Renguin's "server_frames" switch affects xdg-decoration only: Client
+ *   is honoured here also while it is on:
  *   GTK 3 asks for Client for windows with a header bar, which it draws
  *   itself, and does not listen for the mode event, so forcing Server
  *   would give those windows two title bars;
@@ -42,6 +44,8 @@ class HaikuServerDecoration: public OrgKdeKwinServerDecoration {
 private:
 	friend void HaikuServerDecorationSurfaceGone(HaikuServerDecoration*);
 	HaikuSurface *fSurface;
+	uint32_t fMode = modeServer;
+		// the mode the client asked for (Server until it asks)
 
 public:
 	HaikuServerDecoration(HaikuSurface *surface): fSurface(surface) {}
@@ -128,8 +132,10 @@ void HaikuServerDecoration::Apply(uint32_t mode)
 {
 	if (fSurface == NULL)
 		return;
-	fSurface->SetServerDecorationMode(mode == modeClient
-		? HaikuSurface::decorationClient : HaikuSurface::decorationServer);
+	fMode = mode;
+	// None (no decoration at all) and Client both mean no Renga frame
+	fSurface->SetServerDecorationMode(mode == modeServer
+		? HaikuSurface::decorationServer : HaikuSurface::decorationClient);
 	SendEffectiveMode();
 }
 
@@ -137,14 +143,18 @@ void HaikuServerDecoration::SendEffectiveMode()
 {
 	if (fSurface == NULL)
 		return;
-	SendMode(fSurface->WantsServerFrame() ? modeServer : modeClient);
+	// xdg-decoration on the same toplevel decides; otherwise the mode
+	// in effect is the one the client asked for
+	if (fSurface->XdgDecorationMode() != HaikuSurface::decorationNone)
+		SendMode(fSurface->WantsServerFrame() ? modeServer : modeClient);
+	else
+		SendMode(fMode);
 }
 
 void HaikuServerDecoration::HandleRequestMode(uint32_t mode)
 {
-	if (mode > modeServer) {
-		wl_resource_post_error(ToResource(), 0, "invalid mode %u", mode);
+	// The interface defines no error for an unknown mode: ignore it.
+	if (mode > modeServer)
 		return;
-	}
 	Apply(mode);
 }

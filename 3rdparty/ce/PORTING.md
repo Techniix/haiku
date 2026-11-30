@@ -1645,16 +1645,20 @@ and native programs linked against a socket-transport libwayland-client.
     object gets server-side mode (Renga's frame) by default and after
     `unset_mode`; `set_mode(client_side)` is answered with server-side
     while Renguin's switch "server_frames" is on (default; Renguin
-    Manager) and honoured when it is off. A second decoration object for
+    Manager) and honoured when it is off. The switch applies to
+    xdg-decoration only. The compositor advertises version 1 although
+    the 1.49 XML describes version 2. A second decoration object for
     one toplevel is `already_constructed`, posted on the manager.
   - `org_kde_kwin_server_decoration_manager` version 1, the interface GTK 3
     uses, from Renga's own MIT description
     (`src/libs/wayland/protocols/renga-server-decoration.xml`, decision
     A-10; KDE's LGPL file was removed under A-9): `default_mode` Server;
     a decoration object puts the surface in Server mode; `request_mode`
-    Server or Client is applied and answered with `mode`. Client is
-    honoured also with "server_frames" on (GTK 3 asks for it for header
-    bar windows, which it draws itself). On a toplevel with both
+    Server, Client or None is applied and answered with `mode` (Client
+    and None: no frame); unknown values are ignored. The
+    "server_frames" switch affects xdg-decoration only: here the
+    client's request is followed, because GTK 3 asks for Client for
+    header bar windows, which it draws itself. On a toplevel with both
     protocols xdg-decoration decides, and `mode` reports its result.
   - Without an object of either protocol a toplevel has no frame and
     draws its own.

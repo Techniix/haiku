@@ -29,6 +29,10 @@ extern const struct wl_interface zxdg_decoration_manager_v1_interface;
 
 
 enum {
+	// Stays 1 although xdg-decoration-unstable-v1.xml (wayland-protocols
+	// 1.49) describes version 2: version 2 lets a decoration object be
+	// made after a buffer was attached and changes what destroying it
+	// does; this compositor implements version 1's behaviour.
 	XDG_DECORATION_VERSION = 1,
 };
 
