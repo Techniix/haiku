@@ -63,6 +63,21 @@
  *               new namespace whose map its parent writes
  *  setuid_file  a set-uid file is ignored under no_new_privs and when its
  *               owner is unmapped in the namespace; honoured otherwise
+ *
+ * Regressions of the R2 security review:
+ *
+ *  handle_race  a thread dup2()s a victim file onto the numbers new /proc
+ *               descriptors get while uid_map and ns/user are opened: the
+ *               victim's writes still write and its fstat() is its own
+ *  snapshot_names  another team, scanning the temporary directories while
+ *               /proc files are opened, finds and opens no snapshot file
+ *  handles_many another team holding 100 ns/user descriptors: a map write
+ *               and a setns() through earlier descriptors still work
+ *  at_secure    (Renguin only, RENGUIN_ROOT=1) a non-root user of a
+ *               namespace with a multi-ID map runs a set-uid root copy:
+ *               AT_SECURE 1, and glibc drops LD_PRELOAD; a plain exec: 0
+ *  ipc_ids      IPC_STAT and signalfd's ssi_uid show the IDs as the
+ *               namespace sees them; IPC_SET of an unmapped ID is EINVAL
  */
 
 #define _GNU_SOURCE
@@ -76,7 +91,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
+#include <sys/ipc.h>
+#include <sys/msg.h>
 #include <sys/prctl.h>
+#include <sys/shm.h>
+#include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -1570,6 +1590,408 @@ child_setuid_file(void* argument)
 }
 
 
+// #pragma mark - review regressions (R2 review)
+
+
+struct race_state {
+	volatile int stop;
+	int victim;
+	int target;
+};
+
+
+static void*
+dup2_racer(void* argument)
+{
+	struct race_state* state = (struct race_state*)argument;
+	while (!state->stop) {
+		// the number the next /proc descriptor gets: a duplicate of the
+		// victim there, then gone again
+		if (dup2(state->victim, state->target) == state->target)
+			close(state->target);
+		if (dup2(state->victim, state->target + 1) == state->target + 1)
+			close(state->target + 1);
+	}
+	return NULL;
+}
+
+
+/*!	A handle must belong to the open /proc file, not to whatever a racing
+	thread put at its descriptor number: before the review a dup2() of a
+	victim file onto the new number made the victim a map or ns/user file
+	for every team (its writes swallowed, its fstat() an nsfs one).
+*/
+static int
+child_handle_race(void* argument)
+{
+	char path[64];
+	snprintf(path, sizeof(path), "/tmp/rg-userns-victim-%d", (int)getpid());
+	int victim = open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
+	if (victim < 0)
+		return 2;
+	struct stat want;
+	if (fstat(victim, &want) != 0)
+		return 3;
+	int probe = open("/dev/null", O_RDONLY);
+	if (probe < 0)
+		return 4;
+	close(probe);
+
+	struct race_state state = { 0, victim, probe };
+	pthread_t thread;
+	if (pthread_create(&thread, NULL, dup2_racer, &state) != 0)
+		return 5;
+	int swallowed = 0, faked = 0;
+	time_t end = time(NULL) + 3;
+	for (int i = 0; i < 4000 && time(NULL) < end; i++) {
+		int fd = open(i % 2 == 0 ? "/proc/self/uid_map"
+			: "/proc/self/ns/user", i % 2 == 0 ? O_WRONLY : O_RDONLY);
+		if (fd >= 0)
+			close(fd);
+		char c = 'a' + i % 26;
+		if (pwrite(victim, &c, 1, i % 64) != 1 || write(victim, &c, 1) != 1)
+			swallowed++;
+		struct stat st;
+		if (fstat(victim, &st) != 0 || st.st_dev != want.st_dev
+			|| st.st_ino != want.st_ino || !S_ISREG(st.st_mode)) {
+			faked++;
+		}
+	}
+	state.stop = 1;
+	pthread_join(thread, NULL);
+	cexpect(swallowed, 0, "writes to the victim that failed");
+	cexpect(faked, 0, "fstat() of the victim not its own");
+
+	// and another team's view of it
+	pid_t pid = fork();
+	if (pid == 0) {
+		int fd = open(path, O_WRONLY);
+		_exit(fd >= 0 && write(fd, "x", 1) == 1 ? 0 : 1);
+	}
+	cexpect(wait_status(pid), 0, "another team's write to the victim");
+	close(victim);
+	unlink(path);
+	return 0;
+}
+
+
+struct scan_result {
+	int found;
+	int opened;
+};
+
+
+//! Entries of \a dir whose name a /proc snapshot had, opened if possible.
+static void
+scan_snapshots(const char* dir, struct scan_result* result)
+{
+	int fd = open(dir, O_RDONLY | O_DIRECTORY);
+	if (fd < 0)
+		return;
+	char buffer[4096];
+	long bytes;
+	while ((bytes = syscall(SYS_getdents64, fd, buffer, sizeof(buffer))) > 0) {
+		for (long offset = 0; offset < bytes;) {
+			struct {
+				uint64_t ino;
+				int64_t off;
+				unsigned short reclen;
+				unsigned char type;
+				char name[];
+			}* entry = (void*)(buffer + offset);
+			if (strncmp(entry->name, ".renguin-proc-", 14) == 0
+				&& strcmp(entry->name, ".renguin-proc-dir") != 0) {
+				result->found++;
+				char path[512];
+				snprintf(path, sizeof(path), "%s/%s", dir, entry->name);
+				int file = open(path, O_RDWR);
+				if (file >= 0) {
+					result->opened++;
+					close(file);
+				}
+			}
+			offset += entry->reclen;
+		}
+	}
+	close(fd);
+}
+
+
+/*!	No other team reaches an open /proc file by name: before the review
+	each was a temporary file, created by name and unlinked only after its
+	content was written and opened again.
+*/
+static int
+child_snapshot_names(void* argument)
+{
+	int toParent[2];
+	if (pipe(toParent) != 0)
+		return 2;
+	pid_t opener = fork();
+	if (opener == 0) {
+		close(toParent[0]);
+		send_byte(toParent[1]);
+		time_t end = time(NULL) + 3;
+		for (int i = 0; i < 4000 && time(NULL) < end; i++) {
+			int fd = open(i % 2 == 0 ? "/proc/self/status"
+				: "/proc/self/uid_map", i % 2 == 0 ? O_RDONLY : O_WRONLY);
+			if (fd >= 0)
+				close(fd);
+		}
+		_exit(0);
+	}
+	close(toParent[1]);
+	wait_byte(toParent[0]);
+	struct scan_result result = { 0, 0 };
+	for (int i = 0; i < 400; i++) {
+		scan_snapshots("/boot/system/cache/tmp", &result);
+		scan_snapshots("/tmp", &result);
+		int status;
+		if (waitpid(opener, &status, WNOHANG) == opener) {
+			opener = -1;
+			break;
+		}
+	}
+	if (opener > 0)
+		cexpect(wait_status(opener), 0, "the opener");
+	cexpect(result.found, 0, "snapshot files seen by name");
+	cexpect(result.opened, 0, "snapshot files opened by another team");
+	return 0;
+}
+
+
+/*!	A team holding many ns/user descriptors takes nothing from another:
+	before the review the handles were a global table of 64, the oldest
+	evicted, so the other team's map descriptor became read-only (EBADF)
+	and its ns/user descriptor no namespace (EINVAL).
+*/
+static int
+child_handles_many(void* argument)
+{
+	int toParent[2], toChild[2], toFlooder[2], fromFlooder[2];
+	if (pipe(toParent) != 0 || pipe(toChild) != 0 || pipe(toFlooder) != 0
+		|| pipe(fromFlooder) != 0) {
+		return 2;
+	}
+	pid_t target = fork();
+	if (target == 0) {
+		sChildFailures = 0;
+		cexpect(do_unshare(CLONE_NEWUSER), 0, "the target's unshare");
+		send_byte(toParent[1]);
+		wait_byte(toChild[0]);
+		cexpect(getuid(), 0, "the target's getuid() after the write");
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	wait_byte(toParent[0]);
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/uid_map", (int)target);
+	int map = open(path, O_WRONLY);
+	cexpect(map >= 0, 1, "opening the target's uid_map");
+	snprintf(path, sizeof(path), "/proc/%d/ns/user", (int)target);
+	int ns = open(path, O_RDONLY);
+	cexpect(ns >= 0, 1, "opening the target's ns/user");
+
+	pid_t flooder = fork();
+	if (flooder == 0) {
+		int count = 0;
+		for (int i = 0; i < 100; i++) {
+			if (open("/proc/self/ns/user", O_RDONLY) >= 0)
+				count++;
+		}
+		send_byte(fromFlooder[1]);
+		wait_byte(toFlooder[0]);
+		_exit(count == 100 ? 0 : 1);
+	}
+	wait_byte(fromFlooder[0]);
+
+	char text[64];
+	snprintf(text, sizeof(text), "0 %u 1", (unsigned)sUid);
+	cexpect(write_fd(map, text), (long)strlen(text),
+		"the map write after another team's 100 descriptors");
+	close(map);
+	pid_t joiner = fork();
+	if (joiner == 0) {
+		if (do_setns(ns, CLONE_NEWUSER) != 0)
+			_exit(1);
+		_exit(getuid() == 0 ? 0 : 2);
+	}
+	cexpect(wait_status(joiner), 0, "setns() after them");
+	close(ns);
+	send_byte(toFlooder[1]);
+	cexpect(wait_status(flooder), 0, "the flooder");
+	send_byte(toChild[1]);
+	cexpect(wait_status(target), 0, "the target");
+	return 0;
+}
+
+
+/*!	--secure-probe: its exit status says what the exec made of it: 1 for
+	AT_SECURE, 2 when LD_PRELOAD survived, 4 for effective ID 0.
+*/
+static int
+secure_probe(void)
+{
+	int result = 0;
+	if (getauxval(AT_SECURE) != 0)
+		result |= 1;
+	if (getenv("LD_PRELOAD") != NULL)
+		result |= 2;
+	if (geteuid() == 0)
+		result |= 4;
+	return result;
+}
+
+
+/*!	--secure-root (Renguin, RENGUIN_ROOT=1): a set-uid root copy of this
+	program, run by a non-root user of a namespace with a multi-ID map,
+	gets AT_SECURE (bprm->secureexec: the effective ID changed), and glibc
+	then drops LD_PRELOAD; a plain exec gets neither.
+*/
+static int
+secure_root(void)
+{
+	sPart = "at_secure";
+	sChildFailures = 0;
+	char copy[64];
+	snprintf(copy, sizeof(copy), "/tmp/rg-userns-secure-%d", (int)getpid());
+	int from = open("/proc/self/exe", O_RDONLY);
+	int to = open(copy, O_CREAT | O_WRONLY | O_TRUNC, 0755);
+	if (from < 0 || to < 0)
+		return 2;
+	char buffer[65536];
+	ssize_t bytes;
+	while ((bytes = read(from, buffer, sizeof(buffer))) > 0) {
+		if (write(to, buffer, bytes) != bytes)
+			return 3;
+	}
+	close(from);
+	close(to);
+	cexpect(call(chmod(copy, 04755)), 0, "chmod() of the root-owned copy");
+
+	int toChild[2], toParent[2];
+	if (pipe(toChild) != 0 || pipe(toParent) != 0)
+		return 4;
+	pid_t child = fork();
+	if (child == 0) {
+		if (do_unshare(CLONE_NEWUSER) != 0)
+			_exit(10);
+		send_byte(toParent[1]);
+		wait_byte(toChild[0]);
+		if (setgid(3) != 0 || setuid(5) != 0)
+			_exit(11);
+		char* environment[] = { (char*)"LD_PRELOAD=/rg-userns-none.so", NULL };
+		pid_t plain = fork();
+		if (plain == 0) {
+			execle(sSelf, sSelf, "--secure-probe", (char*)NULL, environment);
+			_exit(12);
+		}
+		int status = wait_status(plain);
+		if (!WIFEXITED(status) || WEXITSTATUS(status) != 2)
+			_exit(20 + (WIFEXITED(status) ? WEXITSTATUS(status) : 9));
+		execle(copy, copy, "--secure-probe", (char*)NULL, environment);
+		_exit(13);
+	}
+	wait_byte(toParent[0]);
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/gid_map", (int)child);
+	cexpect(write_file(path, "0 0 1\n1 5000 10\n"), 16, "the gid_map");
+	snprintf(path, sizeof(path), "/proc/%d/uid_map", (int)child);
+	cexpect(write_file(path, "0 0 1\n1 5000 10\n"), 16, "the uid_map");
+	send_byte(toChild[1]);
+	int status = wait_status(child);
+	// AT_SECURE, LD_PRELOAD dropped, effective ID 0
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 5) {
+		fprintf(stderr, "FAIL at_secure: status %#x: the plain exec gives "
+			"exit 2 (no AT_SECURE, LD_PRELOAD kept), the set-uid one exit 5 "
+			"(AT_SECURE, LD_PRELOAD dropped, euid 0); 20 + n is the plain "
+			"one's n\n", status);
+		sChildFailures++;
+	}
+	unlink(copy);
+	return sChildFailures > 0 ? 1 : 0;
+}
+
+
+static int
+child_at_secure(void* argument)
+{
+	char* environment[] = { (char*)"RENGUIN_ROOT=1", NULL };
+	execle(sSelf, sSelf, "--secure-root", (char*)NULL, environment);
+	return 3;
+}
+
+
+//! System V IPC and signalfd: IDs as the caller's namespace sees them.
+static void
+ipc_ids_check(uid_t uid, gid_t gid, const char* where)
+{
+	char what[128];
+	int shm = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+	cexpect(shm >= 0, 1, "shmget()");
+	struct shmid_ds ds;
+	memset(&ds, 0, sizeof(ds));
+	cexpect(call(shmctl(shm, IPC_STAT, &ds)), 0, "IPC_STAT");
+	snprintf(what, sizeof(what), "shm uid %s", where);
+	cexpect(ds.shm_perm.uid, uid, what);
+	snprintf(what, sizeof(what), "shm cuid %s", where);
+	cexpect(ds.shm_perm.cuid, uid, what);
+	snprintf(what, sizeof(what), "shm gid %s", where);
+	cexpect(ds.shm_perm.gid, gid, what);
+	cexpect(call(shmctl(shm, IPC_SET, &ds)), 0, "IPC_SET of its own IDs");
+	shmctl(shm, IPC_RMID, NULL);
+
+	int queue = msgget(IPC_PRIVATE, IPC_CREAT | 0600);
+	cexpect(queue >= 0, 1, "msgget()");
+	struct msqid_ds qs;
+	memset(&qs, 0, sizeof(qs));
+	cexpect(call(msgctl(queue, IPC_STAT, &qs)), 0, "msg IPC_STAT");
+	snprintf(what, sizeof(what), "msg uid %s", where);
+	cexpect(qs.msg_perm.uid, uid, what);
+	msgctl(queue, IPC_RMID, NULL);
+
+	sigset_t set;
+	sigemptyset(&set);
+	sigaddset(&set, SIGUSR1);
+	sigprocmask(SIG_BLOCK, &set, NULL);
+	int sfd = signalfd(-1, &set, 0);
+	cexpect(sfd >= 0, 1, "signalfd()");
+	kill(getpid(), SIGUSR1);
+	struct signalfd_siginfo info;
+	memset(&info, 0, sizeof(info));
+	cexpect(read(sfd, &info, sizeof(info)), (long)sizeof(info),
+		"reading the signalfd");
+	snprintf(what, sizeof(what), "ssi_uid %s", where);
+	cexpect(info.ssi_uid, uid, what);
+	close(sfd);
+	sigprocmask(SIG_UNBLOCK, &set, NULL);
+}
+
+
+static int
+child_ipc_ids(void* argument)
+{
+	ipc_ids_check(sUid, sGid, "outside");
+	if (become_root() != 0)
+		return 1;
+	ipc_ids_check(0, 0, "inside");
+
+	// an unmapped ID: EINVAL (ipc_update_perm())
+	int shm = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+	struct shmid_ds ds;
+	memset(&ds, 0, sizeof(ds));
+	shmctl(shm, IPC_STAT, &ds);
+	ds.shm_perm.uid = 5;
+	cexpect(call(shmctl(shm, IPC_SET, &ds)), -EINVAL,
+		"IPC_SET of an unmapped uid");
+	ds.shm_perm.uid = 0;
+	ds.shm_perm.gid = 5;
+	cexpect(call(shmctl(shm, IPC_SET, &ds)), -EINVAL,
+		"IPC_SET of an unmapped gid");
+	shmctl(shm, IPC_RMID, NULL);
+	return 0;
+}
+
+
 // #pragma mark -
 
 
@@ -1584,6 +2006,10 @@ main(int argc, char** argv)
 		return block_probe(argv[2]);
 	if (argc > 1 && strcmp(argv[1], "--root-probe") == 0)
 		return root_probe();
+	if (argc > 1 && strcmp(argv[1], "--secure-probe") == 0)
+		return secure_probe();
+	if (argc > 1 && strcmp(argv[1], "--secure-root") == 0)
+		return secure_root();
 	if (argc > 1 && strcmp(argv[1], "--host") == 0)
 		sHost = 1;
 	sUid = getuid();
@@ -1681,6 +2107,29 @@ main(int argc, char** argv)
 
 	begin_part("setuid_file");
 	expect_exit(in_child(child_setuid_file, NULL), 0, "the checks");
+	end_part();
+
+	begin_part("handle_race");
+	expect_exit(in_child(child_handle_race, NULL), 0, "the checks");
+	end_part();
+
+	begin_part("snapshot_names");
+	expect_exit(in_child(child_snapshot_names, NULL), 0, "the checks");
+	end_part();
+
+	begin_part("handles_many");
+	expect_exit(in_child(child_handles_many, NULL), 0, "the checks");
+	end_part();
+
+	begin_part("at_secure");
+	if (!sHost) {
+		expect_exit(in_child(child_at_secure, NULL), 0,
+			"the RENGUIN_ROOT writer");
+	}
+	end_part();
+
+	begin_part("ipc_ids");
+	expect_exit(in_child(child_ipc_ids, NULL), 0, "the checks");
 	end_part();
 
 	if (sFailures == 0)
