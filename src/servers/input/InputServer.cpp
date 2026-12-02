@@ -1182,7 +1182,7 @@ InputServer::EnqueueMethodMessage(BMessage* message)
 status_t
 InputServer::SetNextMethod(bool direction)
 {
-	gInputMethodListLocker.Lock();
+	BAutolock _(gInputMethodListLocker);
 
 	int32 index = gInputMethodList.IndexOf(fActiveMethod);
 	int32 oldIndex = index;
@@ -1203,8 +1203,6 @@ InputServer::SetNextMethod(bool direction)
 		method = (BInputServerMethod *)gInputMethodList.ItemAt(index);
 
 	SetActiveMethod(method);
-
-	gInputMethodListLocker.Unlock();
 	return B_OK;
 }
 
