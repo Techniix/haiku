@@ -1630,7 +1630,7 @@ InputServer::_EventLoop()
 void
 InputServer::_UpdateMouseAndKeys(EventList& events)
 {
-	for (int32 index = 0;BMessage* event = (BMessage*)events.ItemAt(index);
+	for (int32 index = 0; BMessage* event = (BMessage*)events.ItemAt(index);
 			index++) {
 		switch (event->what) {
 			case B_MOUSE_DOWN:
@@ -1680,6 +1680,7 @@ InputServer::_UpdateMouseAndKeys(EventList& events)
 					// this event isn't sent to the user
 					events.RemoveItemAt(index);
 					delete event;
+					index--;
 					continue;
 				}
 				break;
