@@ -19,6 +19,7 @@
 #include <algorithm>
 #include "linux_defs.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include <KernelExport.h>
@@ -29,31 +30,117 @@
 #include <team.h>
 #include <thread.h>
 #include <usergroup.h>
+#include <AutoDeleter.h>
+#include <util/AutoLock.h>
+#include <util/ThreadAutoLock.h>
 
 
 // #pragma mark - users and groups
 
 
+/*!	The three IDs of a set*id() call to host IDs: -1 stays -1 (no change);
+	R2: an ID the team's user namespace does not map fails (EINVAL, as
+	Linux's make_kuid() check).
+*/
+static bool
+host_ids(bool group, uint64 first, uint64 second, uint64 third,
+	uint32 host[3])
+{
+	const uint32 ids[3] = { (uint32)first, (uint32)second, (uint32)third };
+	for (int i = 0; i < 3; i++) {
+		if (ids[i] == (uint32)-1)
+			host[i] = (uint32)-1;
+		else if (!(group ? renguin_host_gid(ids[i], &host[i])
+				: renguin_host_uid(ids[i], &host[i]))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+
+static inline bool
+in_namespace()
+{
+	renguin_team* data = renguin_current_team();
+	return data != NULL && data->userns != NULL;
+}
+
+
+/*!	R2: Linux's privilege rule inside a user namespace other than the
+	first, where the capability is the namespace's (CAP_SETUID 7,
+	CAP_SETGID 6): without it, every ID given must be one of the current
+	real, effective and saved IDs; setuid() then changes only the effective
+	ID, and only to the real or saved one. Haiku's own rule (host uid 0 may
+	do anything) still applies on top.
+*/
+static int64
+set_ids(bool group, uint64 first, uint64 second, uint64 third, bool setAll)
+{
+	uint32 host[3];
+	if (!host_ids(group, first, second, third, host))
+		return -LX_EINVAL;
+	if (setAll && host[0] == (uint32)-1 && in_namespace())
+		return -LX_EINVAL;		// setuid(-1): no such ID
+	if (!in_namespace()) {
+		// batch 11: the ids a program sees (1000 for Renga's uid 0) back to
+		// Haiku's; a program that dropped to "its own" uid became uid 1000
+		// for real and lost access to everything (apk: "Unable to open
+		// log")
+		return renguin_encode(group
+			? _user_setresgid(host[0], host[1], host[2], setAll)
+			: _user_setresuid(host[0], host[1], host[2], setAll));
+	}
+
+	Team* team = thread_get_current_thread()->team;
+	uint32 old[3];
+	{
+		TeamLocker teamLocker(team);
+		old[0] = group ? team->real_gid : team->real_uid;
+		old[1] = group ? team->effective_gid : team->effective_uid;
+		old[2] = group ? team->saved_set_gid : team->saved_set_uid;
+	}
+	const bool privileged = renguin_capable(group ? 6 : 7);
+	if (setAll) {
+		if (privileged)
+			host[1] = host[2] = host[0];
+		else if (host[0] == old[0] || host[0] == old[2]) {
+			host[1] = host[0];
+			host[0] = host[2] = (uint32)-1;
+		} else
+			return -LX_EPERM;
+	} else if (!privileged) {
+		for (int i = 0; i < 3; i++) {
+			if (host[i] != (uint32)-1 && host[i] != old[0]
+				&& host[i] != old[1] && host[i] != old[2]) {
+				return -LX_EPERM;
+			}
+		}
+	}
+	status_t status = group
+		? _user_setresgid(host[0], host[1], host[2], false)
+		: _user_setresuid(host[0], host[1], host[2], false);
+	if (status != B_OK)
+		return renguin_encode(status);
+	if (!group) {
+		renguin_setuid_capabilities(renguin_linux_id(old[0]),
+			renguin_linux_id(old[1]), renguin_linux_id(old[2]));
+	}
+	return 0;
+}
+
+
 int64
 renguin_sys_setresuid(uint64 ruid, uint64 euid, uint64 suid, bool setAll)
 {
-	// batch 11: the ids a program sees (1000 for Renga's uid 0) back to
-	// Haiku's; a program that dropped to "its own" uid became uid 1000 for
-	// real and lost access to everything (apk: "Unable to open log")
-	return renguin_encode(_user_setresuid(
-		(uid_t)renguin_host_id((uint32)ruid),
-		(uid_t)renguin_host_id((uint32)euid),
-		(uid_t)renguin_host_id((uint32)suid), setAll));
+	return set_ids(false, ruid, euid, suid, setAll);
 }
 
 
 int64
 renguin_sys_setresgid(uint64 rgid, uint64 egid, uint64 sgid, bool setAll)
 {
-	return renguin_encode(_user_setresgid(
-		(gid_t)renguin_host_id((uint32)rgid),
-		(gid_t)renguin_host_id((uint32)egid),
-		(gid_t)renguin_host_id((uint32)sgid), setAll));
+	return set_ids(true, rgid, egid, sgid, setAll);
 }
 
 
@@ -72,28 +159,70 @@ renguin_sys_setfsuid(uint64 uid)
 int64
 renguin_sys_setfsgid(uint64 gid)
 {
-	return renguin_linux_id(thread_get_current_thread()->team->effective_gid);
+	return renguin_linux_gid(thread_get_current_thread()->team->effective_gid);
 }
 
 
+/*!	R2: inside a user namespace other than the first, the groups as its
+	gid_map shows them (unmapped ones as 65534).
+*/
 int64
 renguin_sys_getgroups(int64 count, uint64 list)
 {
 	if ((int32)count < 0)
 		return -LX_EINVAL;
 	// gid_t is 32 bits on both systems.
-	return renguin_encode(_user_getgroups((int32)count,
-		(gid_t*)(addr_t)list));
+	ssize_t result = _user_getgroups((int32)count, (gid_t*)(addr_t)list);
+	if (result <= 0 || count == 0 || !in_namespace())
+		return renguin_encode(result);
+	for (ssize_t i = 0; i < result; i++) {
+		uint32 gid;
+		uint64 address = list + i * sizeof(uint32);
+		if (renguin_copy_in(&gid, address, sizeof(gid)) != B_OK)
+			return -LX_EFAULT;
+		gid = renguin_linux_gid(gid);
+		if (renguin_copy_out(address, &gid, sizeof(gid)) != B_OK)
+			return -LX_EFAULT;
+	}
+	return result;
 }
 
 
+/*!	R2: inside a user namespace other than the first, Linux's
+	may_setgroups(): CAP_SETGID there, a written gid_map and setgroups not
+	denied (EPERM), then every group mapped (EINVAL).
+*/
 int64
 renguin_sys_setgroups(int64 count, uint64 list)
 {
+	if (in_namespace()) {
+		if (!renguin_capable(6) || !renguin_userns_setgroups_allowed())
+			return -LX_EPERM;
+	}
 	if ((int32)count < 0 || count > 65536)	// NGROUPS_MAX
 		return -LX_EINVAL;
+	if (!in_namespace() || count == 0) {
+		return renguin_encode(_user_setgroups((int32)count,
+			(const gid_t*)(addr_t)list));
+	}
+	uint32* groups = (uint32*)malloc(count * sizeof(uint32));
+	if (groups == NULL)
+		return -LX_ENOMEM;
+	MemoryDeleter groupsDeleter(groups);
+	if (renguin_copy_in(groups, list, count * sizeof(uint32)) != B_OK)
+		return -LX_EFAULT;
+	for (int64 i = 0; i < count; i++) {
+		if (!renguin_host_gid(groups[i], &groups[i]))
+			return -LX_EINVAL;
+	}
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	uint64 userGroups = renguin_scratch_put(&scratch, groups,
+		count * sizeof(uint32));
+	if (userGroups == 0)
+		return -LX_ENOMEM;
 	return renguin_encode(_user_setgroups((int32)count,
-		(const gid_t*)(addr_t)list));
+		(const gid_t*)(addr_t)userGroups));
 }
 
 

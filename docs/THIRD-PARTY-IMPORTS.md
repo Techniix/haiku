@@ -60,6 +60,13 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
   `sys/compat/linux/linux_misc.c`), no BSD has `TSYNC`, and Linux's `kernel/seccomp.c` (GPL-2.0) was
   used for semantics only. For the open Linux core files, FreeBSD's `sys/compat/linux/linux_elf.c`
   (BSD-3-Clause) and `sys/kern/imgact_elf.c` are the candidates to adapt.
+- Batch 17 R2 (user namespaces, `userns.cpp`): nothing imported. FreeBSD's Linuxulator has none:
+  `unshare` and `setns` are `DUMMY()` stubs (`ENOSYS`) in `sys/compat/linux/linux_dummy.c`, and its
+  `clone()` passes the other `CLONE_NEW*` flags by unchecked (only `clone3()`'s `CLONE_NEWTIME` is
+  refused, `linux_fork.c`; FreeBSD `493c84741c45`). gVisor's `pkg/sentry/kernel/auth` (Apache-2.0, Go)
+  models the same in user space and cannot go into a kernel module. Linux's
+  `kernel/user_namespace.c`, `kernel/nsproxy.c`, `security/commoncap.c` and `fs/exec.c` (GPL-2.0) were
+  used for semantics only.
 
 - `src/libs/wayland/protocols/renga-server-decoration.xml` (decision A-10, 2026-11-29) is an independent MIT
   description, in Renga's own words, of the wire interface `org_kde_kwin_server_decoration_manager` /

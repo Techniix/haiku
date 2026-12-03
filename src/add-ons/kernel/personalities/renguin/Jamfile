@@ -61,5 +61,6 @@ if $(TARGET_ARCH) = x86_64 {
 		vdso.cpp
 		xattr.cpp
 		seccomp.cpp
+		userns.cpp
 	;
 }

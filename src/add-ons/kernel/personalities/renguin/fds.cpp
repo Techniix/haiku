@@ -439,6 +439,19 @@ renguin_signalfd_read(int fd, uint64 buffer, uint64 count)
 			fields[2] = (uint32)-1;
 		else if (code == SI_TIMER)
 			fields[2] = (uint32)-2;
+		// ssi_uid: the sender's real uid as the reader's user namespace
+		// sees it (R2 review). As signal.cpp's siginfo conversion and
+		// Linux's signalfd_copyinfo(): only the layouts with a sender
+		// carry one (sent by a process, SIGCHLD, the rest), not a fault or
+		// SIGIO, whose field stays 0.
+		uint32 signal = fields[0];
+		if ((int32)fields[2] > 0 && (signal == LX_SIGSEGV
+				|| signal == LX_SIGBUS || signal == LX_SIGILL
+				|| signal == LX_SIGFPE || signal == LX_SIGTRAP
+				|| signal == LX_SIGIO)) {
+			fields[4] = 0;
+		} else
+			fields[4] = renguin_linux_id(fields[4]);
 		if (renguin_copy_out(buffer + offset, fields, sizeof(fields)) != B_OK)
 			return -LX_EFAULT;
 	}

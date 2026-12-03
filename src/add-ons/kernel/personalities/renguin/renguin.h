@@ -157,20 +157,52 @@ struct renguin_confinement {
 								// release ordering after filter, read with
 								// acquire ordering (renguin_syscall())
 	bool	no_new_privs;		// PR_SET_NO_NEW_PRIVS
+	bool	namespaced;			// R2: the team has been in a namespace other
+								// than the first (a user namespace today,
+								// R3/R4 add the other kinds). Never
+								// cleared (rule 2.5), inherited like the
+								// rest; TSYNC leaves it alone
 	struct renguin_seccomp_filter* filter;
 		// R1b: the newest filter of the chain (filter mode), else NULL
 };
 
 /*!	Whether a thread with \a confinement may exec only Linux programs
-	(section 6.2): a seccomp mode or no_new_privs. Namespaces (R2-R4) join
-	this rule when they exist.
+	(section 6.2): a seccomp mode, no_new_privs, or membership of any
+	namespace other than the first (R2).
 */
 static inline bool
 renguin_confined(const renguin_confinement& confinement)
 {
 	return confinement.seccomp_mode != RENGUIN_SECCOMP_MODE_DISABLED
-		|| confinement.no_new_privs;
+		|| confinement.no_new_privs || confinement.namespaced;
 }
+
+
+// R2 (docs/design/renguin-security-model.md sections 4.1 and 4.2): a user
+// namespace (userns.cpp). Reference-counted; a team's is on userns.cpp's
+// membership list, which holds the reference.
+struct renguin_userns;
+struct renguin_userns_handle;	// userns.cpp: what an open map, setgroups or
+								// ns/user file carries (procfs.cpp)
+struct file_descriptor;
+
+/*!	R2: what execve() hands the new program besides its root and its
+	confinement (path.cpp's record): the capability sets the exec
+	recomputes from, and the effective IDs from before the exec, which the
+	load puts back when a set-uid or set-gid bit is to be ignored
+	(section 4.2). \c valid is false when there was no record.
+*/
+struct renguin_exec_creds {
+	bool	valid;
+	uint64	bounding;
+	uint64	inheritable;
+	uint64	permitted;			// before the exec, for no_new_privs
+	uint32	securebits;
+	uint32	effective_uid;		// host IDs before the exec
+	uint32	effective_gid;
+};
+
+#define RENGUIN_ALL_CAPABILITIES	((1ULL << 41) - 1)	// CAP_LAST_CAP 40
 
 
 // Per-team data owned by the personality, hung off Team::personality_data.
@@ -213,6 +245,24 @@ struct renguin_team {
 	uint64	effective_dropped;		// (process.cpp): what was dropped from
 									// the permitted and effective sets;
 									// inherited on fork(), cleared on exec
+									// (R2: but for what the bounding set,
+									// SECBIT_NOROOT and no_new_privs keep
+									// from coming back)
+	uint64	cap_bounding;		// R2: the bounding set (PR_CAPBSET_DROP)
+	uint64	cap_inheritable;	// R2: the inheritable set (capset())
+	uint32	securebits;			// R2: PR_SET_SECUREBITS
+	struct renguin_userns* userns;
+		// R2: the team's user namespace, NULL for the first. Borrowed from
+		// userns.cpp's membership list (which holds the reference and
+		// outlives this data); changed only by the team itself while it is
+		// single-threaded (unshare(), setns()), under the lock below
+	uint64	ns_permitted;		// R2: the permitted and effective sets in
+	uint64	ns_effective;		// a user namespace other than the first,
+								// where they are kept as Linux keeps them
+								// (process.cpp); the first namespace's
+								// stay computed from the effective uid
+	bool	secure_exec;		// R2 review: AT_SECURE of the running
+								// program (renguin_exec_apply_creds())
 	uint32	umask;				// file creation mask. Haiku's kernel does not
 								// apply one (libroot does, in userland), so
 								// Renguin applies it for Linux programs
@@ -328,6 +378,10 @@ bool		renguin_is_linux_team(Team* team);
 status_t	renguin_team_forked(Team* parent, Team* child);
 int64		renguin_sys_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 				uint64 childTid, uint64 tls);
+int64		renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
+				uint64 childTid, uint64 tls, bool clone3);
+int64		renguin_clone_namespace_check(uint64 flags, bool clone3);
+	// R2: clone() and clone3() with their namespace flags
 int64		renguin_sys_fork();
 int64		renguin_sys_vfork();
 int64		renguin_sys_wait4(int64 pid, uint64 status, uint64 options,
@@ -340,6 +394,10 @@ int64		renguin_sys_execve(uint64 path, uint64 argv, uint64 envp);
 
 // threads.cpp
 status_t	renguin_team_threads_init(struct renguin_team* data);
+bool		renguin_team_single_threaded_locked(Team* team,
+				struct renguin_team* data);
+	// R2: no thread but the caller, none being made; the caller holds
+	// data->lock
 void		renguin_team_threads_free(struct renguin_team* data);
 void		renguin_thread_entering_userspace(Thread* thread, bool forked);
 struct renguin_thread* renguin_current_thread_data(bool create);
@@ -504,6 +562,63 @@ void		renguin_exec_refused(Team* team, const char* why);
 	// the entry check's value for a Linux thread without team data: the
 	// thread is killed (fail closed)
 
+// userns.cpp (R2, security model sections 4.1 and 4.2): user namespaces,
+// the ID maps and the views of IDs through them
+void		renguin_userns_init();
+void		renguin_userns_put(struct renguin_userns* ns);
+struct renguin_userns* renguin_userns_acquire(struct renguin_userns* ns);
+struct renguin_userns* renguin_team_userns(team_id team);
+	// the team's namespace with a reference (NULL: the first)
+struct renguin_userns* renguin_userns_member(team_id team);
+	// the same, borrowed: for the team's own data (renguin_load())
+status_t	renguin_userns_forked(team_id child, struct renguin_userns* ns);
+	// fork(): the child joins \a ns (NULL: the first); B_NO_MEMORY
+void		renguin_userns_team_gone(team_id team);
+	// the team died or left the personality (a native exec)
+status_t	renguin_userns_create_for_clone(struct renguin_userns** _ns);
+	// clone(CLONE_NEWUSER): a new namespace for the child, created with
+	// the caller's credentials (Linux's create_user_ns() checks)
+void		renguin_userns_enter_new(struct renguin_team* child, Team* team);
+	// fork hook: the clone()d child's data takes its new namespace's
+	// capabilities and confinement flag
+uint32		renguin_userns_level(const struct renguin_team* data);
+uint32		renguin_uid_view(const struct renguin_team* data, uint32 hostID);
+uint32		renguin_gid_view(const struct renguin_team* data, uint32 hostID);
+	// a host ID as the team sees it: the overflow ID 65534 when unmapped
+bool		renguin_uid_host(const struct renguin_team* data, uint32 linuxID,
+				uint32* _hostID);
+bool		renguin_gid_host(const struct renguin_team* data, uint32 linuxID,
+				uint32* _hostID);
+	// and back: false when the ID is not mapped (EINVAL for the callers)
+bool		renguin_userns_capable(int capability, struct renguin_userns* ns);
+	// Linux's ns_capable(ns, capability) for the calling team; ns NULL is
+	// its own namespace
+bool		renguin_userns_setgroups_allowed();
+	// setgroups() inside the calling team's namespace (may_setgroups())
+int64		renguin_sys_unshare(uint64 flags);
+int64		renguin_sys_setns(int fd, int type);
+int64		renguin_userns_proc_open(team_id pid, const char* name,
+				uint64 flags, const struct stat* st, const char* procPath);
+	// /proc/<pid>/uid_map, gid_map, setgroups (name; \a st and \a procPath
+	// are what fstat() and readlink() of the descriptor say), and ns/user
+	// ("ns"; both NULL)
+bool		renguin_userns_proc_stat(team_id pid, struct stat* st);
+	// what stat() of /proc/<pid>/ns/user, followed, reports
+int64		renguin_userns_ns_link(team_id pid, char* target, size_t size);
+int64		renguin_userns_handle_write(struct renguin_userns_handle* handle,
+				uint64 buffer, size_t count, off_t position);
+	// write() of a map or setgroups file at the open file's \a position
+	// (procfs.cpp's write hook, under its lock): the count or -errno
+void		renguin_userns_handle_free(struct renguin_userns_handle* handle);
+	// the descriptor holding \a handle is freed
+void		renguin_exec_apply_creds(Team* team, struct renguin_team* data,
+				const struct renguin_exec_creds* creds, int fd);
+	// renguin_load(): set-uid and set-gid bits ignored or honoured
+	// (section 4.2), and the capabilities recomputed (section 4.2)
+bool		renguin_may_read_team(team_id pid);
+	// the interim ptrace read check of /proc/<pid>/ns/user (section 6.2; R7
+	// brings the whole ptrace_may_access())
+
 // syscall.cpp
 void		renguin_syscall(struct iframe* frame);
 struct renguin_team* renguin_current_team();
@@ -518,9 +633,11 @@ const char*	renguin_root_prefix();
 // for Renguin and renguin_exec_take() then says B_NOT_ALLOWED, so the
 // kernel never starts it natively.
 status_t	renguin_exec_keep(team_id team, const char* root,
-				const struct renguin_confinement* confinement);
+				const struct renguin_confinement* confinement,
+				const struct renguin_exec_creds* creds = NULL);
 status_t	renguin_exec_take(team_id team, char* root, size_t size,
-				struct renguin_confinement* confinement);
+				struct renguin_confinement* confinement,
+				struct renguin_exec_creds* creds);
 	// B_OK, B_ENTRY_NOT_FOUND (no record: root and confinement unchanged),
 	// or B_NOT_ALLOWED (a confined thread's exec of a native program)
 status_t	renguin_exec_refresh(team_id team,
@@ -532,7 +649,9 @@ status_t	renguin_exec_refresh(team_id team,
 bool		renguin_exec_claim(team_id team, bool linuxImage);
 	// renguin_probe(): whether Renguin claims the image (a Linux one, or
 	// any image the team's confined exec must not start natively)
-void		renguin_exec_release_root(team_id team, bool dying);
+bool		renguin_exec_release_root(team_id team, bool dying);
+	// true when the team keeps its record for a Linux program's load (R2:
+	// its namespace membership stays then)
 int32		renguin_exec_root_count();
 int64		renguin_sys_chroot(uint64 path);
 bool		renguin_creates_shadow(int dirfd, uint64 userPath);
@@ -588,9 +707,14 @@ void		renguin_hardlink_settings(bool copy);
 void		renguin_user_settings(bool asUser);
 bool		renguin_user_default();
 uint32		renguin_linux_id(uint32 hostID);
-	// process.cpp, batch 11: an owner as the Linux program sees it
-uint32		renguin_host_id(uint32 linuxID);
-	// and back, for chown()
+	// process.cpp, batch 11: a user as the Linux program sees it; R2:
+	// through its user namespace's uid_map (renguin_uid_view())
+uint32		renguin_linux_gid(uint32 hostID);
+	// R2: a group, through the gid_map
+bool		renguin_host_uid(uint32 linuxID, uint32* _hostID);
+bool		renguin_host_gid(uint32 linuxID, uint32* _hostID);
+	// and back, for chown() and setuid() & co.; R2: false for an ID the
+	// namespace does not map (the callers return EINVAL)
 	// fsops.cpp, batch 11: hard links as copies on BFS (switch)
 uint64		renguin_user_path(struct renguin_scratch* scratch, uint64 userPath,
 				uint32 flags, status_t* _status,
@@ -733,6 +857,20 @@ int64		renguin_proc_readlink(const char* procPath, char* target,
 	// the target's length, or a negative Linux errno
 int64		renguin_proc_open(const char* procPath, uint64 linuxFlags);
 int64		renguin_proc_access(const char* procPath, int mode);
+int64		renguin_proc_content_fd(const char* content, size_t size,
+				uint64 access, bool closeOnExec, const struct stat* st,
+				const char* link, const char* reopen,
+				struct renguin_userns_handle* handle);
+	// R2: a new descriptor of an open /proc file holding \a content, with
+	// \a handle (owned by the descriptor on success), Linux access mode
+	// \a access, fstat() \a st, readlink() \a link and the /proc path
+	// that reopening it opens (NULL: it is duplicated)
+bool		renguin_proc_is_file_fd(int fd);
+	// an open /proc file of the calling team (fstatfs(): procfs)
+struct renguin_userns_handle* renguin_proc_userns_handle(int fd,
+				struct file_descriptor** _descriptor);
+	// the handle of the calling team's descriptor \a fd, NULL for any
+	// other; the caller then puts *_descriptor (put_fd())
 bool		renguin_proc_getdents(int fd, uint64 buffer, uint64 count,
 				int64* _result);
 bool		renguin_proc_lseek(int fd, int64 offset, int whence,
@@ -846,7 +984,17 @@ int64		renguin_sys_capget(uint64 header, uint64 data);
 int64		renguin_sys_capset(uint64 header, uint64 data);
 bool		renguin_capable(int capability);
 	// batch 17 (R1b): whether the calling team has \a capability
-	// (CAP_SYS_ADMIN is 21) in its effective set, as capget() reports it
+	// (CAP_SYS_ADMIN is 21) in its effective set, as capget() reports it;
+	// R2: in its own user namespace
+void		renguin_current_capabilities(uint64* _permitted,
+				uint64* _effective);
+	// R2: the calling team's sets, as capget() reports them
+int64		renguin_capability_prctl(int option, uint64 arg2);
+	// R2: PR_CAPBSET_READ, PR_CAPBSET_DROP, PR_GET/SET_SECUREBITS
+void		renguin_setuid_capabilities(uint32 oldReal, uint32 oldEffective,
+				uint32 oldSaved);
+	// R2: cap_emulate_setxuid() after setuid() & co. inside a namespace
+	// (IDs as the namespace sees them)
 int64		renguin_sys_geteuid();
 int64		renguin_sys_getgid();
 int64		renguin_sys_getegid();

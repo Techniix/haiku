@@ -108,6 +108,13 @@ renguin_sys_prctl(int option, uint64 arg2, uint64 arg3, uint64 arg4,
 		case 3:		// PR_GET_DUMPABLE
 			return 1;
 
+		// batch 17 (R2): the bounding set and the secure bits (process.cpp)
+		case 23:	// PR_CAPBSET_READ
+		case 24:	// PR_CAPBSET_DROP
+		case 27:	// PR_GET_SECUREBITS
+		case 28:	// PR_SET_SECUREBITS
+			return renguin_capability_prctl(option, arg2);
+
 		// batch 17 (R1a): no_new_privs and seccomp (seccomp.cpp). Option 38
 		// was accepted and ignored until then.
 		case 21:	// PR_GET_SECCOMP

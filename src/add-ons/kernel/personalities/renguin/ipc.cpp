@@ -143,25 +143,33 @@ static_assert(sizeof(linux_msqid64_ds) == 120, "msqid64_ds layout");
 static_assert(sizeof(linux_sembuf) == sizeof(struct sembuf), "sembuf");
 
 
+//! IPC_STAT: the IDs as the caller's user namespace sees them (R2 review;
+//! Linux's kernel_to_ipc64_perm(), from_kuid_munged(): 65534 unmapped).
 static void
 perm_from_haiku(const ipc_perm& perm, linux_ipc64_perm* _perm)
 {
 	memset(_perm, 0, sizeof(*_perm));
 	_perm->key = perm.key;
-	_perm->uid = perm.uid;
-	_perm->gid = perm.gid;
-	_perm->cuid = perm.cuid;
-	_perm->cgid = perm.cgid;
+	_perm->uid = renguin_linux_id(perm.uid);
+	_perm->gid = renguin_linux_gid(perm.gid);
+	_perm->cuid = renguin_linux_id(perm.cuid);
+	_perm->cgid = renguin_linux_gid(perm.cgid);
 	_perm->mode = perm.mode & 0777;
 }
 
 
-static void
+//! IPC_SET: the IDs through the caller's user namespace to host IDs; an
+//! unmapped one is EINVAL (Linux's ipc_update_perm()), false here.
+static bool
 perm_to_haiku(const linux_ipc64_perm& perm, ipc_perm* _perm)
 {
-	_perm->uid = perm.uid;
-	_perm->gid = perm.gid;
+	uint32 uid, gid;
+	if (!renguin_host_uid(perm.uid, &uid) || !renguin_host_gid(perm.gid, &gid))
+		return false;
+	_perm->uid = uid;
+	_perm->gid = gid;
 	_perm->mode = perm.mode & 0777;
+	return true;
 }
 
 
@@ -255,7 +263,8 @@ renguin_sys_shmctl(uint64 id, uint64 command, uint64 buffer)
 				linux_shmid64_ds linux;
 				if (renguin_copy_in(&linux, buffer, sizeof(linux)) != B_OK)
 					return -LX_EFAULT;
-				perm_to_haiku(linux.perm, &haiku.shm_perm);
+				if (!perm_to_haiku(linux.perm, &haiku.shm_perm))
+					return -LX_EINVAL;
 				if (user_memcpy((void*)(addr_t)user, &haiku, sizeof(haiku))
 						!= B_OK) {
 					return -LX_EFAULT;
@@ -418,7 +427,8 @@ renguin_sys_semctl(uint64 id, uint64 number, uint64 command, uint64 argument)
 				linux_semid64_ds linux;
 				if (renguin_copy_in(&linux, argument, sizeof(linux)) != B_OK)
 					return -LX_EFAULT;
-				perm_to_haiku(linux.perm, &haiku.sem_perm);
+				if (!perm_to_haiku(linux.perm, &haiku.sem_perm))
+					return -LX_EINVAL;
 				if (user_memcpy((void*)(addr_t)user, &haiku, sizeof(haiku))
 						!= B_OK) {
 					return -LX_EFAULT;
@@ -506,7 +516,8 @@ renguin_sys_msgctl(uint64 id, uint64 command, uint64 buffer)
 		linux_msqid64_ds linux;
 		if (renguin_copy_in(&linux, buffer, sizeof(linux)) != B_OK)
 			return -LX_EFAULT;
-		perm_to_haiku(linux.perm, &haiku.msg_perm);
+		if (!perm_to_haiku(linux.perm, &haiku.msg_perm))
+			return -LX_EINVAL;
 		haiku.msg_qbytes = linux.qbytes > 0xffffffff ? 0xffffffff
 			: (msglen_t)linux.qbytes;
 		if (user_memcpy((void*)(addr_t)user, &haiku, sizeof(haiku)) != B_OK)

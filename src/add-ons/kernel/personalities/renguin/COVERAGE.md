@@ -2,13 +2,14 @@
 
 What the renguin personality (`src/add-ons/kernel/personalities/renguin`)
 does with each x86-64 Linux system call, as of 2026-11-21 (batch 10;
-counts and `chroot` corrected 2026-11-28; `seccomp` added 2026-11-29). The numbers and names are
+counts and `chroot` corrected 2026-11-28; `seccomp` added 2026-11-29; `unshare` and `setns` added
+2026-11-29, batch 17 R2). The numbers and names are
 those of `abi/linux_syscall_names.h` (FreeBSD's `syscalls.master`,
 350 named entries, up to `map_shadow_stack`); the table comes from the dispatch in
 `syscall.cpp`. Roadmap F-27 keeps the plan; the harness's `renguin` suite
 tests what is listed as implemented (3rdparty/ce/README.md).
 
-- **Implemented** (243): handled, mostly on Haiku's own calls with Linux
+- **Implemented** (245): handled, mostly on Haiku's own calls with Linux
   structures, flags and errno values translated; event and memory
   descriptors (epoll, eventfd, timerfd, signalfd, inotify, memfd with
   seals) are Renga's own implementations (`fds.cpp`); sockets are Haiku's
@@ -19,7 +20,7 @@ tests what is listed as implemented (3rdparty/ce/README.md).
   attributes (`xattr.cpp`).
 - **Stubbed** (7): accepted without effect, or refused with a fixed error
   that Linux programs handle (in brackets).
-- **Missing** (100): -ENOSYS, logged once per program in the syslog
+- **Missing** (98): -ENOSYS, logged once per program in the syslog
   ("unimplemented Linux syscall").
 
 ## Implemented
@@ -34,7 +35,7 @@ tests what is listed as implemented (3rdparty/ce/README.md).
 `41 socket`, `42 connect`, `43 accept`, `44 sendto`, `45 recvfrom`
 `46 sendmsg`, `47 recvmsg`, `48 shutdown`, `49 bind`, `50 listen`
 `51 getsockname`, `52 getpeername`, `53 socketpair`, `54 setsockopt`
-`55 getsockopt`, `56 clone`, `57 fork`, `58 vfork`, `59 execve`, `60 exit`
+`55 getsockopt`, `56 clone` (R2: `CLONE_NEWUSER`), `57 fork`, `58 vfork`, `59 execve`, `60 exit`
 `61 wait4`, `62 kill`, `63 uname`, `72 fcntl`, `73 flock`, `74 fsync`
 `75 fdatasync`, `76 truncate`, `77 ftruncate`, `79 getcwd`, `80 chdir`
 `81 fchdir`, `82 rename`, `83 mkdir`, `84 rmdir`, `85 creat`, `86 link`
@@ -46,14 +47,16 @@ tests what is listed as implemented (3rdparty/ce/README.md).
 `114 setregid`, `115 getgroups`, `116 setgroups`, `117 setresuid`
 `118 getresuid`, `119 setresgid`, `120 getresgid`, `121 getpgid`
 `122 setfsuid`, `123 setfsgid`, `124 getsid`, `125 capget` and `126 capset`
-(batch 16: none for a normal user, all for root), `127 rt_sigpending`
+(batch 16: none for a normal user, all for root; R2: inside a user namespace
+the sets are kept as Linux keeps them), `127 rt_sigpending`
 `128 rt_sigtimedwait`, `129 rt_sigqueueinfo`, `130 rt_sigsuspend`
 `131 sigaltstack`, `132 utime`, `133 mknod`, `135 personality`
 `137 statfs`, `138 fstatfs`, `140 getpriority`, `141 setpriority`
 `142 sched_setparam`, `143 sched_getparam`, `144 sched_setscheduler`
 `145 sched_getscheduler`, `146 sched_get_priority_max`
 `147 sched_get_priority_min`, `148 sched_rr_get_interval`, `157 prctl`
-(batch 17: `PR_SET/GET_NO_NEW_PRIVS`, `PR_SET/GET_SECCOMP`)
+(batch 17: `PR_SET/GET_NO_NEW_PRIVS`, `PR_SET/GET_SECCOMP`; R2: `PR_CAPBSET_READ/DROP`,
+`PR_GET/SET_SECUREBITS`)
 `158 arch_prctl`, `160 setrlimit`, `162 sync`, `186 gettid`
 `187 readahead`, `200 tkill`, `201 time`, `202 futex`
 `203 sched_setaffinity`, `204 sched_getaffinity`, `213 epoll_create`
@@ -65,17 +68,19 @@ tests what is listed as implemented (3rdparty/ce/README.md).
 `260 fchownat`, `261 futimesat`, `262 newfstatat`, `263 unlinkat`
 `264 renameat`, `265 linkat`, `266 symlinkat`, `267 readlinkat`
 `268 fchmodat`, `269 faccessat`, `270 pselect6`, `271 ppoll`
+`272 unshare` (R2: `CLONE_NEWUSER`; the other kinds `EINVAL` until R3 and R4)
 `273 set_robust_list`, `274 get_robust_list`, `277 sync_file_range`
 `280 utimensat`, `281 epoll_pwait`, `282 signalfd`, `283 timerfd_create`
 `284 eventfd`, `285 fallocate`, `286 timerfd_settime`
 `287 timerfd_gettime`, `288 accept4`, `289 signalfd4`, `290 eventfd2`
 `291 epoll_create1`, `292 dup3`, `293 pipe2`, `294 inotify_init1`
 `295 preadv`, `296 pwritev`, `297 rt_tgsigqueueinfo`, `299 recvmmsg`
-`302 prlimit64`, `306 syncfs`, `307 sendmmsg`, `309 getcpu`
+`302 prlimit64`, `306 syncfs`, `307 sendmmsg`, `308 setns` (R2: user
+namespaces), `309 getcpu`
 `316 renameat2`, `317 seccomp` (batch 17: strict mode R1a,
-filter mode R1b; `TSYNC` is EINVAL until R1c), `318 getrandom`, `319 memfd_create`, `324 membarrier`
+filter mode R1b, `TSYNC` R1c), `318 getrandom`, `319 memfd_create`, `324 membarrier`
 `327 preadv2`
-`247 waitid`, `328 pwritev2`, `332 statx`, `435 clone3`,
+`247 waitid`, `328 pwritev2`, `332 statx`, `435 clone3` (R2: `CLONE_NEWUSER`),
 `436 close_range`, `439 faccessat2`
 `441 epoll_pwait2`, `452 fchmodat2`
 `29 shmget`, `30 shmat`, `31 shmctl`, `64 semget`, `65 semop`
@@ -109,10 +114,10 @@ privilege check and no mount table, see `docs/design/flatpak-and-steam-under-ren
 `243 mq_timedreceive`, `244 mq_notify`, `245 mq_getsetattr`
 `246 kexec_load`, `248 add_key`, `249 request_key`
 `250 keyctl`, `251 ioprio_set`, `252 ioprio_get`, `256 migrate_pages`
-`272 unshare`, `275 splice`, `276 tee`, `278 vmsplice`, `279 move_pages`
+`275 splice`, `276 tee`, `278 vmsplice`, `279 move_pages`
 `298 perf_event_open`, `300 fanotify_init`, `301 fanotify_mark`
 `303 name_to_handle_at`, `304 open_by_handle_at`, `305 clock_adjtime`
-`308 setns`, `310 process_vm_readv`, `311 process_vm_writev`, `312 kcmp`
+`310 process_vm_readv`, `311 process_vm_writev`, `312 kcmp`
 `313 finit_module`, `314 sched_setattr`, `315 sched_getattr`
 `320 kexec_file_load`, `321 bpf`, `322 execveat`
 `323 userfaultfd`, `329 pkey_mprotect`, `330 pkey_alloc`
@@ -130,10 +135,28 @@ Next, by use in the application ladder (F-27): `execveat`, `restart_syscall`; th
 message queues (`mq_*`), which Renga has natively and only need mapping; `copy_file_range` and
 `splice`/`tee` (coreutils, cat and cp fall back today); `pidfd_open`,
 `pidfd_send_signal`, `pidfd_getfd` (with F-52); `getdents` (old ABI);
-`ptrace` (gdb, strace; a kernel addition); `seccomp`'s `TSYNC` (R1c) and
-`unshare`/`setns` (sandboxes, Flatpak; docs/design/renguin-security-model.md); `io_uring` only if F-52 adds it.
+`ptrace` (gdb, strace; a kernel addition); the other namespace kinds for `unshare`/`setns`
+(R3, R4; docs/design/renguin-security-model.md); `io_uring` only if F-52 adds it.
 
 ## Beyond system calls
+
+- **User namespaces** (batch 17, R2, `userns.cpp`; security model sections 4.1 and 4.2):
+  `unshare(CLONE_NEWUSER)`, `clone()`/`clone3()` with it, `setns()` through
+  `/proc/<pid>/ns/user`; `/proc/<pid>/uid_map`, `gid_map` and `setgroups` with Linux's write rules
+  (one write, the opener's credentials, 340 lines, the unprivileged single line, `setgroups`
+  "deny"); IDs through the maps everywhere they cross (getuid & co., stat, `/proc` status,
+  `SO_PEERCRED`, `SCM_CREDENTIALS`, `si_uid`, chown and setuid & co., which refuse unmapped IDs);
+  capabilities inside kept as Linux keeps them and recomputed at exec, with the bounding set and
+  the secure bits; set-uid bits ignored under `no_new_privs` and for an owner unmapped in the
+  namespace. Haiku's own IDs never change by it: a team's power over Haiku is its host IDs'.
+  Labelled: the other `/proc/<pid>/ns/*` kinds and `setns()` for them (R3, R4);
+  `unshare(CLONE_FS)` and `CLONE_FILES` from a multi-threaded process (`EINVAL`: Haiku's teams
+  share them); the map and `setgroups` files are snapshots, like every open `/proc` file an
+  open file description of Renguin's own with no name, which carries the opener's handle (a
+  reader opened before a write sees the map from before it); `unshare(CLONE_SYSVSEM)` is
+  `EINVAL`; another process's capabilities read as none from or into a namespace;
+  `/proc/<pid>/ns/user` of another process is checked as the same user or `CAP_SYS_PTRACE`
+  until R7.
 
 - **Hard links on BFS are copies** (batch 11, switch `hardlink_copy` in the
   renguin driver settings and the Renguin Manager, on): BFS has no hard
