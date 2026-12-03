@@ -672,6 +672,7 @@ struct exec_root {
 	bool		claimed;
 	bool		refused;		// a confined exec of a non-Linux image
 	renguin_confinement confinement;
+	renguin_exec_creds creds;	// R2: capabilities and IDs before the exec
 	char		root[B_PATH_NAME_LENGTH];
 };
 
@@ -729,14 +730,20 @@ prune_exec_roots_locked()
 /*!	Records \a root (NULL or "": none) and \a confinement (NULL: none) as
 	what \a team's next program gets. Fails with B_NO_MEMORY rather than
 	lose either: execve() then fails, the program keeps running as it is.
+	R2: also \a creds (NULL: none), and a record is made whenever they are
+	not the defaults a new program would get anyway (a bounding set, an
+	inheritable set or secure bits), so that the load never loses them.
 */
 status_t
 renguin_exec_keep(team_id team, const char* root,
-	const renguin_confinement* confinement)
+	const renguin_confinement* confinement, const renguin_exec_creds* creds)
 {
 	bool confined = confinement != NULL && renguin_confined(*confinement);
+	bool special = creds != NULL && creds->valid
+		&& (creds->bounding != RENGUIN_ALL_CAPABILITIES
+			|| creds->inheritable != 0 || creds->securebits != 0);
 	exec_root* entry = NULL;
-	if ((root != NULL && root[0] != '\0') || confined) {
+	if ((root != NULL && root[0] != '\0') || confined || special) {
 		entry = (exec_root*)malloc(sizeof(exec_root));
 		if (entry == NULL)
 			return B_NO_MEMORY;
@@ -745,7 +752,11 @@ renguin_exec_keep(team_id team, const char* root,
 		entry->refused = false;
 		entry->confinement.seccomp_mode = RENGUIN_SECCOMP_MODE_DISABLED;
 		entry->confinement.no_new_privs = false;
+		entry->confinement.namespaced = false;
 		entry->confinement.filter = NULL;
+		memset(&entry->creds, 0, sizeof(entry->creds));
+		if (creds != NULL)
+			entry->creds = *creds;
 		if (confinement != NULL) {
 			// R1b: the entry holds a reference to the filter chain
 			renguin_confinement_copy(&entry->confinement, confinement);
@@ -765,6 +776,61 @@ renguin_exec_keep(team_id team, const char* root,
 		}
 	}
 	free_exec_root(old);
+	return B_OK;
+}
+
+
+/*!	R1c (security model section 3.6): renguin_probe() of \a team's own
+	exec, after the kernel has ended its other threads. The record made by
+	execve() has the confinement the exec'ing thread had then; another
+	thread's TSYNC may have changed it since (Linux keeps the two apart
+	with cred_guard_mutex, which exec holds and TSYNC takes). Now that no
+	other thread runs, \a confinement (the thread's, with a reference the
+	caller keeps) is final: the record gets a copy of it, and a confined
+	thread whose execve() made no record (it was not confined then) gets
+	one. Fails with B_NO_MEMORY only for a confined thread: the probe then
+	claims nothing, and the kernel asks renguin_native_exec_allowed(),
+	which refuses the exec.
+*/
+status_t
+renguin_exec_refresh(team_id team, const renguin_confinement* confinement)
+{
+	const bool confined = renguin_confined(*confinement);
+	exec_root* fresh = NULL;
+	if (confined) {
+		fresh = (exec_root*)malloc(sizeof(exec_root));
+		if (fresh == NULL)
+			return B_NO_MEMORY;
+		fresh->team = team;
+		fresh->claimed = false;
+		fresh->refused = false;
+		fresh->root[0] = '\0';
+		memset(&fresh->creds, 0, sizeof(fresh->creds));
+			// not valid: the IDs and capabilities execve() saw are not
+			// known; the load then gives the real IDs, refusing set-uid
+			// bits (userns.cpp)
+		renguin_confinement_copy(&fresh->confinement, confinement);
+	}
+
+	renguin_confinement old;
+	old.filter = NULL;
+	{
+		MutexLocker locker(sExecRootLock);
+		exec_root* entry = sExecRoots;
+		while (entry != NULL && entry->team != team)
+			entry = entry->next;
+		if (entry != NULL) {
+			old = entry->confinement;
+			renguin_confinement_copy(&entry->confinement, confinement);
+		} else if (fresh != NULL) {
+			fresh->next = sExecRoots;
+			sExecRoots = fresh;
+			sExecRootCount++;
+			fresh = NULL;
+		}
+	}
+	renguin_confinement_put(&old);
+	free_exec_root(fresh);
 	return B_OK;
 }
 
@@ -798,36 +864,42 @@ renguin_exec_claim(team_id team, bool linuxImage)
 }
 
 
-/*!	Moves \a team's pending root into \a root and its confinement into
-	\a confinement (both left unchanged when there is no entry).
+/*!	Moves \a team's pending root into \a root, its confinement into
+	\a confinement (both left unchanged when there is no entry) and, R2,
+	its credentials into \a creds (not valid when there is none).
 */
 status_t
 renguin_exec_take(team_id team, char* root, size_t size,
-	renguin_confinement* confinement)
+	renguin_confinement* confinement, renguin_exec_creds* creds)
 {
 	exec_root* entry;
 	{
 		MutexLocker locker(sExecRootLock);
 		entry = unlink_exec_root_locked(team);
 	}
+	memset(creds, 0, sizeof(*creds));
 	if (entry == NULL)
 		return B_ENTRY_NOT_FOUND;
 	bool refused = entry->refused;
 	strlcpy(root, entry->root, size);
 	*confinement = entry->confinement;
 		// with the entry's chain reference (R1b)
+	*creds = entry->creds;
 	free(entry);
 	return refused ? B_NOT_ALLOWED : B_OK;
 }
 
 
 /*!	The team's personality data is released: its entry goes, unless the
-	exec is loading a Linux program (claimed) and the team is alive.
+	exec is loading a Linux program (claimed) and the team is alive. R2:
+	returns whether it stays (the team's user namespace membership then
+	stays too, userns.cpp).
 */
-void
+bool
 renguin_exec_release_root(team_id team, bool dying)
 {
 	exec_root* entry = NULL;
+	bool kept = false;
 	{
 		MutexLocker locker(sExecRootLock);
 		for (exec_root* candidate = sExecRoots; candidate != NULL;
@@ -835,11 +907,14 @@ renguin_exec_release_root(team_id team, bool dying)
 			if (candidate->team == team) {
 				if (dying || !candidate->claimed)
 					entry = unlink_exec_root_locked(team);
+				else
+					kept = true;
 				break;
 			}
 		}
 	}
 	free_exec_root(entry);
+	return kept;
 }
 
 

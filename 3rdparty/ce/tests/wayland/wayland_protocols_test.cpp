@@ -34,6 +34,38 @@
 	                      server_side, the frame stays
 	  decoration_client   with the switch off, set_mode(client_side):
 	                      configure client_side, the window has no frame
+	  decoration_unset    (A-9) unset_mode: configure server_side (the
+	                      compositor's preference), the frame is back
+	  decoration_kde_offered (A-10) the server decoration interface GTK 3
+	                      uses (org_kde_kwin_server_decoration_manager,
+	                      from Renga's own MIT description) is offered
+	                      beside xdg-decoration
+	  decoration_gtk3_server (A-10) a GTK 3-style client (that interface
+	                      only) gets default_mode Server, asks for Server:
+	                      mode Server, the window has Renga's tab
+	  decoration_gtk3_client  it asks for Client (a header bar window):
+	                      mode Client, no tab, also with "server_frames" on
+	  decoration_gtk3_none    after Server, it asks for None: mode None,
+	                      no tab (as before A-9; review of #85)
+	  decoration_gtk3_release release: the window has no frame
+	  decoration_gtk3_lifetime the surface and toplevel destroyed while the
+	                      decoration object lives, then request_mode and
+	                      release; a second create on one surface; a
+	                      client leaving with live objects: the
+	                      compositor keeps running and answers
+	  decoration_both     (A-10) one toplevel with both protocols: the
+	                      server decoration object asks for Client, then
+	                      xdg-decoration (server_side) decides: tab, and
+	                      the mode event reports Server
+	  decoration_none     (A-9) a toplevel without a decoration object (a
+	                      client that knows neither protocol) has no
+	                      frame: it draws its own
+	  decoration_twice    (A-9) a second get_toplevel_decoration for the
+	                      same toplevel is the already_constructed error,
+	                      posted on the manager (as in wlroots)
+	  unshown_toplevel_gone (A-9 runs) a toplevel destroyed before it was
+	                      ever shown takes its compositor window with it
+	                      (it stayed, and quitting the compositor hung)
 	  fractional_scale    preferred_scale is 120 (1.0) unless fractional
 	                      scaling is on (batch 11)
 	  resize_*            (batch 11) a toplevel without window geometry
@@ -109,6 +141,7 @@
 #include <wayland-egl-backend.h>
 #include "xdg-shell-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
+#include "renga-server-decoration-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "idle-inhibit-unstable-v1-client-protocol.h"
@@ -274,6 +307,17 @@ test_globals(Connection& connection)
 	report("globals", missing.empty(), "%zu globals%s%s",
 		connection.globals.size(), missing.empty() ? "" : "; missing: ",
 		missing.c_str());
+
+	// A-10 (2026-11-29): the server decoration interface GTK 3 uses is
+	// offered again (Renga's own MIT description), beside xdg-decoration.
+	report("decoration_kde_offered",
+		connection.Version("org_kde_kwin_server_decoration_manager") == 1
+			&& connection.Has("zxdg_decoration_manager_v1"),
+		"org_kde_kwin_server_decoration_manager %s, "
+		"zxdg_decoration_manager_v1 %s",
+		connection.Has("org_kde_kwin_server_decoration_manager")
+			? "offered" : "absent",
+		connection.Has("zxdg_decoration_manager_v1") ? "offered" : "absent");
 
 	uint32 wmBase = connection.Version("xdg_wm_base");
 	uint32 seat = connection.Version("wl_seat");
@@ -598,9 +642,9 @@ static void wm_ping(void*, xdg_wm_base* base, uint32_t serial)
 static const xdg_wm_base_listener kWmBaseListener = { wm_ping };
 
 
-//! The compositor's window with our title: its tab height, or -1.
+//! The compositor's window with \a title: its tab height, or -1.
 static float
-window_tab_height()
+window_tab_height(const char* title = kTitle)
 {
 	team_id team = be_roster->TeamFor(kCompositorSignature);
 	int32 count = 0;
@@ -610,7 +654,7 @@ window_tab_height()
 		client_window_info* info = get_window_info(tokens[i]);
 		if (info == NULL)
 			continue;
-		if (strcmp(info->name, kTitle) == 0 && !info->is_mini
+		if (strcmp(info->name, title) == 0 && !info->is_mini
 			&& info->show_hide_level <= 0)
 			tab = info->tab_height;
 		free(info);
@@ -785,6 +829,25 @@ test_window(Connection& connection)
 		"configure mode %u (%d configures), window tab height %.0f",
 		state.decorationMode, state.decorationConfigures, noTab);
 
+	// A-9: unset_mode leaves the choice to the compositor: Renga's frame.
+	state.configured = false;
+	int configuresBefore = state.decorationConfigures;
+	zxdg_toplevel_decoration_v1_unset_mode(decoration);
+	dispatch_until(connection.display, 3000000, &state.configured);
+	xdg_surface_ack_configure(xdgSurface, state.serial);
+	wl_surface_commit(surface);
+	float unsetTab = -1;
+	for (int i = 0; i < 20 && unsetTab <= 0; i++) {
+		dispatch_until(connection.display, 100000, NULL);
+		unsetTab = window_tab_height();
+	}
+	report("decoration_unset", state.decorationMode
+			== ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
+			&& state.decorationConfigures > configuresBefore && unsetTab > 0,
+		"unset_mode: configure mode %u (%d configures), window tab height "
+		"%.0f", state.decorationMode,
+		state.decorationConfigures - configuresBefore, unsetTab);
+
 	// batch 11: 1.0 unless fractional scaling is switched on (a large
 	// system font made Linux Chromium draw at 1.5x into a window sized at
 	// 1x on the maintainer's machine)
@@ -949,6 +1012,486 @@ struct GrowingPool {
 			WL_SHM_FORMAT_XRGB8888);
 	}
 };
+
+
+// #pragma mark - decoration without the protocol, twice
+
+
+static const char* kPlainTitle = "Renga Wayland undecorated test";
+
+
+/*!	A-9: what a client gets that binds no decoration protocol (one that
+	knows neither): no frame, the client draws its own.
+*/
+static void
+test_decoration_none()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("decoration_none", false, "wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	wl_shm* shm = (wl_shm*)connection.Bind("wl_shm", &wl_shm_interface, 1);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	if (compositor == NULL || shm == NULL || wmBase == NULL) {
+		report("decoration_none", false, "missing globals");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	xdg_wm_base_add_listener(wmBase, &kWmBaseListener, NULL);
+
+	WindowState state;
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_surface_add_listener(xdgSurface, &kXdgSurfaceListener, &state);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	xdg_toplevel_add_listener(toplevel, &kToplevelListener, &state);
+	xdg_toplevel_set_title(toplevel, kPlainTitle);
+	wl_surface_commit(surface);
+	dispatch_until(connection.display, 10000000, &state.configured);
+
+	wl_buffer* buffer = create_buffer(shm);
+	xdg_surface_ack_configure(xdgSurface, state.serial);
+	wl_surface_attach(surface, buffer, 0, 0);
+	wl_surface_damage(surface, 0, 0, kWidth, kHeight);
+	wl_surface_commit(surface);
+	float tab = -1;
+	for (int i = 0; i < 40 && tab < 0; i++) {
+		dispatch_until(connection.display, 100000, NULL);
+		tab = window_tab_height(kPlainTitle);
+	}
+	report("decoration_none", state.configured && tab == 0
+			&& connection_ok(connection),
+		"no decoration object: window tab height %.0f (-1: not shown), "
+		"decoration configures %d", tab, state.decorationConfigures);
+
+	xdg_toplevel_destroy(toplevel);
+	xdg_surface_destroy(xdgSurface);
+	wl_surface_destroy(surface);
+	wl_buffer_destroy(buffer);
+	wl_display_roundtrip(connection.display);
+	wl_display_disconnect(connection.display);
+}
+
+
+//! Number of windows the compositor has (shown or not).
+static int32
+compositor_window_count()
+{
+	team_id team = be_roster->TeamFor(kCompositorSignature);
+	int32 count = 0;
+	int32* tokens = get_token_list(team, &count);
+	free(tokens);
+	return tokens != NULL ? count : -1;
+}
+
+
+/*!	A toplevel that is destroyed before its first buffer: its window was
+	never shown, so it has no looper thread to handle the B_QUIT_REQUESTED
+	the compositor posted. It stayed for good and made quitting the
+	compositor hang (wayland.switch_off after decoration_twice).
+*/
+static void
+test_unshown_toplevel_gone()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("unshown_toplevel_gone", false, "wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	if (compositor == NULL || wmBase == NULL) {
+		report("unshown_toplevel_gone", false, "missing globals");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	// windows of earlier checks may still be quitting
+	int32 before = compositor_window_count();
+	for (int i = 0; i < 20; i++) {
+		snooze(100000);
+		int32 now = compositor_window_count();
+		if (now == before)
+			break;
+		before = now;
+	}
+
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	wl_display_roundtrip(connection.display);
+	int32 during = compositor_window_count();
+
+	xdg_toplevel_destroy(toplevel);
+	xdg_surface_destroy(xdgSurface);
+	wl_surface_destroy(surface);
+	wl_display_roundtrip(connection.display);
+	int32 after = compositor_window_count();
+	for (int i = 0; i < 30 && after != before; i++) {
+		snooze(100000);
+		after = compositor_window_count();
+	}
+	report("unshown_toplevel_gone", during == before + 1 && after == before
+			&& connection_ok(connection),
+		"compositor windows: %d before, %d with the unshown toplevel, %d "
+		"after it was destroyed", (int)before, (int)during, (int)after);
+	wl_display_disconnect(connection.display);
+}
+
+
+// #pragma mark - the server decoration interface (GTK 3), A-10
+
+
+static const char* kGtkTitle = "Renga Wayland GTK 3 decoration test";
+static const char* kBothTitle = "Renga Wayland two decoration protocols test";
+
+struct KdeState {
+	uint32	defaultMode = 0;
+	uint32	mode = 0;
+	int		modes = 0;
+};
+
+static void kde_default_mode(void* data,
+	org_kde_kwin_server_decoration_manager*, uint32_t mode)
+{
+	((KdeState*)data)->defaultMode = mode;
+}
+static const org_kde_kwin_server_decoration_manager_listener
+	kKdeManagerListener = { kde_default_mode };
+
+static void kde_mode(void* data, org_kde_kwin_server_decoration*,
+	uint32_t mode)
+{
+	((KdeState*)data)->mode = mode;
+	((KdeState*)data)->modes++;
+}
+static const org_kde_kwin_server_decoration_listener kKdeListener
+	= { kde_mode };
+
+
+//! Waits until the window titled \a title has a tab (\a wantTab) or not.
+static float
+wait_for_tab(Connection& connection, const char* title, bool wantTab)
+{
+	float tab = -1;
+	for (int i = 0; i < 40; i++) {
+		dispatch_until(connection.display, 100000, NULL);
+		tab = window_tab_height(title);
+		if (wantTab ? tab > 0 : tab == 0)
+			break;
+	}
+	return tab;
+}
+
+
+/*!	A client like GTK 3: it knows only the server decoration interface,
+	makes a decoration object for its surface and asks for Server (or for
+	Client, for a window with a header bar). Before A-9 such windows had
+	Renga's tab; A-9 removed the interface, A-10 brought it back.
+*/
+static void
+test_decoration_gtk3()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("decoration_gtk3_server", false, "wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	wl_shm* shm = (wl_shm*)connection.Bind("wl_shm", &wl_shm_interface, 1);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	org_kde_kwin_server_decoration_manager* manager
+		= (org_kde_kwin_server_decoration_manager*)connection.Bind(
+			"org_kde_kwin_server_decoration_manager",
+			&org_kde_kwin_server_decoration_manager_interface, 1);
+	if (compositor == NULL || shm == NULL || wmBase == NULL
+		|| manager == NULL) {
+		report("decoration_gtk3_server", false, "missing globals%s",
+			manager == NULL ? " (no server decoration manager)" : "");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	xdg_wm_base_add_listener(wmBase, &kWmBaseListener, NULL);
+	KdeState kde;
+	org_kde_kwin_server_decoration_manager_add_listener(manager,
+		&kKdeManagerListener, &kde);
+
+	WindowState state;
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_surface_add_listener(xdgSurface, &kXdgSurfaceListener, &state);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	xdg_toplevel_add_listener(toplevel, &kToplevelListener, &state);
+	xdg_toplevel_set_title(toplevel, kGtkTitle);
+	org_kde_kwin_server_decoration* decoration
+		= org_kde_kwin_server_decoration_manager_create(manager, surface);
+	org_kde_kwin_server_decoration_add_listener(decoration, &kKdeListener,
+		&kde);
+	org_kde_kwin_server_decoration_request_mode(decoration,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER);
+	xdg_surface_set_window_geometry(xdgSurface, 0, 0, kWidth, kHeight);
+	wl_surface_commit(surface);
+	dispatch_until(connection.display, 10000000, &state.configured);
+
+	wl_buffer* buffer = create_buffer(shm);
+	xdg_surface_ack_configure(xdgSurface, state.serial);
+	wl_surface_attach(surface, buffer, 0, 0);
+	wl_surface_damage(surface, 0, 0, kWidth, kHeight);
+	wl_surface_commit(surface);
+	float tab = wait_for_tab(connection, kGtkTitle, true);
+	report("decoration_gtk3_server", kde.defaultMode
+			== ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_SERVER
+			&& kde.mode == ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER
+			&& tab > 0 && connection_ok(connection),
+		"default_mode %u, mode %u (%d mode events), window tab height %.0f",
+		kde.defaultMode, kde.mode, kde.modes, tab);
+
+	// A header bar window asks for Client: honoured, also while
+	// Renguin's "server_frames" is on (the default here).
+	org_kde_kwin_server_decoration_request_mode(decoration,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_CLIENT);
+	wl_display_roundtrip(connection.display);
+	tab = wait_for_tab(connection, kGtkTitle, false);
+	report("decoration_gtk3_client",
+		kde.mode == ORG_KDE_KWIN_SERVER_DECORATION_MODE_CLIENT && tab == 0,
+		"mode %u, window tab height %.0f", kde.mode, tab);
+
+	// None (no decoration at all): no frame, mode None (review of #85:
+	// it gave Renga's frame and reported Server)
+	org_kde_kwin_server_decoration_request_mode(decoration,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER);
+	wl_display_roundtrip(connection.display);
+	float serverTab = wait_for_tab(connection, kGtkTitle, true);
+	org_kde_kwin_server_decoration_request_mode(decoration,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_NONE);
+	wl_display_roundtrip(connection.display);
+	tab = wait_for_tab(connection, kGtkTitle, false);
+	report("decoration_gtk3_none", serverTab > 0
+			&& kde.mode == ORG_KDE_KWIN_SERVER_DECORATION_MODE_NONE
+			&& tab == 0,
+		"tab %.0f with Server; after None: mode %u, tab %.0f", serverTab,
+		kde.mode, tab);
+
+	org_kde_kwin_server_decoration_request_mode(decoration,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER);
+	wl_display_roundtrip(connection.display);
+	float back = wait_for_tab(connection, kGtkTitle, true);
+	org_kde_kwin_server_decoration_release(decoration);
+	wl_display_roundtrip(connection.display);
+	tab = wait_for_tab(connection, kGtkTitle, false);
+	report("decoration_gtk3_release", back > 0 && tab == 0
+			&& connection_ok(connection),
+		"tab %.0f with Server again, %.0f after release", back, tab);
+
+	xdg_toplevel_destroy(toplevel);
+	xdg_surface_destroy(xdgSurface);
+	wl_surface_destroy(surface);
+	wl_buffer_destroy(buffer);
+	wl_display_roundtrip(connection.display);
+	wl_display_disconnect(connection.display);
+}
+
+
+/*!	Lifetimes of server decoration objects (review of #85): the surface
+	goes first, a second object for one surface, a client that leaves
+	with live objects.
+*/
+static void
+test_decoration_gtk3_lifetime()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("decoration_gtk3_lifetime", false,
+			"wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	org_kde_kwin_server_decoration_manager* manager
+		= (org_kde_kwin_server_decoration_manager*)connection.Bind(
+			"org_kde_kwin_server_decoration_manager",
+			&org_kde_kwin_server_decoration_manager_interface, 1);
+	if (compositor == NULL || wmBase == NULL || manager == NULL) {
+		report("decoration_gtk3_lifetime", false, "missing globals");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	team_id compositorTeam = be_roster->TeamFor(kCompositorSignature);
+
+	// 1. The surface and toplevel go first; the object is used after.
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	org_kde_kwin_server_decoration* orphan
+		= org_kde_kwin_server_decoration_manager_create(manager, surface);
+	wl_display_roundtrip(connection.display);
+	xdg_toplevel_destroy(toplevel);
+	xdg_surface_destroy(xdgSurface);
+	wl_surface_destroy(surface);
+	wl_display_roundtrip(connection.display);
+	org_kde_kwin_server_decoration_request_mode(orphan,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_CLIENT);
+	org_kde_kwin_server_decoration_request_mode(orphan, 7);
+		// unknown value: ignored
+	org_kde_kwin_server_decoration_release(orphan);
+	bool orphanOK = connection_ok(connection);
+
+	// 2. Two objects for one surface, both used; 3. the client leaves
+	// with the surface and both objects alive.
+	surface = wl_compositor_create_surface(compositor);
+	org_kde_kwin_server_decoration* first
+		= org_kde_kwin_server_decoration_manager_create(manager, surface);
+	org_kde_kwin_server_decoration* second
+		= org_kde_kwin_server_decoration_manager_create(manager, surface);
+	org_kde_kwin_server_decoration_request_mode(first,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_CLIENT);
+	org_kde_kwin_server_decoration_request_mode(second,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER);
+	bool twiceOK = connection_ok(connection);
+	wl_display_disconnect(connection.display);
+
+	// The compositor is the same team and still answers.
+	snooze(300000);
+	Connection after;
+	bool answers = connect(after) && connection_ok(after);
+	if (after.display != NULL)
+		wl_display_disconnect(after.display);
+	team_id teamAfter = be_roster->TeamFor(kCompositorSignature);
+	report("decoration_gtk3_lifetime", orphanOK && twiceOK && answers
+			&& teamAfter == compositorTeam,
+		"surface gone first: %s; two objects on one surface: %s; after the "
+		"client left: compositor team %d (was %d), answers %s",
+		orphanOK ? "ok" : "error", twiceOK ? "ok" : "error",
+		(int)teamAfter, (int)compositorTeam, answers ? "yes" : "no");
+}
+
+
+//! A toplevel with objects of both decoration protocols.
+static void
+test_decoration_both()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("decoration_both", false, "wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	wl_shm* shm = (wl_shm*)connection.Bind("wl_shm", &wl_shm_interface, 1);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	org_kde_kwin_server_decoration_manager* manager
+		= (org_kde_kwin_server_decoration_manager*)connection.Bind(
+			"org_kde_kwin_server_decoration_manager",
+			&org_kde_kwin_server_decoration_manager_interface, 1);
+	zxdg_decoration_manager_v1* decorations = (zxdg_decoration_manager_v1*)
+		connection.Bind("zxdg_decoration_manager_v1",
+			&zxdg_decoration_manager_v1_interface, 1);
+	if (compositor == NULL || shm == NULL || wmBase == NULL
+		|| manager == NULL || decorations == NULL) {
+		report("decoration_both", false, "missing globals");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	xdg_wm_base_add_listener(wmBase, &kWmBaseListener, NULL);
+	KdeState kde;
+	WindowState state;
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_surface_add_listener(xdgSurface, &kXdgSurfaceListener, &state);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	xdg_toplevel_add_listener(toplevel, &kToplevelListener, &state);
+	xdg_toplevel_set_title(toplevel, kBothTitle);
+	org_kde_kwin_server_decoration* kdeDecoration
+		= org_kde_kwin_server_decoration_manager_create(manager, surface);
+	org_kde_kwin_server_decoration_add_listener(kdeDecoration, &kKdeListener,
+		&kde);
+	org_kde_kwin_server_decoration_request_mode(kdeDecoration,
+		ORG_KDE_KWIN_SERVER_DECORATION_MODE_CLIENT);
+	zxdg_toplevel_decoration_v1* xdgDecoration
+		= zxdg_decoration_manager_v1_get_toplevel_decoration(decorations,
+			toplevel);
+	zxdg_toplevel_decoration_v1_add_listener(xdgDecoration,
+		&kDecorationListener, &state);
+	wl_surface_commit(surface);
+	dispatch_until(connection.display, 10000000, &state.configured);
+
+	wl_buffer* buffer = create_buffer(shm);
+	xdg_surface_ack_configure(xdgSurface, state.serial);
+	wl_surface_attach(surface, buffer, 0, 0);
+	wl_surface_damage(surface, 0, 0, kWidth, kHeight);
+	wl_surface_commit(surface);
+	float tab = wait_for_tab(connection, kBothTitle, true);
+	wl_display_roundtrip(connection.display);
+	report("decoration_both", state.decorationMode
+			== ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
+			&& kde.mode == ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER
+			&& tab > 0 && connection_ok(connection),
+		"xdg-decoration mode %u, server decoration mode %u (%d events), "
+		"window tab height %.0f", state.decorationMode, kde.mode, kde.modes,
+		tab);
+
+	zxdg_toplevel_decoration_v1_destroy(xdgDecoration);
+	org_kde_kwin_server_decoration_release(kdeDecoration);
+	xdg_toplevel_destroy(toplevel);
+	xdg_surface_destroy(xdgSurface);
+	wl_surface_destroy(surface);
+	wl_buffer_destroy(buffer);
+	wl_display_roundtrip(connection.display);
+	wl_display_disconnect(connection.display);
+}
+
+
+//! A-9: a second decoration object for one toplevel is a protocol error.
+static void
+test_decoration_twice()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("decoration_twice", false, "wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	zxdg_decoration_manager_v1* decorations = (zxdg_decoration_manager_v1*)
+		connection.Bind("zxdg_decoration_manager_v1",
+			&zxdg_decoration_manager_v1_interface, 1);
+	if (compositor == NULL || wmBase == NULL || decorations == NULL) {
+		report("decoration_twice", false, "missing globals");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	zxdg_decoration_manager_v1_get_toplevel_decoration(decorations, toplevel);
+	zxdg_decoration_manager_v1_get_toplevel_decoration(decorations, toplevel);
+	wl_display_roundtrip(connection.display);
+
+	const wl_interface* interface = NULL;
+	uint32_t id = 0;
+	uint32_t code = wl_display_get_protocol_error(connection.display,
+		&interface, &id);
+	const char* name = interface != NULL ? interface->name : "(none)";
+	report("decoration_twice", interface != NULL
+			&& strcmp(name, "zxdg_decoration_manager_v1") == 0
+			&& code == ZXDG_TOPLEVEL_DECORATION_V1_ERROR_ALREADY_CONSTRUCTED,
+		"protocol error on %s, code %u (want zxdg_decoration_manager_v1, "
+		"already_constructed %u)", name, code,
+		(uint32_t)ZXDG_TOPLEVEL_DECORATION_V1_ERROR_ALREADY_CONSTRUCTED);
+	wl_display_disconnect(connection.display);
+}
 
 
 static const char* kResizeTitle = "Renga Wayland resize test";
@@ -2051,6 +2594,12 @@ main()
 	test_fixes(a);
 	test_fixes_v2(a, b);
 	test_window(a);
+	test_decoration_none();
+	test_decoration_gtk3();
+	test_decoration_gtk3_lifetime();
+	test_decoration_both();
+	test_unshown_toplevel_gone();
+	test_decoration_twice();
 	test_resize(a);
 	test_display_scale();
 	test_seat(a);

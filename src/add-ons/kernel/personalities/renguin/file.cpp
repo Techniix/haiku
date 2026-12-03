@@ -164,7 +164,7 @@ stat_to_linux(const struct stat& source, linux_stat& dest)
 	// attribute/index type bits, which Linux has no room for.
 	dest.st_mode = source.st_mode & 0177777;
 	dest.st_uid = renguin_linux_id(source.st_uid);
-	dest.st_gid = renguin_linux_id(source.st_gid);
+	dest.st_gid = renguin_linux_gid(source.st_gid);
 	dest.st_rdev = (uint32)source.st_rdev;
 	dest.st_size = source.st_size;
 	dest.st_blksize = source.st_blksize;
@@ -242,6 +242,8 @@ renguin_sys_read(int fd, uint64 buffer, uint64 count)
 int64
 renguin_sys_write(int fd, uint64 buffer, uint64 count)
 {
+	// (R2: /proc/<pid>/uid_map, gid_map and setgroups are written through
+	// their descriptor's own write hook, procfs.cpp's content_write())
 	bool handled;
 	int64 result = renguin_netlink_write(fd, buffer, count, false, &handled);
 	if (handled)
@@ -279,6 +281,9 @@ do_vector_io(int fd, uint64 iov, uint64 count, bool write, off_t position = -1)
 	if ((int64)count < 0 || count > 1024)	// UIO_MAXIOV
 		return -LX_EINVAL;
 
+	// (R2: a map or setgroups file takes one write(); as in Linux's loop
+	// over the vector, the second piece fails with EINVAL because the
+	// position is no longer 0, and the first piece's count is returned)
 	int64 total = 0;
 	for (uint64 i = 0; i < count; i++) {
 		linux_iovec vec;

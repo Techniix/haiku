@@ -327,7 +327,10 @@ static const renguin_switch kSwitches[] = {
 	{ "apk_sync", false, B_TRANSLATE_MARK("Update Deskbar's Applications "
 		"as soon as apk installs or removes Linux programs") },
 	{ "server_frames", false, B_TRANSLATE_MARK("Give Linux windows Renga's "
-		"title bar and borders, also when they would draw their own") },
+		"title bar and borders, also when they would draw their own "
+		"(not GTK 3 header bars)") },
+		// (xdg-decoration only; the interface GTK 3 uses follows the
+		// client's request, see HaikuServerDecoration.cpp)
 	{ "deskbar_entries", false, B_TRANSLATE_MARK("Give each running Linux "
 		"program its own Deskbar entry") },
 	// batch 14 (maintainer, 2026-11-27): Flatpak step 1, unsandboxed

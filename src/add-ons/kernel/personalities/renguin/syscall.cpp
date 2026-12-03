@@ -244,6 +244,7 @@ enum {
 	LINUX_faccessat			= 269,
 	LINUX_pselect6			= 270,
 	LINUX_ppoll				= 271,
+	LINUX_unshare			= 272,
 	LINUX_set_robust_list	= 273,
 	LINUX_get_robust_list	= 274,
 	LINUX_sync_file_range	= 277,
@@ -269,6 +270,7 @@ enum {
 	LINUX_prlimit64			= 302,
 	LINUX_syncfs			= 306,
 	LINUX_sendmmsg			= 307,
+	LINUX_setns				= 308,
 	LINUX_getcpu			= 309,
 	LINUX_renameat2			= 316,
 	LINUX_seccomp			= 317,
@@ -646,8 +648,10 @@ renguin_syscall(struct iframe* frame)
 				= (renguin_team*)thread->team->personality_data;
 			// No team data: a state Renguin cannot represent, so the
 			// call does not run (fail closed, rule 2.1).
+			// TSYNC (R1c) may set the initial one too.
 			mode = teamData != NULL
-				? teamData->initial_confinement.seccomp_mode
+				? __atomic_load_n(&teamData->initial_confinement.seccomp_mode,
+					__ATOMIC_ACQUIRE)
 				: RENGUIN_SECCOMP_MODE_DEAD;
 		}
 		// When the call does not run, the check has set rax (an errno,
@@ -1206,6 +1210,13 @@ renguin_syscall(struct iframe* frame)
 			break;
 		case LINUX_capset:
 			result = renguin_sys_capset(a1, a2);
+			break;
+		// batch 17 (R2): user namespaces (userns.cpp)
+		case LINUX_unshare:
+			result = renguin_sys_unshare(a1);
+			break;
+		case LINUX_setns:
+			result = renguin_sys_setns((int)a1, (int)a2);
 			break;
 		case LINUX_geteuid:
 			result = renguin_sys_geteuid();

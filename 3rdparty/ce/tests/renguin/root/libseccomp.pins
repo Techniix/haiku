@@ -1,0 +1,11 @@
+# libseccomp's own tests for the harness (batch 17, R1c;
+# docs/design/renguin-security-model.md section 8): Debian 13's libseccomp
+# 2.6.0, pinned by pool path and SHA-256 (build-libseccomp-tests.sh).
+# Fields of a pin line: kind, pool path, sha256.
+#  source  the release tarball, for the tests' sources (tests/, tools/)
+#  dev     libseccomp.a and its headers, which the tests are linked with
+#          (the release's own build needs gperf, which the build host
+#          need not have)
+snapshot 20261128T021321Z
+source pool/main/libs/libseccomp/libseccomp_2.6.0.orig.tar.gz 83b6085232d1588c379dc9b9cae47bb37407cf262e6e74993c61ba72d2a784dc
+dev pool/main/libs/libseccomp/libseccomp-dev_2.6.0-2_amd64.deb 12326d36a510cafeda0f33d0a97439f7812e1e56128c4b79091142ce5cf07766

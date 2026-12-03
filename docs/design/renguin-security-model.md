@@ -151,14 +151,18 @@ check itself. This covers devices, `/proc` of other processes, and attributes (s
 
   Otherwise the call fails with `EACCES`.
 - **Flags.**
-  - Accepted: `TSYNC`, `TSYNC_ESRCH`, `LOG`, `SPEC_ALLOW`. `TSYNC` and `TSYNC_ESRCH` come with R1c;
-    until then (R1b) they fail with `EINVAL`, as on a kernel without `TSYNC`. `SPEC_ALLOW` changes
-    nothing: Haiku's mitigations are not per thread.
+  - Accepted: `TSYNC` and `TSYNC_ESRCH` (R1c, section 3.6), `LOG`, `SPEC_ALLOW`. `TSYNC_ESRCH`
+    without `TSYNC` changes nothing, as on Linux. `SPEC_ALLOW` changes nothing: Haiku's mitigations
+    are not per thread (a deviation, section 7).
+  - **Correction (R1c):** R1b refused `TSYNC` and `TSYNC_ESRCH` with `EINVAL`. This note called
+    that "as on a kernel without `TSYNC`", which no Linux kernel is: `TSYNC` came in 3.17 with
+    `seccomp()` itself, and `TSYNC_ESRCH` in 5.7. It was a Renguin refusal, and R1c ends it.
   - Refused with `EINVAL`: `NEW_LISTENER`, `WAIT_KILLABLE_RECV`, and any unknown flag. Programs
     written for older kernels then fall back.
 - **Order of the checks**, as Linux's: the flags; the program header (`EFAULT`); the length
   (`EINVAL`); the install rule (`EACCES`); a NULL program (`EINVAL`); the instructions (`EFAULT`);
-  the checker (`EINVAL`); the mode (`EINVAL`); the chain limit (`ENOMEM`).
+  the checker (`EINVAL`); the mode (`EINVAL`); the chain limit (`ENOMEM`); with `TSYNC`, the other
+  threads (a thread's ID, or `ESRCH`; section 3.6). Nothing is installed when any check fails.
 - **Mode changes.** Installing a filter over strict mode fails with `EINVAL`, and so does the reverse.
 
 **Strict mode:** `SECCOMP_SET_MODE_STRICT` and `prctl(PR_SET_SECCOMP, 1)`.
@@ -289,8 +293,8 @@ x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kerne
 
 | Action | Result |
 | --- | --- |
-| `KILL_PROCESS` | The call does not run. Every thread of the team ends as if by `SIGSYS`. The exit status reports `SIGSYS`, with the core dump flag only if a core was written (`RLIMIT_CORE`; section 6.3 says where) |
-| `KILL_THREAD` | The calling thread ends as if by `SIGSYS`. If it was the last thread, the team ends with that status |
+| `KILL_PROCESS` | The call does not run. Every thread of the team ends as if by `SIGSYS`. The exit status reports `SIGSYS`, with the core dump flag only if a core was written (`RLIMIT_CORE`; section 6.3 says where). Renguin writes no core yet, so the flag is never set (section 6.3) |
+| `KILL_THREAD` | The calling thread ends as if by `SIGSYS`. If it was the last thread, the team ends with that status. **Deviation:** for the team's main thread, the whole team ends with `SIGSYS`, because Haiku ends a team with its main thread (section 7) |
 | `TRAP` | See the paragraph below the table |
 | `ERRNO` | The call does not run and returns `-data`. The data is clamped to 4095 (`MAX_ERRNO`) |
 | `USER_NOTIF` | Never installed (section 3.2). If it wins anyway, for example from a hand-made program, the call returns `ENOSYS`, as Linux does without a listener |
@@ -302,6 +306,11 @@ x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kerne
 
 - A `SIGSYS` is forced on the thread. If the signal is blocked or ignored, it is reset to its
   default action, which ends the whole team with a core dump, as Linux's `force_sig_seccomp()` does.
+  This holds inside the `SIGSYS` handler, where the signal is blocked, and inside a handler whose
+  `sa_mask` blocks it (R1c tests both).
+- Nothing defers it. Haiku's `user_thread` has a `defer_signals` counter for libroot, in the team's
+  writable user area. The kernel ignores it for foreign-ABI threads (R1c, `handle_signals()`), so a
+  Linux program that writes it cannot hold off this signal, nor any other.
 - The siginfo fields:
 
   | Field | Value |
@@ -339,7 +348,28 @@ Linux's `__seccomp_filter(…, recheck_after_trace)` does:
 - **Shared chains.** Chains are immutable lists of reference-counted filters. The threads and teams
   that inherited a chain share it.
 - **Who changes a chain.** A thread's mode and chain pointer change only from that thread itself, or
-  under `TSYNC`. `TSYNC` holds the team lock and holds off thread creation while it works.
+  under `TSYNC`. Every such write is made under Renguin's team lock (`renguin_team::lock`), and so is
+  every copy that keeps a reference (clone, fork, the `/proc` lines). `TSYNC` holds that lock while
+  it checks and sets every thread. Thread creation is held off where it matters: `clone()` lists the
+  new thread's data and copies its creator's confinement into it under the same lock, before the
+  thread exists. A thread made during `TSYNC` is therefore either set by it or copies a creator
+  that it has already set.
+- **Which threads `TSYNC` sees (R1c).**
+  - Every thread with Renguin data of its own is on the team's list.
+  - A thread without data uses the team's initial confinement. Only the main thread after fork or
+    exec can be in that state. `TSYNC` checks and sets the initial confinement as well. The initial
+    confinement is an ancestor of every chain in the team, so the check always passes for it.
+  - The thread ID it reports is Haiku's thread ID, which is the Linux thread ID today. With PID
+    namespaces (R4) it becomes the ID in the caller's namespace.
+- **`TSYNC` and exec (R1c).** Linux keeps the two apart with `cred_guard_mutex`. On Renguin,
+  `execve()` records the exec'ing thread's confinement for the new program. Another thread's
+  `TSYNC` can change that confinement after the record is made and before the kernel ends the other
+  threads. So the probe of the new image, which runs after the other threads have ended, copies the
+  thread's confinement into the record again. If that copy fails for lack of memory, the probe claims
+  nothing, and `native_exec_allowed()` then refuses the exec.
+- **Freeing.** `TSYNC` replaces a chain only with one it is an ancestor of, and the new chain holds a
+  reference to it. A thread that is still running the old chain's filters, read without a lock,
+  therefore never sees one freed.
 - **Lock-free reading.**
   - The entry check reads the mode and the chain without a lock. It does so under release/acquire
     ordering against `TSYNC`: the chain is published before the mode flag, and read after it. This
@@ -360,6 +390,11 @@ Linux's `__seccomp_filter(…, recheck_after_trace)` does:
 - A namespace belongs to a set of teams and is reference-counted.
 - It has an inode number, shown in `/proc/<pid>/ns/<kind>` as a link `kind:[number]`.
 - Opening that link needs ptrace read access to the team (section 6.2).
+  - **R2:** until R7 brings `ptrace_may_access()`, the check for another team is its
+    same-user test: the caller's effective IDs are the target's real, effective and saved IDs,
+    or the caller holds `CAP_SYS_PTRACE` over the target's user namespace. A native team never
+    passes. Every Linux team counts as dumpable, because `PR_SET_DUMPABLE` is not kept yet
+    (section 7).
 
 **Creating one.** `unshare()`, `clone()` and `clone3()` take the same `CLONE_NEW*` flags.
 
@@ -406,32 +441,91 @@ From now on, every new handler states which namespaces it consults.
 - needs a caller that is not chrooted, or it fails with `EPERM`. "Chrooted" is Linux's
   `current_chrooted()`: the team's root differs from its mount namespace's root, so children of a
   `pivot_root()` keep `CLONE_NEWUSER`. This matters because Renguin's `chroot()` is unprivileged;
-- may nest at most 32 levels deep, or it fails with `EUSERS`.
+- may nest at most 33 levels below the first namespace, or it fails with `ENOSPC`.
+  **Correction (R2):** this note said 32 levels and `EUSERS`. Linux 6.1's `create_user_ns()`
+  refuses a namespace whose parent's level is above 32, so the 34th level is the first refused,
+  and the error has been `ENOSPC` since Linux 4.9 (`EUSERS` before). `libc-userns`'s `depth` part
+  shows 33 and `ENOSPC` on a Linux host;
+- needs the creator's effective IDs mapped in the parent, or it fails with `EPERM`. A namespace
+  whose maps are not written yet therefore cannot have a child.
+
+`clone()` and `clone3()` with `CLONE_NEWUSER` make the child's namespace with the same checks,
+except the single-threaded one.
 
 **Maps:** `/proc/<pid>/uid_map` and `/proc/<pid>/gid_map`.
 
-- **Writing.** Each map is written once, in one `write()`. The writer is a team in the parent
-  namespace or in the namespace itself.
+- **Writing.** Each map is written once, in one `write()`. A second write to a written map fails
+  with `EPERM`, a second write through the same open file with `EINVAL` (its position is no
+  longer 0), and `pwrite()` with `ESPIPE`. The opener is a team in the parent namespace or in the
+  namespace itself.
+  **Correction (R2):** this note said "the writer". Linux's `proc_uid_map_write()` compares the
+  namespace of the file's opener (`seq_user_ns()`), so a map opened before `unshare()` is the
+  first namespace's, and writing it fails with `EPERM`.
 - **Permission.** The check uses the credentials of the team that opened the file (Linux's
-  `f_cred`), not those of the writer.
+  `f_cred`). The opener needs `CAP_SYS_ADMIN` over the namespace. The privileged form below also
+  needs the writer's capability.
 - **Size.** A map has at most 340 lines.
 - **Ranges.** Ranges may not overlap, and every outer ID must be mapped in the parent.
 - **Unprivileged writers.** A writer without `CAP_SETUID` (or `CAP_SETGID`) in the parent may write
   only one line, with count 1. The opener's effective user ID must equal the namespace owner's; the
   line maps the opener's effective user ID (`uid_map`) or effective group ID (`gid_map`).
   - For `gid_map`, that unprivileged writer must first write `deny` to `/proc/<pid>/setgroups`.
-  - A privileged writer does not need to.
-- **Implementation.** Today procfs `open()` returns a snapshot in a temporary file. These three
-  files need a real write path.
+  - A privileged writer does not need to. Privileged means that both the writer and the opener
+    hold `CAP_SETUID` (`CAP_SETGID`) over the parent.
+  - Mapping the parent's ID 0 needs `CAP_SETFCAP` (Linux 5.12's `verify_root_map()`). When the
+    opener is inside the namespace (its creator, a child of it, or a team that joined it with
+    `setns()`), the creator's `CAP_SETFCAP` at the time it made the namespace counts. When the
+    opener is in the parent, the opener's `CAP_SETFCAP` over the parent counts.
+    **Correction (R2 review):** this note said "the creator's when it writes its own map".
+- **`setgroups`.** Opening it for writing needs `CAP_SYS_ADMIN` over the namespace. `deny` is
+  permanent and refused once `gid_map` is written; `allow` is refused after `deny`. A new
+  namespace inherits its parent's setting, so every namespace below a `deny` starts denied.
+  `setgroups()` inside works only with a written `gid_map`, `allow`, and `CAP_SETGID` there.
+- **Implementation (R2, changed by the R2 review).** Every `/proc` file a program opens is an open
+  file description of Renguin's own: the snapshot taken at `open()`, in kernel memory, with no name
+  and no node, so no other team can open or read it. A map, `setgroups` or ns/user file also carries
+  a handle with the namespace and the opener's credentials. The handle is made before the
+  descriptor is installed in the opener's table and is freed with the descriptor, so it follows the
+  open file through `dup()`, `fork()`, exec and `SCM_RIGHTS`, as Linux's `struct file` does, and
+  nothing about descriptor numbers or file nodes can attach it to another file. Every write path
+  reaches the descriptor's own write hook; writes to other descriptors cost nothing extra. The
+  "written" check is the open file's position, as in Linux. **Before the review** the snapshot was a
+  temporary file reachable by name until it was unlinked, and a global table of 64 handles keyed by
+  descriptor number at open and by file node afterwards: a racing `dup2()` could attach a handle to
+  any readable file, and a team holding many descriptors evicted another team's handles. A reader
+  that opened a map before it was written sees the snapshot from before. **Deviation:** Linux
+  shows the map as it is at read time.
+- **Limit (R2 review).** At most 16384 user namespaces exist at a time, all levels together; one
+  more fails with `ENOSPC`, as Linux's `max_user_namespaces` does. Linux counts per user (its default
+  is half of `max_threads`); every Renga team runs as host user 0, so Renguin counts one pool, of
+  Linux's order of magnitude. The limit bounds the kernel memory all namespaces take together, not
+  what one team can pin: about 150 bytes each plus their maps, kept at their written size (about
+  130 MiB in the worst case of two 340-line maps each, which only a privileged writer can make).
+  Namespace inode numbers are never reused while a namespace with that number is alive.
+- **Open `/proc` files are budgeted (R2 review).** Each keeps its snapshot in kernel memory until
+  its descriptor is freed, and descriptors outlive their opener (`fork()`, `SCM_RIGHTS`), so the
+  bytes count against the opening team (8 MiB) and all teams together (64 MiB). An `open()` past
+  either fails with `ENOMEM`; the bytes come back when the last holder closes the descriptor.
+  **Deviation:** Linux generates the content at read time and pins none of it.
 
 **Inside the namespace:**
 
-- The creator holds the full capability set.
-- Capabilities are recomputed at `execve()`, as on Linux. They are kept only for effective ID 0 in
-  the namespace.
-- `PR_CAPBSET_DROP` and the secure bits are honoured.
+- The creator holds the full capability set, and so does a team that joins with `setns()`.
+- Capabilities are recomputed at `execve()`, as on Linux. A real or effective ID of 0 in the
+  namespace gives the bounding and inheritable sets as the permitted set; the effective set is
+  that only for effective ID 0. Any other ID gives none: Renguin has no file capabilities and no
+  ambient set. Under `no_new_privs`, the exec gains nothing over what was permitted before.
+- `PR_CAPBSET_DROP` and the secure bits are honoured. `SECBIT_NOROOT` takes root's capabilities at
+  exec away; `SECBIT_KEEP_CAPS` and `SECBIT_NO_SETUID_FIXUP` change what `setuid()` takes away, as
+  Linux's `cap_emulate_setxuid()`.
 - An unmapped ID reads as the overflow ID 65534.
-- `setuid()` and the other ID calls accept only mapped IDs.
+- `setuid()` and the other ID calls accept only mapped IDs (`EINVAL`). Without `CAP_SETUID`
+  (`CAP_SETGID`) in the namespace, they accept only the caller's own real, effective and saved
+  IDs (`EPERM`).
+- IDs are mapped wherever they cross the boundary: `getuid()` and the rest, `stat()`,
+  `/proc/<pid>/status`, the auxiliary vector, `SO_PEERCRED`, `SCM_CREDENTIALS` (an unmapped one is
+  `EINVAL` to send), `si_uid` and signalfd's `ssi_uid`, `getgroups()`, `chown()`, and System V
+  IPC's `IPC_STAT` (`IPC_SET` of an unmapped ID is `EINVAL`, as Linux's `ipc_update_perm()`).
 
 **On the host:**
 
@@ -443,7 +537,22 @@ From now on, every new handler states which namespaces it consults.
 **`no_new_privs` and set-uid.** Exec ignores the set-uid bit in two cases:
 
 - under `no_new_privs`;
-- for a file owned by an ID that is unmapped in the namespace.
+- for a file owned by an ID that is unmapped in the namespace. As in Linux's `bprm_fill_uid()`,
+  an unmapped owner or group makes Renguin ignore both bits.
+
+**R2:** Haiku's exec applies the bits by path (`update_set_id_user_and_group()`) after its point
+of no return. Renguin's load then decides again on the open file it maps and replaces Haiku's
+result: the bits are ignored or honoured as above, and the saved IDs become the effective ones,
+as on Linux. No user code of the team runs in between. That is the first time the bits are
+ignored at all: before R2, Haiku honoured them for every Linux program, under `no_new_privs`
+too. A set-uid file owned by another user then changed the team's host IDs, which takes power
+away and never adds any.
+
+**`AT_SECURE` (R2 review).** The auxiliary vector's `AT_SECURE` is 1, as Linux's
+`bprm->secureexec`, when the new effective user or group ID differs from the real one (decided
+before a `no_new_privs` downgrade, as Linux's `is_setid`), or when a team whose real ID is not 0 in
+its namespace gains capabilities at the exec. glibc then runs in secure mode and drops
+`LD_PRELOAD` and the other unsafe variables. Before the review it was always 0.
 
 ### 4.3 Mount namespace (R3)
 
@@ -480,8 +589,14 @@ implement, fails with `EINVAL`.
   again.
 - Haiku's per-team `io_context` root is also set to the namespace's root, as defence in depth only.
 - The internal host-path strings Renguin uses today change to vnode-based calls inside a
-  confinement: the `_user_exec` host path in exec.cpp, procfs temporary files, and
+  confinement: the `_user_exec` host path in exec.cpp, the procfs directory placeholder, and
   `renguin_root_prefix()` lookups.
+- Open items for R3, from the R2 review: `memfd_create()` (fds.cpp) still creates its file by
+  name in `/var/shared_memory` and unlinks it afterwards, so another team that polls the directory
+  can open it `O_RDWR` in between, as it could the old `/proc` snapshots; it gets the same
+  anonymous-descriptor design. `/proc` directory descriptors still open one fixed placeholder
+  directory, `/boot/system/cache/tmp/.renguin-proc-dir`, in a world-writable directory, and are
+  tracked by descriptor number; they become descriptors of Renguin's own too.
 - R3 touches the kernel's VFS (and R7's copy-on-write path in 5.2 the VM), which are protected
   paths: each such change follows the protected-path process.
 
@@ -773,7 +888,14 @@ therefore runs again from user mode and goes through the filter again. Restartin
 
 - **Deviation:** Renguin re-issues the original call number. Linux uses `restart_syscall` (219) for
   calls that restart with a restart block. A filter that allows the original call but not 219 can
-  behave differently. R1c tests both cases, and matches Linux if a target depends on it.
+  behave differently. R1c tests both directions (`libc-seccomp-tsync`, `restart_block`).
+  - A filter that refuses only 219 makes Linux's restarted `nanosleep` fail. Renguin's restarted
+    call goes on sleeping.
+  - A filter that refuses `nanosleep`, set by `TSYNC` during the sleep, lets Linux's restart (219)
+    run. It refuses Renguin's.
+
+  No target is known to depend on either case, so the deviation stays. Restarting is still not a
+  bypass: the reissued call goes through the filter (`trap_restart`).
 - The saved restart parameters are tied to the call that set them, and are cleared on any other
   entry.
 
@@ -921,9 +1043,28 @@ therefore runs again from user mode and goes through the filter again. Restartin
     notification.
   - If `RLIMIT_CORE` allows a core file, it is written through the team's mount table into its
     working directory, as on Linux. Otherwise no core is written.
-- R1a checked that native path; PR #76 states the change. Core files are R1c.
+- R1a checked that native path; PR #76 states the change.
+- **Core files (R1c): none yet.** R1c implements "no core, no flag":
+  - no core-dumping signal of a Linux team writes a core, whatever `RLIMIT_CORE` says;
+  - the wait status never has the core flag (`WCOREDUMP`). The kernel never reports `CLD_DUMPED`
+    for such a team. `libc-seccomp-tsync`'s `core` part checks this for `KILL_PROCESS`, `SIGSEGV`
+    and `SIGABRT` with `RLIMIT_CORE` at its hard limit.
+
+  Writing a Linux ELF core is an open item. It needs:
+  - all threads stopped;
+  - a `PT_NOTE` with `NT_PRSTATUS`, `NT_FPREGSET` and `NT_X86_XSTATE` per thread, plus `NT_PRPSINFO`,
+    `NT_SIGINFO`, `NT_AUXV` and `NT_FILE`;
+  - a `PT_LOAD` per readable area;
+  - a file opened through the team's mount table, `O_NOFOLLOW` and exclusive, in its working
+    directory, cut at `RLIMIT_CORE`.
+
+  Haiku's `core_dump.cpp` writes its own format, so this is a piece of its own. Until then a program
+  sees what it sees on Linux with `RLIMIT_CORE` at 0 (Chromium's renderers set that anyway).
 - A `#GP` reaches Linux programs as `SIGBUS` today, where Linux sends `SIGSEGV`. That predates batch
-  17 and is fixed with R1c, because Chromium's crash handling reads the signal.
+  17. It was planned for R1c because Chromium's crash handling reads the signal. **R1c leaves it
+  open:** the R13a `CSTAR` stub reports itself through that `#GP`, and `libc-ia32` and
+  `renguin.ia32.syscall32_path` tell it from the CPU's `#UD` by `SIGBUS`. The change and those
+  tests' new expectation belong together, with R13b.
 
 ## 7. Refused, deferred or labelled, said plainly
 
@@ -951,6 +1092,7 @@ therefore runs again from user mode and goes through the filter again. Restartin
 
 | Feature | State | Effect and reason |
 | --- | --- | --- |
+| `PR_SET_DUMPABLE` | Accepted and ignored; `PR_GET_DUMPABLE` always 1 | Dumpability is a condition of the ptrace check (section 5.1). R7 keeps it. Until then the interim check of `/proc/<pid>/ns/user` treats every Linux team as dumpable (section 4.1) |
 | `personality()` | Returns 0 for every value today | It breaks rule 2.1, though it is harmless for security. R13 makes it report `PER_LINUX`; `personality(0xffffffff)` returns the current value. Refusing unsupported values with `EINVAL` is a **deviation** (Linux accepts them) |
 
 **Deviations from Linux:**
@@ -958,10 +1100,18 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | Feature | State | Effect and reason |
 | --- | --- | --- |
 | Unknown flags of legacy `clone()` | Refused (`EINVAL`) | Safe: Linux ignores them |
+| `unshare(CLONE_SYSVSEM)` | Refused (`EINVAL`) | Linux accepts it and detaches the caller from the System V semaphore undo list; Renguin does not model that list per process. Safe, and no target uses it. Section 4.1 |
 | Raw sockets in a network namespace | `EPERM` | Section 4.4 |
+| `unshare(CLONE_FS)` or `CLONE_FILES` from a multi-threaded team | `EINVAL` | Haiku's teams share the working directory and the descriptors; Linux gives the calling thread its own copies. From a single-threaded team both change nothing, as on Linux. Section 4.1 |
+| A user namespace's map read through a descriptor opened before the write | The snapshot from the open | Linux shows the map at read time. Section 4.2 |
+| Open `/proc` files | Snapshots in kernel memory, budgeted: 8 MiB per opening team, 64 MiB in all; `ENOMEM` past it | Linux generates the content at read time. Section 4.2 |
+| `capget()` of another process, inside or into a user namespace | Reads as no capabilities | Another team's sets are not modelled across namespaces; the sets are only reported. Section 4.2 |
 | Attach by a filtered tracer to a less filtered team | Refused | Section 5.1 |
 | `chroot()` in the first table | Unprivileged | Section 4.3 |
-| `restart_syscall` number | The original number is reissued | Section 6.1; tested in R1c |
+| `restart_syscall` number | The original number is reissued | Section 6.1; tested both ways in R1c (`restart_block`) |
+| `KILL_THREAD` of the main thread | Ends the whole team with `SIGSYS` | Haiku ends a team with its main thread; Linux ends that thread only and the team when it was the last. Section 3.5 |
+| No SSBD or STIBP without `SPEC_ALLOW` | Entering filter mode changes no speculation control | Linux's `arch_seccomp_spec_mitigate()` forces them for a thread that enters filter mode without `SPEC_ALLOW`, but only when booted with `spec_store_bypass_disable=seccomp` or `spectre_v2_user=seccomp`. Linux 6.1's default (`auto`) is `prctl`, which does not (`arch/x86/kernel/cpu/bugs.c`, checked). Haiku's mitigations are not per thread. Section 3.2 |
+| Core files of Linux teams | None is written; the wait status has no core flag | Section 6.3; an open item |
 | `personality()` with unsupported values | Refused (`EINVAL`) | Linux accepts them; section 7 above |
 | A confined team signalling a native team | Refused (`EPERM`) | A Renguin rule; Linux has no native teams (section 6.2) |
 | Strict mode and `RDTSC` | `RDTSC` keeps working | Linux disables it (`TIF_NOTSC`); needs per-thread `CR4.TSD` switching. Section 3.2 |
@@ -984,6 +1134,13 @@ therefore runs again from user mode and goes through the filter again. Restartin
 **Linux's own test suites.** libseccomp's test suite (from the Debian root) and the namespace and
 seccomp parts of LTP run as soon as they can (R1c and R19). Their pass counts are recorded and never
 go down.
+
+- **libseccomp (R1c):** libseccomp 2.6.0's live tests, built statically against Debian 13's
+  `libseccomp.a` (`root/build-libseccomp-tests.sh`). `renguin.libseccomp_live` runs them as its
+  `tests/regression` does. The count is 9 of 11, at runtime API level 4: the two `USER_NOTIF` tests
+  need level 5 and are skipped. On Linux it is 11 of 11. The bpf-sim tests check libseccomp's
+  generator against its own simulator and involve no kernel. They are not run, and the default root
+  has no bash for their runner.
 
 **Before R6 turns Chromium's sandbox on by default,** one review reads the whole chain end to end:
 

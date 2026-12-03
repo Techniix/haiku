@@ -6,7 +6,6 @@
 #include "HaikuXdgToplevel.h"
 #include "HaikuXdgPopup.h"
 #include "HaikuCompositor.h"
-#include "HaikuServerDecoration.h"
 #include "HaikuOutput.h"
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
@@ -139,7 +138,7 @@ void XdgSurfaceHook::HandleCommit()
 	// initial window show
 	if (!fXdgSurface->fSurfaceInitalized && fXdgSurface->Surface()->Bitmap() != NULL) {
 		if (fXdgSurface->Surface()->HasDecorationProtocol()) {
-			// Renga: the KDE protocol or xdg-decoration
+			// Renga: xdg-decoration (HaikuXdgDecoration.cpp)
 			fXdgSurface->Window()->SetLook(
 				fXdgSurface->Surface()->WantsServerFrame()
 					? B_TITLED_WINDOW_LOOK : B_NO_BORDER_WINDOW_LOOK);

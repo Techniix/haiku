@@ -28,7 +28,7 @@ local protocols =
 	viewporter
 	xdg-activation-v1
 	text-input-unstable-v3
-	server-decoration
+	renga-server-decoration
 	xdg-decoration-unstable-v1
 	xdg-output-unstable-v1
 	fractional-scale-v1
@@ -66,8 +66,8 @@ local sources =
 	HaikuXdgSurface.cpp
 	HaikuXdgToplevel.cpp
 	HaikuXdgPopup.cpp
-	HaikuServerDecoration.cpp
 	HaikuXdgDecoration.cpp
+	HaikuServerDecoration.cpp
 	RengaProtocols.cpp
 	RengaClients.cpp
 	HaikuPrimarySelection.cpp
