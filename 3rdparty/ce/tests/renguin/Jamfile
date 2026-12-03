@@ -115,6 +115,12 @@ programs += [ RenguinLinuxProgram libc-seccomp-tsync : libc-seccomp-tsync.c
 # sections 4.1 and 4.2).
 programs += [ RenguinLinuxProgram libc-userns : libc-userns.c : libc
 	: -static -pthread ] ;
+# batch 17 (R3a): mount namespaces: bind and read-only bind mounts, every
+# lookup route through the table, locked mounts, mountinfo and statfs,
+# openat2(); the memfd and /proc directory regressions of the R2 review
+# (docs/design/renguin-security-model.md section 4.3).
+programs += [ RenguinLinuxProgram libc-mountns : libc-mountns.c : libc
+	: -static -pthread ] ;
 # libseccomp's own live tests, run as its tests/regression does (R1c,
 # security model section 8; root/build-libseccomp-tests.sh builds them).
 programs += [ RenguinLinuxProgram libseccomp-live : libseccomp-live.c : libc
