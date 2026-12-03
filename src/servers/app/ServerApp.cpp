@@ -2476,15 +2476,17 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			link.Read<int32>(&numChars);
 			link.Read<int32>(&numBytes);
 
-			BStackOrHeapArray<char, 256> charArray(numBytes);
+			BStackOrHeapArray<char, 256> charArray((size_t)numBytes + 1);
 			BStackOrHeapArray<BShape*, 64> shapes(numChars);
-			if (!charArray.IsValid() || !shapes.IsValid()) {
+			if (numChars <= 0 || numBytes <= 0
+					|| !charArray.IsValid() || !shapes.IsValid()) {
 				fLink.StartMessage(B_NO_MEMORY);
 				fLink.Flush();
 				break;
 			}
 
 			link.Read(charArray, numBytes);
+			charArray[numBytes] = '\0';
 
 			ServerFont font;
 			status_t status = font.SetFamilyAndStyle(familyID, styleID,
@@ -2534,15 +2536,17 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			link.Read<int32>(&numChars);
 			link.Read<int32>(&numBytes);
 
-			BStackOrHeapArray<char, 256> charArray(numBytes);
+			BStackOrHeapArray<char, 256> charArray((size_t)numBytes + 1);
 			BStackOrHeapArray<bool, 256> hasArray(numChars);
-			if (!charArray.IsValid() || !hasArray.IsValid()) {
+			if (numChars <= 0 || numBytes <= 0
+					|| !charArray.IsValid() || !hasArray.IsValid()) {
 				fLink.StartMessage(B_NO_MEMORY);
 				fLink.Flush();
 				break;
 			}
 
 			link.Read(charArray, numBytes);
+			charArray[numBytes] = '\0';
 
 			bool useFallbacks;
 			link.Read<bool>(&useFallbacks);
@@ -2587,15 +2591,17 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			uint32 numBytes;
 			link.Read<uint32>(&numBytes);
 
-			BStackOrHeapArray<char, 256> charArray(numBytes);
+			BStackOrHeapArray<char, 256> charArray((size_t)numBytes + 1);
 			BStackOrHeapArray<edge_info, 64> edgeArray(numChars);
-			if (!charArray.IsValid() || !edgeArray.IsValid()) {
+			if (numChars <= 0 || numBytes <= 0
+					|| !charArray.IsValid() || !edgeArray.IsValid()) {
 				fLink.StartMessage(B_NO_MEMORY);
 				fLink.Flush();
 				break;
 			}
 
 			link.Read(charArray, numBytes);
+			charArray[numBytes] = '\0';
 
 			ServerFont font;
 			status_t status = font.SetFamilyAndStyle(familyID, styleID,
@@ -2661,14 +2667,15 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			uint32 numBytes;
 			link.Read<uint32>(&numBytes);
 
-			BStackOrHeapArray<char, 256> charArray(numBytes);
+			BStackOrHeapArray<char, 256> charArray((size_t)numBytes + 1);
 			BStackOrHeapArray<BPoint, 64> escapements(numChars);
 			BPoint* offsets = NULL;
 			if (wantsOffsets)
 				offsets = new(std::nothrow) BPoint[numChars];
 
-			if (!charArray.IsValid() || !escapements.IsValid()
-				|| (offsets == NULL && wantsOffsets)) {
+			if (numChars <= 0 || numBytes <= 0
+					|| !charArray.IsValid() || !escapements.IsValid()
+					|| (offsets == NULL && wantsOffsets)) {
 				delete[] offsets;
 				fLink.StartMessage(B_NO_MEMORY);
 				fLink.Flush();
@@ -2676,6 +2683,7 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			}
 
 			link.Read(charArray, numBytes);
+			charArray[numBytes] = '\0';
 
 			ServerFont font;
 			status_t status = font.SetFamilyAndStyle(familyID, styleID,
@@ -2752,15 +2760,17 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			uint32 numBytes;
 			link.Read<uint32>(&numBytes);
 
-			BStackOrHeapArray<char, 256> charArray(numBytes);
+			BStackOrHeapArray<char, 256> charArray((size_t)numBytes + 1);
 			BStackOrHeapArray<float, 64> escapements(numChars);
-			if (!charArray.IsValid() || !escapements.IsValid()) {
+			if (numChars <= 0 || numBytes <= 0
+					|| !charArray.IsValid() || !escapements.IsValid()) {
 				fLink.StartMessage(B_NO_MEMORY);
 				fLink.Flush();
 				break;
 			}
 
 			link.Read(charArray, numBytes);
+			charArray[numBytes] = '\0';
 
 			// figure out escapements
 
@@ -2841,15 +2851,17 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			uint32 numBytes;
 			link.Read<uint32>(&numBytes);
 
-			BStackOrHeapArray<char, 256> charArray(numBytes);
+			BStackOrHeapArray<char, 256> charArray((size_t)numBytes + 1);
 			BStackOrHeapArray<BRect, 64> rectArray(numChars);
-			if (!charArray.IsValid() || !rectArray.IsValid()) {
+			if (numChars <= 0 || numBytes <= 0
+					|| !charArray.IsValid() || !rectArray.IsValid()) {
 				fLink.StartMessage(B_NO_MEMORY);
 				fLink.Flush();
 				break;
 			}
 
 			link.Read(charArray, numBytes);
+			charArray[numBytes] = '\0';
 
 			// figure out escapements
 
