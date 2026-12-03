@@ -15,6 +15,7 @@ copyrights		"2007-2026 Haiku, Inc."
 licenses		MIT
 
 provides {
+	%RENGA_PACKAGE_PROVIDES%
 	haiku_extras=%HAIKU_VERSION%
 	app:tv=%HAIKU_VERSION%
 	cmd:acpi_call=%HAIKU_VERSION%

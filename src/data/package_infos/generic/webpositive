@@ -12,6 +12,7 @@ copyrights		"2001-2026 Haiku, Inc. et al"
 licenses		"MIT"
 
 provides {
+	%RENGA_PACKAGE_PROVIDES%
 	webpositive%HAIKU_SECONDARY_PACKAGING_ARCH_SUFFIX% = %HAIKU_VERSION%
 	app:webpositive = %HAIKU_VERSION%
 }

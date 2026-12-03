@@ -111,10 +111,18 @@ rule PreprocessPackageOrRepositoryInfo target : source : architecture
 	# (maintainer decision, 2026-11-13), because package_repo accepts a
 	# package into a repository only if their vendors match. The space is
 	# escaped for the sed command line below.
+	# Renga (M-4, docs/design/renga-package-boundary.md, section 1): every
+	# package a Renga build makes from these templates provides the marker
+	# resolvable "renga_package" (version 1, the marker's scheme), which is
+	# what makes it a Renga package for the package tools (RengaBoundary in
+	# libpackage). Each template has the placeholder in its provides block;
+	# official builds get an empty line there.
 	if $(HAIKU_DISTRO_COMPATIBILITY) = official {
 		sedReplacements += "%HAIKU_DISTRO_VENDOR%,Haiku\\ Project" ;
+		sedReplacements += %RENGA_PACKAGE_PROVIDES%, ;
 	} else {
 		sedReplacements += %HAIKU_DISTRO_VENDOR%,Techniix ;
+		sedReplacements += %RENGA_PACKAGE_PROVIDES%,renga_package=1 ;
 	}
 	if $(secondaryArchitecture) {
 		defines += HAIKU_SECONDARY_PACKAGING_ARCH=$(secondaryArchitecture) ;
@@ -161,6 +169,93 @@ actions PreprocessPackageOrRepositoryInfo1
 }
 
 
+rule RengaSystemPackageList list
+{
+	# RengaSystemPackageList <list> ;
+	# Renga (M-4, docs/design/renga-package-boundary.md, section 2, "Two
+	# deliberate transactions"): the file in the haiku package that names
+	# the system packages this image ships that are built from this tree's
+	# templates, one per line. The package tools keep a package from
+	# another source with one of these names hidden and refused even when
+	# no Renga package of that name is active, so such a system package
+	# changes only with a new image (decision A-7). The names are taken
+	# from the packages' preprocessed package infos; SetRengaSystemPackageNames
+	# picks them once the image definition (common-tail and
+	# OptionalPackages included) has added all its packages.
+	#
+	# The file is located per build profile (the harness builds several
+	# profiles in one output directory) and depends on the package infos
+	# and on the jam files that decide the image's packages, so it is only
+	# written again when one of them changes.
+	local profile = $(HAIKU_BUILD_PROFILE:E=default) ;
+	MakeLocate $(list) : [ FDirName
+		$(HAIKU_PACKAGES_BUILD_DIR_$(HAIKU_PACKAGING_ARCH)) package-boundary
+		$(profile) ] ;
+}
+
+
+actions RengaSystemPackageList1
+{
+	echo "# The system packages this Renga image ships that are built from its templates." > "$(1)"
+	for info in $(2) ; do sed -n 's/^name[[:space:]]\{1,\}//p' "$info" | head -n 1 ; done >> "$(1)"
+}
+
+
+rule SetRengaSystemPackageNames list : packages
+{
+	# SetRengaSystemPackageNames <list> : <packages> ;
+	# Writes <list> from the package infos of those of <packages> (the
+	# image's system packages) that BuildHaikuPackage built from a template
+	# of this tree, not those from HaikuPorts or RengaPorts.
+	local infos ;
+	local package ;
+	for package in $(packages) {
+		if [ on $(package) return $(HAIKU_RENGA_TEMPLATE_PACKAGE) ] {
+			local info = [ on $(package) return $(HAIKU_RENGA_PACKAGE_INFO) ] ;
+			if ! $(info) {
+				# HAIKU_DONT_REBUILD_PACKAGES: no package info is made
+				Echo "Warning: the Renga system package list leaves out"
+					$(package) "(not rebuilt, no package info)." ;
+			} else if ! $(info) in $(infos) {
+				infos += $(info) ;
+			}
+		}
+	}
+
+	# The jam files that decide which packages the image ships.
+	local rulesDir = $(HAIKU_BUILD_RULES_DIR) ;
+	local definitions = [ FDirName $(rulesDir) images definitions ] ;
+	local decisive =
+		[ FDirName $(rulesDir) images HaikuImage ]
+		[ FDirName $(definitions) regular ]
+		[ FDirName $(definitions) minimum ]
+		[ FDirName $(definitions) bootstrap ]
+		[ FDirName $(definitions) test ]
+		[ FDirName $(definitions) common-tail ]
+		[ FDirName $(rulesDir) OptionalPackages ]
+		[ FDirName $(rulesDir) DefaultBuildProfiles ]
+		[ FDirName $(rulesDir) PackageRules ]
+		[ FDirName $(HAIKU_TOP) 3rdparty ce build RengaBuildProfiles ]
+		[ FDirName $(HAIKU_TOP) 3rdparty ce Jamfile ]
+		[ GLOB $(rulesDir) : UserBuildConfig ]
+		[ GLOB $(HAIKU_OUTPUT_DIR) : UserBuildConfig ]
+		;
+	local file ;
+	local dependencies = BuildConfig ;
+	for file in $(decisive) {
+		if [ Glob $(file:D) : $(file:BS) ] {
+			local target
+				= $(file:BSG=renga-system-package-list!$(file:D:BS)) ;
+			SEARCH on $(target) = $(file:D) ;
+			dependencies += $(target) ;
+		}
+	}
+
+	Depends $(list) : $(infos) $(dependencies) ;
+	RengaSystemPackageList1 $(list) : $(infos) ;
+}
+
+
 rule BuildHaikuPackage package : packageInfo
 {
 	local architecture = $(HAIKU_PACKAGING_ARCH) ;
@@ -170,6 +265,10 @@ rule BuildHaikuPackage package : packageInfo
 	}
 
 	MakeLocate $(package) : $(HAIKU_PACKAGES_DIR_$(architecture)) ;
+
+	# Renga (M-4): a package built from a template of this tree, for the
+	# image's list of system package names (RengaSystemPackageList).
+	HAIKU_RENGA_TEMPLATE_PACKAGE on $(package) = 1 ;
 
 	# Don't rebuild an existing package, if requested.
 	if [ on $(package) return $(HAIKU_DONT_REBUILD_PACKAGE) ] {
@@ -189,6 +288,7 @@ rule BuildHaikuPackage package : packageInfo
 	packageInfo = [ PreprocessPackageInfo $(packageInfo) : $(tempDir)
 		: $(architecture) : $(secondaryArchitecture) ] ;
 	Depends $(package) : $(packageInfo) ;
+	HAIKU_RENGA_PACKAGE_INFO on $(package) = $(packageInfo) ;
 
 	# prepare the script that initializes the shell variables
 	local initVariablesScript = <$(grist)>haiku.package-init-vars ;

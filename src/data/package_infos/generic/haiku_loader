@@ -12,6 +12,7 @@ licenses		"MIT"
 flags			system_package
 
 provides {
+	%RENGA_PACKAGE_PROVIDES%
 	haiku_loader=%HAIKU_VERSION%
 }
 

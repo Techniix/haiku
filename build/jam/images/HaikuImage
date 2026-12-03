@@ -47,3 +47,13 @@ if $(HAIKU_BUILD_TYPE) = test {
 
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;
+
+# Renga (M-4): the haiku package's list of the system packages this image
+# ships that are built from this tree's templates (build/jam/packages/Haiku).
+# Only now has every package been added: the definitions, 3rdparty/ce, the
+# lines above and common-tail, which includes OptionalPackages (WebPositive).
+if $(HAIKU_RENGA_SYSTEM_PACKAGE_LIST) {
+	SetRengaSystemPackageNames $(HAIKU_RENGA_SYSTEM_PACKAGE_LIST)
+		: [ on $(HAIKU_IMAGE_CONTAINER_NAME)
+			return $(HAIKU_SYSTEM_PACKAGES_IN_IMAGE) ] ;
+}

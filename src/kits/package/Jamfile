@@ -114,6 +114,7 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 			# manager
 			Exceptions.cpp
 			PackageManager.cpp
+			RengaBoundary.cpp
 			RepositoryBuilder.cpp
 
 			# solver

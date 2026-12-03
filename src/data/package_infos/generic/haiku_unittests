@@ -11,6 +11,7 @@ copyrights		"2007-2026 Haiku, Inc."
 licenses		MIT
 
 provides {
+	%RENGA_PACKAGE_PROVIDES%
 	haiku_unittests=%HAIKU_VERSION%
 }
 

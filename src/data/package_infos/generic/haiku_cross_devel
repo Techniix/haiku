@@ -14,5 +14,6 @@ copyrights		"2001-2026 Haiku, Inc. et al"
 licenses		"MIT"
 
 provides {
+	%RENGA_PACKAGE_PROVIDES%
 	haiku_cross_devel_%HAIKU_PACKAGING_ARCH% = %HAIKU_VERSION%
 }

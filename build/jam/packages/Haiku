@@ -337,6 +337,19 @@ if $(HAIKU_DISTRO_COMPATIBILITY) != official {
 	AddFilesToPackage data distro : $(distroName) ;
 }
 
+# Renga (M-4, docs/design/renga-package-boundary.md): the names of the
+# system packages the image ships that are built from this tree's templates,
+# read-only under packagefs
+# (/boot/system/data/package-boundary/system-packages, RengaBoundary in
+# libpackage). build/jam/images/HaikuImage sets the names. Not in official
+# builds, which carry no Renga marker either.
+if $(HAIKU_DISTRO_COMPATIBILITY) != official {
+	HAIKU_RENGA_SYSTEM_PACKAGE_LIST = <data!package-boundary>system-packages ;
+	RengaSystemPackageList $(HAIKU_RENGA_SYSTEM_PACKAGE_LIST) ;
+	AddFilesToPackage data package-boundary
+		: $(HAIKU_RENGA_SYSTEM_PACKAGE_LIST) ;
+}
+
 # Renga (F-42): the SDL game controller mapping database BGamepad reads.
 local gamepadDatabase = <data!gamepad>gamecontrollerdb.txt ;
 SEARCH on $(gamepadDatabase)
