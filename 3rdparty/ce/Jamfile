@@ -237,8 +237,10 @@ if $(HAIKU_RENGA_IMAGE) {
 	# sqlite, lcms and libpng16 than upstream's list has: those are pinned in
 	# build/jam/repositories/HaikuPortsCurrent and added by name here (the
 	# image's dependency resolution only sees upstream's list).
-	RengaPortsPackage haikuwebkit : haikuwebkit-1.10.0-102-x86_64.hpkg
-		: 4d9d8bc43535eb48fe52f63bc1c4bf780770a45d255468db6f3b100b2f04af96 ;
+	# 103: the same build with "renga_package = 1" in its provides, the
+	# Renga package marker (M-4); its requires are 102's.
+	RengaPortsPackage haikuwebkit : haikuwebkit-1.10.0-103-x86_64.hpkg
+		: 6b5733484aae978ca6d18502c4d2f9f68a2db14b90646d2f70ff1099f1450875 ;
 	# (libpng16 is added to every regular image by the top Jamfile.)
 	AddHaikuImageSystemPackages sqlite lcms ;
 
