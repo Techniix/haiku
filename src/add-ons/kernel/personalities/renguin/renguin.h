@@ -202,6 +202,8 @@ struct renguin_exec_creds {
 	uint32	effective_uid;		// host IDs before the exec
 	uint32	effective_gid;
 	bool	nosuid;				// R3a: the program is on a nosuid mount
+	uint32	mount_flags;		// RENGUIN_MNT_* of the program's mount
+								// (/proc/self/exe, security review of R3a)
 };
 
 #define RENGUIN_ALL_CAPABILITIES	((1ULL << 41) - 1)	// CAP_LAST_CAP 40
@@ -290,8 +292,11 @@ struct renguin_team {
 		// Borrowed from mountns.cpp's membership list (which holds the
 		// reference, like userns above); changed only by the team itself
 		// while single-threaded (unshare(), setns()), under the lock below
-	dev_t	exe_device;			// R3a: the executable's node, for
-	ino_t	exe_node;			// /proc/self/exe inside a namespace
+	struct vnode* exe_vnode;	// R3a: the executable, with a reference
+								// (Linux's mm->exe_file), for
+								// /proc/self/exe inside a namespace
+	uint32	exe_mount_flags;	// RENGUIN_MNT_* of the mount it was
+								// executed from
 	dev_t	start_device;		// R3a: mountns.cpp's cache of the mount a
 	ino_t	start_node;			// relative lookup starts in (the working
 	int32	start_mount;		// directory's): its node, the mount ID and
@@ -570,6 +575,8 @@ void		renguin_exec_refused(Team* team, const char* why);
 void		renguin_userns_init();
 void		renguin_userns_put(struct renguin_userns* ns);
 struct renguin_userns* renguin_userns_acquire(struct renguin_userns* ns);
+struct renguin_userns* renguin_userns_parent(const struct renguin_userns* ns);
+	// security review of R3a: mountns.cpp charges every level
 struct renguin_userns* renguin_team_userns(team_id team);
 	// the team's namespace with a reference (NULL: the first)
 struct renguin_userns* renguin_userns_member(team_id team);
@@ -747,6 +754,17 @@ bool		renguin_ns_mount_flags_of(int fd, uint64* _statfsFlags);
 	// statfs() f_flags of a descriptor's mount
 status_t	renguin_ns_root_vnode(struct vnode** _vnode);
 	// the namespace's root, with a reference
+status_t	renguin_ns_proc_object(const char* procPath, struct vnode** _vnode,
+				uint32* _mountFlags);
+	// security review of R3a: inside a namespace, the object of
+	// /proc/<pid>/exe, cwd or root (renguin_proc_link_vnode(): the calling
+	// team's own only) and the flags of its mount; never a host path
+status_t	renguin_ns_cwd_vnode(struct vnode** _vnode, uint32* _mountFlags);
+	// the working directory, with the flags of the mount it was entered
+	// through (0 when not known)
+status_t	renguin_ns_set_cwd(int fd, uint32 mountFlags);
+	// chdir() and fchdir(): the working directory becomes \a fd's
+	// directory (_user_setcwd()), with \a mountFlags recorded beside it
 int64		renguin_ns_getcwd(char* buffer, size_t size);
 	// getcwd() inside a namespace: the length with the NUL, or -errno
 status_t	renguin_ns_vnode_path(struct vnode* vnode, char* buffer,
@@ -1012,7 +1030,8 @@ int64		renguin_proc_readlink(const char* procPath, char* target,
 				size_t size);
 	// the target's length, or a negative Linux errno
 int64		renguin_proc_open(const char* procPath, uint64 linuxFlags);
-int64		renguin_proc_access(const char* procPath, int mode);
+int64		renguin_proc_access(const char* procPath, int mode,
+				bool followLeaf = true);
 int64		renguin_proc_content_fd(const char* content, size_t size,
 				uint64 access, bool closeOnExec, const struct stat* st,
 				const char* link, const char* reopen,
@@ -1037,9 +1056,11 @@ bool		renguin_proc_dir_path(int fd, char* path, size_t size);
 	// R3a: the /proc path of an open /proc directory of the calling team
 bool		renguin_proc_is_dir_fd(int fd);
 status_t	renguin_proc_link_vnode(const char* procPath,
-				struct vnode** _vnode);
+				struct vnode** _vnode, uint32* _mountFlags, bool* _exact);
 	// R3a: the object /proc/<pid>/exe, cwd or root leads to, by vnode
-	// (B_BAD_TYPE: procPath is not one of them)
+	// (B_BAD_TYPE: procPath is not one of them), with mount flags: the
+	// object's own when *_exact (exe), else what to add to those of the
+	// mount the table finds it in (the working directory's)
 bool		renguin_proc_dirfd_refused(int dirfd);
 	// (file.cpp) true if dirfd is a /proc directory: the *at() calls that
 	// create or change things refuse it with EACCES

@@ -863,6 +863,12 @@ ramfs_create(fs_volume* _volume, fs_vnode* _dir, const char *name, int openMode,
 					error = dir->FindEntry(name, &entry);
 					if (error == B_OK)
 						error = dir->DeleteEntry(entry);
+					if (error != B_OK) {
+						// the create fails: the reference the new vnode was
+						// published with is not handed to the VFS (its
+						// entry is still there, so the node stays)
+						volume->PutVNode(node);
+					}
 				}
 			}
 		}

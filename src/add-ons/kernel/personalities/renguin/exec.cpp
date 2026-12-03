@@ -210,6 +210,11 @@ renguin_team_forked(Team* parent, Team* child)
 
 	data->fork_gs_base = thread_get_current_thread()->arch_info.user_gs_base;
 
+	// the executable: the child holds a reference of its own (the memcpy()
+	// copied the pointer)
+	if (data->exe_vnode != NULL)
+		vfs_acquire_vnode(data->exe_vnode);
+
 	child->personality_data = data;
 	return B_OK;
 }
@@ -1127,6 +1132,7 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 		creds.permitted = permitted;
 		creds.securebits = data->securebits;
 		creds.nosuid = (programMountFlags & RENGUIN_MNT_NOSUID) != 0;
+		creds.mount_flags = programMountFlags;
 	}
 	// R3a: the record takes the program's vnode over
 	if (renguin_exec_keep(team, root, &confinement, &creds, program)

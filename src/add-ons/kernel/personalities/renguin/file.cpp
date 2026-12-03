@@ -721,8 +721,10 @@ renguin_sys_faccessat(int dirfd, uint64 path, uint64 mode, uint64 flags)
 			| ((flags & LX_AT_EMPTY_PATH) != 0 ? RENGUIN_NS_EMPTY : 0));
 		if (found.status != B_OK)
 			return renguin_encode(found.status);
-		if (found.in_proc)
-			return renguin_proc_access(found.proc_path, (int)mode);
+		if (found.in_proc) {
+			return renguin_proc_access(found.proc_path, (int)mode,
+				(flags & LX_AT_SYMLINK_NOFOLLOW) == 0);
+		}
 		struct stat st;
 		status_t status = vfs_stat_vnode(found.vnode, &st);
 		if (status != B_OK)
@@ -917,7 +919,9 @@ renguin_sys_chdir(uint64 path)
 		int fd = vfs_open_vnode_any(found.vnode, O_RDONLY | O_CLOEXEC, false);
 		if (fd < 0)
 			return renguin_encode(fd);
-		status = _user_setcwd(fd, NULL);
+		// security review of R3a: the mount it was entered through goes
+		// with it, as Linux's fs->pwd.mnt
+		status = renguin_ns_set_cwd(fd, found.flags);
 		_user_close(fd);
 		return renguin_encode(status);
 	}
@@ -936,6 +940,11 @@ renguin_sys_chdir(uint64 path)
 int64
 renguin_sys_fchdir(int fd)
 {
+	if (renguin_ns_active()) {
+		// the descriptor's mount goes with it (security review of R3a)
+		return renguin_encode(renguin_ns_set_cwd(fd,
+			renguin_fd_mount_flags(fd)));
+	}
 	return renguin_encode(_user_setcwd(fd, NULL));
 }
 

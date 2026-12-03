@@ -801,8 +801,15 @@ link_target(const proc_node& node, char* target, size_t size)
 			strlcpy(target, "self/mounts", size);
 			return 0;
 		case KIND_PID_EXE:
+			// security review of R3a (section 4.3): inside a namespace,
+			// another team's exe, cwd and root are EACCES until R7's
+			// ptrace check (they would name its host paths)
+			if (node.pid != thread->team->id && renguin_ns_active())
+				return -LX_EACCES;
 			return team_executable(node.pid, target, size) ? 0 : -LX_ENOENT;
 		case KIND_PID_ROOT:
+			if (node.pid != thread->team->id && renguin_ns_active())
+				return -LX_EACCES;
 			strlcpy(target, "/", size);
 			return 0;
 		case KIND_PID_CWD:
@@ -2540,15 +2547,21 @@ leads_out(const proc_node& node)
 /*!	R3a (security model section 4.3, "/proc magic links"): the object
 	/proc/<pid>/exe, cwd or root leads to, by vnode, for a team in a mount
 	namespace: never by a host path walked again. B_BAD_TYPE when
-	\a procPath names something else. **Deviation:** only the calling
-	team's own (EACCES for another's; R7's ptrace check opens them).
+	\a procPath names something else (or nothing: procfs answers then).
+	**Deviation:** only the calling team's own (EACCES for another's; R7's
+	ptrace check opens them). The executable is the vnode the team keeps
+	a reference to (security review: never looked up by its node again),
+	with the flags of the mount it was executed from.
 */
 status_t
-renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode)
+renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode,
+	uint32* _mountFlags, bool* _exact)
 {
+	*_mountFlags = 0;
+	*_exact = false;
 	proc_node node;
 	if (!lookup(procPath, false, &node))
-		return B_ENTRY_NOT_FOUND;
+		return B_BAD_TYPE;
 	if (node.type != PROC_LINK || !leads_out(node))
 		return B_BAD_TYPE;
 	if (node.pid != thread_get_current_thread()->team->id)
@@ -2556,22 +2569,33 @@ renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode)
 	renguin_team* data = renguin_current_team();
 	switch (node.kind) {
 		case KIND_PID_EXE:
-			if (data == NULL || data->exe_node == 0)
+			if (data == NULL || data->exe_vnode == NULL)
 				return B_ENTRY_NOT_FOUND;
-			return vfs_get_vnode(data->exe_device, data->exe_node, true,
-				_vnode);
+			vfs_acquire_vnode(data->exe_vnode);
+			*_vnode = data->exe_vnode;
+			*_mountFlags = data->exe_mount_flags;
+			*_exact = true;
+			return B_OK;
 		case KIND_PID_CWD:
-		{
-			dev_t device;
-			ino_t inode;
-			status_t status = vfs_get_cwd(&device, &inode);
-			if (status != B_OK)
-				return status;
-			return vfs_get_vnode(device, inode, true, _vnode);
-		}
+			return renguin_ns_cwd_vnode(_vnode, _mountFlags);
 		default:
 			return renguin_ns_root_vnode(_vnode);
 	}
+}
+
+
+/*!	Security review of R3a: what a namespace's team does with exe, cwd or
+	root, by the object's vnode (renguin_ns_proc_object(): its own team's
+	only, EACCES for another's). Never a host path. Returns a negative
+	Linux errno, or 0 with the object (and its mount's flags).
+*/
+static int64
+ns_link_object(const char* procPath, struct vnode** _vnode, uint32* _flags)
+{
+	status_t status = renguin_ns_proc_object(procPath, _vnode, _flags);
+	if (status == B_BAD_TYPE)
+		return -LX_ENOENT;
+	return status == B_OK ? 0 : renguin_encode(status);
 }
 
 
@@ -2603,6 +2627,16 @@ renguin_proc_stat(const char* procPath, bool followLeaf, struct stat* st)
 		// exe, cwd, root and fd/<n> lead out of /proc.
 		if (node.kind == KIND_PID_FD) {
 			status_t status = stat_fd_target(node, st);
+			return status == B_OK ? 0 : renguin_encode(status);
+		}
+		if (leads_out(node) && renguin_ns_active()) {
+			struct vnode* object;
+			uint32 flags;
+			int64 result = ns_link_object(procPath, &object, &flags);
+			if (result != 0)
+				return result;
+			status_t status = vfs_stat_vnode(object, st);
+			vfs_put_vnode(object);
 			return status == B_OK ? 0 : renguin_encode(status);
 		}
 		if (leads_out(node)) {
@@ -2704,6 +2738,21 @@ renguin_proc_open(const char* procPath, uint64 flags)
 			}
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
+		if (leads_out(node) && renguin_ns_active()) {
+			if (access != LX_O_RDONLY)
+				return node.kind == KIND_PID_EXE ? -LX_EACCES : -LX_EISDIR;
+			struct vnode* object;
+			uint32 mountFlags;
+			int64 result = ns_link_object(procPath, &object, &mountFlags);
+			if (result != 0)
+				return result;
+			int fd = vfs_open_vnode_any(object,
+				O_RDONLY | (closeOnExec ? O_CLOEXEC : 0), false);
+			vfs_put_vnode(object);
+			if (fd >= 0)
+				renguin_mark_fd(fd, mountFlags);
+			return fd >= 0 ? fd : renguin_encode(fd);
+		}
 		if (leads_out(node)) {
 			if (access != LX_O_RDONLY)
 				return node.kind == KIND_PID_EXE ? -LX_EACCES : -LX_EISDIR;
@@ -2764,14 +2813,34 @@ renguin_proc_open(const char* procPath, uint64 flags)
 
 
 int64
-renguin_proc_access(const char* procPath, int mode)
+renguin_proc_access(const char* procPath, int mode, bool followLeaf)
 {
 	proc_node node;
-	if (!lookup(procPath, true, &node))
+	if (!lookup(procPath, followLeaf, &node))
 		return -LX_ENOENT;
 
+	if (node.type == PROC_LINK && !followLeaf) {
+		// AT_SYMLINK_NOFOLLOW: the link itself (lrwxrwxrwx), as Linux
+		return 0;
+	}
 	if (node.type == PROC_LINK) {
-		// exe, cwd, root: the target's permissions decide.
+		// exe, cwd, root: the target's permissions decide; inside a
+		// namespace by the object's vnode (security review of R3a)
+		if (leads_out(node) && renguin_ns_active()) {
+			struct vnode* object;
+			uint32 flags;
+			int64 result = ns_link_object(procPath, &object, &flags);
+			if (result != 0)
+				return result;
+			if ((mode & W_OK) != 0 && (flags & RENGUIN_MNT_RDONLY) != 0) {
+				vfs_put_vnode(object);
+				return -LX_EROFS;
+			}
+			status_t status = mode != F_OK
+				? vfs_access_vnode(object, mode) : B_OK;
+			vfs_put_vnode(object);
+			return renguin_encode(status);
+		}
 		if (leads_out(node)) {
 			char* host;
 			int64 result = link_host_path(node, &host);

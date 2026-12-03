@@ -9724,6 +9724,9 @@ _user_open_entry_ref(dev_t device, ino_t inode, const char* userName,
 {
 	char name[B_FILE_NAME_LENGTH];
 
+	// Renga: O_RENGA_ANONYMOUS is the kernel's own (memfd_create())
+	openMode &= ~O_RENGA_ANONYMOUS;
+
 	if (userName == NULL || device < 0 || inode < 0)
 		return B_BAD_VALUE;
 	if (!IS_USER_ADDRESS(userName))
@@ -10057,6 +10060,9 @@ native_proc_stat(const char* path, struct stat* stat)
 int
 _user_open(int fd, const char* userPath, int openMode, int perms)
 {
+	// Renga: O_RENGA_ANONYMOUS is the kernel's own (memfd_create())
+	openMode &= ~O_RENGA_ANONYMOUS;
+
 	KPath path;
 	if (path.InitCheck() != B_OK)
 		return B_NO_MEMORY;

@@ -907,15 +907,10 @@ renguin_load(foreign_exec_args* args)
 	// capabilities are decided on the image the kernel opened.
 	data->userns = renguin_userns_member(team->id);
 	// R3a: and so does the mount namespace; /proc/self/exe is the image's
-	// node there
+	// vnode there (taken when the load succeeds, below)
 	data->mntns = renguin_mntns_member(team->id);
-	{
-		struct stat exeStat;
-		if (vfs_read_stat(args->fd, NULL, false, &exeStat, true) == B_OK) {
-			data->exe_device = exeStat.st_dev;
-			data->exe_node = exeStat.st_ino;
-		}
-	}
+	data->exe_vnode = NULL;
+	data->exe_mount_flags = creds.mount_flags;
 	renguin_exec_apply_creds(team, data, &creds, args->fd);
 	struct stat rootStat;
 	data->have_linux_root = vfs_read_stat(-1, data->root[0] != '\0'
@@ -991,6 +986,12 @@ renguin_load(foreign_exec_args* args)
 		B_APP_IMAGE, &executable);
 
 	renguin_team_threads_init(data);
+	// security review of R3a: /proc/self/exe keeps the image's vnode with
+	// a reference, as Linux's mm->exe_file does, so that it is never
+	// looked up again by a (device, inode) pair that may name another file
+	// by then
+	if (vfs_get_vnode_from_fd(args->fd, true, &data->exe_vnode) != B_OK)
+		data->exe_vnode = NULL;
 	confinementPutter.data = NULL;
 	team->personality_data = dataDeleter.Detach();
 	TRACE("loaded \"%s\": entry %#" B_PRIxADDR ", sp %#" B_PRIxADDR
@@ -1066,6 +1067,8 @@ renguin_team_released(Team* team)
 		renguin_trace_team_released(data);
 		renguin_team_threads_free(data);
 		renguin_confinement_put(&data->initial_confinement);
+		if (data->exe_vnode != NULL)
+			vfs_put_vnode(data->exe_vnode);
 		free(data);
 		team->personality_data = NULL;
 	}

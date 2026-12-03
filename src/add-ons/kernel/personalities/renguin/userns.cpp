@@ -235,6 +235,18 @@ renguin_userns_acquire(renguin_userns* ns)
 }
 
 
+/*!	The user namespace \a ns was made in; NULL for one made in the first
+	(and for the first). \a ns keeps it alive.
+*/
+renguin_userns*
+renguin_userns_parent(const renguin_userns* ns)
+{
+	if (ns == NULL || ns == &sInitUserNS || ns->parent == &sInitUserNS)
+		return NULL;
+	return ns->parent;
+}
+
+
 void
 renguin_userns_put(renguin_userns* ns)
 {

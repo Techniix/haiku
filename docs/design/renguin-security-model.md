@@ -619,10 +619,38 @@ implement, fails with `EINVAL`.
   - **Deviation:** a vnode under no mount of the table (a descriptor opened before `unshare()`, or
     received from another namespace) is its own root for `..`: the walk goes down from it, never up.
     Linux lets it walk up its own namespace's tree; failing closed keeps a descriptor from one
-    namespace from leading a team out of another.
+    namespace from leading a team out of another. What such a walk finds is treated as on a
+    read-only, `nosuid`, `nodev`, `noexec` mount (rule 2.1; security review of R3a).
   - **Deviation:** a starting vnode that two mounts show (one directory bound twice) is taken in the
     newest mount whose root is nearest; Linux knows the mount from the descriptor. Either way the
-    walk stays in the table.
+    walk stays in the table. **Security review of R3a:** the flags are not guessed: a walk from a
+    descriptor carries the flags of the mount the descriptor was opened through (its open file
+    description, below), and a walk from the working directory those of the mount `chdir()` or
+    `fchdir()` went through, for as long as it stays in the start's mount. A read-only or `noexec`
+    bind therefore stays so when another mount shows the same directory with a nearer root. The
+    team's cache of start mounts is read and written as one record under the team's lock.
+  - **`RESOLVE_BENEATH` and `RESOLVE_IN_ROOT`** (security review of R3a) are checked after every
+    `..`, in every table (also the first table's view that `openat2()` walks): the position must
+    still be the start or below it, going up through the table. A directory moved out from under the
+    start by another thread fails the walk with `EAGAIN`, as Linux's rename and mount sequence
+    checks in `handle_dots()` do. The result is checked once more at the end (Linux's
+    `complete_walk()`): `EXDEV`. A `/proc` directory as the start counts for `..` too.
+    **Deviation:** Linux says `EAGAIN` after any rename on the system during the walk; Renguin only
+    when the walk did leave the start.
+  - **Mount points** (security review of R3a): `unlink`, `rmdir` and `rename` of a directory that is
+    the mount point of any mount of the namespace are `EBUSY`, whichever path reaches it (Linux's
+    `is_local_mountpoint()`).
+  - **Limits** (security review of R3a): one user namespace, with the user namespaces below it, may
+    own 1024 mount namespaces and hold 65536 mounts in their tables; a table holds 4096 mounts, and
+    all tables together 262144. `ENOSPC` beyond, as Linux beyond `user.max_mnt_namespaces` and
+    `fs.mount-max`. **Deviation:** Linux's defaults are larger (`fs.mount-max` is 100000 per
+    namespace); Renguin's are sized for bubblewrap and Flatpak so that a confined team cannot fill
+    kernel memory with tables, each of which is copied whole when it changes.
+  - **Open items:** a walk costs O(depth × mounts): each component is checked against the table's
+    mounts, and a walk from a descriptor or the working directory looks for its mount by going up
+    the directory tree. Every table holds a reference to the vnodes of its mounts' roots and mount
+    points, so a host volume with a mount of a namespace on it cannot be unmounted (`B_BUSY`) until
+    the namespace is gone.
   - **Deviation:** Haiku's own volumes below a bind's source are part of the bind, as if `MS_REC`
     were given; they are not table mounts.
   - A descriptor keeps the flags of the mount it was opened through in its open file description
@@ -681,7 +709,13 @@ namespace that lacks the target:
 - As on Linux, Renguin first checks ptrace access to the team (section 6.2).
 - The object is opened by vnode, never by host path name.
 
-Today procfs resolves `exe`, `cwd` and `root` by name (`link_host_path()`). R3 changes that.
+In the first table procfs resolves `exe`, `cwd` and `root` by name (`link_host_path()`). Inside a
+namespace (R3a, completed by its security review) every route that follows them, `open`, `stat`,
+`access` and the walk itself, takes the object by vnode, and only the calling team's own: another
+team's `exe`, `cwd` and `root` are `EACCES` until R7, `readlink()` included. `/proc/self/exe` is the
+executable's vnode, which the team keeps a reference to (Linux's `mm->exe_file`), with the flags of
+the mount it was executed from. `open()` with `O_CREAT | O_EXCL` of an existing `/proc` entry is
+`EEXIST`; `faccessat(AT_SYMLINK_NOFOLLOW)` looks at the link itself.
 
 **Locked mounts** (Linux's `MNT_LOCKED`, see mount_namespaces(7)). A mount is locked when it is
 copied into a namespace whose owning user namespace is less privileged than the one that owns the
@@ -738,6 +772,15 @@ mounted in its mount namespace (Linux's `mount_too_revealing()`).
 
 **Descriptors opened before `unshare()` or `pivot_root()`** stay usable, as on Linux. bubblewrap
 closes the ones it must not pass on.
+
+**Caveat until R3b and R5 (security review of R3a).** A new namespace's table is a copy of the first
+table's view, so it contains Haiku's whole `/boot`, writable, and the Linux root is a directory inside
+it. A bind made inside the Linux root (a read-only bind, or one that hides a directory) can therefore
+be bypassed through `/boot/<path of the Linux root>/...`, unless `/boot` is masked. Until R3b brings
+`tmpfs`, `pivot_root()` and a fresh root, the bubblewrap shim must mask `/boot` (bind an empty
+directory over it, read-only) in every sandbox it builds. Likewise `/dev` in the copy is Haiku's devfs
+with every device in it, raw disks included, until R5's allowlist (section 6.2); the shim must replace
+it with the nodes the sandbox needs.
 
 **The chroot privilege rule.**
 
@@ -1178,6 +1221,10 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | `MS_SHARED`, `MS_UNBINDABLE`; `mount()` in the first table | `EINVAL`; `EPERM` | Section 4.3 |
 | `umount2()` of a busy mount | Only mounts on it make it `EBUSY` | Open files are not counted. Section 4.3 |
 | `fchdir()` to a `/proc` directory | `EBADF` | Its descriptor has no vnode. Section 4.3 |
+| Mount namespace and mount limits | 1024 mount namespaces and 65536 mounts per user namespace (with those below it), 4096 mounts per table, 262144 in all; `ENOSPC` beyond | Linux's defaults are larger; tables are copied whole when they change. Section 4.3 |
+| `openat2()` `RESOLVE_BENEATH`/`RESOLVE_IN_ROOT` during renames | `EAGAIN` only when a moved directory took the walk out of the start | Linux says `EAGAIN` after any rename during the walk. Section 4.3 |
+| What a walk finds under no mount of a namespace's table | Treated as on a read-only, `nosuid`, `nodev`, `noexec` mount | Fail closed (rule 2.1); Linux knows the descriptor's own mount. Section 4.3 |
+| Cost of a walk inside a namespace; volumes under a namespace's mounts | O(depth × mounts); such a volume cannot be unmounted while the namespace exists | Open items of R3a (section 4.3) |
 | `capget()` of another process, inside or into a user namespace | Reads as no capabilities | Another team's sets are not modelled across namespaces; the sets are only reported. Section 4.2 |
 | Attach by a filtered tracer to a less filtered team | Refused | Section 5.1 |
 | `chroot()` in the first table | Unprivileged | Section 4.3 |

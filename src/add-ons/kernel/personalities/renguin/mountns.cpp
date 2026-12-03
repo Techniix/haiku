@@ -42,7 +42,12 @@
  * or received from a team in another namespace) is its own root for "..":
  * the walk can go down from it, never up. **Deviation:** Linux lets such a
  * descriptor walk up its own namespace's tree. Failing closed keeps one
- * namespace's descriptor from leading another team out of its table.
+ * namespace's descriptor from leading another team out of its table; what
+ * such a walk finds counts as read-only, nosuid, nodev and noexec. The
+ * flags of the mount a descriptor was opened through (kept in its open
+ * file description) and of the mount chdir() went through stay with a
+ * walk from it while it is in that mount (security review of R3a), so a
+ * second mount of the same directory with a nearer root does not lift them.
  *
  * Reuse (rule M-6): FreeBSD's nullfs (sys/fs/nullfs, BSD) is a stacking
  * file system with a vnode of its own per lower vnode: Haiku's bindfs
@@ -172,6 +177,21 @@ static const int kMaxLinks = 40;			// Linux's MAXSYMLINKS
 static const int32 kMaxMounts = 4096;		// per namespace (ENOSPC beyond)
 static const int kMaxUpward = 4096;			// ".." steps of one check
 static const int32 kMaxNamespaces = 16384;	// as user namespaces
+// Security review of R3a: what one user namespace (with the user
+// namespaces below it, as Linux's ucounts charge every level) may hold:
+// mount namespaces it owns, and mounts in their tables. Linux's defaults
+// are user.max_mnt_namespaces (about threads-max / 2) and fs.mount-max
+// (100000 per namespace); Renguin's are smaller, sized for bubblewrap
+// and Flatpak (tens of mounts per sandbox), so that a confined team
+// cannot fill kernel memory with tables. ENOSPC beyond, as on Linux.
+static const int32 kMaxNamespacesPerOwner = 1024;
+static const int32 kMaxMountsPerOwner = 65536;
+static const int32 kMaxMountsTotal = 262144;	// in all tables
+// Security review of R3a (rule 2.1, fail closed): a vnode under no mount
+// of a namespace's table has no mount flags to take; it is treated as on
+// a read-only, nosuid, nodev, noexec mount
+#define UNDER_NO_MOUNT_FLAGS	(RENGUIN_MNT_RDONLY | RENGUIN_MNT_NOSUID \
+	| RENGUIN_MNT_NODEV | RENGUIN_MNT_NOEXEC)
 static const uint32 kInitInode = 0xeffffff8;	// PROC_MNT_INIT_INO
 static const uint32 kFirstInode = 0xe8000000;
 static const dev_t kNsfsDevice = (dev_t)0x6e736673;	// "nsfs"
@@ -202,7 +222,7 @@ struct ns_mount {
 	struct vnode*	point;			// NULL: named, or the root mount
 	dev_t			point_device;
 	ino_t			point_node;
-	char			point_name[B_FILE_NAME_LENGTH];
+	char			point_name[8];	// "boot", "dev", "proc" (first_table())
 	char*			path;			// where it was mounted (mountinfo)
 	char*			fs_root;		// its root inside its volume (mountinfo)
 };
@@ -223,6 +243,7 @@ struct renguin_mntns {
 	mutex			lock;			// serializes changes of the table
 	ns_table*		table;			// replaced under lock and sTableLock
 	int32			generation;
+	int32			charged_mounts;	// its table's count, charged to owner
 	renguin_mntns*	live_next;
 	renguin_mntns*	live_previous;
 };
@@ -425,22 +446,36 @@ new_mount_id()
 }
 
 
-//! The table of \a ns, with a reference.
+//! The table of \a ns, with a reference (and its generation).
 static ns_table*
-get_table(renguin_mntns* ns)
+get_table(renguin_mntns* ns, int32* _generation = NULL)
 {
 	MutexLocker locker(sTableLock);
 	ns_table* table = ns->table;
 	atomic_add(&table->refs, 1);
+	if (_generation != NULL)
+		*_generation = ns->generation;
 	return table;
 }
 
 
-//! Publishes \a table as \a ns's (which takes the reference); the caller
-//! holds ns->lock.
-static void
+static status_t charge(renguin_userns* owner, int32 namespaces,
+	int32 mounts);
+
+
+/*!	Publishes \a table as \a ns's (which takes the reference); the caller
+	holds ns->lock. ENOSPC (and \a table put) when the mounts it adds are
+	beyond the owner's limits.
+*/
+static status_t
 set_table(renguin_mntns* ns, ns_table* table)
 {
+	status_t status = charge(ns->owner, 0, table->count - ns->charged_mounts);
+	if (status != B_OK) {
+		table_put(table);
+		return status;
+	}
+	ns->charged_mounts = table->count;
 	ns_table* old;
 	{
 		MutexLocker locker(sTableLock);
@@ -449,6 +484,7 @@ set_table(renguin_mntns* ns, ns_table* table)
 		ns->generation = atomic_add(&sNextGeneration, 1);
 	}
 	table_put(old);
+	return B_OK;
 }
 
 
@@ -473,6 +509,24 @@ mount_on(const ns_table* table, int32 parent, struct vnode* vnode)
 		}
 	}
 	return -1;
+}
+
+
+//! Whether any mount of \a table has \a vnode for its mount point.
+static bool
+is_mount_point(const ns_table* table, struct vnode* vnode)
+{
+	dev_t device;
+	ino_t node;
+	node_ref_of(vnode, &device, &node);
+	for (int32 i = 0; i < table->count; i++) {
+		const ns_mount& mount = table->mounts[i];
+		if (mount.point != NULL && mount.point_device == device
+			&& mount.point_node == node) {
+			return true;
+		}
+	}
+	return false;
 }
 
 
@@ -572,6 +626,101 @@ account_ns(renguin_mntns* ns)
 }
 
 
+/*!	Security review of R3a: the mount namespaces and mounts each user
+	namespace holds, charged to it and to every user namespace above it
+	(Linux's inc_ucount() walks up the same way), and the mounts of all
+	tables. Under sCountLock.
+*/
+struct owner_charge {
+	owner_charge*	next;
+	renguin_userns*	owner;
+	int32			namespaces;
+	int32			mounts;
+};
+
+static owner_charge* sCharges = NULL;
+static int32 sMountCount = 0;
+
+
+static owner_charge*
+charge_of(renguin_userns* owner, bool create)
+{
+	for (owner_charge* entry = sCharges; entry != NULL; entry = entry->next) {
+		if (entry->owner == owner)
+			return entry;
+	}
+	if (!create)
+		return NULL;
+	owner_charge* entry = (owner_charge*)calloc(1, sizeof(owner_charge));
+	if (entry == NULL)
+		return NULL;
+	entry->owner = owner;
+	entry->next = sCharges;
+	sCharges = entry;
+	return entry;
+}
+
+
+static void
+charge_drop_empty()
+{
+	for (owner_charge** link = &sCharges; *link != NULL;) {
+		owner_charge* entry = *link;
+		if (entry->namespaces == 0 && entry->mounts == 0) {
+			*link = entry->next;
+			free(entry);
+		} else
+			link = &entry->next;
+	}
+}
+
+
+/*!	Charges \a namespaces and \a mounts (either may be negative) to
+	\a owner and the user namespaces above it. ENOSPC when an increase is
+	beyond a limit; nothing is charged then.
+*/
+static status_t
+charge(renguin_userns* owner, int32 namespaces, int32 mounts)
+{
+	if (namespaces == 0 && mounts == 0)
+		return B_OK;
+	MutexLocker locker(sCountLock);
+	if (mounts > 0 && sMountCount + mounts > kMaxMountsTotal)
+		return ENOSPC;
+	for (renguin_userns* level = owner; level != NULL;
+			level = renguin_userns_parent(level)) {
+		owner_charge* entry = charge_of(level, false);
+		int32 haveNamespaces = entry != NULL ? entry->namespaces : 0;
+		int32 haveMounts = entry != NULL ? entry->mounts : 0;
+		if ((namespaces > 0
+				&& haveNamespaces + namespaces > kMaxNamespacesPerOwner)
+			|| (mounts > 0 && haveMounts + mounts > kMaxMountsPerOwner)) {
+			return ENOSPC;
+		}
+	}
+	// make the entries first, so that a failure changes nothing
+	for (renguin_userns* level = owner; level != NULL;
+			level = renguin_userns_parent(level)) {
+		if (charge_of(level, namespaces > 0 || mounts > 0) == NULL
+			&& (namespaces > 0 || mounts > 0)) {
+			charge_drop_empty();
+			return B_NO_MEMORY;
+		}
+	}
+	for (renguin_userns* level = owner; level != NULL;
+			level = renguin_userns_parent(level)) {
+		owner_charge* entry = charge_of(level, false);
+		if (entry == NULL)
+			continue;
+		entry->namespaces += namespaces;
+		entry->mounts += mounts;
+	}
+	sMountCount += mounts;
+	charge_drop_empty();
+	return B_OK;
+}
+
+
 static void
 unaccount_ns(renguin_mntns* ns)
 {
@@ -608,6 +757,7 @@ renguin_mntns_put(renguin_mntns* ns)
 	if (ns == NULL || atomic_add(&ns->refs, -1) != 1)
 		return;
 	unaccount_ns(ns);
+	charge(ns->owner, -1, -ns->charged_mounts);
 	table_put(ns->table);
 	renguin_userns_put(ns->owner);
 	mutex_destroy(&ns->lock);
@@ -623,10 +773,16 @@ mntns_new(renguin_userns* owner, ns_table* table, renguin_mntns** _ns)
 	renguin_mntns* ns = (renguin_mntns*)calloc(1, sizeof(renguin_mntns));
 	if (ns == NULL)
 		return B_NO_MEMORY;
-	if (account_ns(ns) != B_OK) {
+	if (charge(owner, 1, table->count) != B_OK) {
 		free(ns);
 		return ENOSPC;
 	}
+	if (account_ns(ns) != B_OK) {
+		charge(owner, -1, -table->count);
+		free(ns);
+		return ENOSPC;
+	}
+	ns->charged_mounts = table->count;
 	ns->refs = 1;
 	ns->owner = renguin_userns_acquire(owner);
 	mutex_init(&ns->lock, "renguin mount namespace");
@@ -662,6 +818,11 @@ struct mntns_member {
 	mntns_member*	next;
 	team_id			team;
 	renguin_mntns*	ns;
+	dev_t			cwd_device;		// security review of R3a: the working
+	ino_t			cwd_node;		// directory chdir() entered, and the
+	uint32			cwd_flags;		// flags of the mount it went through
+									// (cwd_node -1: none recorded). Kept
+									// across exec, copied on fork
 };
 
 static mutex sMembersLock = MUTEX_INITIALIZER("renguin mountns members");
@@ -694,8 +855,24 @@ renguin_mntns_acquire_of(team_id team)
 }
 
 
+static mntns_member*
+member_locked(team_id team)
+{
+	for (mntns_member* member = sMembers; member != NULL;
+			member = member->next) {
+		if (member->team == team)
+			return member;
+	}
+	return NULL;
+}
+
+
+/*!	\a team's membership becomes \a ns (NULL: none). The working
+	directory's record is kept from \a team's old entry, or, for a new
+	one, copied from \a cwdFrom's (fork: the parent's).
+*/
 static status_t
-set_member(team_id team, renguin_mntns* ns)
+set_member(team_id team, renguin_mntns* ns, team_id cwdFrom = -1)
 {
 	mntns_member* fresh = NULL;
 	if (ns != NULL) {
@@ -704,6 +881,9 @@ set_member(team_id team, renguin_mntns* ns)
 			return B_NO_MEMORY;
 		fresh->team = team;
 		fresh->ns = mntns_acquire(ns);
+		fresh->cwd_device = -1;
+		fresh->cwd_node = -1;
+		fresh->cwd_flags = 0;
 	}
 	mntns_member* old = NULL;
 	{
@@ -715,6 +895,13 @@ set_member(team_id team, renguin_mntns* ns)
 				*link = old->next;
 				break;
 			}
+		}
+		mntns_member* from = old != NULL ? old
+			: cwdFrom >= 0 ? member_locked(cwdFrom) : NULL;
+		if (fresh != NULL && from != NULL) {
+			fresh->cwd_device = from->cwd_device;
+			fresh->cwd_node = from->cwd_node;
+			fresh->cwd_flags = from->cwd_flags;
 		}
 		if (fresh != NULL) {
 			fresh->next = sMembers;
@@ -732,7 +919,64 @@ set_member(team_id team, renguin_mntns* ns)
 status_t
 renguin_mntns_forked(team_id child, renguin_mntns* ns)
 {
-	return set_member(child, ns);
+	// called by the forking team: the child's working directory is its
+	return set_member(child, ns, thread_get_current_thread()->team->id);
+}
+
+
+/*!	The calling team's working directory, with a reference, and the flags
+	of the mount it was entered through when chdir() recorded them (0
+	otherwise). Read under the team's lock that renguin_ns_set_cwd()
+	changes both under, so the two belong together.
+*/
+status_t
+renguin_ns_cwd_vnode(struct vnode** _vnode, uint32* _mountFlags)
+{
+	*_mountFlags = 0;
+	renguin_team* data = renguin_current_team();
+	team_id team = thread_get_current_thread()->team->id;
+	dev_t device;
+	ino_t node;
+	status_t status;
+	{
+		MutexLocker locker(data != NULL ? &data->lock : NULL);
+		status = vfs_get_cwd(&device, &node);
+		if (status != B_OK)
+			return status;
+		MutexLocker membersLocker(sMembersLock);
+		mntns_member* member = member_locked(team);
+		if (member != NULL && member->cwd_device == device
+			&& member->cwd_node == node) {
+			*_mountFlags = member->cwd_flags;
+		}
+	}
+	return vfs_get_vnode(device, node, true, _vnode);
+}
+
+
+status_t
+renguin_ns_set_cwd(int fd, uint32 mountFlags)
+{
+	renguin_team* data = renguin_current_team();
+	team_id team = thread_get_current_thread()->team->id;
+	MutexLocker locker(data != NULL ? &data->lock : NULL);
+	status_t status = _user_setcwd(fd, NULL);
+	if (status != B_OK)
+		return status;
+	dev_t device;
+	ino_t node;
+	if (vfs_get_cwd(&device, &node) != B_OK) {
+		device = -1;
+		node = -1;
+	}
+	MutexLocker membersLocker(sMembersLock);
+	mntns_member* member = member_locked(team);
+	if (member != NULL) {
+		member->cwd_device = device;
+		member->cwd_node = node;
+		member->cwd_flags = mountFlags;
+	}
+	return B_OK;
 }
 
 
@@ -935,6 +1179,14 @@ copy_namespace(renguin_userns* owner, renguin_mntns** _ns)
 struct walk_pos {
 	int32			mount;		// index in the table; -1: under no mount
 	struct vnode*	vnode;		// NULL in a /proc mount
+	uint32			extra;		// RENGUIN_MNT_* of the descriptor (or
+								// working directory) the walk started at,
+								// while it stays in that mount: the mount
+								// the descriptor was opened through, which
+								// the table cannot tell apart from another
+								// showing the same directory (Linux keeps
+								// f_path.mnt). Cleared on entering another
+								// mount
 };
 
 struct walk_context {
@@ -942,8 +1194,10 @@ struct walk_context {
 	walk_pos		root;		// the namespace's root (Linux's fs->root)
 	walk_pos		start;		// where a relative walk began (openat2)
 	struct vnode*	anchor;		// for mount -1: where ".." stops
+	const char*		start_proc;	// a /proc start's directory, or ""
 	uint32			flags;
 	int				links;
+	bool			confined;	// a namespace's table (not the first's view)
 };
 
 
@@ -980,6 +1234,23 @@ public_flags(uint32 flags)
 }
 
 
+/*!	The mount flags a position has: its mount's, with those of the
+	descriptor the walk started at while it is in that mount. Under no
+	mount of a namespace's table: read-only, nosuid, nodev and noexec
+	(fail closed; security review of R3a).
+*/
+static uint32
+pos_flags(const walk_context& context, const walk_pos& pos)
+{
+	uint32 flags = pos.extra;
+	if (pos.mount >= 0)
+		flags |= public_flags(context.table->mounts[pos.mount].flags);
+	else if (context.confined)
+		flags |= UNDER_NO_MOUNT_FLAGS;
+	return flags;
+}
+
+
 /*!	Linux's follow_mount(): (\a pos) is moved onto the root of the newest
 	mount on it, again and again. EXDEV with RESOLVE_NO_XDEV.
 */
@@ -997,6 +1268,7 @@ cross_mounts(walk_context& context, walk_pos& pos)
 		const ns_mount& mount = context.table->mounts[covering];
 		pos_put(pos);
 		pos.mount = covering;
+		pos.extra = 0;
 		pos.vnode = mount.root;
 		if (pos.vnode != NULL)
 			vfs_acquire_vnode(pos.vnode);
@@ -1011,6 +1283,7 @@ enter_mount(walk_context& context, walk_pos& pos, int32 index)
 {
 	pos_put(pos);
 	pos.mount = index;
+	pos.extra = 0;
 	pos.vnode = context.table->mounts[index].root;
 	if (pos.vnode != NULL)
 		vfs_acquire_vnode(pos.vnode);
@@ -1058,6 +1331,7 @@ walk_dotdot(walk_context& context, walk_pos& pos)
 		}
 		pos_put(pos);
 		pos.mount = parent;
+		pos.extra = 0;
 		pos.vnode = mount.point;
 		vfs_acquire_vnode(pos.vnode);
 	}
@@ -1088,6 +1362,72 @@ walk_dotdot(walk_context& context, walk_pos& pos)
 	vfs_put_vnode(pos.vnode);
 	pos.vnode = parent;
 	return cross_mounts(context, pos);
+}
+
+
+/*!	Whether \a pos is the walk's start or below it, going up through the
+	table as ".." does (without the walk's flags). Fails closed: false after
+	kMaxUpward steps, or at the top.
+*/
+static bool
+below_start(walk_context& context, const walk_pos& pos)
+{
+	walk_pos current = pos_copy(pos);
+	bool below = false;
+	for (int i = 0; i < kMaxUpward; i++) {
+		if (same_pos(current, context.start)) {
+			below = true;
+			break;
+		}
+		if (same_pos(current, context.root) || current.vnode == NULL)
+			break;
+		if (current.mount < 0) {
+			// under no mount: below the anchor, if the start is that
+			below = context.start.mount < 0 && context.start.vnode != NULL
+				&& is_below(current.vnode, context.start.vnode);
+			break;
+		}
+		const ns_mount& mount = context.table->mounts[current.mount];
+		if (same_node(current.vnode, mount.root)) {
+			int32 parent = index_of(context.table, mount.parent_id);
+			if (parent < 0)
+				break;
+			pos_put(current);
+			current.mount = parent;
+			current.vnode = mount.point != NULL ? mount.point
+				: context.table->mounts[parent].root;
+			if (current.vnode != NULL)
+				vfs_acquire_vnode(current.vnode);
+			continue;
+		}
+		struct vnode* up;
+		if (parent_of(current.vnode, &up) != B_OK)
+			break;
+		if (same_node(up, current.vnode)) {
+			vfs_put_vnode(up);
+			break;
+		}
+		vfs_put_vnode(current.vnode);
+		current.vnode = up;
+	}
+	pos_put(current);
+	return below;
+}
+
+
+/*!	RESOLVE_BENEATH and RESOLVE_IN_ROOT after a "..": the walk must still be
+	at or below where it started. It only goes up past the start when a
+	directory on its way was moved out from under the start meanwhile;
+	Linux notices that by the rename and mount sequence counts
+	(handle_dots()) and fails with EAGAIN, so that the caller retries.
+	Renguin checks the position itself, and fails the same way.
+*/
+static status_t
+check_beneath(walk_context& context, const walk_pos& pos)
+{
+	if ((context.flags & (RENGUIN_NS_BENEATH | RENGUIN_NS_IN_ROOT)) == 0)
+		return B_OK;
+	return below_start(context, pos) ? B_OK : B_WOULD_BLOCK;
 }
 
 
@@ -1129,27 +1469,36 @@ containing_mount(const ns_table* table, struct vnode* vnode)
 
 
 /*!	The position of a starting vnode (descriptor, working directory): its
-	mount from the team's cache when it is still valid for this table.
+	mount from the team's cache when it is still valid for this table, with
+	\a extra, the flags of the mount the descriptor was opened through.
+	The cache's four fields are read and written together under the
+	team's lock (security review of R3a: a thread could otherwise match
+	one directory's node with another's mount). The generation is the one
+	of \a context's table, read with it.
 */
 static walk_pos
-start_pos(walk_context& context, renguin_mntns* ns, struct vnode* vnode)
+start_pos(walk_context& context, int32 generation, struct vnode* vnode,
+	uint32 extra)
 {
-	walk_pos pos = { -1, vnode };
+	walk_pos pos = { -1, vnode, extra };
 	vfs_acquire_vnode(vnode);
 	dev_t device;
 	ino_t node;
 	node_ref_of(vnode, &device, &node);
 	renguin_team* data = renguin_current_team();
-	int32 generation = ns != NULL ? ns->generation : -1;
-	if (data != NULL && ns != NULL && data->start_generation == generation
-		&& data->start_device == device && data->start_node == node) {
-		pos.mount = index_of(context.table, data->start_mount);
+	if (data != NULL && generation >= 0) {
+		MutexLocker locker(data->lock);
+		if (data->start_generation == generation
+			&& data->start_device == device && data->start_node == node) {
+			pos.mount = index_of(context.table, data->start_mount);
+		}
 	}
 	if (pos.mount < 0) {
 		struct stat st;
 		if (node_stat(vnode, &st) == B_OK && S_ISDIR(st.st_mode))
 			pos.mount = containing_mount(context.table, vnode);
-		if (pos.mount >= 0 && data != NULL && ns != NULL) {
+		if (pos.mount >= 0 && data != NULL && generation >= 0) {
+			MutexLocker locker(data->lock);
 			data->start_device = device;
 			data->start_node = node;
 			data->start_mount = context.table->mounts[pos.mount].id;
@@ -1266,7 +1615,9 @@ walk(walk_context& context, walk_pos pos, const char* path,
 		strcpy(nsPath, "/");
 		if (pos.vnode == NULL && pos.mount >= 0
 			&& context.table->mounts[pos.mount].type == MOUNT_PROC) {
-			strcpy(procPath, "/proc");
+			strlcpy(procPath, (flags & RENGUIN_NS_IN_ROOT) != 0
+				&& context.start_proc[0] != '\0' ? context.start_proc : "/proc",
+				sizeof(buffers->proc));
 		}
 	}
 
@@ -1300,6 +1651,18 @@ walk(walk_context& context, walk_pos pos, const char* path,
 		// in a /proc mount: the path is procfs.cpp's, except for ".." at
 		// its root, which leaves it
 		if (pos.vnode == NULL && pos.mount >= 0) {
+			if (dotdot && context.start_proc[0] != '\0'
+				&& (flags & (RENGUIN_NS_BENEATH | RENGUIN_NS_IN_ROOT)) != 0
+				&& pos.mount == context.start.mount
+				&& strcmp(procPath, context.start_proc) == 0) {
+				// ".." at a /proc start: RESOLVE_BENEATH leaves (EXDEV),
+				// RESOLVE_IN_ROOT stays
+				if ((flags & RENGUIN_NS_BENEATH) != 0) {
+					status = EXDEV;
+					break;
+				}
+				continue;
+			}
 			if (dotdot && strcmp(procPath, "/proc") == 0) {
 				const ns_mount& mount = context.table->mounts[pos.mount];
 				int32 parent = index_of(context.table, mount.parent_id);
@@ -1311,12 +1674,16 @@ walk(walk_context& context, walk_pos pos, const char* path,
 				else {
 					pos_put(pos);
 					pos.mount = parent;
+					pos.extra = 0;
 					pos.vnode = mount.point;
 					vfs_acquire_vnode(pos.vnode);
 					status = walk_dotdot(context, pos);
 					if (status != B_OK)
 						break;
 				}
+				status = check_beneath(context, pos);
+				if (status != B_OK)
+					break;
 				procPath[0] = '\0';
 				path_pop(nsPath);
 				continue;
@@ -1360,6 +1727,8 @@ walk(walk_context& context, walk_pos pos, const char* path,
 				status = B_NOT_A_DIRECTORY;
 			if (status == B_OK)
 				status = walk_dotdot(context, pos);
+			if (status == B_OK)
+				status = check_beneath(context, pos);
 			if (status != B_OK)
 				break;
 			pos_put(dir);
@@ -1394,21 +1763,24 @@ walk(walk_context& context, walk_pos pos, const char* path,
 			result->leaf_mounted = named >= 0;
 			struct vnode* leaf = NULL;
 			if (named < 0 && lookup_one(pos.vnode, name, &leaf) == B_OK) {
-				result->leaf_mounted
-					= mount_on(context.table, pos.mount, leaf) >= 0;
+				// Linux's is_local_mountpoint(): a mount point of any
+				// mount of the namespace, not only of this one (security
+				// review of R3a)
+				result->leaf_mounted = is_mount_point(context.table, leaf);
 				result->vnode = leaf;
 			}
 			path_push(nsPath, name);
 			break;
 		}
 
-		walk_pos next = { pos.mount, NULL };
+		walk_pos next = { pos.mount, NULL, pos.extra };
 		if (named >= 0) {
 			if ((flags & RENGUIN_NS_NO_XDEV) != 0) {
 				status = EXDEV;
 				break;
 			}
 			next.mount = named;
+			next.extra = 0;
 			next.vnode = context.table->mounts[named].root;
 			if (next.vnode != NULL)
 				vfs_acquire_vnode(next.vnode);
@@ -1537,8 +1909,11 @@ walk(walk_context& context, walk_pos pos, const char* path,
 					? context.start : context.root);
 				strcpy(nsPath, "/");
 				procPath[0] = '\0';
-				if (pos.vnode == NULL)
-					strcpy(procPath, "/proc");
+				if (pos.vnode == NULL) {
+					strlcpy(procPath, (flags & RENGUIN_NS_IN_ROOT) != 0
+						&& context.start_proc[0] != '\0' ? context.start_proc
+						: "/proc", sizeof(buffers->proc));
+				}
 				inPts = false;
 			}
 			pos_put(dir);
@@ -1569,6 +1944,24 @@ walk(walk_context& context, walk_pos pos, const char* path,
 		path_push(nsPath, name);
 		if (pos.vnode == NULL)
 			strcpy(procPath, "/proc");
+	}
+
+	if (status == B_OK
+		&& (flags & (RENGUIN_NS_BENEATH | RENGUIN_NS_IN_ROOT)) != 0) {
+		// Linux's complete_walk(): a scoped walk's result must be below the
+		// start (a directory moved meanwhile may have taken it out); a
+		// file is checked by the directory it was found in
+		const walk_pos* last = &pos;
+		if (pos.mount == -2 || ((flags & RENGUIN_NS_PARENT) != 0
+				&& dir.vnode != NULL)) {
+			last = &dir;
+		} else if (pos.vnode != NULL && dir.vnode != NULL) {
+			struct stat st;
+			if (node_stat(pos.vnode, &st) != B_OK || !S_ISDIR(st.st_mode))
+				last = &dir;
+		}
+		if (last->vnode != NULL && !below_start(context, *last))
+			status = EXDEV;
 	}
 
 	if (status != B_OK) {
@@ -1608,8 +2001,7 @@ walk(walk_context& context, walk_pos pos, const char* path,
 		result->vnode = pos.vnode;
 		result->mount_id = pos.mount >= 0
 			? context.table->mounts[pos.mount].id : -1;
-		result->flags = pos.mount >= 0
-			? public_flags(context.table->mounts[pos.mount].flags) : 0;
+		result->flags = pos_flags(context, pos);
 		result->mount_root = pos.mount >= 0 && same_node(pos.vnode,
 			context.table->mounts[pos.mount].root);
 		pos.vnode = NULL;
@@ -1619,8 +2011,7 @@ walk(walk_context& context, walk_pos pos, const char* path,
 		result->dir = dir.vnode;
 		result->dir_mount_id = dir.mount >= 0
 			? context.table->mounts[dir.mount].id : -1;
-		result->dir_flags = dir.mount >= 0
-			? public_flags(context.table->mounts[dir.mount].flags) : 0;
+		result->dir_flags = pos_flags(context, dir);
 		if (result->vnode == NULL || (flags & RENGUIN_NS_PARENT) != 0) {
 			result->mount_id = result->dir_mount_id;
 			result->flags = result->dir_flags;
@@ -1718,6 +2109,37 @@ proc_links(const char* procPath, bool follow, bool* _plain, bool* _magic)
 }
 
 
+/*!	The object of /proc/<pid>/exe, cwd or root inside a namespace, by vnode
+	(renguin_proc_link_vnode(), which checks the team), the flags of its
+	mount, and the mount's index in \a table (-1: none found). A directory
+	under no mount of the table gets UNDER_NO_MOUNT_FLAGS (fail closed).
+*/
+static status_t
+proc_object(ns_table* table, const char* procPath, struct vnode** _vnode,
+	uint32* _flags, int32* _index)
+{
+	struct vnode* object;
+	uint32 flags;
+	bool exact;
+	status_t status = renguin_proc_link_vnode(procPath, &object, &flags,
+		&exact);
+	if (status != B_OK)
+		return status;
+	int32 index = -1;
+	struct stat st;
+	if (node_stat(object, &st) == B_OK && S_ISDIR(st.st_mode))
+		index = containing_mount(table, object);
+	if (!exact) {
+		flags |= index >= 0 ? public_flags(table->mounts[index].flags)
+			: UNDER_NO_MOUNT_FLAGS;
+	}
+	*_vnode = object;
+	*_flags = flags;
+	*_index = index;
+	return B_OK;
+}
+
+
 /*!	A walk that ended in /proc: the RESOLVE_* refusals of its links, and,
 	inside a namespace, exe, cwd and root followed to their objects by
 	vnode (procfs.cpp would otherwise open them by a host path).
@@ -1737,22 +2159,37 @@ proc_result(renguin_mntns* ns, ns_table* table, uint32 flags,
 		return B_OK;
 
 	struct vnode* object;
-	status_t status = renguin_proc_link_vnode(result->proc_path, &object);
-	if (status == B_BAD_TYPE || status == B_ENTRY_NOT_FOUND)
-		return B_OK;		// not one of them (or gone): procfs answers
+	uint32 objectFlags;
+	int32 index;
+	status_t status = proc_object(table, result->proc_path, &object,
+		&objectFlags, &index);
+	if (status == B_BAD_TYPE)
+		return B_OK;		// not one of them: procfs answers
 	if (status != B_OK)
-		return status;
+		return status;		// never procfs's host path (security review)
 	result->in_proc = false;
 	result->vnode = object;
-	struct stat st;
-	int32 index = -1;
-	if (node_stat(object, &st) == B_OK && S_ISDIR(st.st_mode))
-		index = containing_mount(table, object);
 	result->mount_id = index >= 0 ? table->mounts[index].id : -1;
-	result->flags = index >= 0 ? public_flags(table->mounts[index].flags) : 0;
+	result->flags = objectFlags;
 	result->mount_root = index >= 0
 		&& same_node(object, table->mounts[index].root);
 	return B_OK;
+}
+
+
+status_t
+renguin_ns_proc_object(const char* procPath, struct vnode** _vnode,
+	uint32* _mountFlags)
+{
+	renguin_mntns* ns = current_ns();
+	if (ns == NULL)
+		return B_BAD_VALUE;
+	ns_table* table = get_table(ns);
+	int32 index;
+	status_t status = proc_object(table, procPath, _vnode, _mountFlags,
+		&index);
+	table_put(table);
+	return status;
 }
 
 
@@ -1762,8 +2199,9 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 {
 	init_result(result);
 	ns_table* table;
+	int32 generation = -1;
 	if (ns != NULL)
-		table = get_table(ns);
+		table = get_table(ns, &generation);
 	else {
 		// the first table's view (openat2() there)
 		status_t status = first_table(&table);
@@ -1779,6 +2217,8 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 	memset(&context, 0, sizeof(context));
 	context.table = table;
 	context.flags = flags;
+	context.confined = ns != NULL;
+	context.start_proc = "";
 	status_t status = root_pos(table, &context.root);
 	if (status != B_OK)
 		return status;
@@ -1815,8 +2255,9 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 			return B_NO_MEMORY;
 		}
 		MemoryDeleter buffersDeleter(buffers);
-		walk_pos start = { procMount, NULL };
+		walk_pos start = { procMount, NULL, 0 };
 		context.start = start;
+		context.start_proc = procBase;
 		strlcpy(buffers->proc, procBase, sizeof(buffers->proc));
 		strlcpy(buffers->path, procBase, sizeof(buffers->path));
 		status = walk(context, start, path, result, buffers);
@@ -1827,17 +2268,16 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 			renguin_ns_path_put(result);
 		return status;
 	}
+	uint32 startFlags = 0;
 	if (path[0] != '/' || (flags & RENGUIN_NS_IN_ROOT) != 0) {
-		if (dirfd == LX_AT_FDCWD) {
-			dev_t device;
-			ino_t node;
-			status = vfs_get_cwd(&device, &node);
-			if (status == B_OK)
-				status = vfs_get_vnode(device, node, true, &startVnode);
-		} else {
+		if (dirfd == LX_AT_FDCWD)
+			status = renguin_ns_cwd_vnode(&startVnode, &startFlags);
+		else {
 			status = vfs_get_vnode_from_fd(dirfd, false, &startVnode);
 			if (status == B_FILE_ERROR || status == B_BAD_VALUE)
 				status = EBADF;
+			if (status == B_OK)
+				startFlags = renguin_fd_mount_flags(dirfd);
 		}
 		if (status != B_OK) {
 			pos_put(context.root);
@@ -1846,7 +2286,7 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 	}
 	walk_pos start = { -1, NULL };
 	if (startVnode != NULL) {
-		start = start_pos(context, ns, startVnode);
+		start = start_pos(context, generation, startVnode, startFlags);
 		vfs_put_vnode(startVnode);
 		context.anchor = start.vnode;
 	} else
@@ -1863,10 +2303,7 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 		result->vnode = start.vnode;
 		result->mount_id = start.mount >= 0 ? table->mounts[start.mount].id
 			: -1;
-		result->flags = start.mount >= 0
-			? public_flags(table->mounts[start.mount].flags) : 0;
-		if (dirfd != LX_AT_FDCWD)
-			result->flags |= renguin_fd_mount_flags(dirfd);
+		result->flags = pos_flags(context, start);
 		result->mount_root = start.mount >= 0 && same_node(start.vnode,
 			table->mounts[start.mount].root);
 		pos_put(context.start);
@@ -2161,6 +2598,14 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 		} putter = { &found };
 
 		if (found.in_proc) {
+			if (exclusive) {
+				// O_CREAT | O_EXCL of an existing /proc entry (the walk did
+				// not follow it): EEXIST, as Linux; never procfs's open of
+				// what a link leads to (security review of R3a)
+				struct stat st;
+				if (renguin_proc_stat(found.proc_path, false, &st) == 0)
+					return -LX_EEXIST;
+			}
 			if ((resolve & (RENGUIN_NS_NO_MAGICLINKS | RENGUIN_NS_NO_SYMLINKS))
 					!= 0) {
 				// the walk cannot tell a magic link at the end; procfs
@@ -2643,7 +3088,9 @@ bind_mount(renguin_mntns* ns, uint64 userSource, const renguin_ns_path& target,
 		free(ids);
 	}
 
-	set_table(ns, fresh);
+	status = set_table(ns, fresh);
+	if (status != B_OK)
+		return renguin_encode(status);
 	TRACE("bind %s -> %s\n", sourcePath, mount.path);
 	return 0;
 }
@@ -2678,8 +3125,7 @@ remount_bind(renguin_mntns* ns, const renguin_ns_path& target, uint64 flags)
 		return -LX_ENOMEM;
 	fresh->mounts[index].flags = (old & ~MNT_USER_SETTABLE)
 		| (wanted & MNT_USER_SETTABLE);
-	set_table(ns, fresh);
-	return 0;
+	return renguin_encode(set_table(ns, fresh));
 }
 
 
@@ -2844,8 +3290,7 @@ renguin_sys_umount2(uint64 userTarget, uint64 flags)
 	ns_table* fresh = table_copy(table, 0, gone);
 	if (fresh == NULL)
 		return -LX_ENOMEM;
-	set_table(ns, fresh);
-	return 0;
+	return renguin_encode(set_table(ns, fresh));
 }
 
 
@@ -2958,7 +3403,7 @@ renguin_mntns_join(renguin_mntns* ns)
 		&& table->mounts[0].root_is_dir) {
 		int fd = vfs_open_vnode_any(table->mounts[0].root, O_RDONLY, false);
 		if (fd >= 0) {
-			_user_setcwd(fd, NULL);
+			renguin_ns_set_cwd(fd, 0);
 			_user_close(fd);
 		}
 	}
