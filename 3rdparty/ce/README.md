@@ -800,7 +800,7 @@ Every renga-* run (also without the flag, no network) checks:
   (decisions log 2026-11-29; `HAIKU_RENGA_HAIKU_REPOSITORY = 1` ships it
   again), and if it is there, it must have 2.
 - `image_pins`: the image ships Renga's haikuwebkit 1.10.0-103, libsdl3
-  3.4.16-107 and libsdl2 2.32.74-100 (vendor Techniix), and sqlite
+  3.4.16-107 and libsdl2 2.32.74-101 (vendor Techniix), and sqlite
   3.53.4.0-1, lcms 2.20-1 and libpng16 1.6.59-1.
 - `migration`: the boot job `x-vnd.Renga-repository_migration` (the haiku
   package's `/boot/system/boot/RengaRepositoryMigration`) has run: its

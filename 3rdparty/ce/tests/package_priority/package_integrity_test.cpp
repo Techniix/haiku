@@ -443,7 +443,7 @@ check_image_pins()
 	static const Pin kPins[] = {
 		{ "haikuwebkit", "1.10.0-103", kRengaVendor },
 		{ "libsdl3", "3.4.16-107", kRengaVendor },
-		{ "libsdl2", "2.32.74-100", kRengaVendor },
+		{ "libsdl2", "2.32.74-101", kRengaVendor },
 		{ "sqlite", "3.53.4.0-1", NULL },
 		{ "lcms", "2.20-1", NULL },
 		{ "libpng16", "1.6.59-1", NULL },
