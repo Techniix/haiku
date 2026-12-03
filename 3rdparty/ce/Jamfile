@@ -222,9 +222,11 @@ if $(HAIKU_RENGA_IMAGE) {
 	# libsdl2 (2026-11-15): sdl2-compat 2.32.74 (SDL2's ABI, every call run
 	# on the libsdl3 above), so SDL2 programs see the same evdev gamepads
 	# with database mappings. Replaces HaikuPorts' libsdl2 (BJoystick
-	# only); about 130 KB.
-	RengaPortsPackage libsdl2 : libsdl2-2.32.74-100-x86_64.hpkg
-		: fe4cc715eab0c0de9284104b90e24612727590e233001f017f22f757ec030db1 ;
+	# only); about 130 KB. 101: the same build with "renga_package = 1" in
+	# its provides, the Renga package marker (M-4), and <unistd.h> for
+	# _exit() (GCC 14 and later).
+	RengaPortsPackage libsdl2 : libsdl2-2.32.74-101-x86_64.hpkg
+		: a19ceb2622cf5b40771e6ffeebbdac9e2147dc4768d98a571f79ca2a1c9dbd9c ;
 
 	# haikuwebkit (maintainer direction M-3, 2026-11-29): Renga's build
 	# 1.10.0-102 in place of HaikuPorts' 1.10.0-2, which the image took from
