@@ -28,6 +28,19 @@ if $(CE_HARNESS) {
 		: package_boundary_unit_test ;
 }
 
+# The boundary in libpackage and pkgman (M-4 PR 2): hidden candidates,
+# refused crossings and shadows, the override and the origin labels, with
+# local test repositories (pkg_boundary suite, no network).
+Application package_boundary_test :
+	package_boundary_test.cpp
+	: [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: package_boundary_test ;
+}
+
 # Renga Depot (batch 12): HaikuDepot shown as Renga Depot, "Update all…",
 # the Source column; the renga-* images (second phase, a GUI test).
 Application renga_depot_test :

@@ -1,0 +1,745 @@
+/*
+ * Copyright 2026, Renga contributors.
+ * Distributed under the terms of the MIT License.
+ */
+
+/*!	In-guest test of the Renga package boundary in libpackage and pkgman
+	(M-4, docs/design/renga-package-boundary.md, sections 2 to 4 and 7;
+	PR 2, "Solver check and pkgman"). No network: the test builds its own
+	packages and local repositories with the system's tools ("package
+	create", "package_repo create"), as package_priority_test does, and
+	configures them:
+
+		CETestPorts       identifier with HaikuPorts' prefix, priority 2:
+		                  cetestrenga-2-1 (vendor "Haiku Project"),
+		                  cetestfree-2-1, cetestneeds-1-1 (requires
+		                  cetestrenga >= 2), cetestnb-2-1 (provides
+		                  lib:libcetestrenga, like the Renga package)
+		CETestRengaRepo   identifier with Renga's prefix, priority 1, only
+		                  for the allowed cases: cetestrenga-1-101 and
+		                  cetestrv-1-100 (both marked)
+
+	Installed from files first: cetestnb-1-1 and cetestfree-1-1 (foreign),
+	then cetestrenga-1-100 (vendor Techniix, provides renga_package and
+	lib:libcetestrenga): the Renga package the checks protect.
+
+	Checks (section 7's table): update.renga_kept,
+	update.others_still_updated, shadow.existing_update.allowed,
+	full_sync.renga_kept, install.foreign_file_refused,
+	install.unsolvable_names_hidden, haikuporter.get_dependencies (exactly
+	HaikuPorter's call, "pkgman install -y 'cetestrenga>=2'"), shadow.home,
+	shadow.provides, shadow.system_package.allowed, override.names_only,
+	origin.labels, renga_to_renga.allowed, override.replaces,
+	foreign_to_renga.allowed, uninstall.allowed. The image's repository
+	configurations are moved aside while the test runs (and back in
+	clean_up()), so only the test repositories are seen; updates name their
+	packages, so the image's own packages are never touched; full-sync is
+	answered "no".
+	Everything the test creates is removed again. Output format: see
+	3rdparty/ce/README.md.
+*/
+
+
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <string>
+#include <vector>
+
+
+#define SUITE "pkg_boundary"
+
+static const char* kWorkDir = "/tmp/ce-pkg-boundary";
+static const char* kFilesDir = "/tmp/ce-pkg-boundary/files";
+static const char* kSavedConfigs = "/tmp/ce-pkg-boundary-saved-configs";
+static const char* kConfigDir = "/boot/system/settings/package-repositories";
+static const char* kCacheDir = "/boot/system/cache/package-repositories";
+static const char* kSystemPackages = "/boot/system/packages";
+static const char* kHomePackages = "/boot/home/config/packages";
+
+static const char* kPortsIdentifier
+	= "tag:haikuports.org,2013:repositories/haikuports/ce-test/x86_64";
+static const char* kRengaIdentifier
+	= "tag:techniix.github.io,2026:RengaPorts/ce-test/x86_64";
+
+static const char* kPackages[] = { "cetestrenga", "cetestfree", "cetestnb",
+	"cetestneeds", "cetestshadow", "cetestsys", "cetestcmdpkg", "cetestrv" };
+
+
+static int sFailures = 0;
+
+
+static void
+report(const char* name, bool pass, const char* format, ...)
+{
+	char detail[768];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(detail, sizeof(detail), format, args);
+	va_end(args);
+
+	for (char* c = detail; *c != '\0'; c++) {
+		if (*c == '\n' || *c == '\r' || *c == '\t')
+			*c = ' ';
+	}
+	printf("CE-TEST %s.%s %s %s\n", SUITE, name, pass ? "PASS" : "FAIL",
+		detail);
+	fflush(stdout);
+	if (!pass)
+		sFailures++;
+}
+
+
+static bool
+write_file(const std::string& path, const std::string& content)
+{
+	FILE* file = fopen(path.c_str(), "w");
+	if (file == NULL)
+		return false;
+	bool ok = fwrite(content.data(), 1, content.size(), file)
+		== content.size();
+	return fclose(file) == 0 && ok;
+}
+
+
+static std::string
+read_file(const std::string& path)
+{
+	std::string text;
+	FILE* file = fopen(path.c_str(), "r");
+	if (file == NULL)
+		return text;
+	char buffer[4096];
+	size_t length;
+	while ((length = fread(buffer, 1, sizeof(buffer), file)) > 0
+			&& text.size() < 256 * 1024) {
+		text.append(buffer, length);
+	}
+	fclose(file);
+	return text;
+}
+
+
+/*!	Runs \a command with sh, \a input on its standard input, returns its
+	exit status (-1 after \a timeout seconds, when it is killed) and its
+	combined stdout/stderr in \a output. Prints a CE-INFO line every 15 s,
+	since the harness takes 90 s of serial silence for a hang.
+*/
+static int
+run(const std::string& command, std::string& output,
+	const char* input = NULL, int timeout = 600)
+{
+	output.clear();
+	std::string inputPath = "/tmp/ce-pkg-boundary.in";
+	std::string outputPath = "/tmp/ce-pkg-boundary.out";
+	write_file(inputPath, input != NULL ? input : "");
+
+	pid_t child = fork();
+	if (child < 0)
+		return -1;
+	if (child == 0) {
+		setpgid(0, 0);
+		execl("/bin/sh", "sh", "-c", ("{ " + command + "\n} < " + inputPath
+			+ " > " + outputPath + " 2>&1").c_str(), (char*)NULL);
+		_exit(127);
+	}
+
+	time_t start = time(NULL);
+	time_t last = start;
+	int status = 0;
+	bool killed = false;
+	while (waitpid(child, &status, WNOHANG) != child) {
+		time_t now = time(NULL);
+		if (now - last >= 15) {
+			last = now;
+			printf("CE-INFO package_boundary_test: running \"%s\", %d s\n",
+				command.c_str(), (int)(now - start));
+			fflush(stdout);
+		}
+		if (now - start > timeout) {
+			kill(-child, SIGKILL);
+			kill(child, SIGKILL);
+			waitpid(child, &status, 0);
+			killed = true;
+			break;
+		}
+		usleep(100000);
+	}
+	output = read_file(outputPath);
+	unlink(inputPath.c_str());
+	unlink(outputPath.c_str());
+	if (killed)
+		return -1;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+
+//! The first line of \a text that contains \a needle, or "".
+static std::string
+line_with(const std::string& text, const char* needle)
+{
+	size_t at = text.find(needle);
+	if (at == std::string::npos)
+		return "";
+	size_t start = text.rfind('\n', at);
+	start = start == std::string::npos ? 0 : start + 1;
+	size_t end = text.find('\n', at);
+	std::string line = text.substr(start,
+		end == std::string::npos ? std::string::npos : end - start);
+	while (!line.empty() && (line[0] == ' ' || line[0] == '\t'))
+		line.erase(0, 1);
+	return line;
+}
+
+
+static bool
+contains(const std::string& text, const char* needle)
+{
+	return text.find(needle) != std::string::npos;
+}
+
+
+static int
+count_of(const std::string& text, const char* needle)
+{
+	int count = 0;
+	for (size_t at = text.find(needle); at != std::string::npos;
+			at = text.find(needle, at + 1)) {
+		count++;
+	}
+	return count;
+}
+
+
+//! A short excerpt of \a output for a check's detail.
+static std::string
+excerpt(const std::string& output, size_t length = 300)
+{
+	std::string text = output.size() > length
+		? output.substr(output.size() - length) : output;
+	return text;
+}
+
+
+//! Copies \a output to the serial log, for a failed check.
+static void
+log_output(const char* label, const std::string& output)
+{
+	size_t start = 0;
+	int lines = 0;
+	while (start < output.size() && lines < 60) {
+		size_t end = output.find('\n', start);
+		if (end == std::string::npos)
+			end = output.size();
+		printf("CE-INFO %s: %s\n", label,
+			output.substr(start, end - start).c_str());
+		start = end + 1;
+		lines++;
+	}
+	fflush(stdout);
+}
+
+
+static bool
+active(const char* file, const char* directory = kSystemPackages)
+{
+	return access((std::string(directory) + "/" + file).c_str(), F_OK) == 0;
+}
+
+
+/*!	Builds the package \a name-\a version in \a directory: \a provides holds
+	extra provides lines, \a extra whole lines (requires, flags, replaces,
+	conflicts).
+*/
+static bool
+make_package(const std::string& directory, const char* name,
+	const char* version, const char* vendor, const char* packager,
+	const char* provides, const char* extra, std::string& error,
+	std::string* _path = NULL)
+{
+	std::string content = std::string(kWorkDir) + "/content-" + name + "-"
+		+ version;
+	std::string output;
+	if (run("mkdir -p " + content + " " + directory, output) != 0) {
+		error = "mkdir: " + output;
+		return false;
+	}
+
+	std::string providedVersion(version);
+	providedVersion = providedVersion.substr(0, providedVersion.find('-'));
+	char text[2048];
+	snprintf(text, sizeof(text),
+		"name\t\t\t%s\n"
+		"version\t\t\t%s\n"
+		"architecture\tany\n"
+		"summary\t\t\t\"Renga harness test package\"\n"
+		"description\t\t\"Only used by the pkg_boundary test.\"\n"
+		"packager\t\t\"%s\"\n"
+		"vendor\t\t\t\"%s\"\n"
+		"copyrights\t\t\"2026 Renga contributors\"\n"
+		"licenses\t\t\"MIT\"\n"
+		"provides {\n\t%s = %s\n%s\n}\n"
+		"%s\n",
+		name, version, packager, vendor, name, providedVersion.c_str(),
+		provides, extra);
+	if (!write_file(content + "/.PackageInfo", text)) {
+		error = "cannot write .PackageInfo";
+		return false;
+	}
+
+	std::string path = directory + "/" + name + "-" + version + "-any.hpkg";
+	if (_path != NULL)
+		*_path = path;
+	if (run("package create -q -C " + content + " " + path, output) != 0) {
+		error = std::string("package create ") + name + ": " + output;
+		return false;
+	}
+	return true;
+}
+
+
+/*!	Creates the repository \a name from the package files \a files (in its
+	directory; package_repo wants them all of the repository's \a vendor),
+	its cache and its configuration with \a identifier and \a priority.
+*/
+static bool
+make_repository(const char* name, const char* vendor,
+	const char* identifier, int priority,
+	const std::vector<std::string>& files, std::string& error)
+{
+	std::string dir = std::string(kWorkDir) + "/" + name;
+	char text[1024];
+	snprintf(text, sizeof(text),
+		"name %s\n"
+		"vendor \"%s\"\n"
+		"summary \"pkg_boundary test repository\"\n"
+		"priority 1\n"
+		"baseurl file://%s\n"
+		"identifier %s\n"
+		"architecture x86_64\n",
+		name, vendor, dir.c_str(), identifier);
+	if (!write_file(dir + "/repo.info", text)) {
+		error = "cannot write repo.info";
+		return false;
+	}
+	std::string list;
+	for (size_t i = 0; i < files.size(); i++)
+		list += " " + files[i];
+	std::string output;
+	if (run("cd " + dir + " && package_repo create -q repo.info" + list,
+			output) != 0) {
+		error = std::string("package_repo create ") + name + ": " + output;
+		return false;
+	}
+	// what a refresh compares first (pkgman install without -R)
+	if (run("cd " + dir + " && sha256sum repo | cut -d' ' -f1 > repo.sha256",
+			output) != 0) {
+		error = "repo.sha256: " + output;
+		return false;
+	}
+	if (run(std::string("mkdir -p ") + kCacheDir + " && cp " + dir + "/repo "
+			+ kCacheDir + "/" + name, output) != 0) {
+		error = "cache: " + output;
+		return false;
+	}
+
+	snprintf(text, sizeof(text),
+		"cfgversion=2\n"
+		"baseurl=file://%s\n"
+		"identifier=%s\n"
+		"url=%s\n"
+		"priority=%d\n",
+		dir.c_str(), identifier, identifier, priority);
+	if (!write_file(std::string(kConfigDir) + "/" + name, text)) {
+		error = "cannot write config";
+		return false;
+	}
+	return true;
+}
+
+
+//! Moves the other repositories' configurations aside (full-sync).
+static void
+save_other_configs()
+{
+	std::string output;
+	run(std::string("mkdir -p ") + kSavedConfigs + " && cd " + kConfigDir
+		+ " && for f in *; do case $f in CETest*) ;; *) mv \"$f\" "
+		+ kSavedConfigs + "/ ;; esac; done", output);
+}
+
+
+static void
+restore_other_configs()
+{
+	std::string output;
+	run(std::string("if [ -d ") + kSavedConfigs + " ]; then mv "
+		+ kSavedConfigs + "/* " + kConfigDir + "/ 2>/dev/null; rmdir "
+		+ kSavedConfigs + "; fi", output);
+}
+
+
+static void
+clean_up()
+{
+	std::string output;
+	restore_other_configs();
+	for (size_t i = 0; i < sizeof(kPackages) / sizeof(kPackages[0]); i++) {
+		std::string name = kPackages[i];
+		run("if ls " + std::string(kSystemPackages) + "/" + name
+			+ "-*-any.hpkg >/dev/null 2>&1; then pkgman uninstall -y "
+			+ name + "; fi", output);
+		run("if ls " + std::string(kHomePackages) + "/" + name
+			+ "-*-any.hpkg >/dev/null 2>&1; then pkgman uninstall -H -y "
+			+ name + "; fi", output);
+	}
+	run(std::string("rm -rf ") + kWorkDir + " " + kConfigDir
+		+ "/CETestPorts " + kConfigDir + "/CETestRengaRepo " + kCacheDir
+		+ "/CETestPorts " + kCacheDir + "/CETestRengaRepo", output);
+}
+
+
+static const char* kPorter = "A porter <porter@renga.invalid>";
+static const char* kRengaPackager = "Renga harness <harness@renga.invalid>";
+static const char* kMarker = "\trenga_package = 1";
+
+
+static bool
+setup(std::string& error)
+{
+	// pkgman downloads <baseurl>/packages/<file>
+	std::string ports = std::string(kWorkDir) + "/CETestPorts/packages";
+	std::string renga = std::string(kWorkDir) + "/CETestRengaRepo/packages";
+	std::string files = kFilesDir;
+	std::vector<std::string> portsFiles, rengaFiles;
+	std::string path;
+
+	bool made
+		// installed from files
+		= make_package(files, "cetestrenga", "1-100", "Techniix",
+			kRengaPackager, "\trenga_package = 1\n\tlib:libcetestrenga = 1", "",
+			error)
+		&& make_package(files, "cetestfree", "1-1", "Haiku Project", kPorter,
+			"", "", error)
+		&& make_package(files, "cetestnb", "1-1", "Haiku Project", kPorter,
+			"\tlib:libcetestrenga = 1", "", error)
+		&& make_package(files, "cetestrenga", "2-1", "Haiku Project",
+			kPorter, "\tlib:libcetestrenga = 2", "", error)
+		&& make_package(files, "cetestshadow", "1-1", "Haiku Project",
+			kPorter, "\tlib:libcetestrenga = 1", "", error)
+		&& make_package(files, "cetestsys", "1-100", "Techniix",
+			kRengaPackager, "\trenga_package = 1\n\tcmd:cetestcmd",
+			"flags system_package", error)
+		&& make_package(files, "cetestcmdpkg", "1-1", "Haiku Project",
+			kPorter, "\tcmd:cetestcmd", "", error)
+		&& make_package(files, "cetestrv", "1-1", "Haiku Project", kPorter,
+			"", "", error)
+		// CETestPorts
+		&& make_package(ports, "cetestrenga", "2-1", "Haiku Project",
+			kPorter, "\tlib:libcetestrenga = 2", "", error, &path)
+		&& (portsFiles.push_back(path), true)
+		&& make_package(ports, "cetestfree", "2-1", "Haiku Project", kPorter,
+			"", "", error, &path)
+		&& (portsFiles.push_back(path), true)
+		&& make_package(ports, "cetestneeds", "1-1", "Haiku Project", kPorter,
+			"", "requires {\n\tcetestrenga >= 2\n}", error, &path)
+		&& (portsFiles.push_back(path), true)
+		&& make_package(ports, "cetestnb", "2-1", "Haiku Project", kPorter,
+			"\tlib:libcetestrenga = 1", "", error, &path)
+		&& (portsFiles.push_back(path), true)
+		// CETestRengaRepo (configured later)
+		&& make_package(renga, "cetestrenga", "1-101", "Techniix",
+			kRengaPackager, "\trenga_package = 1\n\tlib:libcetestrenga = 1", "",
+			error, &path)
+		&& (rengaFiles.push_back(path), true)
+		&& make_package(renga, "cetestrv", "1-100", "Techniix",
+			kRengaPackager, kMarker, "", error, &path)
+		&& (rengaFiles.push_back(path), true)
+		&& make_repository("CETestPorts", "Haiku Project", kPortsIdentifier,
+			2, portsFiles, error);
+	return made;
+}
+
+
+static bool
+add_renga_repository(std::string& error)
+{
+	std::string renga = std::string(kWorkDir) + "/CETestRengaRepo/packages";
+	std::vector<std::string> files;
+	files.push_back(renga + "/cetestrenga-1-101-any.hpkg");
+	files.push_back(renga + "/cetestrv-1-100-any.hpkg");
+	return make_repository("CETestRengaRepo", "Techniix", kRengaIdentifier, 1,
+		files, error);
+}
+
+
+static std::string
+file(const char* name)
+{
+	return std::string(kFilesDir) + "/" + name;
+}
+
+
+//! The Renga test package is still 1-100, and nothing else of its name.
+static bool
+renga_kept()
+{
+	return active("cetestrenga-1-100-any.hpkg")
+		&& !active("cetestrenga-2-1-any.hpkg")
+		&& !active("cetestrenga-1-101-any.hpkg");
+}
+
+
+static void
+test_boundary()
+{
+	// Only the test repositories while the test runs: no command waits for
+	// a network the run may not have, and nothing else can be planned.
+	save_other_configs();
+
+	std::string error;
+	bool made = setup(error);
+	report("setup", made, "%s", made ? "test packages and CETestPorts "
+		"(HaikuPorts identifier) created" : error.c_str());
+	if (!made)
+		return;
+
+	std::string output;
+	int status = run("pkgman install -y -R " + file("cetestnb-1-1-any.hpkg")
+		+ " " + file("cetestfree-1-1-any.hpkg"), output);
+	int status2 = run("pkgman install -y -R "
+		+ file("cetestrenga-1-100-any.hpkg"), output);
+	bool installed = active("cetestrenga-1-100-any.hpkg")
+		&& active("cetestnb-1-1-any.hpkg") && active("cetestfree-1-1-any.hpkg");
+	report("fixture.installed", installed, "cetestnb-1-1 and cetestfree-1-1 "
+		"(foreign), then cetestrenga-1-100 (Renga) from files: exit %d, %d %s",
+		status, status2, installed ? "" : excerpt(output).c_str());
+	if (!installed)
+		return;
+
+	// update.renga_kept (M-4 check 1)
+	status = run("pkgman update -y -R cetestrenga", output);
+	std::string hidden = line_with(output, "offers cetestrenga-2-1");
+	report("update.renga_kept", renga_kept() && contains(hidden, "(Renga)")
+			&& contains(hidden, "(HaikuPorts)"),
+		"pkgman update -y -R cetestrenga: exit %d, %s; hidden: \"%s\"",
+		status, renga_kept() ? "cetestrenga-1-100 kept" : "cetestrenga replaced",
+		hidden.empty() ? excerpt(output).c_str() : hidden.c_str());
+	if (!renga_kept())
+		run("pkgman install -y -R " + file("cetestrenga-1-100-any.hpkg"),
+			output);
+
+	// update.others_still_updated
+	status = run("pkgman update -y -R cetestrenga cetestfree", output);
+	bool freeUpdated = active("cetestfree-2-1-any.hpkg");
+	report("update.others_still_updated", renga_kept() && freeUpdated,
+		"pkgman update -y -R cetestrenga cetestfree: exit %d, cetestfree %s, "
+		"cetestrenga %s", status, freeUpdated ? "2-1" : "not updated",
+		renga_kept() ? "kept at 1-100" : "replaced");
+	if (!renga_kept())
+		run("pkgman install -y -R " + file("cetestrenga-1-100-any.hpkg"),
+			output);
+
+	// shadow.existing_update.allowed: cetestnb already coexisted with the
+	// Renga package and shares lib:libcetestrenga
+	status = run("pkgman update -y -R cetestnb", output);
+	bool nbUpdated = active("cetestnb-2-1-any.hpkg");
+	report("shadow.existing_update.allowed", status == 0 && nbUpdated,
+		"pkgman update -y -R cetestnb (a neighbour sharing "
+		"lib:libcetestrenga): exit %d, %s %s", status,
+		nbUpdated ? "updated to 2-1" : "not updated",
+		nbUpdated ? "" : excerpt(output).c_str());
+
+	// full_sync.renga_kept: answered "no"
+	status = run("pkgman full-sync -R", output, "no\nno\n");
+	std::string planned = line_with(output, "package cetestrenga-");
+	hidden = line_with(output, "offers cetestrenga-2-1");
+	report("full_sync.renga_kept", planned.empty() && !hidden.empty()
+			&& renga_kept(),
+		"pkgman full-sync -R (CETestPorts only, answered no): exit %d; "
+		"cetestrenga in the plan: %s; hidden: \"%s\"", status,
+		planned.empty() ? "no" : planned.c_str(),
+		hidden.empty() ? excerpt(output).c_str() : hidden.c_str());
+
+	// install.foreign_file_refused
+	status = run("pkgman install -y -R " + file("cetestrenga-2-1-any.hpkg"),
+		output);
+	std::string refusal = line_with(output, "cetestrenga-1-100 (Renga) -> ");
+	report("install.foreign_file_refused", status != 0 && renga_kept()
+			&& contains(refusal, "cetestrenga-2-1 from local file")
+			&& contains(refusal, "(other (local file))"),
+		"pkgman install -y <cetestrenga-2-1.hpkg>: exit %d, %s; \"%s\"",
+		status, renga_kept() ? "kept" : "replaced",
+		refusal.empty() ? excerpt(output).c_str() : refusal.c_str());
+	if (!renga_kept())
+		run("pkgman install -y -R " + file("cetestrenga-1-100-any.hpkg"),
+			output);
+
+	// install.unsolvable_names_hidden
+	status = run("pkgman install -y -R cetestneeds", output);
+	hidden = line_with(output, "offers cetestrenga-2-1");
+	report("install.unsolvable_names_hidden", status != 0 && renga_kept()
+			&& contains(output, "problem") && !hidden.empty()
+			&& !active("cetestneeds-1-1-any.hpkg"),
+		"pkgman install -y -R cetestneeds (needs cetestrenga >= 2): exit %d, "
+		"%s, problem %s; hidden: \"%s\"", status,
+		renga_kept() ? "kept" : "replaced",
+		contains(output, "problem") ? "reported" : "missing",
+		hidden.empty() ? excerpt(output).c_str() : hidden.c_str());
+	if (!renga_kept()) {
+		run("pkgman uninstall -y cetestneeds", output);
+		run("pkgman install -y -R " + file("cetestrenga-1-100-any.hpkg"),
+			output);
+	}
+
+	// haikuporter.get_dependencies (M-4 check 3): exactly HaikuPorter's
+	// call (DependencyResolver.py: pkgman install -y <requires>)
+	status = run("pkgman install -y 'cetestrenga>=2'", output);
+	hidden = line_with(output, "offers cetestrenga-2-1");
+	if (hidden.empty())
+		log_output("haikuporter output", output);
+	report("haikuporter.get_dependencies", status != 0 && renga_kept()
+			&& !hidden.empty(),
+		"pkgman install -y 'cetestrenga>=2': exit %d, %s; hidden: \"%s\"",
+		status, renga_kept() ? "1-100 still active" : "replaced",
+		hidden.empty() ? excerpt(output).c_str() : hidden.c_str());
+	if (!renga_kept())
+		run("pkgman install -y -R " + file("cetestrenga-1-100-any.hpkg"),
+			output);
+
+	// shadow.home: the same name in home is found first
+	status = run("pkgman install -H -y -R "
+		+ file("cetestrenga-2-1-any.hpkg"), output);
+	bool inHome = active("cetestrenga-2-1-any.hpkg", kHomePackages);
+	report("shadow.home", status != 0 && !inHome,
+		"pkgman install -H -y <cetestrenga-2-1.hpkg>: exit %d, %s; \"%s\"",
+		status, inHome ? "installed in home" : "nothing in home",
+		line_with(output, "shadow").c_str());
+	if (inHome)
+		run("pkgman uninstall -H -y cetestrenga", output);
+
+	// shadow.provides: another name, the same lib:
+	status = run("pkgman install -y -R " + file("cetestshadow-1-1-any.hpkg"),
+		output);
+	bool shadowActive = active("cetestshadow-1-1-any.hpkg");
+	report("shadow.provides", status != 0 && !shadowActive,
+		"pkgman install -y <cetestshadow-1-1.hpkg> (lib:libcetestrenga): "
+		"exit %d, %s; \"%s\"", status,
+		shadowActive ? "installed" : "not installed",
+		line_with(output, "shadow").c_str());
+	if (shadowActive)
+		run("pkgman uninstall -y cetestshadow", output);
+
+	// shadow.system_package.allowed: packagefs gives the file to a
+	// system_package in the same location
+	int sysStatus = run("pkgman install -y -R "
+		+ file("cetestsys-1-100-any.hpkg"), output);
+	status = run("pkgman install -y -R " + file("cetestcmdpkg-1-1-any.hpkg"),
+		output);
+	bool cmdActive = active("cetestcmdpkg-1-1-any.hpkg");
+	report("shadow.system_package.allowed", sysStatus == 0 && status == 0
+			&& cmdActive,
+		"cetestsys-1-100 (Renga, system_package, cmd:cetestcmd) exit %d; "
+		"cetestcmdpkg-1-1 (foreign, the same cmd:) exit %d, %s %s",
+		sysStatus, status, cmdActive ? "installed" : "not installed",
+		cmdActive ? "" : excerpt(output).c_str());
+	run("pkgman uninstall -y cetestcmdpkg", output);
+	run("pkgman uninstall -y cetestsys", output);
+
+	// override.names_only: names another package, so cetestrenga stays
+	status = run("pkgman update -y -R --allow-non-renga=cetestfree "
+		"cetestrenga cetestfree", output);
+	report("override.names_only", status == 0 && renga_kept(),
+		"pkgman update -y -R --allow-non-renga=cetestfree cetestrenga "
+		"cetestfree: exit %d, %s %s", status,
+		renga_kept() ? "cetestrenga kept" : "cetestrenga replaced",
+		status == 0 ? "" : excerpt(output, 160).c_str());
+	if (!renga_kept())
+		run("pkgman install -y -R " + file("cetestrenga-1-100-any.hpkg"),
+			output);
+
+	// origin.labels: the plan with the override, answered "no"
+	status = run("pkgman update -R --allow-non-renga=cetestrenga cetestrenga",
+		output, "no\nno\n");
+	std::string plan = line_with(output, "upgrade package cetestrenga-");
+	report("origin.labels", contains(plan, "[Renga -> HaikuPorts]")
+			&& contains(plan, "! replaces a Renga package") && renga_kept(),
+		"plan line \"%s\" (exit %d, answered no)",
+		plan.empty() ? excerpt(output, 200).c_str() : plan.c_str(), status);
+
+	// renga_to_renga.allowed
+	made = add_renga_repository(error);
+	status = run("pkgman update -y -R cetestrenga", output);
+	bool to101 = active("cetestrenga-1-101-any.hpkg");
+	report("renga_to_renga.allowed", made && status == 0 && to101,
+		"CETestRengaRepo %s; pkgman update -y -R cetestrenga: exit %d, %s",
+		made ? "configured" : error.c_str(), status,
+		to101 ? "1-100 -> 1-101" : excerpt(output, 200).c_str());
+
+	// override.replaces (M-4 check 2)
+	std::string rengaFile = to101 ? "cetestrenga-1-101-any.hpkg"
+		: "cetestrenga-1-100-any.hpkg";
+	status = run("pkgman install -y -R --allow-non-renga=cetestrenga "
+		+ file("cetestrenga-2-1-any.hpkg"), output);
+	std::string pair = "confirmed replacement: " + rengaFile
+		+ " -> cetestrenga-2-1-any.hpkg";
+	bool replaced = active("cetestrenga-2-1-any.hpkg")
+		&& !active(rengaFile.c_str());
+	report("override.replaces", status == 0 && replaced
+			&& count_of(output, "confirmed replacement: ") == 1
+			&& contains(output, pair.c_str()),
+		"pkgman install -y --allow-non-renga=cetestrenga <2-1.hpkg>: exit %d, "
+		"%s; \"%s\"", status, replaced ? "2-1 active" : "not replaced",
+		line_with(output, "confirmed replacement").c_str());
+
+	// foreign_to_renga.allowed: a HaikuPorts build replaced by Renga's
+	run("pkgman install -y -R " + file("cetestrv-1-1-any.hpkg"), output);
+	status = run("pkgman update -y -R cetestrv", output);
+	bool rv = active("cetestrv-1-100-any.hpkg");
+	report("foreign_to_renga.allowed", status == 0 && rv,
+		"cetestrv-1-1 (HaikuPorts) -> 1-100 (Renga): exit %d, %s", status,
+		rv ? "updated" : excerpt(output, 200).c_str());
+
+	// uninstall.allowed: removing a Renga package activates nothing
+	status = run("pkgman uninstall -y cetestrv", output);
+	rv = active("cetestrv-1-100-any.hpkg");
+	report("uninstall.allowed", status == 0 && !rv,
+		"pkgman uninstall -y cetestrv (Renga): exit %d, %s", status,
+		rv ? excerpt(output, 200).c_str() : "removed");
+}
+
+
+int
+main()
+{
+	printf("CE-SUITE %s START\n", SUITE);
+	fflush(stdout);
+
+	clean_up();
+	std::string output;
+	run(std::string("mkdir -p ") + kWorkDir, output);
+	test_boundary();
+	clean_up();
+
+	bool clean = true;
+	for (size_t i = 0; i < sizeof(kPackages) / sizeof(kPackages[0]); i++) {
+		std::string command = std::string("ls ") + kSystemPackages + "/"
+			+ kPackages[i] + "-*-any.hpkg " + kHomePackages + "/"
+			+ kPackages[i] + "-*-any.hpkg 2>/dev/null";
+		if (run(command, output) == 0 && !output.empty())
+			clean = false;
+	}
+	report("cleaned_up", clean, "%s", clean ? "test packages, repositories "
+		"and configurations removed" : output.c_str());
+
+	printf("CE-SUITE %s DONE failures=%d\n", SUITE, sFailures);
+	fflush(stdout);
+	return sFailures == 0 ? 0 : 1;
+}
