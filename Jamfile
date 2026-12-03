@@ -23,6 +23,17 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 if [ IsPackageAvailable libpng16 ] {
 	HAIKU_IMAGE_LIBPNG_PACKAGE = libpng16 ;
 }
+# Renga (batch 17): Renga's ffmpeg6 6.1.6-101 (build/jam/repositories/
+# RengaPorts) requires libiconv, xz_utils and openjpeg newer than upstream's
+# list has; they are pinned in build/jam/repositories/HaikuPortsCurrent. The
+# image's dependency resolution only sees upstream's list, so regular
+# images add them by name (as libpng16 above), where the list offers them.
+local ffmpegLibraryPackage ;
+for ffmpegLibraryPackage in libiconv openjpeg xz_utils {
+	if [ IsPackageAvailable $(ffmpegLibraryPackage) ] {
+		HAIKU_IMAGE_FFMPEG_LIBRARY_PACKAGES += $(ffmpegLibraryPackage) ;
+	}
+}
 # Renga (decisions log, 2026-11-27, Mesa option A): with libglvnd available
 # (build/jam/repositories/RengaPorts) the OpenGL packages are libglvnd and
 # Mesa 26 with its EGL driver (llvmpipe, Zink with a GPU Vulkan driver) and
@@ -57,6 +68,7 @@ AddHaikuImageSystemPackages [ FFilterByBuildFeatures
 	regular_image @{
 		bzip2
 		ffmpeg6
+		$(HAIKU_IMAGE_FFMPEG_LIBRARY_PACKAGES)
 		glu
 		gutenprint9
 		lame

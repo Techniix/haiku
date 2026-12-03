@@ -39,8 +39,10 @@
 # architect decision 2026-12-03) was built against newer libraries than
 # upstream's list has: it requires libiconv >= 2.7.2, liblzma >= 5.8.4 and
 # libopenjp2 >= 7.5.4. So libiconv 1.19.1, xz_utils 5.8.4 and openjpeg
-# 2.5.4 come from here. Every image already gets them as dependencies (the
-# pin only changes the version); every shipped package that requires them
+# 2.5.4 come from here. Regular images add them by name next to ffmpeg6
+# (the top Jamfile): the image's dependency resolution only sees upstream's
+# list and refused ffmpeg6 6.1.6-101 without them. Every shipped package
+# that requires them
 # asks for an older minimum of the same sonames (libiconv.so.2,
 # liblzma.so.5, libopenjp2.so.7), and openjpeg 2.5.4's own requires (lcms,
 # libpng16, libtiff 6.1, libz) are met. No build feature uses their devel
