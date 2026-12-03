@@ -1522,8 +1522,14 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   wl_fixes v2 (`fixes_v2.*`: a retired spare global stays bindable past
   the 2 s grace until the v2 client acks, then goes; bad acks are
   invalid_ack_remove), configure_bounds before the first configure and within the screen,
-  wm_capabilities, xdg-decoration server-side (the window has a tab) and
-  client-side on request (no tab), fractional scale, idle inhibit (the
+  wm_capabilities, xdg-decoration server-side (the window has a tab),
+  client-side on request (no tab), unset_mode back to server-side, a
+  second decoration object is already_constructed, the GTK 3 server
+  decoration interface (Server mode gives a tab, Client and None none,
+  release none, objects outliving their surface or left by a departing
+  client; xdg-decoration wins on a toplevel with both), no frame without a
+  decoration object (`decoration_*`), a never-shown toplevel's window
+  goes with it (`unshown_toplevel_gone`), fractional scale, idle inhibit (the
   screen saver's inhibit port exists only while inhibited), cursor shape,
   wl_keyboard 10/9 repeat_info, primary selection and the lazy clipboard
   between two connections (private type read from the source, only the

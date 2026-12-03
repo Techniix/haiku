@@ -1,20 +1,17 @@
 Licences of the protocol descriptions in this directory
 
-All files here except server-decoration.xml come from wayland-protocols
+All files here except renga-server-decoration.xml come from wayland-protocols
 (freedesktop.org) and are covered by COPYING (MIT); text-input-unstable-v3.xml
 carries its own permission notice in its <copyright> element.
 
-server-decoration.xml is KDE's server-decoration protocol (Copyright (C) 2015
-Martin Graesslin) and is licensed under the GNU Lesser General Public License,
-version 2.1 or (at your option) any later version, as its <copyright> element
-states. It is not covered by COPYING. It is used by the Wayland compositor
-(src/servers/wayland/HaikuServerDecoration.cpp) to generate its protocol glue.
-
-Under decision A-9 (2026-11-29) it is to be replaced by the MIT protocol
-xdg-decoration-unstable-v1 (xdg-decoration-unstable-v1.xml, already in this
-directory). It stays here, with this notice, only until that replacement
-lands. The full LGPL-2.1 text is at https://www.gnu.org/licenses/lgpl-2.1.html
-and in this tree as
-"data/system/data/licenses/GNU LGPL v2.1".
+renga-server-decoration.xml is Renga's own description (MIT, Copyright 2026,
+Renga contributors; decision A-10, 2026-11-29) of the wire interface
+org_kde_kwin_server_decoration_manager / org_kde_kwin_server_decoration that
+GTK 3 uses to ask for server-side window decorations. Only the names, argument
+types and enumeration values needed for wire compatibility match the original
+interface; its descriptions are Renga's own text. It replaces KDE's
+server-decoration.xml (LGPL-2.1-or-later), which was removed under decision
+A-9 (2026-11-29). The compositor's code is src/servers/wayland/
+HaikuServerDecoration.cpp.
 
 The list of Renga's third-party imports is docs/THIRD-PARTY-IMPORTS.md.

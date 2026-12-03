@@ -3,7 +3,6 @@
 #include "HaikuXdgSurface.h"
 #include "HaikuCompositor.h"
 #include "HaikuSeat.h"
-#include "HaikuServerDecoration.h"
 #include "HaikuXdgDecoration.h"
 #include "HaikuOutput.h"
 #include "RengaProtocols.h"
@@ -438,9 +437,17 @@ HaikuXdgToplevel::~HaikuXdgToplevel()
 			resized.AddInt64("when", system_time());
 			fWindow->PostMessage(&resized);
 		}
-		fWindow->PostMessage(B_QUIT_REQUESTED);
-		//fWindow->Lock();
-		//fWindow->Quit();
+		// Renga (A-9 runs): a window that was never shown has no looper
+		// thread, so a posted B_QUIT_REQUESTED is never handled: the
+		// window stayed in the application's list for good, and quitting
+		// the compositor (Screen preferences' Wayland switch) hung in
+		// BApplication's window quit loop. Such a window is quit here
+		// (BLooper::Quit() deletes a looper whose Run() was not called).
+		if (fWindow->Thread() < 0) {
+			if (fWindow->Lock())
+				fWindow->Quit();
+		} else
+			fWindow->PostMessage(B_QUIT_REQUESTED);
 		fWindow = NULL;
 	}
 }

@@ -99,9 +99,13 @@ HaikuXdgPopup::~HaikuXdgPopup()
 
 	if (fWindow != NULL) {
 		fWindow->fPopup = NULL;
-		fWindow->PostMessage(B_QUIT_REQUESTED);
-		//fWindow->Lock();
-		//fWindow->Quit();
+		// Renga: as in ~HaikuXdgToplevel(), a window never shown is quit
+		// here; it has no thread to handle B_QUIT_REQUESTED
+		if (fWindow->Thread() < 0) {
+			if (fWindow->Lock())
+				fWindow->Quit();
+		} else
+			fWindow->PostMessage(B_QUIT_REQUESTED);
 		fWindow = NULL;
 	}
 }

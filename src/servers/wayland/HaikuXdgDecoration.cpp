@@ -2,6 +2,13 @@
  * Renga: xdg-decoration (zxdg_decoration_manager_v1), server-side frames.
  * Copyright 2026, Renga contributors. Distributed under the terms of the
  * MIT License.
+ *
+ * A-9/A-10 (2026-11-29): KDE's LGPL protocol file is gone; the interface
+ * GTK 3 uses is served from Renga's own MIT description
+ * (HaikuServerDecoration.cpp), and on a toplevel with both protocols
+ * xdg-decoration decides. The error handling follows
+ * wlroots' wlr_xdg_decoration_v1.c (MIT): protocol errors of
+ * get_toplevel_decoration are posted on the manager. No code was copied.
  */
 #include "HaikuXdgDecoration.h"
 #include "HaikuCompositor.h"
@@ -22,6 +29,10 @@ extern const struct wl_interface zxdg_decoration_manager_v1_interface;
 
 
 enum {
+	// Stays 1 although xdg-decoration-unstable-v1.xml (wayland-protocols
+	// 1.49) describes version 2: version 2 lets a decoration object be
+	// made after a buffer was attached and changes what destroying it
+	// does; this compositor implements version 1's behaviour.
 	XDG_DECORATION_VERSION = 1,
 };
 
@@ -81,8 +92,11 @@ void HaikuXdgDecorationManager::HandleGetToplevelDecoration(uint32_t id, struct 
 		wl_resource_post_error(ToResource(), 0, "toplevel has no surface");
 		return;
 	}
-	if (surface->XdgDecorationMode() != HaikuSurface::decorationNone) {
-		wl_resource_post_error(toplevelResource,
+	if (toplevel->fDecoration != NULL) {
+		// (on the manager, as in wlroots: the error belongs to the request;
+		// it used to be posted on the xdg_toplevel, whose error code 1 means
+		// something else there)
+		wl_resource_post_error(ToResource(),
 			ZxdgToplevelDecorationV1::errorAlreadyConstructed,
 			"the toplevel has a decoration object already");
 		return;
@@ -183,5 +197,6 @@ void HaikuXdgToplevelDecoration::HandleSetMode(uint32_t mode)
 
 void HaikuXdgToplevelDecoration::HandleUnsetMode()
 {
+	// The compositor's preference: Renga's frame.
 	Apply(modeServerSide);
 }

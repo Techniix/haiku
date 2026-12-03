@@ -30,6 +30,7 @@ Application wayland_test :
 
 # The protocols that complete the compositor (2026-11-14 batch).
 local protocolTestProtocols = xdg-decoration-unstable-v1
+	renga-server-decoration
 	xdg-output-unstable-v1 fractional-scale-v1 idle-inhibit-unstable-v1
 	primary-selection-unstable-v1 pointer-constraints-unstable-v1
 	relative-pointer-unstable-v1 cursor-shape-v1 tablet-v2
