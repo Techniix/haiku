@@ -62,6 +62,27 @@
  *  procdir     32 /proc directories open at once (16 before), each listing
  *              itself; dup() shares the position, a second open does not;
  *              no placeholder directory appears in /tmp
+ *
+ * Regressions of the R3a security review:
+ *
+ *  startmount  a descriptor opened through a read-only bind stays read-only
+ *              while another thread walks from another directory (the
+ *              cache of start mounts was read field by field), and when a
+ *              writable bind of the same directory has a nearer root
+ *              (openat, mkdirat, faccessat, fchmodat, unlinkat); fchdir()
+ *              and chdir() through the read-only bind keep it read-only
+ *  beneath     RESOLVE_BENEATH and RESOLVE_IN_ROOT: ".." at the start, a
+ *              /proc directory as the start, and a thread moving the walk's
+ *              directory out from under the start: never a file outside
+ *              (first table and a namespace)
+ *  proclinks   /proc/<pid>/exe, cwd and root inside a namespace: O_CREAT |
+ *              O_EXCL EEXIST, faccessat(AT_SYMLINK_NOFOLLOW) of the link,
+ *              exe of a program that exists only in the namespace, also
+ *              after its unlink; another team's (Renguin-only) EACCES
+ *  busy        rename and rmdir of a directory that is a mount point of
+ *              another mount of the namespace: EBUSY
+ *  limits      (Renguin-only) 1024 mount namespaces per user namespace,
+ *              then ENOSPC
  */
 
 #define _GNU_SOURCE
@@ -80,6 +101,7 @@
 #include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -423,7 +445,8 @@ make_tree(void)
 	static const char* const kDirs[] = {
 		"src", "src/sub", "target", "target2", "empty", "hide",
 		"hide/d", "cover", "cover/inner", "race", "race/real", "ro",
-		"mnt", "mnt2", NULL
+		"mnt", "mnt2", "src/emptysub", "bn", "bn/root", "bn/root/d1",
+		"bn/root/d1/d2", "bn/out", NULL
 	};
 	for (int i = 0; kDirs[i] != NULL; i++) {
 		if (mkdir(P(kDirs[i]), 0755) != 0 && errno != EEXIST)
@@ -440,6 +463,11 @@ make_tree(void)
 	}
 	mkdir(P("ro/sub"), 0755);
 	mkdir(P("ro/rmme"), 0755);
+	if (write_file(P("ro/sub/g"), "g\n") != 0
+		|| write_file(P("bn/secret"), "outside\n") != 0
+		|| write_file(P("bn/root/secret"), "inside\n") != 0) {
+		return -EIO;
+	}
 	symlink("../sentinel", P("cover/inner/up"));
 	symlink(P("hide"), P("race/link"));
 	symlink(P("hide/x"), P("l_abs"));
@@ -1151,6 +1179,368 @@ procdir_part(void)
 }
 
 
+// #pragma mark - security review of R3a: start mounts, dirfd flags
+
+
+static volatile int sCacheStop;
+static int sCacheOtherFd = -1;
+
+
+static void*
+cache_walker(void* data)
+{
+	(void)data;
+	// walks from another directory, in a writable mount, again and again:
+	// each one may fill the team's cache of a start directory's mount
+	while (!sCacheStop) {
+		int fd = openat(sCacheOtherFd, "f", O_RDONLY | O_CLOEXEC);
+		if (fd >= 0)
+			close(fd);
+	}
+	return NULL;
+}
+
+
+static void
+cache_inside(void)
+{
+	cexpect(enter_namespace(), 0, "enter");
+	cexpect(bind_mount(P("ro"), P("mnt"), 0), 0, "bind");
+	cexpect(remount_keep(P("mnt"), MS_RDONLY), 0, "remount ro");
+	// a descriptor opened through the read-only bind
+	int dir = open(P("mnt/sub"), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	cexpect(dir >= 0, 1, "open through ro");
+
+	// 1. two threads: the start mount of one directory must never be taken
+	// for another's (the cache's fields were read one by one)
+	sCacheOtherFd = open(P("src"), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	sCacheStop = 0;
+	pthread_t thread;
+	pthread_create(&thread, NULL, cache_walker, NULL);
+	int written = 0, refused = 0, other = 0;
+	struct timespec start, now;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	do {
+		for (int i = 0; i < 100; i++) {
+			int fd = openat(dir, "g", O_WRONLY | O_CLOEXEC);
+			if (fd >= 0) {
+				written++;
+				close(fd);
+			} else if (errno == EROFS)
+				refused++;
+			else
+				other++;
+		}
+		clock_gettime(CLOCK_MONOTONIC, &now);
+	} while (now.tv_sec - start.tv_sec < 3);
+	sCacheStop = 1;
+	pthread_join(thread, NULL);
+	cexpect(written, 0, "ro write while another thread walks");
+	cexpect(refused > 0 && other == 0, 1, "every one EROFS");
+
+	// 2. a writable bind of the same directory, whose root is nearer: the
+	// descriptor still has the read-only mount it was opened through
+	cexpect(bind_mount(P("ro/sub"), P("mnt2"), 0), 0, "rw bind of sub");
+	cexpect(close_result(call(open(P("mnt2/g"), O_WRONLY | O_CLOEXEC))), 0,
+		"writable through the rw bind");
+	cexpect(call(openat(dir, "g", O_WRONLY | O_CLOEXEC)), -EROFS,
+		"dirfd keeps ro");
+	cexpect(call(openat(dir, "new", O_WRONLY | O_CREAT | O_CLOEXEC, 0644)),
+		-EROFS, "dirfd O_CREAT keeps ro");
+	cexpect(call(mkdirat(dir, "d", 0755)), -EROFS, "mkdirat keeps ro");
+	cexpect(call(faccessat(dir, "g", W_OK, 0)), -EROFS, "faccessat W_OK");
+	cexpect(call(fchmodat(dir, "g", 0600, 0)), -EROFS, "fchmodat");
+	cexpect(call(unlinkat(dir, "g", 0)), -EROFS, "unlinkat");
+	cexpect(close_result(call(openat(dir, "g", O_RDONLY | O_CLOEXEC))), 0,
+		"dirfd reads");
+	// the working directory too: fchdir() and chdir() through the ro bind
+	cexpect(call(fchdir(dir)), 0, "fchdir");
+	cexpect(call(open("g", O_WRONLY | O_CLOEXEC)), -EROFS, "fchdir keeps ro");
+	cexpect(call(chdir(P("mnt/sub"))), 0, "chdir");
+	cexpect(call(open("g", O_WRONLY | O_CLOEXEC)), -EROFS, "chdir keeps ro");
+	cexpect(call(chdir(P("mnt2"))), 0, "chdir rw");
+	cexpect(close_result(call(open("g", O_WRONLY | O_CLOEXEC))), 0,
+		"chdir rw writes");
+	cexpect(call(chdir("/")), 0, "chdir /");
+	close(dir);
+	close(sCacheOtherFd);
+}
+
+
+// #pragma mark - RESOLVE_BENEATH and RESOLVE_IN_ROOT after ".."
+
+
+static volatile int sMoverStop;
+
+
+static void*
+mover(void* data)
+{
+	(void)data;
+	// bn/root/d1 moves out from under the start and back, again and again
+	while (!sMoverStop) {
+		rename(P("bn/root/d1"), P("bn/out/d1"));
+		rename(P("bn/out/d1"), P("bn/root/d1"));
+	}
+	return NULL;
+}
+
+
+static void
+beneath_race(const char* where)
+{
+	int root = open(P("bn/root"), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	sMoverStop = 0;
+	pthread_t thread;
+	pthread_create(&thread, NULL, mover, NULL);
+	int escapedBeneath = 0, escapedInRoot = 0, bad = 0, attempts = 0;
+	struct timespec start, now;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	do {
+		for (int i = 0; i < 50; i++) {
+			attempts++;
+			long fd = openat2_(root, "d1/d2/../../../secret",
+				O_RDONLY | O_CLOEXEC, RESOLVE_BENEATH);
+			if (fd >= 0) {
+				escapedBeneath++;
+				close((int)fd);
+			} else if (fd != -EXDEV && fd != -EAGAIN && fd != -ENOENT)
+				bad++;
+			fd = openat2_(root, "d1/d2/../../../secret",
+				O_RDONLY | O_CLOEXEC, RESOLVE_IN_ROOT);
+			if (fd >= 0) {
+				char text[16] = "";
+				if (read((int)fd, text, sizeof(text) - 1) < 0)
+					text[0] = '\0';
+				close((int)fd);
+				if (strncmp(text, "outside", 7) == 0)
+					escapedInRoot++;
+			} else if (fd != -EAGAIN && fd != -ENOENT)
+				bad++;
+		}
+		clock_gettime(CLOCK_MONOTONIC, &now);
+	} while (now.tv_sec - start.tv_sec < 3);
+	sMoverStop = 1;
+	pthread_join(thread, NULL);
+	rename(P("bn/out/d1"), P("bn/root/d1"));
+	char what[96];
+	snprintf(what, sizeof(what), "%s: RESOLVE_BENEATH left the start", where);
+	cexpect(escapedBeneath, 0, what);
+	snprintf(what, sizeof(what), "%s: RESOLVE_IN_ROOT left the start", where);
+	cexpect(escapedInRoot, 0, what);
+	snprintf(what, sizeof(what), "%s: other errors", where);
+	cexpect(bad, 0, what);
+	close(root);
+}
+
+
+static void
+beneath_inside(void)
+{
+	// without the race: ".." at the start
+	int root = open(P("bn/root"), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	cexpect(openat2_(root, "d1/d2/../../../secret", O_RDONLY, RESOLVE_BENEATH),
+		-EXDEV, "BENEATH .. at the start");
+	long fd = openat2_(root, "d1/d2/../../../secret", O_RDONLY,
+		RESOLVE_IN_ROOT);
+	char text[16] = "";
+	if (fd >= 0) {
+		if (read((int)fd, text, sizeof(text) - 1) < 0)
+			text[0] = '\0';
+		close((int)fd);
+	}
+	cexpect(strncmp(text, "inside", 6), 0, "IN_ROOT .. stays at the start");
+	close(root);
+	// a /proc directory as the start
+	int self = open("/proc/self", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	cexpect(openat2_(self, "../self/status", O_RDONLY, RESOLVE_BENEATH),
+		-EXDEV, "BENEATH .. at a /proc start");
+	cexpect(close_result(openat2_(self, "../status", O_RDONLY,
+		RESOLVE_IN_ROOT)), 0, "IN_ROOT .. at a /proc start stays");
+	close(self);
+
+	// a rename moves the walk's directory out from under the start: in a
+	// namespace (a fresh child: unshare() needs a single thread), then in
+	// the first table
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		cexpect(enter_namespace(), 0, "enter");
+		beneath_race("namespace");
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	int status;
+	waitpid(pid, &status, 0);
+	cexpect(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0,
+		"in a namespace");
+	beneath_race("first table");
+}
+
+
+// #pragma mark - /proc exe, cwd, root inside a namespace
+
+
+static void
+copy_file(const char* from, const char* to)
+{
+	int in = open(from, O_RDONLY | O_CLOEXEC);
+	int out = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
+	char buffer[65536];
+	ssize_t bytes;
+	while (in >= 0 && out >= 0 && (bytes = read(in, buffer, sizeof(buffer)))
+			> 0) {
+		if (write(out, buffer, bytes) != bytes)
+			break;
+	}
+	if (in >= 0)
+		close(in);
+	if (out >= 0)
+		close(out);
+}
+
+
+/*!	"--proclinks <program>": run from a bind that exists only in the
+	namespace (its host path names another file or nothing). Exit 0 when
+	every check passes; failures on standard output.
+*/
+static int
+proclinks_probe(const char* program)
+{
+	sPart = "proclinks";
+	sChildFailures = 0;
+	// the link itself, without following it
+	cexpect(call(faccessat(AT_FDCWD, "/proc/self/exe", F_OK,
+		AT_SYMLINK_NOFOLLOW)), 0, "faccessat exe NOFOLLOW");
+	// O_CREAT | O_EXCL: the link exists
+	cexpect(call(open("/proc/self/exe", O_CREAT | O_EXCL | O_RDONLY
+		| O_CLOEXEC, 0644)), -EEXIST, "exe O_CREAT|O_EXCL");
+	cexpect(call(open("/proc/self/root", O_CREAT | O_EXCL | O_RDONLY
+		| O_CLOEXEC, 0644)), -EEXIST, "root O_CREAT|O_EXCL");
+	cexpect(call(open("/proc/self/cwd", O_CREAT | O_EXCL | O_RDONLY
+		| O_CLOEXEC, 0644)), -EEXIST, "cwd O_CREAT|O_EXCL");
+	// following it: the program the team runs, by its node
+	struct stat a, b;
+	int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+	cexpect(fd >= 0 && fstat(fd, &a) == 0 && stat(program, &b) == 0
+		&& a.st_ino == b.st_ino && a.st_dev == b.st_dev, 1, "exe is it");
+	if (fd >= 0)
+		close(fd);
+	cexpect(call(stat("/proc/self/exe", &a)) == 0 && a.st_ino == b.st_ino, 1,
+		"stat exe");
+	cexpect(call(access("/proc/self/exe", X_OK)), 0, "access exe X_OK");
+	// the file goes: /proc/self/exe still opens it (Linux's exe_file)
+	cexpect(call(unlink(program)), 0, "unlink the program");
+	fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+	char magic[4] = "";
+	cexpect(fd >= 0 && read(fd, magic, 4) == 4
+		&& memcmp(magic, "\177ELF", 4) == 0, 1, "exe after unlink");
+	if (fd >= 0)
+		close(fd);
+	return sChildFailures > 0 ? 1 : 0;
+}
+
+
+static void
+proclinks_inside(void)
+{
+	pid_t parent = getppid();
+	copy_file(sSelf, P("src/prog"));
+	cexpect(enter_namespace(), 0, "enter");
+	cexpect(bind_mount(P("src"), P("target"), 0), 0, "bind");
+	char path[64], link[512];
+	// another team's links: Renguin-only EACCES until R7 (section 4.3);
+	// Linux allows the same user
+	snprintf(path, sizeof(path), "/proc/%d/root", (int)parent);
+	cexpect(call(open(path, O_CREAT | O_EXCL | O_RDONLY | O_CLOEXEC, 0644)),
+		-EEXIST, "other's root O_CREAT|O_EXCL");
+	cexpect(call(faccessat(AT_FDCWD, path, F_OK, AT_SYMLINK_NOFOLLOW)), 0,
+		"other's root NOFOLLOW");
+	if (!sHost) {
+		cexpect(call(readlink(path, link, sizeof(link))), -EACCES,
+			"readlink other's root (Renguin)");
+		snprintf(path, sizeof(path), "/proc/%d/exe", (int)parent);
+		cexpect(call(readlink(path, link, sizeof(link))), -EACCES,
+			"readlink other's exe (Renguin)");
+		cexpect(call(open(path, O_RDONLY | O_CLOEXEC)), -EACCES,
+			"open other's exe (Renguin)");
+		cexpect(call(access(path, F_OK)), -EACCES,
+			"access other's exe (Renguin)");
+		snprintf(path, sizeof(path), "/proc/%d/cwd", (int)parent);
+		cexpect(call(readlink(path, link, sizeof(link))), -EACCES,
+			"readlink other's cwd (Renguin)");
+	}
+	// the team's own, from a program that exists only in the namespace
+	pid_t pid = fork();
+	if (pid == 0) {
+		char* argv[] = { (char*)P("target/prog"), "--proclinks",
+			(char*)P("target/prog"), NULL };
+		execv(argv[0], argv);
+		_exit(99);
+	}
+	int status;
+	waitpid(pid, &status, 0);
+	cexpect(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0,
+		"own links (probe)");
+}
+
+
+// #pragma mark - mount points: EBUSY
+
+
+static void
+busy_inside(void)
+{
+	cexpect(enter_namespace(), 0, "enter");
+	cexpect(bind_mount(P("src"), P("target"), 0), 0, "bind");
+	// mounts on directories of the bind; their mount points are
+	// src/sub and src/emptysub, reached here through the root mount
+	cexpect(bind_mount(P("empty"), P("target/sub"), 0), 0, "bind on sub");
+	cexpect(bind_mount(P("empty"), P("target/emptysub"), 0), 0,
+		"bind on emptysub");
+	long result = call(rename(P("src/sub"), P("src/sub2")));
+	cexpect(result, -EBUSY, "rename a mount point (other path)");
+	if (result == 0)
+		rename(P("src/sub2"), P("src/sub"));
+	result = call(rmdir(P("src/emptysub")));
+	cexpect(result, -EBUSY, "rmdir a mount point (other path)");
+	if (result == 0)
+		mkdir(P("src/emptysub"), 0755);
+}
+
+
+// #pragma mark - limits (Renguin-only)
+
+
+static void
+limits_inside(void)
+{
+	// mount namespaces one user namespace may own (1024 with its own),
+	// each kept alive by a descriptor of /proc/self/ns/mnt
+	// (the hard limit stays: Haiku accepts only its own maximum there)
+	struct rlimit limit;
+	cexpect(call(getrlimit(RLIMIT_NOFILE, &limit)), 0, "getrlimit");
+	limit.rlim_cur = limit.rlim_max < 4096 ? limit.rlim_max : 4096;
+	cexpect(call(setrlimit(RLIMIT_NOFILE, &limit)), 0, "setrlimit");
+	cexpect(enter_namespace(), 0, "enter");
+	int made = 1;
+	long result = 0;
+	while (made < 1100) {
+		int fd = open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC);
+		if (fd < 0) {
+			result = -errno;
+			break;
+		}
+		result = call(unshare(CLONE_NEWNS));
+		if (result != 0)
+			break;
+		made++;
+	}
+	cexpect(result, -ENOSPC, "past the limit");
+	cexpect(made, 1024, "namespaces of one user namespace");
+}
+
+
 // #pragma mark - main
 
 
@@ -1245,6 +1635,8 @@ main(int argc, char** argv)
 		return 42;
 	if (argc >= 4 && strcmp(argv[1], "--probe") == 0)
 		return strcmp(read_file(argv[2]), argv[3]) == 0 ? 0 : 1;
+	if (argc >= 3 && strcmp(argv[1], "--proclinks") == 0)
+		return proclinks_probe(argv[2]);
 	sHost = argc >= 2 && strcmp(argv[1], "--host") == 0;
 	for (int i = 1; i + 1 < argc; i++) {
 		if (strcmp(argv[i], "--only") == 0)
@@ -1298,6 +1690,21 @@ main(int argc, char** argv)
 	}
 	if (wanted("procdir"))
 		run_part("procdir", procdir_part);
+	// security review of R3a
+	if (wanted("startmount"))
+		run_part("startmount", cache_inside);
+	if (wanted("beneath"))
+		run_part("beneath", beneath_inside);
+	if (wanted("proclinks"))
+		run_part("proclinks", proclinks_inside);
+	if (wanted("busy"))
+		run_part("busy", busy_inside);
+	if (wanted("limits")) {
+		if (!sHost)
+			run_part("limits", limits_inside);
+		else
+			printf("limits\n");
+	}
 
 	remove_tree();
 	if (sFailures == 0)
