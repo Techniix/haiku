@@ -7,7 +7,9 @@
 	decisions log, 2026-11-27, option C): the image keeps mesa 22.0.5, and
 	users move to libglvnd 1.7.0-100 and mesa 26.3.0-101 from the Renga
 	repository (Techniix/RengaPorts) in one pkgman transaction that also
-	removes mesa_swpipe. It needs the network and an external repository, so
+	removes mesa_swpipe. The Renga repository now serves libglvnd
+	1.7.0-101 and mesa 26.3.0-102 (the same builds with the package marker,
+	M-4), so those are the versions checked. It needs the network and an external repository, so
 	it only runs in a "ce-test.py --mesa-upgrade" run (the flag file below);
 	in every other run it prints one CE-INFO line and exits.
 
@@ -101,11 +103,11 @@ struct Expected {
 };
 
 static const Expected kExpected[] = {
-	{ "libglvnd", "1.7.0-100" },
-	{ "mesa", "26.3.0-101" },
-	{ "mesa_devel", "26.3.0-101" },
-	{ "mesa_eglvnd", "26.3.0-101" },
-	{ "mesa_lavapipe", "26.3.0-101" },
+	{ "libglvnd", "1.7.0-101" },
+	{ "mesa", "26.3.0-102" },
+	{ "mesa_devel", "26.3.0-102" },
+	{ "mesa_eglvnd", "26.3.0-102" },
+	{ "mesa_lavapipe", "26.3.0-102" },
 };
 
 // the frame the GL check draws (0..255 per channel)

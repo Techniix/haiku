@@ -22,10 +22,10 @@
 	               config or cache of Haiku's repository (a
 	               --package-integrity run plants them, and a user's
 	               repository that must stay)
-	  image_pins   the image ships Renga's haikuwebkit 1.10.0-102, libsdl3
+	  image_pins   the image ships Renga's haikuwebkit 1.10.0-103, libsdl3
 	               and libsdl2 (vendor Techniix), and sqlite 3.53.4.0, lcms
 	               2.20 and libpng16 1.6.59 (HaikuPorts' current), which
-	               haikuwebkit 1.10.0-102 needs
+	               haikuwebkit 1.10.0-103 needs
 
 	Only in a "ce-test.py --package-integrity" run (the flag file below;
 	QEMU's user-mode network), once both servers resolve:
@@ -441,8 +441,8 @@ check_image_pins()
 {
 	struct Pin { const char* name; const char* version; const char* vendor; };
 	static const Pin kPins[] = {
-		{ "haikuwebkit", "1.10.0-102", kRengaVendor },
-		{ "libsdl3", "3.4.16-106", kRengaVendor },
+		{ "haikuwebkit", "1.10.0-103", kRengaVendor },
+		{ "libsdl3", "3.4.16-107", kRengaVendor },
 		{ "libsdl2", "2.32.74-100", kRengaVendor },
 		{ "sqlite", "3.53.4.0-1", NULL },
 		{ "lcms", "2.20-1", NULL },

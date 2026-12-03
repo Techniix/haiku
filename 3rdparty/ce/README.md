@@ -752,12 +752,13 @@ colours (`glReadPixels` before `SwapBuffers`). GLInfo must still run after
 Host check: `mesa_upgrade.setup`.
 
 Since batch 15 (option A, decisions log 2026-11-27) the image itself ships
-libglvnd 1.7.0-100 and mesa 26.3.0-101, so the transaction above has
+libglvnd 1.7.0 and mesa 26.3.0 (with the package marker, M-4, revisions
+1.7.0-101 and 26.3.0-102), so the transaction above has
 nothing left to do on a new image; it describes the move from a batch 14
 image. `mesa_image_test` (suite `mesa_image`, suite directory `mesa`,
 renga-* images, every run, no network) checks the image instead: the
-active packages (libglvnd and libglvnd_devel 1.7.0-100, mesa, mesa_devel,
-mesa_eglvnd and mesa_lavapipe 26.3.0-101, gcc_syslibs 15, llvm21_libs 21,
+active packages (libglvnd and libglvnd_devel 1.7.0-101, mesa, mesa_devel,
+mesa_eglvnd and mesa_lavapipe 26.3.0-102, gcc_syslibs 15, llvm21_libs 21,
 vulkan_loader 1.4), no mesa_swpipe or llvm12_libs (`mesa22_gone`), then
 the same OpenGL, GLInfo and GLTeapot checks. Run it alone with
 `tools/renga/renga-test mesa_image --profile renga-raw` (`renga-test mesa`
@@ -798,8 +799,8 @@ Every renga-* run (also without the flag, no network) checks:
   Haiku's repository is not configured on Renga images since batch 17
   (decisions log 2026-11-29; `HAIKU_RENGA_HAIKU_REPOSITORY = 1` ships it
   again), and if it is there, it must have 2.
-- `image_pins`: the image ships Renga's haikuwebkit 1.10.0-102, libsdl3
-  3.4.16-106 and libsdl2 2.32.74-100 (vendor Techniix), and sqlite
+- `image_pins`: the image ships Renga's haikuwebkit 1.10.0-103, libsdl3
+  3.4.16-107 and libsdl2 2.32.74-100 (vendor Techniix), and sqlite
   3.53.4.0-1, lcms 2.20-1 and libpng16 1.6.59-1.
 - `migration`: the boot job `x-vnd.Renga-repository_migration` (the haiku
   package's `/boot/system/boot/RengaRepositoryMigration`) has run: its

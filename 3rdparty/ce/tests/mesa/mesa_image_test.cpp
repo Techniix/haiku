@@ -4,8 +4,9 @@
  */
 
 /*!	Mesa option A (decisions log, 2026-11-27, batch 15): the image itself
-	ships libglvnd 1.7.0-100 and mesa 26.3.0-101 (no pkgman transaction, no
-	network). Runs in every run of a renga-* image (second phase, with the
+	ships libglvnd and mesa 26.3 (no pkgman transaction, no network): since
+	the package marker (M-4) libglvnd 1.7.0-101 and mesa 26.3.0-102, which
+	provide renga_package. Runs in every run of a renga-* image (second phase, with the
 	desktop): the active packages are those versions, with gcc_syslibs 15,
 	llvm21_libs and the Vulkan loader, and no mesa 22 leftovers
 	(mesa_swpipe, llvm12_libs); then mesa_upgrade_test's OpenGL checks: a
@@ -35,12 +36,12 @@ struct ImagePackage {
 };
 
 static const ImagePackage kImagePackages[] = {
-	{ "libglvnd", "1.7.0-100" },
-	{ "libglvnd_devel", "1.7.0-100" },
-	{ "mesa", "26.3.0-101" },
-	{ "mesa_devel", "26.3.0-101" },
-	{ "mesa_eglvnd", "26.3.0-101" },
-	{ "mesa_lavapipe", "26.3.0-101" },
+	{ "libglvnd", "1.7.0-101" },
+	{ "libglvnd_devel", "1.7.0-101" },
+	{ "mesa", "26.3.0-102" },
+	{ "mesa_devel", "26.3.0-102" },
+	{ "mesa_eglvnd", "26.3.0-102" },
+	{ "mesa_lavapipe", "26.3.0-102" },
 	{ "gcc_syslibs", "15." },
 	{ "llvm21_libs", "21." },
 	{ "vulkan_loader", "1.4." },
