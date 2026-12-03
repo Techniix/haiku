@@ -84,10 +84,10 @@
 #define LX_CLONE_NEWPID			0x20000000
 #define LX_CLONE_NEWNET			0x40000000
 
-#define LX_ENOSPC				28
 #define LX_CAP_SETGID			6
 #define LX_CAP_SETUID			7
 #define LX_CAP_SYS_PTRACE		19
+#define LX_CAP_SYS_CHROOT		18
 #define LX_CAP_SYS_ADMIN		21
 #define LX_CAP_SETFCAP			31
 
@@ -742,7 +742,9 @@ renguin_sys_unshare(uint64 flags)
 		flags |= LX_CLONE_SIGHAND;
 	if ((flags & LX_CLONE_SIGHAND) != 0)
 		flags |= LX_CLONE_THREAD;
-	if ((flags & (LX_CLONE_NEWNS | LX_CLONE_NEWUTS | LX_CLONE_NEWIPC
+	if ((flags & LX_CLONE_NEWNS) != 0)
+		flags |= LX_CLONE_FS;
+	if ((flags & (LX_CLONE_NEWUTS | LX_CLONE_NEWIPC
 			| LX_CLONE_NEWNET | LX_CLONE_NEWPID | LX_CLONE_NEWCGROUP
 			| LX_CLONE_NEWTIME | LX_CLONE_SYSVSEM)) != 0) {
 		return -LX_EINVAL;
@@ -759,8 +761,19 @@ renguin_sys_unshare(uint64 flags)
 		if (!renguin_team_single_threaded_locked(thread->team, data))
 			return -LX_EINVAL;
 	}
-	if ((flags & LX_CLONE_NEWUSER) == 0)
+	if ((flags & (LX_CLONE_NEWUSER | LX_CLONE_NEWNS)) == 0)
 		return 0;
+
+	// R3a: CLONE_NEWNS needs CAP_SYS_ADMIN in the caller's user namespace;
+	// with CLONE_NEWUSER that is the new one, whose creator has it (Linux's
+	// unshare_userns() comes first, unshare_nsproxy_namespaces() checks
+	// with the new credentials). Without it, the check comes first, so a
+	// refused call changes nothing.
+	if ((flags & LX_CLONE_NEWUSER) == 0) {
+		if (!renguin_userns_capable(LX_CAP_SYS_ADMIN, data->userns))
+			return -LX_EPERM;
+		return renguin_mntns_unshare(false);
+	}
 
 	ns_creds c;
 	current_creds(&c);
@@ -775,7 +788,11 @@ renguin_sys_unshare(uint64 flags)
 	}
 	status = enter_ns(data, ns);
 	renguin_userns_put(ns);
-	return status == B_OK ? 0 : -LX_ENOMEM;
+	if (status != B_OK)
+		return -LX_ENOMEM;
+	if ((flags & LX_CLONE_NEWNS) != 0)
+		return renguin_mntns_unshare(true);
+	return 0;
 }
 
 
@@ -786,7 +803,8 @@ enum handle_kind {
 	HANDLE_UID_MAP = 1,
 	HANDLE_GID_MAP,
 	HANDLE_SETGROUPS,
-	HANDLE_NS_USER
+	HANDLE_NS_USER,
+	HANDLE_NS_MNT		// R3a: /proc/<pid>/ns/mnt
 };
 
 /*!	What Linux keeps with an open map, setgroups or ns/user file: the
@@ -802,6 +820,8 @@ struct renguin_userns_handle {
 	uint8			kind;
 	renguin_userns*	ns;			// with a reference (NULL: the first)
 	ns_creds		opener;		// with a reference to its namespace
+	renguin_mntns*	mntns;		// R3a: HANDLE_NS_MNT's, with a reference
+								// (NULL: the first table)
 };
 
 typedef renguin_userns_handle proc_handle;
@@ -819,6 +839,7 @@ new_handle(uint8 kind, renguin_userns* ns, const ns_creds& opener)
 		handle->ns = NULL;
 	handle->opener = opener;
 	handle->opener.ns = renguin_userns_acquire(opener.ns);
+	handle->mntns = NULL;
 	return handle;
 }
 
@@ -828,6 +849,7 @@ renguin_userns_handle_free(proc_handle* handle)
 {
 	renguin_userns_put(handle->ns);
 	put_creds(&handle->opener);
+	renguin_mntns_put(handle->mntns);
 	free(handle);
 }
 
@@ -894,10 +916,42 @@ renguin_userns_proc_open(team_id pid, const char* name, uint64 flags,
 		kind = HANDLE_SETGROUPS;
 	else if (strcmp(name, "ns") == 0)
 		kind = HANDLE_NS_USER;
+	else if (strcmp(name, "ns/mnt") == 0)
+		kind = HANDLE_NS_MNT;
 	else
 		return -LX_ENOENT;
 	if ((flags & LX_O_DIRECTORY) != 0)
 		return -LX_ENOTDIR;
+
+	if (kind == HANDLE_NS_MNT) {
+		// R3a: an nsfs file of the team's mount namespace, for setns()
+		if (access != LX_O_RDONLY)
+			return -LX_EACCES;
+		if (!renguin_may_read_team(pid))
+			return -LX_EACCES;
+		ns_creds opener;
+		current_creds(&opener);
+		proc_handle* handle = new_handle(kind, NULL, opener);
+		put_creds(&opener);
+		if (handle == NULL)
+			return -LX_ENOMEM;
+		handle->mntns = renguin_mntns_acquire_of(pid);
+		struct stat st;
+		memset(&st, 0, sizeof(st));
+		st.st_dev = kNsfsDevice;
+		st.st_ino = renguin_mntns_inode(handle->mntns);
+		st.st_mode = S_IFREG | 0444;
+		st.st_nlink = 1;
+		st.st_blksize = 4096;
+		char link[48];
+		snprintf(link, sizeof(link), "mnt:[%u]",
+			renguin_mntns_inode(handle->mntns));
+		int64 result = renguin_proc_content_fd("", 0, LX_O_RDONLY,
+			closeOnExec, &st, link, NULL, handle);
+		if (result < 0)
+			renguin_userns_handle_free(handle);
+		return result;
+	}
 
 	if (kind == HANDLE_NS_USER) {
 		if (access != LX_O_RDONLY)
@@ -967,8 +1021,15 @@ renguin_userns_proc_open(team_id pid, const char* name, uint64 flags,
 
 
 bool
-renguin_userns_proc_stat(team_id pid, struct stat* st)
+renguin_userns_proc_stat(team_id pid, const char* kind, struct stat* st)
 {
+	if (strcmp(kind, "mnt") == 0) {
+		renguin_mntns* mntns = renguin_mntns_acquire_of(pid);
+		ns_stat(NULL, st);
+		st->st_ino = renguin_mntns_inode(mntns);
+		renguin_mntns_put(mntns);
+		return true;
+	}
 	renguin_userns* ns = renguin_team_userns(pid);
 	ns_stat(ns, st);
 	renguin_userns_put(ns);
@@ -977,10 +1038,17 @@ renguin_userns_proc_stat(team_id pid, struct stat* st)
 
 
 int64
-renguin_userns_ns_link(team_id pid, char* target, size_t size)
+renguin_userns_ns_link(team_id pid, const char* kind, char* target,
+	size_t size)
 {
 	if (!renguin_may_read_team(pid))
 		return -LX_EACCES;
+	if (strcmp(kind, "mnt") == 0) {
+		renguin_mntns* mntns = renguin_mntns_acquire_of(pid);
+		snprintf(target, size, "mnt:[%u]", renguin_mntns_inode(mntns));
+		renguin_mntns_put(mntns);
+		return 0;
+	}
 	renguin_userns* ns = renguin_team_userns(pid);
 	snprintf(target, size, "user:[%u]", real_ns(ns)->inode);
 	renguin_userns_put(ns);
@@ -1287,6 +1355,58 @@ renguin_userns_handle_write(proc_handle* handle, uint64 buffer, size_t count,
 // #pragma mark - setns
 
 
+/*!	R3a: setns() into a mount namespace (Linux's mntns_install()): the
+	type 0 or CLONE_NEWNS; CAP_SYS_ADMIN over the user namespace that owns
+	the target, and CAP_SYS_CHROOT and CAP_SYS_ADMIN in the caller's own
+	(EPERM); a single-threaded caller, since Haiku's teams share their
+	working directory and root (Linux: the fs_struct not shared, EINVAL).
+	The team's root and working directory become the namespace's root.
+	\a target NULL is the first table, which only a team capable over the
+	first user namespace may join (rule 2.5: no other way back).
+*/
+static int64
+setns_mnt(renguin_mntns* target, int type)
+{
+	renguin_team* data = renguin_current_team();
+	Thread* thread = thread_get_current_thread();
+	if (type != 0 && type != LX_CLONE_NEWNS)
+		return -LX_EINVAL;
+	if (data == NULL)
+		return -LX_EINVAL;
+	if (!renguin_userns_capable(LX_CAP_SYS_ADMIN,
+			renguin_mntns_owner(target))
+		|| !renguin_userns_capable(LX_CAP_SYS_CHROOT, data->userns)
+		|| !renguin_userns_capable(LX_CAP_SYS_ADMIN, data->userns)) {
+		return -LX_EPERM;
+	}
+	{
+		MutexLocker locker(data->lock);
+		if (!renguin_team_single_threaded_locked(thread->team, data))
+			return -LX_EINVAL;
+	}
+	if (target == data->mntns)
+		return 0;
+	if (target == NULL) {
+		// back to the first table: Linux allows it under the same rules
+		renguin_mntns_team_gone(thread->team->id);
+		{
+			MutexLocker locker(data->lock);
+			data->mntns = NULL;
+		}
+		struct vnode* root;
+		if (vfs_get_vnode_from_path("/", true, &root) == B_OK) {
+			vfs_set_root_vnode(root);
+			vfs_put_vnode(root);
+		}
+		return 0;
+	}
+	// the root and working directory become the namespace's root
+	if (renguin_mntns_join(target) != B_OK)
+		return -LX_ENOMEM;
+	return 0;
+}
+
+
 /*!	setns() into a user namespace (userns_install()). The other kinds come
 	with R3 and R4: their descriptors do not exist yet, so any descriptor
 	that is not a user namespace's is EINVAL, as Linux says for a
@@ -1301,6 +1421,13 @@ renguin_sys_setns(int fd, int type)
 	proc_handle* handle = renguin_proc_userns_handle(fd, &descriptor);
 	if (handle == NULL)
 		return -LX_EINVAL;
+	if (handle->kind == HANDLE_NS_MNT) {
+		renguin_mntns* target = renguin_mntns_acquire(handle->mntns);
+		put_fd(descriptor);
+		int64 result = setns_mnt(target, type);
+		renguin_mntns_put(target);
+		return result;
+	}
 	if (handle->kind != HANDLE_NS_USER) {
 		put_fd(descriptor);
 		return -LX_EINVAL;
@@ -1394,7 +1521,8 @@ renguin_exec_apply_creds(Team* team, renguin_team* data,
 	// this looked in the team's table, where the same number may be any
 	// file the team kept open across the exec, a set-uid one included.)
 	bool haveStat = vfs_read_stat(fd, NULL, false, &st, true) == B_OK;
-	bool ignore = noNewPrivs || !haveStat;
+	// R3a: and on a nosuid mount (Linux's mnt_may_suid())
+	bool ignore = noNewPrivs || !haveStat || creds->nosuid;
 	if (!ignore && data->userns != NULL) {
 		uint32 id;
 		ignore = !view(data->userns, false, false, st.st_uid, &id)

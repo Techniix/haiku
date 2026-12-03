@@ -42,6 +42,7 @@
 
 #include <fcntl.h>
 #include <limits.h>
+#include <sys/stat.h>
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
@@ -475,6 +476,32 @@ renguin_sys_inotify_init1(uint64 flags)
 int64
 renguin_sys_inotify_add_watch(int fd, uint64 path, uint64 mask)
 {
+	if (renguin_ns_active()) {
+		// R3a: the node the walk found; the watch is added by node
+		renguin_ns_path found;
+		status_t status = renguin_ns_user_lookup(LX_AT_FDCWD, path,
+			(mask & 0x02000000 /* IN_DONT_FOLLOW */) != 0
+				? 0 : RENGUIN_NS_FOLLOW, &found);
+		if (status != B_OK)
+			return renguin_encode(status);
+		int64 result;
+		struct stat st;
+		if (found.in_proc)
+			result = -LX_EACCES;
+		else if ((status = vfs_stat_vnode(found.vnode, &st)) != B_OK)
+			result = renguin_encode(status);
+		else if ((mask & 0x01000000 /* IN_ONLYDIR */) != 0
+			&& !S_ISDIR(st.st_mode)) {
+			result = -LX_ENOTDIR;
+		} else if ((status = vfs_access_vnode(found.vnode, R_OK)) != B_OK)
+			result = renguin_encode(status);
+		else
+			result = renguin_encode(inotify_add_watch_node(fd, &st,
+				(uint32)mask));
+		renguin_ns_path_put(&found);
+		return result;
+	}
+
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
 	status_t status;
@@ -517,44 +544,47 @@ renguin_sys_memfd_create(uint64 userName, uint64 flags)
 		return -LX_EINVAL;
 	}
 
-	// The same file libgnu's memfd_create() makes (src/libs/gnu/memfd.cpp):
-	// unique, owner-only, on the shared memory ramfs, unlinked at once.
-	char tag[32];
-	size_t tagLength = 0;
-	for (const char* c = name; *c != '\0' && tagLength < sizeof(tag) - 1;
-			c++) {
-		bool safe = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z')
-			|| (*c >= '0' && *c <= '9') || *c == '-' || *c == '_'
-			|| *c == '.';
-		tag[tagLength++] = safe ? *c : '_';
-	}
-	tag[tagLength] = '\0';
-
+	// R3a (review of R2): the file has no name at any time. ramfs creates
+	// it with O_RENGA_ANONYMOUS and removes its entry before it lets go of
+	// the volume lock, so no other team's lookup or directory scan of
+	// /var/shared_memory can find it, as none can find a Linux memfd (the
+	// file was created by name and unlinked afterwards before, and another
+	// team could open it O_RDWR in between). It is a regular ramfs file
+	// otherwise: read(), write(), mmap() through its cache, the seals and
+	// /proc/self/fd reopening work on its vnode as before. It is opened as
+	// a kernel descriptor (the team's own root may be a mount namespace's,
+	// which has no /var/shared_memory) and moved into the team's table.
 	static int32 sCounter = 0;
 	team_id team = thread_get_current_thread()->team->id;
-	int openMode = O_RDWR | O_CREAT | O_EXCL;
-	if ((flags & LX_MFD_CLOEXEC) != 0)
-		openMode |= O_CLOEXEC;
+	const int openMode = O_RDWR | O_CREAT | O_EXCL | O_RENGA_ANONYMOUS;
+	const bool closeOnExec = (flags & LX_MFD_CLOEXEC) != 0;
 
 	for (int attempt = 0; attempt < 16; attempt++) {
 		char path[B_PATH_NAME_LENGTH];
-		snprintf(path, sizeof(path), "/var/shared_memory/memfd-%" B_PRId32
-			"-%" B_PRId32 "-%" B_PRIx64 "-%s", team, atomic_add(&sCounter, 1),
-			(uint64)system_time(), tag);
-
-		renguin_scratch scratch;
-		renguin_scratch_init(&scratch);
-		uint64 userPath = renguin_scratch_put(&scratch, path,
-			strlen(path) + 1);
-		if (userPath == 0)
-			return -LX_EFAULT;
-		int fd = _user_open(-1, (const char*)(addr_t)userPath, openMode,
-			0600);
-		if (fd == B_FILE_EXISTS)
+		snprintf(path, sizeof(path), "/var/shared_memory/.memfd-%" B_PRId32
+			"-%" B_PRId32 "-%" B_PRIx64, team, atomic_add(&sCounter, 1),
+			(uint64)system_time());
+		int kernelFD = _kern_open(-1, path, openMode, 0600);
+		if (kernelFD == B_FILE_EXISTS)
 			continue;
+		if (kernelFD < 0) {
+			return kernelFD == B_ENTRY_NOT_FOUND ? -LX_ENOSYS
+				: renguin_encode(kernelFD);
+		}
+		// Fail closed where the flag did not take (not ramfs): a named
+		// file is removed and never handed out.
+		struct stat st;
+		if (vfs_read_stat(kernelFD, NULL, false, &st, true) != B_OK
+			|| st.st_nlink != 0 || !S_ISREG(st.st_mode)) {
+			_kern_unlink(-1, path);
+			_kern_close(kernelFD);
+			dprintf("renguin: memfd_create(): %s does not make files "
+				"without a name\n", path);
+			return -LX_ENOSYS;
+		}
+		int fd = renguin_install_kernel_fd(kernelFD, closeOnExec);
 		if (fd < 0)
-			return fd == B_ENTRY_NOT_FOUND ? -LX_ENOSYS : renguin_encode(fd);
-		_user_unlink(-1, (const char*)(addr_t)userPath);
+			return renguin_encode(fd);
 
 		uint32 seals = 0;
 		if ((flags & (LX_MFD_ALLOW_SEALING | LX_MFD_NOEXEC_SEAL)) == 0)

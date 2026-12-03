@@ -195,6 +195,8 @@ enum {
 	LINUX_setrlimit			= 160,
 	LINUX_chroot			= 161,
 	LINUX_sync				= 162,
+	LINUX_mount				= 165,
+	LINUX_umount2			= 166,
 	LINUX_gettid			= 186,
 	LINUX_readahead			= 187,
 	LINUX_setxattr			= 188,
@@ -268,6 +270,8 @@ enum {
 	LINUX_rt_tgsigqueueinfo	= 297,
 	LINUX_recvmmsg			= 299,
 	LINUX_prlimit64			= 302,
+	LINUX_name_to_handle_at	= 303,
+	LINUX_open_by_handle_at	= 304,
 	LINUX_syncfs			= 306,
 	LINUX_sendmmsg			= 307,
 	LINUX_setns				= 308,
@@ -286,6 +290,7 @@ enum {
 	LINUX_waitid			= 247,
 	LINUX_clone3			= 435,
 	LINUX_close_range		= 436,
+	LINUX_openat2			= 437,
 	LINUX_faccessat2		= 439,
 	LINUX_epoll_pwait2		= 441,
 	LINUX_fchmodat2			= 452,
@@ -952,6 +957,24 @@ renguin_syscall(struct iframe* frame)
 			break;
 		case LINUX_chroot:
 			result = renguin_sys_chroot(a1);
+			break;
+
+		// R3a (security model section 4.3): mounts of a namespace's table,
+		// openat2() on the same walk; file handles refused
+		case LINUX_mount:
+			result = renguin_sys_mount(a1, a2, a3, a4, a5);
+			break;
+		case LINUX_umount2:
+			result = renguin_sys_umount2(a1, a2);
+			break;
+		case LINUX_openat2:
+			result = renguin_sys_openat2((int)a1, a2, a3, a4);
+			break;
+		case LINUX_name_to_handle_at:
+			result = renguin_sys_name_to_handle_at((int)a1, a2, a3, a4, a5);
+			break;
+		case LINUX_open_by_handle_at:
+			result = renguin_sys_open_by_handle_at((int)a1, a2, a3);
 			break;
 
 		// --- Sockets (net.cpp) ---

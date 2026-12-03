@@ -30,6 +30,9 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
+
+#include <AutoDeleter.h>
 
 #include <kernel.h>
 #include <real_time_clock.h>
@@ -156,6 +159,43 @@ dev_minor(uint64 device)
 /*!	Changes what \a statMask selects of a path (or of \a fd if the path is
 	empty and \a emptyPathOK) through _user_write_stat().
 */
+/*!	R3a: what write_stat_at() does inside a mount namespace, for a path:
+	the vnode the walk found, written by vnode. A read-only mount refuses
+	it (EROFS) for files, directories and links.
+*/
+static int64
+write_stat_in_namespace(int fd, uint64 path, bool traverse,
+	const struct stat& st, int statMask)
+{
+	renguin_ns_path found;
+	status_t status = renguin_ns_user_lookup(fd, path,
+		traverse ? RENGUIN_NS_FOLLOW : 0, &found);
+	if (status != B_OK)
+		return renguin_encode(status);
+	int64 result;
+	struct stat current;
+	if (found.in_proc)
+		result = -LX_EPERM;
+	else if ((status = vfs_stat_vnode(found.vnode, &current)) != B_OK)
+		result = renguin_encode(status);
+	else if ((found.flags & RENGUIN_MNT_RDONLY) != 0
+		&& (S_ISREG(current.st_mode) || S_ISDIR(current.st_mode)
+			|| S_ISLNK(current.st_mode))) {
+		result = -LX_EROFS;
+	} else if ((statMask & B_STAT_SIZE) != 0 && S_ISDIR(current.st_mode))
+		result = -LX_EISDIR;
+	else if ((statMask & B_STAT_SIZE) != 0
+		&& (status = vfs_access_vnode(found.vnode, W_OK)) != B_OK) {
+		result = renguin_encode(status);
+	} else {
+		result = renguin_encode(vfs_write_stat_vnode(found.vnode, &st,
+			statMask));
+	}
+	renguin_ns_path_put(&found);
+	return result;
+}
+
+
 static int64
 write_stat_at(int fd, uint64 path, bool traverse, bool emptyPathOK,
 	const struct stat& st, int statMask)
@@ -176,6 +216,8 @@ write_stat_at(int fd, uint64 path, bool traverse, bool emptyPathOK,
 		if (first == '\0') {
 			if (!emptyPathOK)
 				return -LX_ENOENT;
+		} else if (renguin_ns_active()) {
+			return write_stat_in_namespace(fd, path, traverse, st, statMask);
 		} else {
 			status_t status;
 			uint64 translated = renguin_user_path(&scratch, path,
@@ -183,6 +225,17 @@ write_stat_at(int fd, uint64 path, bool traverse, bool emptyPathOK,
 			if (status != B_OK)
 				return renguin_encode(status);
 			hostPath = (const char*)(addr_t)translated;
+		}
+	}
+	// R3a: a descriptor opened through a read-only mount (its open file
+	// description keeps the mount's flags) refuses metadata changes, as
+	// Linux's mnt_want_write_file()
+	if (hostPath == NULL && fd != LX_AT_FDCWD
+		&& (renguin_fd_mount_flags(fd) & RENGUIN_MNT_RDONLY) != 0) {
+		struct stat current;
+		if (vfs_read_stat(fd, NULL, false, &current, false) == B_OK
+			&& (S_ISREG(current.st_mode) || S_ISDIR(current.st_mode))) {
+			return -LX_EROFS;
 		}
 	}
 	if (hostPath == NULL && fd == LX_AT_FDCWD) {
@@ -215,8 +268,9 @@ renguin_sys_statx(int dirfd, uint64 path, uint64 flags, uint64 mask,
 	}
 
 	struct stat st;
+	int32 mountID;
 	int64 result = renguin_stat_at(dirfd, path,
-		flags & (LX_AT_SYMLINK_NOFOLLOW | LX_AT_EMPTY_PATH), &st);
+		flags & (LX_AT_SYMLINK_NOFOLLOW | LX_AT_EMPTY_PATH), &st, &mountID);
 	if (result != 0)
 		return result;
 
@@ -253,6 +307,10 @@ renguin_sys_statx(int dirfd, uint64 path, uint64 flags, uint64 mask,
 	// it runs, so the volume's dev_t + 1 (never 0) serves for both. It is
 	// not mountinfo's first field (those count the listed volumes).
 	out.stx_mnt_id = (uint64)st.st_dev + 1;
+	if (mountID >= 0) {
+		// R3a: inside a namespace, the mount's ID (mountinfo's first field)
+		out.stx_mnt_id = (uint64)mountID;
+	}
 	out.stx_mask |= LX_STATX_MNT_ID;
 	if ((mask & LX_STATX_MNT_ID_UNIQUE) != 0)
 		out.stx_mask |= LX_STATX_MNT_ID_UNIQUE;
@@ -301,7 +359,7 @@ fs_type_magic(const char* name)
 
 
 static int64
-statfs_device(dev_t device, uint64 buffer)
+statfs_device(dev_t device, uint64 buffer, uint64 mountFlags = 0)
 {
 	fs_info info;
 	status_t status = _kern_read_fs_info(device, &info);
@@ -321,7 +379,8 @@ statfs_device(dev_t device, uint64 buffer)
 	out.f_fsid[0] = (int32)device;
 	out.f_namelen = B_FILE_NAME_LENGTH - 1;
 	out.f_flags = LX_ST_VALID
-		| ((info.flags & B_FS_IS_READONLY) != 0 ? LX_ST_RDONLY : 0);
+		| ((info.flags & B_FS_IS_READONLY) != 0 ? LX_ST_RDONLY : 0)
+		| mountFlags;
 	if (renguin_copy_out(buffer, &out, sizeof(out)) != B_OK)
 		return -LX_EFAULT;
 	return 0;
@@ -344,9 +403,54 @@ statfs_proc(uint64 buffer)
 }
 
 
+/*!	R3a: statfs() f_flags of a mount's RENGUIN_MNT_* flags (ST_* as
+	Linux's flags_by_mnt()); relatime is the default of a namespace's
+	mounts.
+*/
+static uint64
+statfs_flags(uint32 mountFlags, bool inNamespace)
+{
+	uint64 flags = 0;
+	if ((mountFlags & RENGUIN_MNT_RDONLY) != 0)
+		flags |= LX_ST_RDONLY;
+	if ((mountFlags & RENGUIN_MNT_NOSUID) != 0)
+		flags |= 0x0002;
+	if ((mountFlags & RENGUIN_MNT_NODEV) != 0)
+		flags |= 0x0004;
+	if ((mountFlags & RENGUIN_MNT_NOEXEC) != 0)
+		flags |= 0x0008;
+	if (inNamespace)
+		flags |= 0x1000;		// ST_RELATIME
+	return flags;
+}
+
+
 int64
 renguin_sys_statfs(uint64 path, uint64 buffer)
 {
+	if (renguin_ns_active()) {
+		// R3a: the mount the walk found
+		renguin_ns_path found;
+		status_t status = renguin_ns_user_lookup(LX_AT_FDCWD, path,
+			RENGUIN_NS_FOLLOW, &found);
+		if (status != B_OK)
+			return renguin_encode(status);
+		int64 result;
+		struct stat st;
+		if (found.in_proc) {
+			result = renguin_proc_stat(found.proc_path, true, &st);
+			if (result == 0)
+				result = statfs_proc(buffer);
+		} else if ((status = vfs_stat_vnode(found.vnode, &st)) != B_OK)
+			result = renguin_encode(status);
+		else {
+			result = statfs_device(st.st_dev, buffer,
+				statfs_flags(found.flags, true));
+		}
+		renguin_ns_path_put(&found);
+		return result;
+	}
+
 	char procPath[RENGUIN_PROC_PATH_MAX];
 	int64 isProc = renguin_user_proc_path(LX_AT_FDCWD, path, procPath,
 		sizeof(procPath));
@@ -375,7 +479,9 @@ renguin_sys_fstatfs(int fd, uint64 buffer)
 	status_t status = vfs_read_stat(fd, NULL, false, &st, false);
 	if (status != B_OK)
 		return renguin_encode(status);
-	return statfs_device(st.st_dev, buffer);
+	// R3a: the flags of the mount the descriptor was opened through
+	return statfs_device(st.st_dev, buffer,
+		statfs_flags(renguin_fd_mount_flags(fd), renguin_ns_active()));
 }
 
 
@@ -706,6 +812,89 @@ copy_instead_of_link(renguin_scratch* scratch, int oldDirFD, uint64 hostOld,
 }
 
 
+/*!	R3a: link() inside a mount namespace: the old name's directory and
+	entry, and the new one's, from the walks; one mount (EXDEV), writable
+	(EROFS). The hard-link copy of BFS works on the two directories' own
+	descriptors and names.
+*/
+static int64
+link_in_namespace(int oldDirFD, uint64 oldPath, int newDirFD,
+	uint64 newPath, bool follow)
+{
+	renguin_ns_path from;
+	status_t status = renguin_ns_user_lookup(oldDirFD, oldPath,
+		follow ? RENGUIN_NS_FOLLOW : 0, &from);
+	if (status != B_OK)
+		return renguin_encode(status);
+	renguin_ns_path to;
+	status = renguin_ns_user_lookup(newDirFD, newPath, RENGUIN_NS_PARENT, &to);
+	if (status != B_OK) {
+		renguin_ns_path_put(&from);
+		return renguin_encode(status);
+	}
+	struct Putter {
+		renguin_ns_path* a;
+		renguin_ns_path* b;
+		~Putter() { renguin_ns_path_put(a); renguin_ns_path_put(b); }
+	} putter = { &from, &to };
+
+	if (from.in_proc || to.in_proc)
+		return -LX_EXDEV;
+	if (from.dir == NULL || from.name[0] == '\0')
+		return -LX_EXDEV;		// a mount root has no name to link
+	if (to.leaf_special || to.dir == NULL)
+		return -LX_EEXIST;
+	if (from.dir_mount_id != to.dir_mount_id)
+		return -LX_EXDEV;
+	if ((to.dir_flags & RENGUIN_MNT_RDONLY) != 0)
+		return -LX_EROFS;
+	if (to.vnode != NULL || to.leaf_mounted)
+		return -LX_EEXIST;
+
+	int kernelFrom = renguin_ns_dir_fd(&from);
+	if (kernelFrom < 0)
+		return renguin_encode(kernelFrom);
+	int kernelTo = renguin_ns_dir_fd(&to);
+	if (kernelTo < 0) {
+		_kern_close(kernelFrom);
+		return renguin_encode(kernelTo);
+	}
+	status = _kern_create_link(kernelTo, to.name, kernelFrom, from.name,
+		false);
+	_kern_close(kernelFrom);
+	_kern_close(kernelTo);
+	if (status != B_READ_ONLY_DEVICE && status != B_NOT_SUPPORTED
+		&& status != B_UNSUPPORTED && status != ENOTSUP) {
+		return renguin_encode(status);
+	}
+	if (!sHardlinkCopy)
+		return -LX_EPERM;
+
+	// the copy, through the team's own descriptors of the two directories
+	int userFrom = vfs_open_vnode_any(from.dir, O_RDONLY | O_CLOEXEC, false);
+	int userTo = userFrom >= 0
+		? vfs_open_vnode_any(to.dir, O_RDONLY | O_CLOEXEC, false) : -1;
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	uint64 oldName = renguin_scratch_put(&scratch, from.name,
+		strlen(from.name) + 1);
+	uint64 newName = renguin_scratch_put(&scratch, to.name,
+		strlen(to.name) + 1);
+	if (userFrom < 0 || userTo < 0 || oldName == 0 || newName == 0)
+		status = userFrom < 0 ? userFrom : userTo < 0 ? userTo : B_BAD_ADDRESS;
+	else {
+		status = copy_instead_of_link(&scratch, userFrom, oldName, false,
+			userTo, newName);
+	}
+	if (userFrom >= 0)
+		_user_close(userFrom);
+	if (userTo >= 0)
+		_user_close(userTo);
+	return status == B_OK ? 0 : status == B_NOT_SUPPORTED ? -LX_EPERM
+		: renguin_encode(status);
+}
+
+
 int64
 renguin_sys_linkat(int oldDirFD, uint64 oldPath, int newDirFD,
 	uint64 newPath, uint64 flags)
@@ -719,6 +908,9 @@ renguin_sys_linkat(int oldDirFD, uint64 oldPath, int newDirFD,
 		return -LX_EACCES;
 	}
 	bool follow = (flags & LX_AT_SYMLINK_FOLLOW) != 0;
+
+	if (renguin_ns_active())
+		return link_in_namespace(oldDirFD, oldPath, newDirFD, newPath, follow);
 
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
@@ -778,6 +970,53 @@ renguin_sys_linkat(int oldDirFD, uint64 oldPath, int newDirFD,
 }
 
 
+/*!	R3a: a symbolic link (\a linkTarget) or a FIFO (\a fifoMode) as one
+	new name in the directory the walk found.
+*/
+static int64
+create_in_namespace(int dirfd, uint64 path, const char* linkTarget,
+	uint32 fifoMode)
+{
+	renguin_ns_path found;
+	status_t status = renguin_ns_user_lookup(dirfd, path, RENGUIN_NS_PARENT,
+		&found);
+	if (status != B_OK)
+		return renguin_encode(status);
+	int64 result;
+	if (found.in_proc)
+		result = -LX_EACCES;
+	else if (found.leaf_special || found.vnode != NULL || found.leaf_mounted)
+		result = -LX_EEXIST;
+	else if (found.dir == NULL)
+		result = -LX_ENOENT;
+	else if ((found.dir_flags & RENGUIN_MNT_RDONLY) != 0)
+		result = -LX_EROFS;
+	else {
+		if (linkTarget == NULL) {
+			// a FIFO: a special node made in the directory itself
+			struct vnode* fifo;
+			status = vfs_create_special_node_at(found.dir, found.name, NULL,
+				S_IFIFO | (fifoMode & S_IUMSK), 0, NULL, &fifo);
+			if (status == B_OK)
+				vfs_put_vnode(fifo);
+			result = renguin_encode(status);
+		} else {
+			int kernelDir = renguin_ns_dir_fd(&found);
+			if (kernelDir < 0)
+				result = renguin_encode(kernelDir);
+			else {
+				status = _kern_create_symlink(kernelDir, found.name,
+					linkTarget, 0777);
+				_kern_close(kernelDir);
+				result = renguin_encode(status);
+			}
+		}
+	}
+	renguin_ns_path_put(&found);
+	return result;
+}
+
+
 int64
 renguin_sys_symlinkat(uint64 target, int dirfd, uint64 path)
 {
@@ -790,6 +1029,19 @@ renguin_sys_symlinkat(uint64 target, int dirfd, uint64 path)
 		return -LX_ENOENT;
 	if (renguin_proc_dirfd_refused(dirfd))
 		return -LX_EACCES;
+
+	if (renguin_ns_active()) {
+		// R3a: one name in the directory the walk found
+		char* linkTarget = (char*)malloc(B_PATH_NAME_LENGTH);
+		if (linkTarget == NULL)
+			return -LX_ENOMEM;
+		MemoryDeleter linkTargetDeleter(linkTarget);
+		ssize_t length = renguin_copy_string_in(linkTarget, target,
+			B_PATH_NAME_LENGTH);
+		if (length < 0)
+			return renguin_encode(length);
+		return create_in_namespace(dirfd, path, linkTarget, 0);
+	}
 
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
@@ -827,6 +1079,8 @@ renguin_sys_mknodat(int dirfd, uint64 path, uint64 mode, uint64 device)
 		}
 		case LX_S_IFIFO:
 		{
+			if (renguin_ns_active())
+				return create_in_namespace(dirfd, path, NULL, permissions);
 			renguin_scratch scratch;
 			renguin_scratch_init(&scratch);
 			status_t status;

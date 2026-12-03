@@ -30,6 +30,7 @@
 #include <termios.h>
 
 #include <kernel.h>
+#include <syscalls.h>
 #include <tty.h>
 #include <vfs.h>
 
@@ -377,14 +378,15 @@ renguin_sys_ioctl(int fd, uint64 cmd, uint64 arg)
 			char path[32];
 			snprintf(path, sizeof(path), "/dev/tt/%c%" B_PRIx32,
 				(char)('p' + index / 16), (uint32)index % 16);
-			renguin_scratch scratch;
-			renguin_scratch_init(&scratch);
-			uint64 user = renguin_scratch_put(&scratch, path,
-				strlen(path) + 1);
-			if (user == 0)
-				return -LX_EFAULT;
-			int slave = _user_open(-1, (const char*)(addr_t)user,
-				open_flags_to_haiku(arg), 0);
+			// R3a: through the kernel's own table (Haiku's /dev, whatever
+			// the team's root is: a mount namespace's has none), then moved
+			// into the team's
+			int openFlags = open_flags_to_haiku(arg);
+			int kernelSlave = _kern_open(-1, path, openFlags & ~O_CLOEXEC, 0);
+			if (kernelSlave < 0)
+				return renguin_encode(kernelSlave);
+			int slave = renguin_install_kernel_fd(kernelSlave,
+				(openFlags & O_CLOEXEC) != 0);
 			return slave >= 0 ? slave : renguin_encode(slave);
 		}
 		case LX_TIOCNOTTY:

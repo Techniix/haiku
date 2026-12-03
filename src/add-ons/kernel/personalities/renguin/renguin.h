@@ -182,6 +182,7 @@ renguin_confined(const renguin_confinement& confinement)
 // namespace (userns.cpp). Reference-counted; a team's is on userns.cpp's
 // membership list, which holds the reference.
 struct renguin_userns;
+struct renguin_mntns;			// R3a: a mount namespace (mountns.cpp)
 struct renguin_userns_handle;	// userns.cpp: what an open map, setgroups or
 								// ns/user file carries (procfs.cpp)
 struct file_descriptor;
@@ -200,6 +201,7 @@ struct renguin_exec_creds {
 	uint32	securebits;
 	uint32	effective_uid;		// host IDs before the exec
 	uint32	effective_gid;
+	bool	nosuid;				// R3a: the program is on a nosuid mount
 };
 
 #define RENGUIN_ALL_CAPABILITIES	((1ULL << 41) - 1)	// CAP_LAST_CAP 40
@@ -283,16 +285,17 @@ struct renguin_team {
 		// only TSYNC (R1c) changes it, under the lock below, to a chain it
 		// is an ancestor of. A thread's own data starts from it.
 
-	// Directory FDs standing for /proc directories (procfs.cpp). The FD is
-	// open on an empty placeholder directory; getdents64 on it lists the
-	// /proc directory instead.
-	struct {
-		int		fd;				// -1: unused
-		ino_t	node;			// the placeholder FD's node, to recognize it
-		dev_t	device;
-		uint32	position;		// getdents64 position (entry index)
-		char	path[48];		// "/proc", "/proc/123/fd", ...
-	} proc_dirs[16];
+	struct renguin_mntns* mntns;
+		// R3a: the team's mount namespace, NULL for the first table.
+		// Borrowed from mountns.cpp's membership list (which holds the
+		// reference, like userns above); changed only by the team itself
+		// while single-threaded (unshare(), setns()), under the lock below
+	dev_t	exe_device;			// R3a: the executable's node, for
+	ino_t	exe_node;			// /proc/self/exe inside a namespace
+	dev_t	start_device;		// R3a: mountns.cpp's cache of the mount a
+	ino_t	start_node;			// relative lookup starts in (the working
+	int32	start_mount;		// directory's): its node, the mount ID and
+	int32	start_generation;	// the table generation it is valid for
 
 	mutex	lock;				// guards threads, the program break (brk_*),
 								// sigactions, and (R1c) every write of a
@@ -602,9 +605,12 @@ int64		renguin_userns_proc_open(team_id pid, const char* name,
 	// /proc/<pid>/uid_map, gid_map, setgroups (name; \a st and \a procPath
 	// are what fstat() and readlink() of the descriptor say), and ns/user
 	// ("ns"; both NULL)
-bool		renguin_userns_proc_stat(team_id pid, struct stat* st);
+bool		renguin_userns_proc_stat(team_id pid, const char* kind,
+				struct stat* st);
 	// what stat() of /proc/<pid>/ns/user, followed, reports
-int64		renguin_userns_ns_link(team_id pid, char* target, size_t size);
+int64		renguin_userns_ns_link(team_id pid, const char* kind, char* target,
+				size_t size);
+	// R3a: \a kind "user" or "mnt"
 int64		renguin_userns_handle_write(struct renguin_userns_handle* handle,
 				uint64 buffer, size_t count, off_t position);
 	// write() of a map or setgroups file at the open file's \a position
@@ -618,6 +624,150 @@ void		renguin_exec_apply_creds(Team* team, struct renguin_team* data,
 bool		renguin_may_read_team(team_id pid);
 	// the interim ptrace read check of /proc/<pid>/ns/user (section 6.2; R7
 	// brings the whole ptrace_may_access())
+
+// mountns.cpp (R3a, security model section 4.3): mount namespaces, the
+// mount table per namespace, and the walk that resolves every path inside
+// one by vnode
+#define RENGUIN_NS_FOLLOW		0x0001	// follow a final symbolic link
+#define RENGUIN_NS_CREATE		0x0002	// the last component may be missing
+#define RENGUIN_NS_PARENT		0x0004	// the last component is not resolved
+										// (looked up without following, for
+										// unlink, rename, mkdir...)
+#define RENGUIN_NS_EMPTY		0x0008	// an empty path is the start itself
+#define RENGUIN_NS_NO_PROC		0x0010	// a /proc result is ENOENT
+#define RENGUIN_NS_PATH			0x0020	// compute the result's path
+#define RENGUIN_NS_NO_XDEV		0x0100	// openat2() RESOLVE_NO_XDEV
+#define RENGUIN_NS_NO_MAGICLINKS 0x0200	// RESOLVE_NO_MAGICLINKS
+#define RENGUIN_NS_NO_SYMLINKS	0x0400	// RESOLVE_NO_SYMLINKS
+#define RENGUIN_NS_BENEATH		0x0800	// RESOLVE_BENEATH
+#define RENGUIN_NS_IN_ROOT		0x1000	// RESOLVE_IN_ROOT
+
+// a mount's flags (mountns.cpp), as Linux's MNT_* ones
+#define RENGUIN_MNT_RDONLY		0x0001
+#define RENGUIN_MNT_NOSUID		0x0002
+#define RENGUIN_MNT_NODEV		0x0004
+#define RENGUIN_MNT_NOEXEC		0x0008
+
+/*!	R3a: what renguin_ns_lookup() found. \c vnode is the object (NULL when
+	the last component is missing, with RENGUIN_NS_CREATE or
+	RENGUIN_NS_PARENT); \c dir and \c name the directory and entry name of
+	the last component (\c dir NULL when the path ends at a mount root, at
+	"/", or in "." or ".."). References are given up by
+	renguin_ns_path_put().
+*/
+struct renguin_ns_path {
+	struct vnode*	vnode;
+	struct vnode*	dir;
+	char			name[B_FILE_NAME_LENGTH];
+	uint32			flags;			// RENGUIN_MNT_* of the mount of vnode
+	uint32			dir_flags;		// ... of dir (a new entry's mount)
+	int32			mount_id;		// the mount of vnode, -1: none known
+	int32			dir_mount_id;
+	bool			mount_root;		// vnode is the root of a mount
+	bool			leaf_mounted;	// RENGUIN_NS_PARENT: the entry is a mount
+									// point in this namespace
+	bool			leaf_special;	// RENGUIN_NS_PARENT: "/", "." or ".."
+	bool			in_proc;		// a /proc file: proc_path names it
+	char			proc_path[96];	// RENGUIN_PROC_PATH_MAX
+	char*			path;			// RENGUIN_NS_PATH: the namespace path
+};
+
+#define RENGUIN_FD_MNT_RDONLY	0x01000000
+#define RENGUIN_FD_MNT_NOEXEC	0x02000000
+#define RENGUIN_FD_MNT_NOSUID	0x04000000
+#define RENGUIN_FD_MNT_NODEV	0x00800000
+	// R3a: kept in a descriptor's open_mode by renguin_ns_open(): the
+	// flags of the mount the file was opened through, so that they follow
+	// the open file description (dup, fork, SCM_RIGHTS) as Linux's
+	// f_path.mnt does. Haiku keeps open_mode's other bits as they are.
+#define RENGUIN_FD_MNT_MASK		(RENGUIN_FD_MNT_RDONLY | RENGUIN_FD_MNT_NOEXEC \
+	| RENGUIN_FD_MNT_NOSUID | RENGUIN_FD_MNT_NODEV)
+
+void		renguin_mntns_init();
+bool		renguin_ns_active();
+	// the calling team is in a mount table other than the first
+status_t	renguin_ns_lookup(int dirfd, const char* path, uint32 flags,
+				struct renguin_ns_path* result);
+	// the walk of section 4.3 (rule 2.4) for the calling team, of a
+	// kernel copy of a Linux path; with no namespace, the first table's view
+	// (openat2() there)
+status_t	renguin_ns_user_lookup(int dirfd, uint64 userPath, uint32 flags,
+				struct renguin_ns_path* result);
+	// the same for a path in user memory
+void		renguin_ns_path_put(struct renguin_ns_path* result);
+int			renguin_ns_dir_fd(const struct renguin_ns_path* result);
+	// a kernel descriptor of result->dir (close it with _kern_close())
+int			renguin_ns_node_fd(struct vnode* vnode);
+	// a kernel descriptor of a file or directory (read-only)
+uint32		renguin_fd_mount_flags(int fd);
+void		renguin_mark_fd(int fd, uint32 mountFlags);
+	// keeps RENGUIN_MNT_* in the descriptor (RENGUIN_FD_MNT_*)
+	// RENGUIN_MNT_* of the mount a descriptor of the calling team was
+	// opened through (0: none known)
+int64		renguin_ns_open(int dirfd, uint64 path, uint64 flags, uint64 mode,
+				uint32 resolve);
+	// open() inside a namespace (and openat2())
+int64		renguin_sys_openat2(int dirfd, uint64 path, uint64 how,
+				uint64 size);
+int64		renguin_sys_mount(uint64 source, uint64 target, uint64 type,
+				uint64 flags, uint64 data);
+int64		renguin_sys_umount2(uint64 target, uint64 flags);
+int64		renguin_sys_open_by_handle_at(int mountfd, uint64 handle,
+				uint64 flags);
+int64		renguin_sys_name_to_handle_at(int dirfd, uint64 path,
+				uint64 handle, uint64 mountID, uint64 flags);
+int64		renguin_mntns_unshare(bool newUserNamespace);
+	// unshare(CLONE_NEWNS), after any CLONE_NEWUSER of the same call
+status_t	renguin_mntns_create_for_clone(struct renguin_userns* owner,
+				struct renguin_mntns** _ns);
+	// clone(CLONE_NEWNS): a copy of the caller's table, owned by \a owner
+	// (the child's user namespace)
+void		renguin_mntns_put(struct renguin_mntns* ns);
+struct renguin_mntns* renguin_mntns_acquire(struct renguin_mntns* ns);
+status_t	renguin_mntns_forked(team_id child, struct renguin_mntns* ns);
+void		renguin_mntns_team_gone(team_id team);
+struct renguin_mntns* renguin_mntns_member(team_id team);
+	// borrowed, for the team's own data (renguin_load())
+void		renguin_mntns_entered(struct renguin_team* data);
+	// the team's data takes its namespace's root (and the I/O context root,
+	// defence in depth)
+struct renguin_mntns* renguin_mntns_acquire_of(team_id team);
+	// /proc/<pid>/ns/mnt: the team's namespace, with a reference; NULL for
+	// the first table
+uint32		renguin_mntns_inode(const struct renguin_mntns* ns);
+struct renguin_userns* renguin_mntns_owner(const struct renguin_mntns* ns);
+status_t	renguin_mntns_join(struct renguin_mntns* ns);
+	// setns() into \a ns, checked by the caller: the team's root and
+	// working directory become its root
+bool		renguin_mntns_generate(team_id pid, char* buffer, size_t size,
+				size_t* _used, bool mountinfo);
+	// /proc/<pid>/mounts and mountinfo of a team in a namespace other than
+	// the first (false: in the first table)
+bool		renguin_ns_mount_flags_of(int fd, uint64* _statfsFlags);
+	// statfs() f_flags of a descriptor's mount
+status_t	renguin_ns_root_vnode(struct vnode** _vnode);
+	// the namespace's root, with a reference
+int64		renguin_ns_getcwd(char* buffer, size_t size);
+	// getcwd() inside a namespace: the length with the NUL, or -errno
+status_t	renguin_ns_vnode_path(struct vnode* vnode, char* buffer,
+				size_t size);
+	// the namespace path of a directory (or "(unreachable)...")
+status_t	renguin_ns_exec_resolve(const char* path, struct vnode** _vnode,
+				uint32* _mountFlags, char* nsPath = NULL,
+				size_t nsPathSize = 0);
+	// \a nsPath (optional): the program's absolute namespace path
+status_t	renguin_ns_exec_resolve_in(struct renguin_mntns* ns,
+				const char* path, struct vnode** _vnode, uint32* _mountFlags,
+				char* nsPath = NULL, size_t nsPathSize = 0);
+	// the same in \a ns, for renguin_load() (the team's data is not in
+	// place yet)
+	// execve() inside a namespace: the program's vnode
+int			renguin_open_executable(Team* team, const char* path);
+status_t	renguin_socket_node(const char* path, bool create, mode_t mode,
+				struct vnode** _vnode);
+	// foreign_personality_module_info hooks
+int			renguin_install_kernel_fd(int kernelFD, bool closeOnExec);
+	// moves a kernel descriptor into the calling team's table
 
 // syscall.cpp
 void		renguin_syscall(struct iframe* frame);
@@ -634,7 +784,13 @@ const char*	renguin_root_prefix();
 // kernel never starts it natively.
 status_t	renguin_exec_keep(team_id team, const char* root,
 				const struct renguin_confinement* confinement,
-				const struct renguin_exec_creds* creds = NULL);
+				const struct renguin_exec_creds* creds = NULL,
+				struct vnode* program = NULL);
+	// R3a: \a program (a reference the record takes over on success) is
+	// the file the new program is loaded from, inside a namespace
+	// (renguin_open_executable())
+struct vnode* renguin_exec_program(team_id team);
+	// R3a: the recorded program, with a reference, or NULL
 status_t	renguin_exec_take(team_id team, char* root, size_t size,
 				struct renguin_confinement* confinement,
 				struct renguin_exec_creds* creds);
@@ -839,7 +995,7 @@ int64		renguin_sys_ftruncate(int fd, int64 length);
 void		renguin_linux_atime(const struct stat& st, struct timespec* atime);
 	// the access time shown to Linux programs (mtime on BFS, see file.cpp)
 int64		renguin_stat_at(int dirfd, uint64 path, uint64 flags,
-				struct stat* st);
+				struct stat* st, int32* _mountID = NULL);
 	// stat() for newfstatat and statx; 0 or a negative Linux errno
 
 // procfs.cpp: the Linux /proc. Paths are checked raw, before translation.
@@ -876,11 +1032,14 @@ bool		renguin_proc_getdents(int fd, uint64 buffer, uint64 count,
 bool		renguin_proc_lseek(int fd, int64 offset, int whence,
 				int64* _result);
 	// false: fd is not a /proc directory
-void		renguin_proc_closed(int fd);
 bool		renguin_proc_fstat(int fd, struct stat* st);
-void		renguin_proc_dup(int oldfd, int newfd);
-	// keeps the /proc directory table in step with dup2/dup3/F_DUPFD
+bool		renguin_proc_dir_path(int fd, char* path, size_t size);
+	// R3a: the /proc path of an open /proc directory of the calling team
 bool		renguin_proc_is_dir_fd(int fd);
+status_t	renguin_proc_link_vnode(const char* procPath,
+				struct vnode** _vnode);
+	// R3a: the object /proc/<pid>/exe, cwd or root leads to, by vnode
+	// (B_BAD_TYPE: procPath is not one of them)
 bool		renguin_proc_dirfd_refused(int dirfd);
 	// (file.cpp) true if dirfd is a /proc directory: the *at() calls that
 	// create or change things refuse it with EACCES

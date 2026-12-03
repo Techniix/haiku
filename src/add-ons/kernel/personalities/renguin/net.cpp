@@ -613,8 +613,14 @@ address_from_linux(uint64 userAddress, uint32 length,
 			size_t copied = strnlen(path, pathLength);
 			memcpy(linuxPath, path, copied);
 			linuxPath[copied] = '\0';
-			status_t status = renguin_translate_path(linuxPath,
-				B_PATH_NAME_LENGTH, create ? RENGUIN_PATH_MAY_CREATE : 0);
+			// R3a: inside a mount namespace the path stays the Linux one:
+			// the AF_UNIX protocol hands it back to Renguin's walk
+			// (renguin_socket_node()), which resolves it by vnode
+			status_t status = B_OK;
+			if (!renguin_ns_active()) {
+				status = renguin_translate_path(linuxPath, B_PATH_NAME_LENGTH,
+					create ? RENGUIN_PATH_MAY_CREATE : 0);
+			}
 			if (status != B_OK && status != RENGUIN_STATUS_IN_PROC)
 				return renguin_encode(status);
 			size_t translated = strlen(linuxPath);

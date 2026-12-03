@@ -62,5 +62,6 @@ if $(TARGET_ARCH) = x86_64 {
 		xattr.cpp
 		seccomp.cpp
 		userns.cpp
+		mountns.cpp
 	;
 }

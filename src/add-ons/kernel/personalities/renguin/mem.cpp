@@ -175,6 +175,12 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 	bool anonymous = (flags & LX_MAP_ANONYMOUS) != 0;
 	if (!anonymous && fd < 0)
 		return -LX_EBADF;
+	// R3a: a file opened through a noexec mount is not mapped executable
+	// (Linux's do_mmap(): path_noexec() gives EPERM)
+	if (!anonymous && (prot & LX_PROT_EXEC) != 0
+		&& (renguin_fd_mount_flags((int)fd) & RENGUIN_MNT_NOEXEC) != 0) {
+		return -LX_EPERM;
+	}
 
 	// Address placement.
 	bool fixed = (flags & LX_MAP_FIXED) != 0;

@@ -509,6 +509,12 @@ renguin_thread_entering_userspace(Thread* thread, bool forked)
 	// It is loaded on the way to userland (x86_set_tls_context()).
 	thread->arch_info.user_gs_base = teamData->fork_gs_base;
 
+	// R3a: a child in a mount namespace (its parent's, or a new one from
+	// clone(CLONE_NEWNS)) has that namespace's root as its I/O context's
+	// root (defence in depth), before its first instruction
+	if (teamData->mntns != NULL)
+		renguin_mntns_entered(teamData);
+
 	// glibc passes &THREAD_SELF->tid for CLONE_CHILD_SETTID and relies on it
 	// (raise(), pthread_self()->tid).
 	if (teamData->fork_set_child_tid != 0) {
