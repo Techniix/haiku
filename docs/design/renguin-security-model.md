@@ -591,12 +591,50 @@ implement, fails with `EINVAL`.
 - The internal host-path strings Renguin uses today change to vnode-based calls inside a
   confinement: the `_user_exec` host path in exec.cpp, the procfs directory placeholder, and
   `renguin_root_prefix()` lookups.
-- Open items for R3, from the R2 review: `memfd_create()` (fds.cpp) still creates its file by
-  name in `/var/shared_memory` and unlinks it afterwards, so another team that polls the directory
-  can open it `O_RDWR` in between, as it could the old `/proc` snapshots; it gets the same
-  anonymous-descriptor design. `/proc` directory descriptors still open one fixed placeholder
-  directory, `/boot/system/cache/tmp/.renguin-proc-dir`, in a world-writable directory, and are
-  tracked by descriptor number; they become descriptors of Renguin's own too.
+- The two open items of the R2 review are closed (R3a):
+  - `memfd_create()` made its file by name in `/var/shared_memory` and unlinked it afterwards, so
+    another team that polled the directory could open it `O_RDWR` in between. The file now never
+    has a name: ramfs creates it with a private open flag (`O_RENGA_ANONYMOUS`) and removes its
+    entry before it releases the volume lock, so no lookup or directory scan can find it. It is
+    still a ramfs vnode, so `mmap()`, the seals and `/proc/self/fd` reopening work as before. A
+    file system that ignores the flag leaves a name behind; `memfd_create()` then removes it and
+    fails with `ENOSYS`. (The brief suggested a descriptor of Renguin's own backed by a VM cache;
+    that would have needed `mmap()`, seals, `fstat()` and reopening written again for it, for the
+    same guarantee.)
+  - `/proc` directory descriptors opened one fixed placeholder directory in Haiku's world-writable
+    `/tmp` and were tracked by descriptor number, 16 per team. They are descriptors of Renguin's
+    own now, like open `/proc` files: the path and the read position are in the open file
+    description (shared by `dup()`), with a `read_dir` hook. **Deviation:** `fchdir()` to one fails
+    (`EBADF`): it has no vnode. Before, it changed to the placeholder.
+- How R3a resolves (`mountns.cpp`). The walk keeps a mount beside each vnode, as Linux's
+  `struct path`. A directory that is a mount point is crossed onto the newest mount on it. `..` at a
+  mount's root goes to its mount point first; elsewhere it is the file system's parent, which must
+  still be below the mount's root (Linux's `path_connected()`), or the walk fails with `ENOENT`. A
+  walk that starts at a descriptor or the working directory takes the mount whose root is the
+  vnode's nearest ancestor. Operations then act on the vnode found (open it, stat it, write its
+  stat, by new vnode-level VFS calls) or on one name in the directory vnode found (unlink, rename,
+  mkdir, through a kernel descriptor of that directory): nothing is walked again by name. Exec hands
+  the vnode to the kernel (the personality's `open_executable` hook); `AF_UNIX` path names reach the
+  walk through the personality's `socket_node` hook; inotify adds the watch by node.
+  - **Deviation:** a vnode under no mount of the table (a descriptor opened before `unshare()`, or
+    received from another namespace) is its own root for `..`: the walk goes down from it, never up.
+    Linux lets it walk up its own namespace's tree; failing closed keeps a descriptor from one
+    namespace from leading a team out of another.
+  - **Deviation:** a starting vnode that two mounts show (one directory bound twice) is taken in the
+    newest mount whose root is nearest; Linux knows the mount from the descriptor. Either way the
+    walk stays in the table.
+  - **Deviation:** Haiku's own volumes below a bind's source are part of the bind, as if `MS_REC`
+    were given; they are not table mounts.
+  - A descriptor keeps the flags of the mount it was opened through in its open file description
+    (spare bits of Haiku's `open_mode`, kept by Haiku as they are), so `fchmod()`, `futimens()`,
+    `fsetxattr()`, `fstatfs()` and reopening through `/proc/self/fd` follow them, as Linux's
+    `f_path.mnt`.
+  - The first table's copy, the table a new namespace starts with, is the Linux root (or the
+    `chroot()` root) at `/`, with Haiku's `/boot`, `/dev` (Linux names, as in the first table) and
+    `/proc` named in its root directory: the first table's view without the fall-through. Mounts
+    named that way have no mount point directory of their own.
+  - Haiku's per-team I/O context root becomes the namespace's root directory when a team enters it
+    (defence in depth), and stays so for its children.
 - R3 touches the kernel's VFS (and R7's copy-on-write path in 5.2 the VM), which are protected
   paths: each such change follows the protected-path process.
 
@@ -655,6 +693,26 @@ table it was copied from. A locked mount:
 - cannot have its read-only, `nosuid`, `nodev`, `noexec` or atime flags cleared by a remount
   (`EPERM`).
 
+**Correction (R3a):** "less privileged" is, in Linux 6.1's `copy_mnt_ns()`, any other user namespace:
+the copy is locked whenever the new mount namespace's owner differs from the old one's
+(`lock_mnt_tree()`), so `unshare(CLONE_NEWUSER | CLONE_NEWNS)` locks every mount it copies, the root
+included. As in Linux, a bind copies its source mount's flags with their locks (only `MNT_LOCKED`
+itself is cleared), and a bind without `MS_REC` of a tree with a locked mount below it is `EINVAL`
+(`has_locked_children()`), since it would show what that mount covers.
+
+**R3a scope.** Binds (`MS_BIND`, `MS_REC`), bind remounts with `MS_RDONLY`, `MS_NOSUID`,
+`MS_NODEV`, `MS_NOEXEC` and the atime flags, `MS_PRIVATE` and `MS_SLAVE` (no-ops: every mount is
+private), `umount2()` with `MNT_DETACH` and `UMOUNT_NOFOLLOW`, `/proc/<pid>/mountinfo` and
+`mounts`, `statfs()` flags, `/proc/<pid>/ns/mnt` and `setns()` into it, `openat2()`. Refused until
+R3b: new file systems (`ENODEV`), `MS_MOVE` (`EINVAL`), `pivot_root()`, and `chroot()` inside a
+namespace (`EPERM`). **Deviations:** `MS_SHARED` and `MS_UNBINDABLE` are `EINVAL` (Linux accepts
+them); `mount()` in the first table is `EPERM` for every caller (it is Haiku's tree);
+`umount2()` without `MNT_DETACH` is `EBUSY` only for a mount with mounts on it (Renguin does not
+count open files in a mount); `MNT_FORCE` is `EPERM`; mountinfo shows a mount at the path it was
+made at, not recomputed after a rename; `unshare(CLONE_NEWNS)` from a multi-threaded team is
+`EINVAL` (section 7); `/proc/<pid>/exe`, `cwd` and `root` of another team inside a namespace are
+`EACCES` until R7's ptrace check.
+
 **New `proc` mounts.** A user namespace may mount `proc` only if a fully visible `proc` is already
 mounted in its mount namespace (Linux's `mount_too_revealing()`).
 
@@ -666,6 +724,17 @@ mounted in its mount namespace (Linux's `mount_too_revealing()`).
 - **Metadata:** `chmod`, `chown`, `utimes`, `setxattr`, `removexattr`.
 - **Mappings:** `mmap(PROT_WRITE, MAP_SHARED)` of a file under the bind, and `mprotect` that raises a
   shared mapping of such a file to `PROT_WRITE`.
+  **Correction (R3a):** these two are `EACCES`, not `EROFS`, on Linux and on Renguin. A writable
+  shared mapping needs a descriptor open for writing, which the bind refuses at `open()` with
+  `EROFS`; with a read-only descriptor `mmap()` and `mprotect()` say `EACCES` (Haiku's
+  `protection_max`). The same holds for `fallocate`, `ftruncate` and `copy_file_range`: they need a
+  writable descriptor and fail on the read-only one (`EBADF`, `EINVAL`).
+- **Descriptors opened through the bind:** `fchmod`, `fchown`, `futimens`, `fsetxattr`,
+  `fremovexattr`, and reopening through `/proc/self/fd/<n>` for writing (R3a).
+- **Other flags (R3a):** a `noexec` mount refuses `execve()` and `#!` interpreters (`EACCES`) and
+  executable mappings (`EPERM`); `nosuid` makes exec ignore set-id bits; `nodev` refuses opening
+  devices (`EACCES`). **Open (R3b):** `mprotect()` adding `PROT_EXEC` to a mapping of a `noexec`
+  file is not refused yet.
 
 **Descriptors opened before `unshare()` or `pivot_root()`** stay usable, as on Linux. bubblewrap
 closes the ones it must not pass on.
@@ -1105,6 +1174,10 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | `unshare(CLONE_FS)` or `CLONE_FILES` from a multi-threaded team | `EINVAL` | Haiku's teams share the working directory and the descriptors; Linux gives the calling thread its own copies. From a single-threaded team both change nothing, as on Linux. Section 4.1 |
 | A user namespace's map read through a descriptor opened before the write | The snapshot from the open | Linux shows the map at read time. Section 4.2 |
 | Open `/proc` files | Snapshots in kernel memory, budgeted: 8 MiB per opening team, 64 MiB in all; `ENOMEM` past it | Linux generates the content at read time. Section 4.2 |
+| `..` from a descriptor under no mount of the table | Stays at the descriptor's directory | Linux walks up the descriptor's own namespace. Section 4.3 |
+| `MS_SHARED`, `MS_UNBINDABLE`; `mount()` in the first table | `EINVAL`; `EPERM` | Section 4.3 |
+| `umount2()` of a busy mount | Only mounts on it make it `EBUSY` | Open files are not counted. Section 4.3 |
+| `fchdir()` to a `/proc` directory | `EBADF` | Its descriptor has no vnode. Section 4.3 |
 | `capget()` of another process, inside or into a user namespace | Reads as no capabilities | Another team's sets are not modelled across namespaces; the sets are only reported. Section 4.2 |
 | Attach by a filtered tracer to a less filtered team | Refused | Section 5.1 |
 | `chroot()` in the first table | Unprivileged | Section 4.3 |

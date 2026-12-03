@@ -68,7 +68,7 @@ the sets are kept as Linux keeps them), `127 rt_sigpending`
 `260 fchownat`, `261 futimesat`, `262 newfstatat`, `263 unlinkat`
 `264 renameat`, `265 linkat`, `266 symlinkat`, `267 readlinkat`
 `268 fchmodat`, `269 faccessat`, `270 pselect6`, `271 ppoll`
-`272 unshare` (R2: `CLONE_NEWUSER`; the other kinds `EINVAL` until R3 and R4)
+`272 unshare` (R2: `CLONE_NEWUSER`; R3a: `CLONE_NEWNS`; the other kinds `EINVAL` until R4)
 `273 set_robust_list`, `274 get_robust_list`, `277 sync_file_range`
 `280 utimensat`, `281 epoll_pwait`, `282 signalfd`, `283 timerfd_create`
 `284 eventfd`, `285 fallocate`, `286 timerfd_settime`
@@ -76,7 +76,7 @@ the sets are kept as Linux keeps them), `127 rt_sigpending`
 `291 epoll_create1`, `292 dup3`, `293 pipe2`, `294 inotify_init1`
 `295 preadv`, `296 pwritev`, `297 rt_tgsigqueueinfo`, `299 recvmmsg`
 `302 prlimit64`, `306 syncfs`, `307 sendmmsg`, `308 setns` (R2: user
-namespaces), `309 getcpu`
+namespaces; R3a: mount namespaces), `309 getcpu`
 `316 renameat2`, `317 seccomp` (batch 17: strict mode R1a,
 filter mode R1b, `TSYNC` R1c), `318 getrandom`, `319 memfd_create`, `324 membarrier`
 `327 preadv2`
@@ -92,7 +92,11 @@ filter mode R1b, `TSYNC` R1c), `318 getrandom`, `319 memfd_create`, `324 membarr
 `196 flistxattr`, `197 removexattr`, `198 lremovexattr`
 `199 fremovexattr`
 `161 chroot` (batch 14: a per-team root, kept on fork and exec; no
-privilege check and no mount table, see `docs/design/flatpak-and-steam-under-renguin.md`)
+privilege check, see `docs/design/flatpak-and-steam-under-renguin.md`; R3a: `EPERM` inside a
+mount namespace until R3b)
+`165 mount`, `166 umount2`, `437 openat2` (R3a: binds and bind remounts inside a mount namespace,
+see below; `openat2()` with every `RESOLVE_*` flag but `RESOLVE_CACHED`, which is `EAGAIN`)
+`303 name_to_handle_at` (`EOPNOTSUPP`), `304 open_by_handle_at` (`EPERM`; R3a)
 
 ## Stubbed
 
@@ -104,7 +108,7 @@ privilege check and no mount table, see `docs/design/flatpak-and-steam-under-ren
 
 `78 getdents`, `101 ptrace`, `103 syslog`, `136 ustat`, `139 sysfs`, `153 vhangup`, `154 modify_ldt`
 `155 pivot_root`, `156 sysctl`, `159 adjtimex`, `163 acct`
-`164 settimeofday`, `165 mount`, `166 umount`, `167 swapon`, `168 swapoff`
+`164 settimeofday`, `167 swapon`, `168 swapoff`
 `169 reboot`, `170 sethostname`, `171 setdomainname`, `172 iopl`
 `173 ioperm`, `175 init_module`, `176 delete_module`, `179 quotactl`
 `206 io_setup`, `207 io_destroy`, `208 io_getevents`, `209 io_submit`
@@ -158,6 +162,22 @@ message queues (`mq_*`), which Renga has natively and only need mapping; `copy_f
   `/proc/<pid>/ns/user` of another process is checked as the same user or `CAP_SYS_PTRACE`
   until R7.
 
+- **Mount namespaces** (batch 17, R3a, `mountns.cpp`; security model section 4.3):
+  `unshare(CLONE_NEWNS)`, `clone()`/`clone3()` with it, `setns()` through `/proc/<pid>/ns/mnt`,
+  with `CAP_SYS_ADMIN` in the caller's user namespace. A team in a namespace has a mount table of
+  its own: binds (`MS_BIND`, `MS_REC`) and bind remounts (`ro`, `nosuid`, `nodev`, `noexec`, the
+  atime flags), private propagation, `umount2()`; locked mounts as Linux locks them;
+  `/proc/<pid>/mountinfo`, `mounts`, `statfs()`/`fstatfs()` flags, `statx()`'s mount ID and
+  `getmntent()` from it. Every path inside one is walked by vnode against the table: no
+  fall-through to Haiku's tree (`/dev`, `/tmp` and `/boot/system/...` link targets only through
+  the table), absolute links and `..` stay inside, exec, `#!` interpreters, `AF_UNIX` path names,
+  inotify and `openat2()` take the same walk. A read-only bind refuses every write route with
+  `EROFS`. The new namespace starts with the first table's view: the Linux root with Haiku's
+  `/boot`, `/dev` and `/proc` in it. Labelled: new file systems (`tmpfs`, `proc`, `devpts`,
+  `mqueue`), `pivot_root()`, `MS_MOVE` and `chroot()` inside a namespace come with R3b;
+  `MS_SHARED` and `MS_UNBINDABLE` are `EINVAL`; `mount()` in the first table is `EPERM`;
+  `..` from a descriptor under no mount of the table stays there; the device allowlist of section
+  6.2 comes with R5.
 - **Hard links on BFS are copies** (batch 11, switch `hardlink_copy` in the
   renguin driver settings and the Renguin Manager, on): BFS has no hard
   links, so `link()`/`linkat()` there copy the file (contents, mode, owner,
