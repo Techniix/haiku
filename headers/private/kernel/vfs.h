@@ -131,6 +131,18 @@ status_t	vfs_native_proc_open(const char* path, int openMode,
 				int* _fd);
 				// Renga: /dev/fd/N and /proc for native teams; B_OK if
 				// handled (result in *_fd), B_ENTRY_NOT_FOUND if not
+/* Renga (batch 17, R3a): vnode-level calls for Renguin's mount namespaces */
+int			vfs_open_vnode_any(struct vnode* vnode, int openMode, bool kernel);
+status_t	vfs_read_symlink_vnode(struct vnode* vnode, char* buffer,
+				size_t* _bufferSize);
+status_t	vfs_access_vnode(struct vnode* vnode, int mode);
+status_t	vfs_write_stat_vnode(struct vnode* vnode, const struct stat* stat,
+				int statMask);
+status_t	vfs_set_root_vnode(struct vnode* vnode);
+status_t	vfs_create_special_node_at(struct vnode* directory,
+				const char* name, fs_vnode* subVnode, mode_t mode,
+				uint32 flags, fs_vnode* _superVnode,
+				struct vnode** _createdVnode);
 status_t	vfs_get_file_map(struct vnode *vnode, off_t offset, size_t size,
 				struct file_io_vec *vecs, size_t *_count);
 status_t	vfs_get_fs_node_from_path(fs_volume *volume, const char *path,

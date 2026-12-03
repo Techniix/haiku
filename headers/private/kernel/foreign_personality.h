@@ -35,6 +35,7 @@
 
 
 struct iframe;
+struct vnode;
 struct sigaction;
 struct signal_frame_data;
 
@@ -130,6 +131,23 @@ typedef struct foreign_personality_module_info {
 		// B_NOT_ALLOWED and the native loader is never reached (a confined
 		// Linux thread; docs/design/renguin-security-model.md section 6.2).
 		// May be NULL: always allowed.
+	int				(*open_executable)(Team* team, const char* path);
+		// Renga (batch 17, R3a): asked first by foreign_personality_exec()
+		// in a team using this personality, for the executable \a path
+		// that the team's exec() named. Returns a new kernel descriptor of
+		// the file to load (read-only), or B_NOT_SUPPORTED to let the
+		// kernel resolve \a path itself. Renguin's mount namespaces
+		// resolve the program by vnode before the exec and hand that vnode
+		// over here, so the path is never walked again
+		// (docs/design/renguin-security-model.md section 4.3). Any other
+		// error fails the exec. May be NULL.
+	status_t		(*socket_node)(const char* path, bool create, mode_t mode,
+						struct vnode** _vnode);
+		// Renga (batch 17, R3a): the AF_UNIX path name \a path of a
+		// bind() (\a create: a new socket node of \a mode) or connect() by
+		// a thread of a team using this personality, as the personality
+		// resolves it. B_NOT_SUPPORTED: the kernel's own lookup. On B_OK
+		// *_vnode holds a reference for the caller. May be NULL.
 } foreign_personality_module_info;
 
 
@@ -196,6 +214,13 @@ int			foreign_personality_native_proc_open(const char* path,
 	// Renga: /proc for native programs (see native_proc_open above):
 	// asks the personality modules that offer it. B_ENTRY_NOT_FOUND if none
 	// does or none knows the path.
+
+status_t	foreign_personality_socket_node(const char* path, bool create,
+				mode_t mode, struct vnode** _vnode);
+	// Renga (batch 17, R3a): for the AF_UNIX protocol, a path name of a
+	// bind() or connect() system call of the current thread, resolved by
+	// its team's personality (socket_node above). B_NOT_SUPPORTED when it
+	// has none or leaves the lookup to the kernel.
 
 status_t	foreign_personality_user_atomic_test_and_set(int32* value,
 				int32 newValue, int32 testAgainst, int32* _oldValue);

@@ -12,6 +12,7 @@
 
 #include <unistd.h>
 
+#include <foreign_personality.h>
 #include <net_stack.h>
 #include <unix_credentials.h>
 
@@ -166,10 +167,19 @@ UnixEndpoint::_Bind(const struct sockaddr_un* address)
 		if (pathLen == 0 || pathLen == sizeof(address->sun_path))
 			RETURN_ERROR(B_BAD_VALUE);
 
+		// Renga (batch 17, R3a): a Linux program's path is resolved by its
+		// personality (Renguin's mount namespaces resolve by vnode)
 		struct vnode* vnode;
-		status_t error = vfs_create_special_node(address->sun_path,
-			NULL, S_IFSOCK | 0644, 0, !gStackModule->is_syscall(), NULL,
-			&vnode);
+		status_t error = B_NOT_SUPPORTED;
+		if (gStackModule->is_syscall()) {
+			error = foreign_personality_socket_node(address->sun_path, true,
+				S_IFSOCK | 0644, &vnode);
+		}
+		if (error == B_NOT_SUPPORTED) {
+			error = vfs_create_special_node(address->sun_path,
+				NULL, S_IFSOCK | 0644, 0, !gStackModule->is_syscall(), NULL,
+				&vnode);
+		}
 		if (error != B_OK)
 			RETURN_ERROR(error == B_FILE_EXISTS ? EADDRINUSE : error);
 
