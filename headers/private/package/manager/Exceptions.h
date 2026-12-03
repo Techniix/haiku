@@ -9,6 +9,8 @@
 #define _PACKAGE__MANAGER__PRIVATE__EXCEPTIONS_H_
 
 
+#include <StringList.h>
+
 #include <package/CommitTransactionResult.h>
 #include <package/Context.h>
 
@@ -59,6 +61,33 @@ private:
 			status_t			fError;
 			BCommitTransactionResult fCommitTransactionResult;
 			bool				fCommitTransactionFailed;
+};
+
+
+/*!	Renga (M-4, docs/design/renga-package-boundary.md, section 2): the plan
+	would replace or shadow Renga packages with packages from other sources,
+	and no override covers it. A BFatalErrorException, so that catch sites
+	that do not know it print the message and stop. Message() lists each
+	crossing with both packages, versions and sources. OverrideNames() are
+	the names an override must cover (pkgman --allow-non-renga=<names>);
+	ConfirmationPairs() the exact pairs, as the package daemon will check
+	them.
+*/
+class BPackageBoundaryException : public BFatalErrorException {
+public:
+								BPackageBoundaryException(
+									const BString& message,
+									const BStringList& overrideNames,
+									const BStringList& confirmationPairs);
+
+			const BStringList&	OverrideNames() const
+									{ return fOverrideNames; }
+			const BStringList&	ConfirmationPairs() const
+									{ return fConfirmationPairs; }
+
+private:
+			BStringList			fOverrideNames;
+			BStringList			fConfirmationPairs;
 };
 
 

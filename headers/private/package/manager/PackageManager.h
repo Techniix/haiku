@@ -15,6 +15,7 @@
 
 #include <Directory.h>
 #include <ObjectList.h>
+#include <StringList.h>
 #include <package/Context.h>
 #include <package/PackageDefs.h>
 #include <package/PackageRoster.h>
@@ -52,11 +53,17 @@ public:
 			class InstallationInterface;
 			class ClientInstallationInterface;
 			class UserInteractionHandler;
+			// Renga package boundary (M-4)
+			struct HiddenForeignCandidate;
+			struct RengaCrossing;
 
 			typedef BObjectList<RemoteRepository, true> RemoteRepositoryList;
 			typedef BObjectList<InstalledRepository> InstalledRepositoryList;
 			typedef BObjectList<BSolverPackage> PackageList;
 			typedef BObjectList<Transaction, true> TransactionList;
+			typedef BObjectList<HiddenForeignCandidate>
+				HiddenForeignCandidateList;
+			typedef BObjectList<RengaCrossing> RengaCrossingList;
 
 			enum {
 				B_ADD_INSTALLED_REPOSITORIES	= 0x01,
@@ -109,8 +116,43 @@ public:
 			void				Update(const BSolverPackageSpecifierList&
 									packages, bool refresh);
 			void				FullSync();
+			// Renga: without refreshing the repository caches (pkgman
+			// full-sync -R)
+			void				FullSync(bool refresh);
 
 			void				VerifyInstallation();
+
+			// Renga package boundary (M-4, docs/design/
+			// renga-package-boundary.md, sections 2 to 4). Set before
+			// Init(): the names of the packages whose crossings the user
+			// allows (a name covers a crossing when it is the Renga
+			// package's or the foreign package's name; for a listed system
+			// package name, that name). Never implied by non-interactive
+			// mode.
+			void				SetRengaBoundaryOverride(
+									const BStringList& names);
+			const BStringList&	RengaBoundaryOverride() const;
+			bool				IsRengaBoundaryGuardEnabled() const;
+									// the switch, read by Init()
+			const HiddenForeignCandidateList& HiddenForeignCandidates() const;
+									// every candidate hidden by Init()
+			const RengaCrossingList& RengaCrossings() const;
+									// the crossings of the last plan: all
+									// of them allowed (override or switch
+									// off), or the plan was refused
+			const RengaCrossing* RengaCrossingFor(
+									const BSolverPackage* package) const;
+									// the first crossing whose foreign
+									// side is package, or NULL
+			BStringList			RengaConfirmations() const;
+									// the exact pairs the override
+									// confirmed ("<renga file> -> <foreign
+									// file>", "system:<name> -> <file>"),
+									// for the package daemon (PR 3)
+			BString				RengaOrigin(const BSolverPackage* package)
+									const;
+									// RengaBoundary::Origin() with the
+									// package's repository
 
 
 	virtual	status_t			DownloadPackage(const BString& fileURL,
@@ -163,6 +205,24 @@ private:
 
 			bool				_NextSpecificInstallationLocation();
 
+			// Renga package boundary
+			struct RengaBoundaryState;
+
+			void				_InitRengaBoundary();
+			void				_SnapshotInstalledRepository(
+									InstalledRepository* repository);
+			void				_HideForeignCandidates(
+									RemoteRepository* repository);
+			int32				_HidingRule(const BPackageInfo& info,
+									int32 location,
+									const BPackageInfo** _renga) const;
+			bool				_IsRengaOverridden(const BString& rengaName,
+									const BString& foreignName) const;
+			void				_CheckRengaBoundary(
+									InstalledRepository& repository);
+			void				_ReportHiddenForeignCandidates(
+									bool withProblems);
+
 protected:
 			int32				fDebugLevel;
 			BPackageInstallationLocation fLocation;
@@ -177,6 +237,67 @@ protected:
 			// must be set by the derived class
 			InstallationInterface* fInstallationInterface;
 			UserInteractionHandler* fUserInteractionHandler;
+
+private:
+			RengaBoundaryState*	fRengaBoundary;
+};
+
+
+/*!	A package of a remote repository that Init() kept out of the solver: it
+	is not a Renga package, and installing it would replace or shadow the
+	installed Renga package rengaName (or it has the name of a system
+	package the image ships: rengaName is that name, rengaVersion empty).
+	Reported to the UserInteractionHandler only when it matters: newer than
+	that Renga package (update, full-sync), matching a requested specifier,
+	or providing a dependency named in a solver problem.
+*/
+struct BPackageManager::HiddenForeignCandidate {
+								HiddenForeignCandidate();
+								~HiddenForeignCandidate();
+
+			BString				ToString() const;
+									// "kept <renga> (Renga); <repository>
+									// (<origin>) offers <package>, not
+									// taken"
+
+			BSolverPackage*		package;
+									// owned; no longer in its repository
+			BString				repositoryName;
+			BString				origin;
+			BString				rengaName;
+			BString				rengaVersion;
+			BString				rengaOrigin;
+			int32				rule;
+									// RengaBoundary::RULE_*
+			bool				reported;
+};
+
+
+//! One crossing of a plan (RengaBoundary::FindCrossings()), with sources.
+struct BPackageManager::RengaCrossing {
+								RengaCrossing();
+
+			BString				ToString() const;
+									// "<renga> (<origin>) -> <foreign> from
+									// <source> (<origin>): <reason>"
+
+			BString				rengaName;
+									// for RULE_LISTED_SYSTEM_NAME the
+									// listed name, rengaVersion empty
+			BString				rengaVersion;
+			BString				rengaOrigin;
+			BString				foreignName;
+			BString				foreignVersion;
+			BString				foreignSource;
+									// "repository <name>", "local file" or
+									// "installed"
+			BString				foreignOrigin;
+			const BSolverPackage* foreignPackage;
+			BPackageInstallationLocation location;
+			int32				rule;
+			bool				allowed;
+									// override or switch off
+			BString				confirmationPair;
 };
 
 
@@ -341,6 +462,12 @@ public:
 									const BCommitTransactionResult& result);
 	virtual	void				ProgressApplyingChangesDone(
 									InstalledRepository& repository);
+
+	// Renga (M-4): candidates hidden from the solver that matter for this
+	// command; each is passed once. The default does nothing.
+	virtual	void				ReportHiddenForeignCandidates(
+									const HiddenForeignCandidateList&
+										candidates);
 };
 
 

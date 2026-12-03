@@ -37,20 +37,23 @@
 	  update.system, update.techniix
 	                        the plans of "pkgman full-sync" and "pkgman
 	                        update", each answered "no" (nothing changes):
-	                        a system package (an "hrev" version) or a
-	                        Techniix package may only be upgraded to a newer
-	                        version from the Renga repository; a downgrade,
-	                        a change from another repository or an
-	                        uninstallation fails. A solver problem fails too
-	                        (the plan cannot be read).
+	                        a Renga package (RengaBoundary::IsRengaPackage(),
+	                        the package boundary's rule, M-4; ".system" for
+	                        those this tree built, ".techniix" for the
+	                        others) may only be upgraded to a newer version
+	                        from the Renga repository; a downgrade, a change
+	                        from another repository or an uninstallation
+	                        fails. A solver problem fails too (the plan
+	                        cannot be read). pkgman's origin suffixes
+	                        ("[Renga -> Renga]") are ignored by the parser.
 	  install_plan          "pkgman install sdl2_gfx" (HaikuPorts; needs
 	                        libSDL2) plans only sdl2_gfx itself
 	  install               the install, applied
 	  update_named          "pkgman update libsdl3 libsdl2" leaves both
 	                        unchanged or upgrades them from Renga only
-	  kept                  afterwards every Techniix package that was
-	                        active is still active, same vendor and version
-	                        or newer from Renga
+	  kept                  afterwards every Renga package that was active
+	                        is still active, same vendor and version or
+	                        newer from Renga
 
 	The plans are copied to the serial log ("CE-INFO <name> plan: ...").
 	Output format: see 3rdparty/ce/README.md.
@@ -82,11 +85,13 @@
 #include <package/RepositoryCache.h>
 #include <package/RepositoryConfig.h>
 #include <package/RepositoryInfo.h>
+#include <package/manager/RengaBoundary.h>
 
 
 #define SUITE "pkg_integrity"
 
 using namespace BPackageKit;
+using BPackageKit::BPrivate::RengaBoundary;
 
 static const char* kFlagFile
 	= "/boot/system/non-packaged/data/ce-harness/package-integrity";
@@ -384,6 +389,8 @@ check_migration(bool planted)
 struct Installed {
 	std::string version;
 	std::string vendor;
+	bool renga;			// RengaBoundary::IsRengaPackage()
+	bool builtHere;		// packager "The Haiku build system"
 };
 
 
@@ -401,23 +408,31 @@ active_packages()
 		Installed& installed = packages[info->Name().String()];
 		installed.version = info->Version().ToString().String();
 		installed.vendor = info->Vendor().String();
+		installed.renga = RengaBoundary::IsRengaPackage(*info);
+		installed.builtHere
+			= info->Packager() == RengaBoundary::kBuildSystemPackager;
 	}
 	return packages;
 }
 
 
-//! Renga's system packages: built from the tree, an "hrev" in the version.
-static bool
-is_system(const Installed& installed)
-{
-	return installed.version.find("hrev") != std::string::npos;
-}
-
-
+/*!	Protected: a Renga package, by the package boundary's own rule
+	(RengaBoundary::IsRengaPackage(): the renga_package marker, or the
+	transition rule), so that this test and the guard in libpackage agree.
+	Until PR 2 of M-4 it was "an hrev in the version or vendor Techniix".
+*/
 static bool
 is_protected(const Installed& installed)
 {
-	return is_system(installed) || installed.vendor == kRengaVendor;
+	return installed.renga;
+}
+
+
+//! Renga's system packages: Renga packages this tree built.
+static bool
+is_system(const Installed& installed)
+{
+	return is_protected(installed) && installed.builtHere;
 }
 
 
