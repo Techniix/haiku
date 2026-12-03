@@ -801,7 +801,9 @@ Every renga-* run (also without the flag, no network) checks:
   again), and if it is there, it must have 2.
 - `image_pins`: the image ships Renga's haikuwebkit 1.10.0-103, libsdl3
   3.4.16-107 and libsdl2 2.32.74-101 (vendor Techniix), and sqlite
-  3.53.4.0-1, lcms 2.20-1 and libpng16 1.6.59-1.
+  3.53.4.0-1, lcms 2.20-1 and libpng16 1.6.59-1; Renga's ffmpeg6 6.1.6-101
+  (vendor Techniix) with libiconv 1.19.1-1, xz_utils 5.8.4-1 and openjpeg
+  2.5.4-1.
 - `migration`: the boot job `x-vnd.Renga-repository_migration` (the haiku
   package's `/boot/system/boot/RengaRepositoryMigration`) has run: its
   marker exists and Haiku's repository has no config or cache. For a

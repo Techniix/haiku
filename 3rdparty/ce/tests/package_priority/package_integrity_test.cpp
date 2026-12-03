@@ -25,7 +25,9 @@
 	  image_pins   the image ships Renga's haikuwebkit 1.10.0-103, libsdl3
 	               and libsdl2 (vendor Techniix), and sqlite 3.53.4.0, lcms
 	               2.20 and libpng16 1.6.59 (HaikuPorts' current), which
-	               haikuwebkit 1.10.0-103 needs
+	               haikuwebkit 1.10.0-103 needs; Renga's ffmpeg6
+	               6.1.6-101 (vendor Techniix) with libiconv 1.19.1,
+	               xz_utils 5.8.4 and openjpeg 2.5.4, which it needs
 
 	Only in a "ce-test.py --package-integrity" run (the flag file below;
 	QEMU's user-mode network), once both servers resolve:
@@ -447,6 +449,10 @@ check_image_pins()
 		{ "sqlite", "3.53.4.0-1", NULL },
 		{ "lcms", "2.20-1", NULL },
 		{ "libpng16", "1.6.59-1", NULL },
+		{ "ffmpeg6", "6.1.6-101", kRengaVendor },
+		{ "libiconv", "1.19.1-1", NULL },
+		{ "xz_utils", "5.8.4-1", NULL },
+		{ "openjpeg", "2.5.4-1", NULL },
 	};
 	std::map<std::string, Installed> packages = active_packages();
 	std::string found;

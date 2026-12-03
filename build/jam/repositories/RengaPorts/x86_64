@@ -19,6 +19,14 @@
 # hrev60381_519, libstdc++ >= 6.0.34, libllvm >= 21.1.8, libexpat >= 1.14.0,
 # libvulkan >= 1.4.367, libz >= 1.3.2.
 #
+# ffmpeg6 6.1.6-101 (maintainer direction M-3, architect decision
+# 2026-12-03): Renga's FFmpeg 6 build (RengaPorts media-video/ffmpeg, with
+# Vulkan, which it loads at run time, and the marker) in place of
+# HaikuPorts' 6.1.5-2. It reaches the image as a dependency of
+# haiku_datatranslators (lib:libavcodec), and ffmpeg6_devel is the ffmpeg
+# build feature (the Media Kit plug-in). Its newer libiconv, xz_utils and
+# openjpeg are pinned in ../HaikuPortsCurrent.
+#
 # The raw.githubusercontent.com address serves the branch as committed;
 # GitHub Pages (the repository's baseurl for pkgman) can lag behind a push.
 CurrentLayoutPackageRepository RengaPorts
@@ -39,4 +47,8 @@ CurrentLayoutPackageRepository RengaPorts
 		0e952e9ea3114ff27453fdd658205126d643c56de60aef315db7597ec19a15e2
 	mesa_lavapipe-26.3.0-102
 		f67d6eca59d1e843c4549ea470626d34542d1cc44215094191571ad78efb14c6
+	ffmpeg6-6.1.6-101
+		67bb81589c610c6dd6827d8307af13bad345e8021bd51e91eedd556d3e712bc5
+	ffmpeg6_devel-6.1.6-101
+		9366da42b7a9315db9bf0c6f900ce53e800d260cfb1996aa450faf2fc53f9095
 	;
