@@ -73,7 +73,8 @@
  *                 sethostname() and setdomainname() change uname() and
  *                 /proc/sys/kernel/hostname inside only; 65 bytes EINVAL;
  *                 without the capability EPERM; a joining team sees the
- *                 names; the wrong type EINVAL
+ *                 names; the wrong type EINVAL; from a multi-threaded team
+ *                 EINVAL (Renguin only: a deviation)
  *  ipc            unshare(CLONE_NEWIPC): a key made outside is not found
  *                 inside (ENOENT), an ID from outside is EINVAL; the same
  *                 key makes a new object (shm, sem, msg), whose IPC_STAT
@@ -1302,6 +1303,15 @@ abandon_join(pid_t joiner)
 // uts
 
 
+static void*
+thread_sleeps_briefly(void* cookie)
+{
+	*(pid_t*)cookie = (pid_t)syscall(SYS_gettid);
+	sleep_ms(300);
+	return NULL;
+}
+
+
 static void
 check_uts_joined(void)
 {
@@ -1331,6 +1341,18 @@ part_uts(void)
 	char long_name[65];
 	memset(long_name, 'x', sizeof(long_name));
 	cexpect(call(sethostname(long_name, 65)), -EINVAL, "65 bytes");
+	if (!sHost) {
+		// Renguin only: unshare() of these kinds from a multi-threaded
+		// team is EINVAL (a deviation: Linux changes the calling thread's)
+		pid_t tid = 0;
+		pthread_t thread;
+		pthread_create(&thread, NULL, thread_sleeps_briefly, &tid);
+		for (int i = 0; i < 100 && tid == 0; i++)
+			sleep_ms(10);
+		cexpect(call(unshare(CLONE_NEWUTS)), -EINVAL,
+			"unshare(CLONE_NEWUTS) from a multi-threaded team");
+		pthread_join(thread, NULL);
+	}
 	cexpect(call(sethostname("rg-uts", 6)), 0, "sethostname()");
 	cexpect(call(setdomainname("rg-domain", 9)), 0, "setdomainname()");
 	uname(&names);
