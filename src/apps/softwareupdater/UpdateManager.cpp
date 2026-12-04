@@ -219,6 +219,8 @@ UpdateManager::ConfirmChanges(bool fromMostSpecific)
 				kept->GetString("name", ""), kept->GetString("version", ""),
 				kept->GetString("offered", ""),
 				kept->GetString("repository", ""));
+			fflush(stdout);
+				// before the window waits for the answer
 		}
 		fStatusWindow->AddPackageInfo(PACKAGE_KEPT_RENGA,
 			kept->GetString("name", ""), kept->GetString("version", ""),
@@ -642,7 +644,9 @@ UpdateManager::ReportHiddenForeignCandidates(
 			delete kept;
 			return;
 		}
-		if (fVerbose)
+		if (fVerbose) {
 			printf("%s\n", candidate->ToString().String());
+			fflush(stdout);
+		}
 	}
 }
