@@ -214,6 +214,13 @@ setup_boundary(BString& error)
 			"\tlib:libcetestdrenga = 1\n\tlib:libcetestdrenga2 = 1", error)
 		|| !make_package("cetestdrenga", "Haiku Project",
 			"\tlib:libcetestdrenga = 2", error, "2-1")
+		// PR #97 review: a Renga package installed only in home, and a
+		// foreign package that provides its library (installed to system,
+		// it shadows nothing: home is searched first)
+		|| !make_package("cetestdhome", "Techniix",
+			"\trenga_package = 1\n\tlib:libcetestdhome = 1", error)
+		|| !make_package("cetestdhshadow", "Haiku Project",
+			"\tlib:libcetestdhome = 1", error)
 		// M-4 PR 6: the build the repository switches to while the
 		// question is open (renga_depot.plan_changed)
 		|| !make_package("cetestdboth", "Haiku Project",
@@ -230,6 +237,7 @@ setup_boundary(BString& error)
 		"architecture x86_64\\n' > repo.info"
 		" && package_repo create -q repo.info packages/cetestdshadow-1-1-any.hpkg"
 		" packages/cetestdboth-1-1-any.hpkg packages/cetestdrenga-2-1-any.hpkg"
+		" packages/cetestdhshadow-1-1-any.hpkg"
 		" && sha256sum repo | cut -d' ' -f1 > repo.sha256"
 		" && cp repo " << kRepoCache
 		<< " && printf 'cfgversion=2\\nbaseurl=file://" << kWork << "/repo"
@@ -238,7 +246,9 @@ setup_boundary(BString& error)
 		"haikuports/ce-depot/x86_64\\npriority=3\\n' > " << kRepoConfig
 		<< " && pkgman install -y -R " << kWork
 		<< "/cetestdrenga-1-100-any.hpkg " << kWork
-		<< "/cetestdrenga2-1-100-any.hpkg";
+		<< "/cetestdrenga2-1-100-any.hpkg"
+		<< " && pkgman install -H -y -R " << kWork
+		<< "/cetestdhome-1-100-any.hpkg";
 	if (shell(command, &output) != 0) {
 		error = output;
 		return false;
@@ -252,7 +262,8 @@ clean_up_boundary()
 {
 	shell("pkgman uninstall -y cetestdshadow; pkgman uninstall -y "
 		"cetestdboth; pkgman uninstall -y cetestdrenga; pkgman uninstall -y "
-		"cetestdrenga2");
+		"cetestdrenga2; pkgman uninstall -y cetestdhshadow; "
+		"pkgman uninstall -H -y cetestdhome");
 	shell(BString("rm -rf ") << kWork << " " << kRepoConfig << " "
 		<< kRepoCache);
 	restore_configs();
@@ -270,6 +281,7 @@ rebuild_repository(const char* bothFile)
 	command << "cd " << kWork << "/repo && rm -f repo && package_repo create "
 		"-q repo.info packages/cetestdshadow-1-1-any.hpkg packages/"
 		<< bothFile << " packages/cetestdrenga-2-1-any.hpkg"
+		" packages/cetestdhshadow-1-1-any.hpkg"
 		" && sha256sum repo | cut -d' ' -f1 > repo.sha256"
 		" && cp repo " << kRepoCache;
 	return shell(command) == 0;
@@ -453,6 +465,25 @@ test_boundary()
 		asked ? "yes" : "no", rebuilt ? "yes" : "no",
 		anyBoth ? "installed anyway" : "nothing installed", error.String());
 	rebuild_repository("cetestdboth-1-1-any.hpkg");
+
+	// renga_depot.home_renga_system_install (PR #97 review, finding 1): a
+	// Renga package active only in home; Depot installs a foreign package
+	// providing its library to system. Home is searched first, so this
+	// shadows nothing: no question (answered "cancel" if one came), the
+	// package installed, the home package still there
+	reply = scripted_install("cetestdhshadow", "cancel");
+	bool homeInstalled = access("/boot/system/packages/"
+		"cetestdhshadow-1-1-any.hpkg", F_OK) == 0;
+	bool homeKept = access("/boot/home/config/packages/"
+		"cetestdhome-1-100-any.hpkg", F_OK) == 0;
+	BString homeQuestion = reply.GetString("boundary_question", "");
+	report("home_renga_system_install", homeInstalled && homeKept
+			&& homeQuestion.IsEmpty(),
+		"cetestdhshadow %s in system; cetestdhome-1-100 %s in home; "
+		"question \"%s\"; error \"%s\"",
+		homeInstalled ? "installed" : "not installed",
+		homeKept ? "kept" : "gone", homeQuestion.String(),
+		reply.GetString("boundary_error", ""));
 }
 
 
