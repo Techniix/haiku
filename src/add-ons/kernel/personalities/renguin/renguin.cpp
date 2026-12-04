@@ -32,6 +32,7 @@ std_ops(int32 op, ...)
 				return status;
 			renguin_procfs_init();
 			renguin_fs_instances_init();
+			renguin_ptrace_init();
 			dprintf("renguin: Linux x86-64 personality loaded\n");
 			return B_OK;
 		}
@@ -66,7 +67,8 @@ static foreign_personality_module_info sRenguinModule = {
 	renguin_native_proc_open,
 	renguin_native_exec_allowed,
 	renguin_open_executable,
-	renguin_socket_node
+	renguin_socket_node,
+	renguin_ptrace_signal_delivery
 };
 
 

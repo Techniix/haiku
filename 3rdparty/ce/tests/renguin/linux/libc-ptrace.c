@@ -183,12 +183,32 @@ ptl(long request, pid_t pid, long addr, long data)
 }
 
 
+//! Failures also go to the kernel's serial log where there is one (Renga's
+//! /dev/dprintf): renguin_test shows only the start of the output
+static void
+log_failure(const char* line)
+{
+	int fd = open("/dev/dprintf", O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	char buffer[320];
+	int length = snprintf(buffer, sizeof(buffer), "libc-ptrace: %s", line);
+	if (length > 0)
+		write(fd, buffer, length < (int)sizeof(buffer) ? length
+			: (int)sizeof(buffer) - 1);
+	close(fd);
+}
+
+
 static void
 expect(long result, long want, const char* what)
 {
 	if (result != want) {
-		printf("FAIL %s: %s gave %ld (%#lx), want %ld (%#lx)\n", sPart, what,
-			result, result, want, want);
+		char line[256];
+		snprintf(line, sizeof(line), "FAIL %s: %s gave %ld (%#lx), want %ld "
+			"(%#lx)\n", sPart, what, result, result, want, want);
+		fputs(line, stdout);
+		log_failure(line);
 		sPartFailures++;
 	}
 }

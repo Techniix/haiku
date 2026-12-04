@@ -288,6 +288,9 @@ struct renguin_team {
 								// stay computed from the effective uid
 	bool	secure_exec;		// R2 review: AT_SECURE of the running
 								// program (renguin_exec_apply_creds())
+	bool	not_dumpable;		// R7: prctl(PR_SET_DUMPABLE, 0), or a
+								// set-uid program (secure_exec): only
+								// CAP_SYS_PTRACE may trace it
 	uint32	umask;				// file creation mask. Haiku's kernel does not
 								// apply one (libroot does, in userland), so
 								// Renguin applies it for Linux programs
@@ -396,6 +399,43 @@ extern "C" {
 
 // errno.cpp
 int		renguin_errno_from_haiku(status_t status);
+
+// ptrace.cpp (batch 17, R7)
+#define RENGUIN_PTRACE_MODE_READ		0x01	// Linux's PTRACE_MODE_*
+#define RENGUIN_PTRACE_MODE_ATTACH		0x02
+#define RENGUIN_PTRACE_MODE_FSCREDS		0x04
+#define RENGUIN_PTRACE_MODE_REALCREDS	0x08
+int64	renguin_ptrace_may_access(team_id target, uint32 mode);
+	// the one check of who may trace or read whom: 0 or a Linux errno
+int64	renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data);
+int64	renguin_sys_process_vm(int64 pid, uint64 localVectors,
+			uint64 localCount, uint64 remoteVectors, uint64 remoteCount,
+			uint64 flags, bool write);
+bool	renguin_ptrace_signal_delivery(Thread* thread, const siginfo_t* info,
+			const struct sigaction* handler);
+bool	renguin_ptrace_syscall_entry(struct iframe* frame);
+void	renguin_ptrace_syscall_exit(struct iframe* frame);
+bool	renguin_ptrace_seccomp_stop(struct iframe* frame, uint32 data);
+void	renguin_ptrace_exit_event(int exitCode);
+void	renguin_ptrace_new_child(thread_id child, team_id childTeam,
+			uint64 cloneFlags, bool thread);
+void	renguin_ptrace_thread_starting(Thread* thread);
+void	renguin_ptrace_exec(Team* team, Thread* thread);
+bool	renguin_ptrace_team_traced(team_id team);
+void	renguin_ptrace_thread_exit(Thread* thread, int exitCode);
+void	renguin_ptrace_team_gone(Team* team, bool dying,
+			bool neverStarted);
+void	renguin_ptrace_fork_flags(uint64 flags);
+int		renguin_seccomp_may_trace(Team* target);
+	// seccomp.cpp: the filter rule of the one check (security model 5.1)
+int64	renguin_ptrace_set_ptracer(int64 ptracer);
+void	renguin_ptrace_init();
+void	renguin_ptrace_settings(bool restricted);
+bool	renguin_ptrace_restricted();
+bool	renguin_ptrace_is_tracer();
+int64	renguin_ptrace_wait(int64 pid, bool consume, int32* _status,
+			bool* _ended);
+int64	renguin_ptrace_mem_open(team_id team, uint64 linuxFlags);
 
 // Encode a Haiku result for return in rax: a byte count or value stays,
 // a negative Haiku status_t becomes a negative Linux errno.
@@ -1444,6 +1484,9 @@ int64		renguin_sys_prlimit64(int64 pid, uint64 resource, uint64 newLimit,
 int64		renguin_sys_umask(uint64 mask);
 int			renguin_signal_to_haiku(int linuxSignal);
 int			renguin_signal_from_haiku(int haikuSignal);
+void		renguin_siginfo_to_linux(const siginfo_t* info, int linuxSignal,
+				void* linuxInfo);
+	// R7: Linux's 128-byte siginfo of a Haiku signal (signal.cpp)
 
 #ifdef __cplusplus
 }

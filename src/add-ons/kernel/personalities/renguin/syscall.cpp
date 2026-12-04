@@ -143,6 +143,7 @@ enum {
 	LINUX_getrusage			= 98,
 	LINUX_sysinfo			= 99,
 	LINUX_times				= 100,
+	LINUX_ptrace			= 101,		// R7 (ptrace.cpp)
 	LINUX_getuid			= 102,
 	LINUX_getgid			= 104,
 	LINUX_setuid			= 105,
@@ -277,6 +278,8 @@ enum {
 	LINUX_sendmmsg			= 307,
 	LINUX_setns				= 308,
 	LINUX_getcpu			= 309,
+	LINUX_process_vm_readv	= 310,		// R7 (ptrace.cpp)
+	LINUX_process_vm_writev	= 311,
 	LINUX_renameat2			= 316,
 	LINUX_seccomp			= 317,
 	LINUX_getrandom			= 318,
@@ -467,6 +470,7 @@ renguin_reload_trace_settings()
 	bool xattrs = true;
 	bool hardlinkCopy = true;
 	bool linuxUser = true;
+	bool ptraceRestricted = true;
 	if (void* handle = load_driver_settings("renguin")) {
 		// not trace settings, but read as often (at every exec)
 		xattrs = get_driver_boolean_parameter(handle, "xattrs", true, true);
@@ -474,6 +478,9 @@ renguin_reload_trace_settings()
 			true, true);
 		linuxUser = get_driver_boolean_parameter(handle, "linux_user", true,
 			true);
+		// R7: Yama's ptrace_scope 1 (on) or 0 (off)
+		ptraceRestricted = get_driver_boolean_parameter(handle,
+			"ptrace_restricted", true, true);
 		buffer = get_driver_boolean_parameter(handle, "trace_buffer", false,
 			true);
 		const char* value = get_driver_parameter(handle, "trace_all", NULL,
@@ -493,6 +500,7 @@ renguin_reload_trace_settings()
 	renguin_xattr_settings(xattrs);
 	renguin_hardlink_settings(hardlinkCopy);
 	renguin_user_settings(linuxUser);
+	renguin_ptrace_settings(ptraceRestricted);
 	if (strcmp(pattern, sTracePattern) != 0 || all != sTraceAll
 		|| process != sTraceProcess || buffer != sTraceBuffer) {
 		dprintf("renguin: system call trace %s%s%s\n",
@@ -690,13 +698,22 @@ renguin_syscall(struct iframe* frame)
 	// (R1b) all use this one value.
 	// Numbers outside the table (negative ones, x32's 0x40000000 bit)
 	// fall to the default case: ENOSYS, as on a kernel without x32.
-	const int number = (int)frame->orig_rax;
 	Thread* thread = thread_get_current_thread();
 	renguin_thread* threadData = (renguin_thread*)thread->personality_data;
 
+	// R7: the syscall-enter-stop of a thread its tracer resumed with
+	// PTRACE_SYSCALL comes first, as Linux's syscall_trace_enter(): the
+	// tracer may change the call (orig_rax, the arguments) or skip it
+	// (orig_rax -1; rax is then the result). The exit stop follows.
+	if (!renguin_ptrace_syscall_entry(frame)) {
+		renguin_ptrace_syscall_exit(frame);
+		return;
+	}
+	int number = (int)frame->orig_rax;
+
 	// Rule 2.2 of the security model: the seccomp check comes before any
-	// argument is read and before a handler is chosen. (R7's ptrace
-	// syscall-entry stop will come before it.) With no seccomp mode this
+	// argument is read and before a handler is chosen (after R7's ptrace
+	// syscall-enter-stop, as on Linux). With no seccomp mode this
 	// is a load and a branch; a thread without data of its own has its
 	// team's initial confinement (seccomp.cpp). The mode is read with
 	// acquire ordering, the filter chain after it (section 3.6; a plain
@@ -721,8 +738,11 @@ renguin_syscall(struct iframe* frame)
 		// or the number for TRAP) or is ending the thread.
 		if (mode != RENGUIN_SECCOMP_MODE_DISABLED
 			&& !renguin_seccomp_check(thread, frame, number, mode)) {
+			renguin_ptrace_syscall_exit(frame);
 			return;
 		}
+		// R7: SECCOMP_RET_TRACE's tracer may have changed the call
+		number = (int)frame->orig_rax;
 	}
 
 	uint64 a1 = frame->di, a2 = frame->si, a3 = frame->dx;
@@ -1238,6 +1258,18 @@ renguin_syscall(struct iframe* frame)
 		case LINUX_prctl:
 			result = renguin_sys_prctl((int)a1, a2, a3, a4, a5);
 			break;
+		// R7: ptrace and another process's memory (ptrace.cpp)
+		case LINUX_ptrace:
+			result = renguin_sys_ptrace((int64)a1, (int64)a2, a3, a4);
+			break;
+		case LINUX_process_vm_readv:
+			result = renguin_sys_process_vm((int64)(int32)a1, a2, a3, a4,
+				a5, a6, false);
+			break;
+		case LINUX_process_vm_writev:
+			result = renguin_sys_process_vm((int64)(int32)a1, a2, a3, a4,
+				a5, a6, true);
+			break;
 		case LINUX_seccomp:
 			result = renguin_sys_seccomp((uint32)a1, (uint32)a2, a3);
 			break;
@@ -1553,6 +1585,7 @@ renguin_syscall(struct iframe* frame)
 		case LINUX_exit:
 			// Ends the calling thread (threads.cpp). Ending the main thread
 			// ends the team with this status.
+			renguin_ptrace_exit_event((int)(a1 & 0xff));
 			renguin_thread_exit((status_t)(a1 & 0xff));
 			frame->ax = 0;
 			return;
@@ -1566,6 +1599,7 @@ renguin_syscall(struct iframe* frame)
 					B_PRIu64 ")\n", thread->team->id, thread->team->Name(),
 					a1 & 0xff);
 			}
+			renguin_ptrace_exit_event((int)(a1 & 0xff));
 			_user_exit_team((status_t)(a1 & 0xff));
 			frame->ax = 0;
 			return;
@@ -1661,4 +1695,8 @@ renguin_syscall(struct iframe* frame)
 
 	trace_call((uint32)number, a1, a2, a3, result);
 	frame->ax = (uint64)result;
+
+	// R7: events of this call (fork, clone, ...) and the
+	// syscall-exit-stop
+	renguin_ptrace_syscall_exit(frame);
 }

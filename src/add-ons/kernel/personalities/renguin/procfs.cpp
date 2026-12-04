@@ -138,7 +138,7 @@ static const char* const kRootFiles[] = {
 static const char* const kPidFiles[] = {
 	"cmdline", "comm", "environ", "maps", "mounts", "mountinfo", "stat",
 	"statm", "status", "cgroup", "oom_score_adj", "uid_map", "gid_map",
-	"setgroups", NULL
+	"setgroups", "mem", NULL
 };
 
 
@@ -151,7 +151,7 @@ is_userns_file(const char* name)
 }
 
 static const char* const kTaskFiles[] = {
-	"comm", "stat", "status", NULL
+	"comm", "stat", "status", "mem", NULL
 };
 
 // The /proc/sys tree: directories end in '/'.
@@ -161,7 +161,8 @@ static const char* const kSysTree[] = {
 	"kernel/version", "kernel/pid_max", "kernel/threads-max",
 	"kernel/ngroups_max", "kernel/cap_last_cap", "kernel/random/",
 	"kernel/random/uuid", "kernel/random/boot_id",
-	"kernel/random/entropy_avail", "vm/", "vm/overcommit_memory",
+	"kernel/random/entropy_avail", "kernel/yama/", "kernel/yama/ptrace_scope",
+	"vm/", "vm/overcommit_memory",
 	"vm/max_map_count", "fs/", "fs/file-max", "fs/nr_open", "fs/inotify/",
 	"fs/inotify/max_user_watches", "fs/inotify/max_queued_events", NULL
 };
@@ -1631,7 +1632,11 @@ generate_sys(proc_buffer& out, const char* name)
 	}
 	else if (strcmp(name, "kernel/version") == 0)
 		out.Printf("%s\n", RENGUIN_LINUX_VERSION);
-	else if (strcmp(name, "kernel/pid_max") == 0)
+	else if (strcmp(name, "kernel/yama/ptrace_scope") == 0) {
+		// R7: Yama's ptrace_scope, from the switch "ptrace_restricted"
+		// (Renguin Manager); set there, not here
+		out.Printf("%d\n", renguin_ptrace_restricted() ? 1 : 0);
+	} else if (strcmp(name, "kernel/pid_max") == 0)
 		out.Printf("4194304\n");
 	else if (strcmp(name, "kernel/threads-max") == 0) {
 		system_info info;
@@ -2963,6 +2968,11 @@ renguin_proc_open(const char* procPath, uint64 flags)
 		return renguin_userns_proc_open(node.pid, node.name, flags, &st,
 			node.path);
 	}
+	// R7: the team's memory, as a debugger reads and writes it
+	if ((node.kind == KIND_PID_FILE || node.kind == KIND_TASK_FILE)
+		&& strcmp(node.name, "mem") == 0) {
+		return renguin_ptrace_mem_open(node.pid, flags);
+	}
 	bool writable = node.kind == KIND_PID_FILE
 		&& strcmp(node.name, "oom_score_adj") == 0;
 	if (access != LX_O_RDONLY && !writable)
@@ -3019,9 +3029,12 @@ renguin_proc_access(const char* procPath, int mode, bool followLeaf)
 		// fd/<n>: an open descriptor is accessible as it was opened.
 		return 0;
 	}
-	if ((mode & 2) != 0 && !(node.kind == KIND_PID_FILE
+	if ((mode & 2) != 0 && !((node.kind == KIND_PID_FILE
 			&& (strcmp(node.name, "oom_score_adj") == 0
-				|| is_userns_file(node.name)))) {
+				|| strcmp(node.name, "mem") == 0
+				|| is_userns_file(node.name)))
+			|| (node.kind == KIND_TASK_FILE
+				&& strcmp(node.name, "mem") == 0))) {
 		return -LX_EACCES;
 	}
 	if ((mode & 1) != 0 && node.type != PROC_DIR)

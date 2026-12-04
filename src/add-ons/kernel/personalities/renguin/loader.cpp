@@ -40,6 +40,7 @@
 #include <thread.h>
 #include <user_thread_defs.h>
 #include <util/Random.h>
+#include <util/ThreadAutoLock.h>
 #include <vfs.h>
 #include <vm/vm.h>
 #include <vm/vm_types.h>
@@ -915,6 +916,9 @@ renguin_load(foreign_exec_args* args)
 	data->exe_vnode = NULL;
 	data->exe_mount_flags = creds.mount_flags;
 	renguin_exec_apply_creds(team, data, &creds, args->fd);
+	// R7: a set-uid or set-gid program is not dumpable (Linux's
+	// suid_dumpable 0): only CAP_SYS_PTRACE may trace it
+	data->not_dumpable = data->secure_exec;
 	struct stat rootStat;
 	data->have_linux_root = vfs_read_stat(-1, data->root[0] != '\0'
 			? data->root : RENGUIN_LINUX_ROOT, true, &rootStat, true) == B_OK
@@ -997,6 +1001,9 @@ renguin_load(foreign_exec_args* args)
 		data->exe_vnode = NULL;
 	confinementPutter.data = NULL;
 	team->personality_data = dataDeleter.Detach();
+	// R7: a traced thread reports the exec when it first enters the new
+	// program (PTRACE_EVENT_EXEC or the legacy SIGTRAP)
+	renguin_ptrace_exec(team, thread);
 	TRACE("loaded \"%s\": entry %#" B_PRIxADDR ", sp %#" B_PRIxADDR
 		", interpreter base %#" B_PRIxADDR "\n", args->path, args->entry,
 		args->stack_pointer, data->interpreter_base);
@@ -1074,16 +1081,29 @@ renguin_team_released(Team* team)
 			team->state == TEAM_STATE_BIRTH);
 		renguin_simplens_team_gone(team->id);
 	}
+	// R7: an ending team: as a tracee its end is reported, as a tracer its
+	// tracees are let go (an exec keeps both; a native program's exec
+	// detaches it in renguin_native_exec_allowed())
+	if (team->state >= TEAM_STATE_SHUTDOWN || team->num_threads == 0) {
+		renguin_ptrace_team_gone(team, true,
+			team->state == TEAM_STATE_BIRTH);
+	}
 
 	renguin_team* data = (renguin_team*)team->personality_data;
 	if (data != NULL) {
 		renguin_trace_team_released(data);
 		renguin_team_threads_free(data);
 		renguin_scratch_team_free(data);	// PR #101
+		// R7: taken away under the team's lock, under which another
+		// team's renguin_ptrace_may_access() reads it and its chains (the
+		// steps above still find it through the team)
+		{
+			TeamLocker teamLocker(team);
+			team->personality_data = NULL;
+		}
 		renguin_confinement_put(&data->initial_confinement);
 		if (data->exe_vnode != NULL)
 			vfs_put_vnode(data->exe_vnode);
 		free(data);
-		team->personality_data = NULL;
 	}
 }

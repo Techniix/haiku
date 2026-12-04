@@ -388,6 +388,9 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 	if ((flags & LX_CLONE_CHILD_SETTID) != 0)
 		renguin_copy_out(childTid, &tid, sizeof(tid));
 
+	// R7: a traced caller's tracer may trace the new thread from its start
+	// (PTRACE_O_TRACECLONE)
+	renguin_ptrace_new_child(id, team->id, flags, true);
 	resume_thread(id);
 	// review fix round 2: clone() returns the TID as the caller's namespace
 	// numbers it (it returned the host's before)
@@ -517,6 +520,9 @@ renguin_sys_clone3(uint64 userArgs, uint64 size)
 void
 renguin_thread_entering_userspace(Thread* thread, bool forked)
 {
+	// R7: a new thread or child traced from its start stops first
+	renguin_ptrace_thread_starting(thread);
+
 	renguin_thread* data = (renguin_thread*)thread->personality_data;
 	if (data != NULL && data->starting) {
 		data->starting = false;
@@ -671,6 +677,8 @@ renguin_thread_exit(status_t status)
 	}
 	// R4: the thread's numbers in PID namespaces go with it
 	renguin_pidns_thread_gone(thread->team->id, thread->id);
+	// R7: a traced thread's end is reported to its tracer
+	renguin_ptrace_thread_exit(thread, status);
 
 	if (thread == thread->team->main_thread) {
 		static int32 sLogged = 0;

@@ -586,6 +586,7 @@ static const RootCheck kDebianDebugChecks[] = {
 		BB " grep -c \"^#1 .* main () at\" /tmp/rg-gdb.txt\n"
 		BB " grep -c \"^total 5\" /tmp/rg-gdb.txt\n"
 		BB " grep -c \"exited normally\" /tmp/rg-gdb.txt\n"
+		BB " tail -n 12 /tmp/rg-gdb.txt >&2\n"
 		"rm -f /tmp/rg-gdb.txt", 0, "1\n1\n1\n1\n1" },
 	{ "ladder.strace", DC " /usr/bin/strace -f -qq "
 		"-e trace=write,getppid,close /opt/renguin-tests/strace-target "
@@ -596,6 +597,7 @@ static const RootCheck kDebianDebugChecks[] = {
 		BB " grep -c '^getppid() *= [0-9][0-9]*$' /tmp/rg-strace.txt\n"
 		BB " grep -c '^close(-1) *= -1 EBADF' /tmp/rg-strace.txt\n"
 		"cat /tmp/rg-strace.out\n"
+		"cat /tmp/rg-strace.txt >&2\n"
 		"rm -f /tmp/rg-strace.txt /tmp/rg-strace.out", 0,
 		"rc=4\n1\n1\n1\nstrace-target" },
 	{ NULL, NULL, 0, NULL }
