@@ -147,9 +147,21 @@ set_ids_and_dumpable(bool group, uint64 first, uint64 second, uint64 third,
 		before[1] = group ? team->effective_gid : team->effective_uid;
 		before[2] = group ? team->saved_set_gid : team->saved_set_uid;
 	}
+	// not dumpable before the IDs change (another team's check never sees
+	// the new IDs with the old flag); put back if nothing changed
+	renguin_team* data = renguin_current_team();
+	bool wasNotDumpable = data != NULL
+		&& __atomic_load_n(&data->not_dumpable, __ATOMIC_ACQUIRE);
+	if (data != NULL)
+		__atomic_store_n(&data->not_dumpable, true, __ATOMIC_RELEASE);
 	int64 result = set_ids(group, first, second, third, setAll);
-	if (result != 0)
+	if (result != 0) {
+		if (data != NULL) {
+			__atomic_store_n(&data->not_dumpable, wasNotDumpable,
+				__ATOMIC_RELEASE);
+		}
 		return result;
+	}
 	bool changed;
 	{
 		TeamLocker teamLocker(team);
@@ -159,9 +171,8 @@ set_ids_and_dumpable(bool group, uint64 first, uint64 second, uint64 third,
 			|| before[2] != (group ? team->saved_set_gid
 				: team->saved_set_uid);
 	}
-	renguin_team* data = renguin_current_team();
-	if (changed && data != NULL)
-		__atomic_store_n(&data->not_dumpable, true, __ATOMIC_RELEASE);
+	if (!changed && data != NULL)
+		__atomic_store_n(&data->not_dumpable, wasNotDumpable, __ATOMIC_RELEASE);
 	return 0;
 }
 
