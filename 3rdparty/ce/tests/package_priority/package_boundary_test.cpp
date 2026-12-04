@@ -45,7 +45,9 @@
 	prints only the old state's path) and cleanup.keeps_restore_point (a
 	clean-up with keep 1 after more home transactions leaves the labelled
 	state; .note_lost: a labelled state whose note was emptied is still
-	kept for its renga-replaced file). The image's repository
+	kept for its renga-replaced file); PR 5: cleanup.keep_n_restore_points
+	(the settings file's keep_restore_points limits the labelled states
+	kept). The image's repository
 	configurations are moved aside while the test runs (and back in
 	clean_up()), so only the test repositories are seen; updates name their
 	packages, so the image's own packages are never touched; full-sync is
@@ -773,6 +775,25 @@ test_restore_point()
 		"after (want the two labelled ones and the newest)",
 		labelled.empty() ? "none" : labelled.c_str(),
 		lostKept ? "kept" : "removed", (int)after.size());
+
+	// cleanup.keep_n_restore_points (M-4 PR 5): with "keep_restore_points
+	// 1" in the switch's settings file (as Control Panel writes it) the
+	// clean-up keeps only the newest labelled state
+	bool written = write_file(kSettingsFile, "guard on\nkeep_restore_points "
+		"1\n");
+	error = clean_up_home_states(1);
+	std::vector<std::string> afterKeep = states(kHomePackages);
+	unlink(kSettingsFile);
+	bool newestKept = !labelled2.empty() && std::find(afterKeep.begin(),
+		afterKeep.end(), labelled2) != afterKeep.end();
+	bool oldestGone = !labelled.empty() && std::find(afterKeep.begin(),
+		afterKeep.end(), labelled) == afterKeep.end();
+	report("cleanup.keep_n_restore_points", written && error == B_OK
+			&& newestKept && oldestGone && afterKeep.size() == 2,
+		"keep_restore_points 1: clean-up %s; newest labelled %s %s, oldest "
+		"%s %s; %d states after (want 2)", strerror(error),
+		labelled2.c_str(), newestKept ? "kept" : "removed", labelled.c_str(),
+		oldestGone ? "removed" : "kept", (int)afterKeep.size());
 }
 
 
