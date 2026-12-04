@@ -1507,7 +1507,17 @@ tmpfsmeta_inside(void)
 		cexpect(first > 0 && first < 6000, 1, what);
 		snprintf(what, sizeof(what), "%s: removed", kWhat[kind]);
 		cexpect(unfill_meta(kind, first), 0, what);
-		int second = fill_meta(kind, kCap, &error);
+		// Haiku frees a removed node in its vnode undertaker thread, a
+		// little later (a symbolic link's target is charged to its node):
+		// up to two seconds for the memory to come back
+		int second = 0;
+		for (int attempt = 0; attempt < 20; attempt++) {
+			second = fill_meta(kind, kCap, &error);
+			if (second >= first - first / 10 || error != -ENOSPC)
+				break;
+			unfill_meta(kind, second);
+			usleep(100000);
+		}
 		snprintf(what, sizeof(what), "%s: ENOSPC again", kWhat[kind]);
 		cexpect(error, -ENOSPC, what);
 		snprintf(what, sizeof(what), "%s: the removal gave it back (%d, "
