@@ -364,8 +364,9 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 		free_thread_data(teamData, data);
 		return renguin_encode(id);
 	}
-	// Both TIDs are in memory shared with the new thread.
-	int32 tid = id;
+	// Both TIDs are in memory shared with the new thread. R4: as the
+	// team's PID namespace numbers it.
+	int32 tid = renguin_pid_view(id);
 	if ((flags & LX_CLONE_PARENT_SETTID) != 0)
 		renguin_copy_out(parentTid, &tid, sizeof(tid));
 	if ((flags & LX_CLONE_CHILD_SETTID) != 0)
@@ -462,8 +463,7 @@ renguin_sys_clone3(uint64 userArgs, uint64 size)
 		|| (args.stack == 0) != (args.stack_size == 0)) {
 		return -LX_EINVAL;
 	}
-	if ((args.flags & (LX_CLONE_PIDFD | LX_CLONE_CLEAR_SIGHAND
-			| LX_CLONE_INTO_CGROUP)) != 0
+	if ((args.flags & (LX_CLONE_CLEAR_SIGHAND | LX_CLONE_INTO_CGROUP)) != 0
 		|| args.set_tid_size != 0) {
 		dprintf("renguin: team %" B_PRId32 ": clone3 flags %#" B_PRIx64
 			" not supported\n", thread_get_current_thread()->team->id,
@@ -481,8 +481,12 @@ renguin_sys_clone3(uint64 userArgs, uint64 size)
 
 	// R2: the namespace flags first (renguin_clone() checks them before
 	// it tells a thread from a process)
+	// R4: CLONE_PIDFD's descriptor goes to args.pidfd
+	if ((args.flags & LX_CLONE_PIDFD) != 0 && args.pidfd == 0)
+		return -LX_EFAULT;
 	return renguin_clone(args.flags | (args.exit_signal & LX_CSIGNAL),
-		stackTop, args.parent_tid, args.child_tid, args.tls, true);
+		stackTop, args.parent_tid, args.child_tid, args.tls, true,
+		(args.flags & LX_CLONE_PIDFD) != 0 ? args.pidfd : 0);
 }
 
 
@@ -518,7 +522,7 @@ renguin_thread_entering_userspace(Thread* thread, bool forked)
 	// glibc passes &THREAD_SELF->tid for CLONE_CHILD_SETTID and relies on it
 	// (raise(), pthread_self()->tid).
 	if (teamData->fork_set_child_tid != 0) {
-		int32 tid = thread->id;
+		int32 tid = renguin_self_tid(thread);
 		renguin_copy_out(teamData->fork_set_child_tid, &tid, sizeof(tid));
 		teamData->fork_set_child_tid = 0;
 	}
@@ -628,8 +632,12 @@ renguin_thread_exit(status_t status)
 	renguin_thread* data = (renguin_thread*)thread->personality_data;
 
 	if (data != NULL) {
-		if (data->robust_list != 0)
-			exit_robust_list(data->robust_list, thread->id, thread->team->id);
+		if (data->robust_list != 0) {
+			// R4: the owner TID in the futex words is the one the team's
+			// PID namespace gave the thread
+			exit_robust_list(data->robust_list, renguin_self_tid(thread),
+				thread->team->id);
+		}
 
 		if (data->clear_child_tid != 0) {
 			int32 zero = 0;
@@ -643,6 +651,8 @@ renguin_thread_exit(status_t status)
 		if (teamData != NULL)
 			free_thread_data(teamData, data);
 	}
+	// R4: the thread's numbers in PID namespaces go with it
+	renguin_pidns_thread_gone(thread->id);
 
 	if (thread == thread->team->main_thread) {
 		static int32 sLogged = 0;
@@ -668,7 +678,7 @@ renguin_sys_set_tid_address(uint64 tidptr)
 	renguin_thread* data = renguin_current_thread_data(true);
 	if (data != NULL)
 		data->clear_child_tid = (addr_t)tidptr;
-	return thread_get_current_thread()->id;
+	return renguin_self_tid(thread_get_current_thread());
 }
 
 

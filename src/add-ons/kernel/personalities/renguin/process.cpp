@@ -136,6 +136,10 @@ signal_status(status_t status)
 int64
 renguin_sys_getpid()
 {
+	// R4: the team's number in its PID namespace (its ID in the first)
+	renguin_team* data = renguin_current_team();
+	if (data != NULL && data->pidns != NULL)
+		return data->ns_pid;
 	return thread_get_current_thread()->team->id;
 }
 
@@ -143,13 +147,15 @@ renguin_sys_getpid()
 int64
 renguin_sys_gettid()
 {
-	return thread_get_current_thread()->id;
+	return renguin_self_tid(thread_get_current_thread());
 }
 
 
 int64
 renguin_sys_getppid()
 {
+	if (renguin_pidns_active())
+		return renguin_pid_parent_view();
 	return signal_status(_user_process_info(0, PARENT_ID));
 }
 
@@ -700,11 +706,30 @@ log_signal_send(const char* call, int64 target, int64 signal)
 int64
 renguin_sys_kill(int64 pid, int64 signal)
 {
+	pid = (int32)pid;	// Linux's pid_t: the low 32 bits of the register
 	int haikuSignal = 0;
 	if (signal != 0) {
 		haikuSignal = renguin_signal_to_haiku((int)signal);
 		if (haikuSignal == 0)
 			return -LX_EINVAL;
+	}
+
+	// R4: inside a PID namespace, kill() reaches the namespace's teams
+	// only: a pid is its number there, and 0, -1 and -pgrp are the
+	// namespace's members (kill_something_info()). Its pid 1 drops what it
+	// has no handler for.
+	if (renguin_pidns_active()) {
+		log_signal_send("kill", pid, signal);
+		if (pid <= 0) {
+			return renguin_pidns_kill_many((int32)pid, haikuSignal,
+				(int)signal);
+		}
+		int32 host = renguin_pid_host((int32)pid);
+		if (host < 0)
+			return -LX_ESRCH;
+		if (renguin_pidns_init_ignores(host, (int)signal))
+			return 0;
+		pid = host;
 	}
 
 	// As in libroot's kill(): 0 means our own process group, which Haiku's
@@ -721,6 +746,8 @@ renguin_sys_kill(int64 pid, int64 signal)
 int64
 renguin_sys_tgkill(int64 tgid, int64 tid, int64 signal)
 {
+	tgid = (int32)tgid;
+	tid = (int32)tid;
 	if (tid <= 0 || (tgid <= 0 && tgid != -1))
 		return -LX_EINVAL;
 
@@ -732,6 +759,27 @@ renguin_sys_tgkill(int64 tgid, int64 tid, int64 signal)
 	}
 
 	log_signal_send(tgid == -1 ? "tkill" : "tgkill", tid, signal);
+
+	// R4: both IDs are numbers of the caller's PID namespace
+	if (renguin_pidns_active()) {
+		int32 hostThread = renguin_pid_host((int32)tid);
+		if (hostThread < 0)
+			return -LX_ESRCH;
+		if (tgid != -1) {
+			int32 hostTeam = renguin_pid_host((int32)tgid);
+			if (hostTeam < 0)
+				return -LX_ESRCH;
+			tgid = hostTeam;
+		}
+		tid = hostThread;
+		Thread* target = Thread::Get((thread_id)tid);
+		if (target == NULL)
+			return -LX_ESRCH;
+		team_id targetTeam = target->team->id;
+		target->ReleaseReference();
+		if (renguin_pidns_init_ignores(targetTeam, (int)signal))
+			return 0;
+	}
 
 	// tgkill checks that the thread is in the given thread group; tkill
 	// (tgid == -1) does not.

@@ -110,6 +110,8 @@ struct renguin_fork_request {
 		// R2: clone(CLONE_NEWUSER)'s new namespace for the child, or NULL
 	struct renguin_mntns* mntns;
 		// R3a: clone(CLONE_NEWNS)'s new mount namespace, or NULL
+	struct renguin_pidns* pidns;
+		// R4: clone(CLONE_NEWPID)'s new PID namespace, or NULL
 };
 
 
@@ -179,6 +181,17 @@ renguin_team_forked(Team* parent, Team* child)
 		data->start_generation = 0;
 		if (request != NULL && request->mntns != NULL)
 			data->initial_confinement.namespaced = true;
+
+		// R4: and its PID namespace: its parent's pid_for_children, or the
+		// one clone(CLONE_NEWPID) made, where it gets its numbers now
+		if (renguin_pidns_forked(parent, child, data, parentData,
+				request != NULL ? request->pidns : NULL) != B_OK) {
+			renguin_mntns_team_gone(child->id);
+			renguin_userns_team_gone(child->id);
+			renguin_confinement_put(&data->initial_confinement);
+			free(data);
+			return B_NO_MEMORY;
+		}
 	}
 
 	// Area and image IDs differ in the child. The heap area is at the same
@@ -242,7 +255,7 @@ renguin_clone_namespace_check(uint64 flags, bool clone3)
 		return -LX_EINVAL;
 	}
 	uint64 later = LX_CLONE_NEWCGROUP | LX_CLONE_NEWUTS
-		| LX_CLONE_NEWIPC | LX_CLONE_NEWPID | LX_CLONE_NEWNET;
+		| LX_CLONE_NEWIPC | LX_CLONE_NEWNET;
 	if (clone3)
 		later |= LX_CLONE_NEWTIME;
 	if ((flags & later) != 0)
@@ -255,17 +268,30 @@ int64
 renguin_sys_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	uint64 childTid, uint64 tls)
 {
-	return renguin_clone(flags, newStack, parentTid, childTid, tls, false);
+	// R4: clone()'s CLONE_PIDFD returns the descriptor where parent_tid
+	// points, so the two cannot be asked for together (copy_process())
+	if ((flags & LX_CLONE_PIDFD) != 0
+		&& (flags & LX_CLONE_PARENT_SETTID) != 0) {
+		return -LX_EINVAL;
+	}
+	return renguin_clone(flags, newStack, parentTid, childTid, tls, false,
+		(flags & LX_CLONE_PIDFD) != 0 ? parentTid : 0);
 }
 
 
 int64
 renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
-	uint64 childTid, uint64 tls, bool clone3)
+	uint64 childTid, uint64 tls, bool clone3, uint64 pidfdAddress)
 {
 	int64 checked = renguin_clone_namespace_check(flags, clone3);
 	if (checked != 0)
 		return checked;
+	// R4: CLONE_PIDFD with CLONE_THREAD or CLONE_DETACHED is EINVAL
+	// (Linux 6.1, before PIDFD_THREAD)
+	if ((flags & LX_CLONE_PIDFD) != 0
+		&& (flags & (LX_CLONE_THREAD | LX_CLONE_DETACHED)) != 0) {
+		return -LX_EINVAL;
+	}
 	if (renguin_is_thread_clone(flags))
 		return renguin_clone_thread(flags, newStack, parentTid, childTid, tls);
 
@@ -282,7 +308,7 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	uint64 supported = LX_CLONE_VFORK | LX_CLONE_PARENT_SETTID
 		| LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID | LX_CLONE_DETACHED
 		| LX_CLONE_UNTRACED | LX_CLONE_PTRACE | LX_CLONE_NEWUSER
-		| LX_CLONE_NEWNS;
+		| LX_CLONE_NEWNS | LX_CLONE_NEWPID | LX_CLONE_PIDFD;
 	if (vforkSpawn)
 		supported |= LX_CLONE_VM;
 	if ((cloneFlags & ~supported) != 0) {
@@ -332,14 +358,48 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 		~MountNamespacePutter() { renguin_mntns_put(ns); }
 	} mountNamespacePutter = { newMountNamespace };
 
+	// R4: CLONE_NEWPID makes the child's PID namespace now, below the
+	// caller's pid_for_children, owned by the child's user namespace (with
+	// CAP_SYS_ADMIN there); the child is its pid 1
+	renguin_pidns* newPidNamespace = NULL;
+	if ((cloneFlags & LX_CLONE_NEWPID) != 0) {
+		renguin_team* data = renguin_current_team();
+		int64 created = renguin_pidns_create_for_clone(
+			newNamespace != NULL ? newNamespace
+				: data != NULL ? data->userns : NULL,
+			&newPidNamespace);
+		if (created != 0)
+			return created;
+	}
+	struct PidNamespacePutter {
+		renguin_pidns* ns;
+		~PidNamespacePutter() { renguin_pidns_put(ns); }
+	} pidNamespacePutter = { newPidNamespace };
+
+	// R4: no team is made in a namespace whose pid 1 has exited (checked
+	// here: a fork hook that fails would leave the half-made team behind)
+	int64 forkCheck = renguin_pidns_fork_check(newPidNamespace);
+	if (forkCheck != 0)
+		return forkCheck;
+
+	// R4: CLONE_PIDFD's address must take an int before the child exists,
+	// as Linux copies the descriptor out before the child can run
+	if (pidfdAddress != 0) {
+		int32 placeholder = -1;
+		if (renguin_copy_out(pidfdAddress, &placeholder, sizeof(placeholder))
+				!= B_OK) {
+			return -LX_EFAULT;
+		}
+	}
+
 	// The child resumes from a copy of this syscall frame
 	// (arch_store_fork_frame()). Give it the new stack, if any, and tell the
 	// fork hook what was asked for.
 	renguin_fork_request request = { cloneFlags, childTid, newNamespace,
-		newMountNamespace };
+		newMountNamespace, newPidNamespace };
 	renguin_thread* threadData = NULL;
 	if ((cloneFlags & (LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID
-			| LX_CLONE_NEWUSER | LX_CLONE_NEWNS)) != 0) {
+			| LX_CLONE_NEWUSER | LX_CLONE_NEWNS | LX_CLONE_NEWPID)) != 0) {
 		threadData = renguin_current_thread_data(true);
 		if (threadData == NULL)
 			return -LX_ENOMEM;
@@ -366,11 +426,17 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	if (child < 0)
 		return renguin_encode(child);
 
-	if ((cloneFlags & LX_CLONE_PARENT_SETTID) != 0) {
-		int32 tid = child;
-		renguin_copy_out(parentTid, &tid, sizeof(tid));
+	// R4: a namespace's pid 1 is watched from now on; the parent sees the
+	// child by its number in the parent's own namespace
+	renguin_pidns_child_started(child);
+	int32 childView = renguin_pid_view(child);
+	if ((cloneFlags & LX_CLONE_PARENT_SETTID) != 0)
+		renguin_copy_out(parentTid, &childView, sizeof(childView));
+	if (pidfdAddress != 0) {
+		int32 pidfd = (int32)renguin_pidfd_for_child(child);
+		renguin_copy_out(pidfdAddress, &pidfd, sizeof(pidfd));
 	}
-	return child;
+	return childView;
 }
 
 
@@ -396,6 +462,7 @@ int64
 renguin_sys_wait4(int64 pid, uint64 statusPtr, uint64 options,
 	uint64 rusagePtr)
 {
+	pid = (int32)pid;	// Linux's pid_t: the low 32 bits of the register
 	if ((options & ~(uint64)(LX_WNOHANG | LX_WUNTRACED | LX_WCONTINUED
 			| LX_WNOTHREAD | LX_WALL | LX_WCLONE)) != 0) {
 		return -LX_EINVAL;
@@ -416,6 +483,15 @@ renguin_sys_wait4(int64 pid, uint64 statusPtr, uint64 options,
 		sizeof(team_usage_info));
 	if (userInfo == 0 || userUsage == 0)
 		return -LX_EFAULT;
+
+	// R4: inside a PID namespace the pid and group are its numbers; one
+	// it has no number for is no child of the caller
+	if (renguin_pidns_active() && (pid > 0 || pid < -1)) {
+		int32 host = renguin_pid_host((int32)(pid > 0 ? pid : -pid));
+		if (host < 0)
+			return -LX_ECHILD;
+		pid = pid > 0 ? host : -host;
+	}
 
 	// pid follows waitpid() conventions on both systems: > 0 one child, -1
 	// any child, 0 our process group, < -1 that process group.
@@ -477,7 +553,14 @@ renguin_sys_wait4(int64 pid, uint64 statusPtr, uint64 options,
 			return -LX_EFAULT;
 	}
 
-	return child;
+	// R4: the child as the caller's namespace numbers it; a waited-for
+	// child's numbers go
+	int32 childView = renguin_pid_view(child);
+	if (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED
+		|| info.si_code == CLD_DUMPED) {
+		renguin_pidns_reaped(child);
+	}
+	return childView;
 }
 
 
@@ -488,7 +571,7 @@ int64
 renguin_sys_waitid(int idType, int64 id, uint64 infoPtr, uint64 options,
 	uint64 rusagePtr)
 {
-	enum { LX_P_ALL = 0, LX_P_PID = 1, LX_P_PGID = 2 };
+	enum { LX_P_ALL = 0, LX_P_PID = 1, LX_P_PGID = 2, LX_P_PIDFD = 3 };
 	enum {
 		LX_WEXITED = 0x04, LX_WSTOPPED = 0x02, LX_WNOWAIT = 0x01000000
 	};
@@ -500,24 +583,53 @@ renguin_sys_waitid(int idType, int64 id, uint64 infoPtr, uint64 options,
 	}
 
 	thread_id child;
+	bool nonBlocking = false;
 	switch (idType) {
 		case LX_P_ALL:
 			child = -1;
 			break;
 		case LX_P_PID:
+		{
 			if (id <= 0)
 				return -LX_EINVAL;
-			child = (thread_id)id;
+			// R4: a number of the caller's PID namespace
+			int32 host = renguin_pid_host((int32)id);
+			if (host < 0)
+				return -LX_ECHILD;
+			child = (thread_id)host;
 			break;
+		}
 		case LX_P_PGID:
+		{
 			if (id < 0)
 				return -LX_EINVAL;
-			child = id == 0 ? 0 : -(thread_id)id;
+			int32 host = id == 0 ? 0 : renguin_pid_host((int32)id);
+			if (host < 0)
+				return -LX_ECHILD;
+			child = id == 0 ? 0 : -(thread_id)host;
 			break;
+		}
+		case LX_P_PIDFD:
+		{
+			// R4: the team a process descriptor refers to; with O_NONBLOCK
+			// on it, a child that has not changed state is EAGAIN (5.10)
+			if (id < 0 || id > 0x7fffffff)
+				return -LX_EBADF;
+			team_id team;
+			int64 status = renguin_pidfd_wait_target((int)id, &team,
+				&nonBlocking);
+			if (status != 0)
+				return status;
+			child = team;
+			break;
+		}
 		default:
-			// P_PIDFD: pidfds are not offered (COVERAGE.md)
 			return -LX_EINVAL;
 	}
+	if (nonBlocking && (options & LX_WNOHANG) == 0)
+		options |= LX_WNOHANG;
+	else
+		nonBlocking = false;
 
 	uint32 flags = 0;
 	if ((options & LX_WEXITED) != 0)
@@ -558,6 +670,8 @@ renguin_sys_waitid(int idType, int64 id, uint64 infoPtr, uint64 options,
 
 	pid_t result = _user_wait_for_child(child, flags,
 		(siginfo_t*)(addr_t)userInfo, (team_usage_info*)(addr_t)userUsage);
+	if (result == B_WOULD_BLOCK && nonBlocking)
+		return -LX_EAGAIN;
 	if (result == B_WOULD_BLOCK && (options & LX_WNOHANG) != 0) {
 		// nothing to report: Linux clears the siginfo (si_pid 0)
 		if (infoPtr != 0 && renguin_copy_out(infoPtr, &linuxInfo,
@@ -581,7 +695,7 @@ renguin_sys_waitid(int idType, int64 id, uint64 infoPtr, uint64 options,
 	if (linuxSignal == 0)
 		linuxSignal = LX_SIGKILL;
 	linuxInfo.signo = 17;		// SIGCHLD
-	linuxInfo.pid = info.si_pid;
+	linuxInfo.pid = renguin_pid_view(info.si_pid);
 	linuxInfo.uid = renguin_linux_id(info.si_uid);
 	linuxInfo.utime = usage.user_time / 10000;		// clock ticks (100 Hz)
 	linuxInfo.stime = usage.kernel_time / 10000;
@@ -621,6 +735,11 @@ renguin_sys_waitid(int idType, int64 id, uint64 infoPtr, uint64 options,
 		rusage[3] = usage.kernel_time % 1000000;
 		if (renguin_copy_out(rusagePtr, rusage, sizeof(rusage)) != B_OK)
 			return -LX_EFAULT;
+	}
+	// R4: a waited-for child's numbers go (not with WNOWAIT)
+	if ((options & LX_WNOWAIT) == 0 && (info.si_code == CLD_EXITED
+			|| info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED)) {
+		renguin_pidns_reaped(result);
 	}
 	return 0;
 }

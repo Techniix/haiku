@@ -2391,7 +2391,9 @@ control_to_haiku(renguin_scratch* scratch, uint64 control,
 				uidOK |= credentials.uid == renguin_linux_id(uids[i]);
 				gidOK |= credentials.gid == renguin_linux_gid(gids[i]);
 			}
-			if (credentials.pid != team->id || !uidOK || !gidOK)
+			// R4: the pid as the sender's PID namespace numbers it
+			if (credentials.pid != renguin_pid_view(team->id) || !uidOK
+				|| !gidOK)
 				return -LX_EPERM;
 			mapped = false;
 		} else if (header->cmsg_level == LX_SOL_IP
@@ -2481,6 +2483,8 @@ control_to_linux(uint64 haikuControl, socklen_t haikuLength, uint64 control,
 				memcpy(&credentials, data, sizeof(credentials));
 				credentials.uid = renguin_linux_id(credentials.uid);
 				credentials.gid = renguin_linux_gid(credentials.gid);
+				// R4: the pid as the receiver's PID namespace numbers it
+				credentials.pid = renguin_pid_view(credentials.pid);
 				data = (const uint8*)&credentials;
 			} else if (type == SCM_TIMESTAMP)
 				type = LX_SO_TIMESTAMP;
@@ -3250,6 +3254,7 @@ renguin_sys_getsockopt(int fd, int64 level, int64 option, uint64 value,
 				== B_OK) {
 			credentials.uid = renguin_linux_id(credentials.uid);
 			credentials.gid = renguin_linux_gid(credentials.gid);
+			credentials.pid = renguin_pid_view(credentials.pid);	// R4
 			renguin_copy_out(value, &credentials, sizeof(credentials));
 		}
 	}
