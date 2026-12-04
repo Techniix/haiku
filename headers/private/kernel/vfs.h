@@ -330,6 +330,8 @@ ssize_t		socket_sendmsg_kernel(int socket, const struct msghdr *message,
 				int flags);
 status_t	socket_getsockname_kernel(int socket, struct sockaddr *address,
 				socklen_t *_addressLength);
+status_t	socket_getsockopt_kernel(int socket, int level, int option,
+				void *value, socklen_t *_length);
 status_t	_user_getsockopt(int socket, int level, int option, void *value,
 				socklen_t *_length);
 status_t	_user_setsockopt(int socket, int level, int option,
