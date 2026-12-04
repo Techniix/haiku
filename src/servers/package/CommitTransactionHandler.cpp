@@ -199,6 +199,17 @@ CommitTransactionHandler::HandleRequest(BMessage* request)
 		throw Exception(B_TRANSACTION_BAD_REQUEST);
 	}
 
+	// Renga (M-4): only the daemon builds first-boot transactions
+	// (Volume::InitPackages() posts them to itself). In that mode packages
+	// are set up (users, groups, writable files, post-install scripts)
+	// without any activation change and without the boundary check, so a
+	// client may not ask for it.
+	if (transaction.FirstBootProcessing() && request->IsSourceRemote()) {
+		WARN("Bad package activation request: first boot processing "
+			"requested by a client\n");
+		throw Exception(B_TRANSACTION_BAD_REQUEST);
+	}
+
 	HandleRequest(transaction);
 }
 
@@ -442,7 +453,8 @@ CommitTransactionHandler::_ReadPackagesToActivate(
 	(Volume::InitPackages()). In that mode _ApplyChanges() moves no file
 	and changes no activation (it only sets up the packages), and
 	_ReadPackagesToActivate() accepts only packages already in the volume's
-	state, so a client that sets the flag cannot cross anything either. Not
+	state. HandleRequest(BMessage*) refuses the flag from a client (a remote
+	message), so only the daemon's own transaction uses it. Not
 	called for the no-transaction path of non-system roots
 	(HandleRequest()): files a user moved by hand on another volume.
 */

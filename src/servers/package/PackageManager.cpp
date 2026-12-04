@@ -30,6 +30,7 @@
 
 using BPackageKit::BManager::BPrivate::BAbortedByUserException;
 using BPackageKit::BManager::BPrivate::BFatalErrorException;
+using BPackageKit::BManager::BPrivate::BPackageBoundaryException;
 using BPackageKit::BManager::BPrivate::BRepositoryBuilder;
 
 
@@ -42,7 +43,9 @@ PackageManager::PackageManager(Root* root, Volume* volume)
 	fSolverPackages(),
 	fPackagesAddedByUser(),
 	fPackagesRemovedByUser(),
-	fProblemWindow(NULL)
+	fProblemWindow(NULL),
+	fRengaRerun(false),
+	fRengaShownPairs()
 {
 }
 
@@ -86,8 +89,10 @@ PackageManager::HandleUserChanges()
 	} else {
 		// packages added and (possibly) remove -- manually add/remove those
 		// from the repository and use verify mode
+		// Renga (M-4): the rerun after "Replace anyway" solves with the
+		// repositories as they were when the question was asked
 		Init(B_ADD_INSTALLED_REPOSITORIES | B_ADD_REMOTE_REPOSITORIES
-			| B_REFRESH_REPOSITORIES);
+			| (fRengaRerun ? 0 : B_REFRESH_REPOSITORIES));
 
 		// disable and remove uninstalled packages
 		InstalledRepository& repository = InstallationRepository();
@@ -124,6 +129,16 @@ PackageManager::HandleUserChanges()
 
 		VerifyInstallation();
 	}
+}
+
+
+void
+PackageManager::SetRengaReplacementAnswer(const BStringList& overrideNames,
+	const BStringList& shownPairs)
+{
+	SetRengaBoundaryOverride(overrideNames);
+	fRengaRerun = true;
+	fRengaShownPairs = shownPairs;
 }
 
 
@@ -270,6 +285,27 @@ PackageManager::HandleProblems()
 void
 PackageManager::ConfirmChanges(bool fromMostSpecific)
 {
+	// Renga (M-4): "Replace anyway" confirms the pairs the window showed,
+	// not the names: if the rerun's plan would confirm any other pair, it
+	// is refused.
+	if (fRengaRerun) {
+		BStringList pairs = RengaConfirmations();
+		BStringList unseen;
+		for (int32 i = 0; i < pairs.CountStrings(); i++) {
+			if (!fRengaShownPairs.HasString(pairs.StringAt(i)))
+				unseen.Add(pairs.StringAt(i));
+		}
+		if (!unseen.IsEmpty()) {
+			BString message("The plan changed after the question: it would "
+				"now also replace or shadow Renga packages that were not "
+				"shown:\n");
+			for (int32 i = 0; i < unseen.CountStrings(); i++)
+				message << "  " << unseen.StringAt(i) << "\n";
+			message << "Nothing was changed.";
+			throw BPackageBoundaryException(message, BStringList(), unseen);
+		}
+	}
+
 	// Check whether there are any changes other than those made by the user.
 	_InitGui();
 	ResultWindow* window = new ResultWindow;

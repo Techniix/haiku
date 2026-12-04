@@ -459,21 +459,27 @@ Root::_ProcessNodeMonitorEvents(Volume* volume)
 	// package dropped into the packages directory that would replace or
 	// shadow a Renga package is refused like any other client's change,
 	// with the same question as Renga Depot. "Replace anyway" reruns the
-	// change with the override, which sends the confirmation pairs that
-	// _CheckPackageBoundary() checks. A refused package file stays in the
+	// change with the override and without refreshing the repositories,
+	// and only if its plan confirms no pair beyond those shown
+	// (PackageManager::ConfirmChanges()); the pairs go with the commit to
+	// _CheckPackageBoundary(). A refused package file stays in the
 	// directory, not activated, and the activation file is written if it
 	// is missing, so that it is not activated at the next boot either.
 	BStringList rengaOverride;
+	BStringList rengaShownPairs;
 	for (int32 attempt = 0; attempt < 2; attempt++) {
 		try {
 			PackageManager packageManager(this, volume);
-			if (!rengaOverride.IsEmpty())
-				packageManager.SetRengaBoundaryOverride(rengaOverride);
+			if (attempt > 0) {
+				packageManager.SetRengaReplacementAnswer(rengaOverride,
+					rengaShownPairs);
+			}
 			packageManager.HandleUserChanges();
 		} catch (BPackageBoundaryException& exception) {
 			if (attempt == 0 && !exception.OverrideNames().IsEmpty()) {
 				if (_AskRengaReplacement(exception.Message())) {
 					rengaOverride = exception.OverrideNames();
+					rengaShownPairs = exception.ConfirmationPairs();
 					continue;
 				}
 			} else

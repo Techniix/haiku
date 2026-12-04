@@ -16,6 +16,8 @@
 		cetestdrenga-2-1    vendor "Haiku Project", another packager: the
 		                    foreign build of the same name
 		cetestdfree-1-1     foreign, unrelated
+		cetestdscript-1-1   foreign, a post-install script that leaves a
+		                    marker file
 
 	Checks (system location unless noted):
 		daemon.backstop.unrelated_allowed   activating an unrelated foreign
@@ -44,6 +46,11 @@
 		                                    Renga) without a confirmation
 		daemon.backstop.switch_off          "guard off" in the settings
 		                                    file: no confirmation, accepted
+		daemon.backstop.client_first_boot   a client's message with the
+		                                    first-boot flag naming an
+		                                    installed package: refused
+		                                    (bad request), its post-install
+		                                    script does not run again
 		daemon.backstop.cleaned_up          the test packages are gone
 
 	The settings file is saved and restored. Everything the test creates is
@@ -97,6 +104,8 @@ static const char* kSavedSettings = "/tmp/ce-pkg-daemon-backstop.settings";
 static const char* kRenga = "cetestdrenga-1-100-any.hpkg";
 static const char* kForeign = "cetestdrenga-2-1-any.hpkg";
 static const char* kFree = "cetestdfree-1-1-any.hpkg";
+static const char* kScript = "cetestdscript-1-1-any.hpkg";
+static const char* kScriptMarker = "/tmp/ce-pkg-daemon-backstop.ran";
 
 static int sFailures = 0;
 
@@ -172,6 +181,45 @@ count_states()
 }
 
 
+//! cetestdscript-1-1: its post-install script touches kScriptMarker.
+static bool
+make_script_package(std::string& error)
+{
+	std::string content = std::string(kWorkDir) + "/content-cetestdscript";
+	std::string script = content + "/boot/post-install/cetestdscript.sh";
+	if (run("mkdir -p " + content + "/boot/post-install") != 0
+		|| !write_file(script, std::string("#!/bin/sh\ntouch ")
+			+ kScriptMarker + "\n")
+		|| run("chmod 755 " + script) != 0) {
+		error = "cannot write the post-install script";
+		return false;
+	}
+	const char* info =
+		"name\t\t\tcetestdscript\n"
+		"version\t\t\t1-1\n"
+		"architecture\tany\n"
+		"summary\t\t\t\"Renga harness test package\"\n"
+		"description\t\t\"Only used by the pkg_boundary daemon test.\"\n"
+		"packager\t\t\"A porter <porter@renga.invalid>\"\n"
+		"vendor\t\t\t\"Haiku Project\"\n"
+		"copyrights\t\t\"2026 Renga contributors\"\n"
+		"licenses\t\t\"MIT\"\n"
+		"provides {\n\tcetestdscript = 1\n}\n"
+		"post-install-scripts {\n\t\"boot/post-install/cetestdscript.sh\"\n"
+		"}\n";
+	if (!write_file(content + "/.PackageInfo", info)) {
+		error = "cannot write .PackageInfo";
+		return false;
+	}
+	if (run("package create -q -C " + content + " " + kWorkDir + "/"
+			+ kScript + " >/dev/null 2>&1") != 0) {
+		error = "package create cetestdscript";
+		return false;
+	}
+	return true;
+}
+
+
 static bool
 make_package(const char* name, const char* version, const char* vendor,
 	const char* packager, const char* provides, std::string& error)
@@ -216,7 +264,10 @@ make_package(const char* name, const char* version, const char* vendor,
 enum ConfirmationMode {
 	NO_CONFIRMATION,
 	PAIR,
-	OLD_CLIENT
+	OLD_CLIENT,
+	FIRST_BOOT_CLIENT
+		// a hand-made message with the first-boot flag; \a activate names
+		// a package already in the packages directory (nothing is copied)
 };
 
 
@@ -248,19 +299,20 @@ commit(BPackageInstallationLocation location, const char* activate,
 	std::string transactionDirectory = directoryPath.Path() != NULL
 		? directoryPath.Path() : "";
 
-	if (activate != NULL) {
+	if (activate != NULL && mode != FIRST_BOOT_CLIENT) {
 		if (run(std::string("cp ") + kWorkDir + "/" + activate + " "
 				+ transactionDirectory + "/") != 0) {
 			detail = "cannot copy the package into the transaction";
 			run("rm -rf " + transactionDirectory);
 			return B_ERROR;
 		}
-		transaction.AddPackageToActivate(activate);
 	}
+	if (activate != NULL)
+		transaction.AddPackageToActivate(activate);
 	if (deactivate != NULL)
 		transaction.AddPackageToDeactivate(deactivate);
 
-	if (mode == OLD_CLIENT) {
+	if (mode == OLD_CLIENT || mode == FIRST_BOOT_CLIENT) {
 		// what a client built against upstream's libpackage sends
 		BMessage request(BPackageKit::BPrivate::B_MESSAGE_COMMIT_TRANSACTION);
 		request.AddInt32("location", transaction.Location());
@@ -269,6 +321,8 @@ commit(BPackageInstallationLocation location, const char* activate,
 			transaction.TransactionDirectoryName());
 		request.AddStrings("activate", transaction.PackagesToActivate());
 		request.AddStrings("deactivate", transaction.PackagesToDeactivate());
+		if (mode == FIRST_BOOT_CLIENT)
+			request.AddBool("first boot processing", true);
 		BMessenger daemon(B_PACKAGE_DAEMON_APP_SIGNATURE);
 		BMessage reply;
 		error = daemon.SendMessage(&request, &reply);
@@ -356,7 +410,7 @@ clean_up()
 {
 	BCommitTransactionResult result;
 	std::string detail;
-	const char* files[] = { kForeign, kRenga, kFree };
+	const char* files[] = { kForeign, kRenga, kFree, kScript };
 	for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
 		if (active(files[i], kHomePackages)) {
 			commit(B_PACKAGE_INSTALLATION_LOCATION_HOME, NULL, files[i],
@@ -368,6 +422,7 @@ clean_up()
 		}
 	}
 	run(std::string("rm -rf ") + kWorkDir);
+	unlink(kScriptMarker);
 }
 
 
@@ -426,7 +481,8 @@ test_backstop()
 			"A porter <porter@renga.invalid>", "\tlib:libcetestdrenga = 2",
 			error)
 		&& make_package("cetestdfree", "1-1", "Haiku Project",
-			"A porter <porter@renga.invalid>", "", error);
+			"A porter <porter@renga.invalid>", "", error)
+		&& make_script_package(error);
 	BCommitTransactionResult result;
 	std::string detail;
 	if (made) {
@@ -515,6 +571,28 @@ test_backstop()
 	report("daemon.backstop.switch_off", switchedOff,
 		"guard off, no confirmation: %s",
 		detail.empty() ? describe(result).c_str() : detail.c_str());
+
+	// first-boot processing is the daemon's own: a client asking for it
+	// with an installed package would run its setup and scripts again
+	status = commit(B_PACKAGE_INSTALLATION_LOCATION_SYSTEM, kScript, NULL,
+		NO_CONFIRMATION, NULL, result, detail);
+	bool installed = status == B_OK && result.Error() == B_TRANSACTION_OK
+		&& active(kScript);
+	unlink(kScriptMarker);
+	if (installed) {
+		status = commit(B_PACKAGE_INSTALLATION_LOCATION_SYSTEM, kScript, NULL,
+			FIRST_BOOT_CLIENT, NULL, result, detail);
+		bool ran = exists(kScriptMarker);
+		report("daemon.backstop.client_first_boot", status == B_OK
+			&& result.Error() == B_TRANSACTION_BAD_REQUEST && !ran,
+			"%s; post-install script %s",
+			detail.empty() ? describe(result).c_str() : detail.c_str(),
+			ran ? "ran again" : "did not run");
+	} else {
+		report("daemon.backstop.client_first_boot", false,
+			"cetestdscript-1-1 not installed: %s",
+			detail.empty() ? describe(result).c_str() : detail.c_str());
+	}
 }
 
 
@@ -529,6 +607,7 @@ main()
 	clean_up();
 
 	bool clean = !active(kRenga) && !active(kForeign) && !active(kFree)
+		&& !active(kScript) && !exists(kScriptMarker)
 		&& !active(kForeign, kHomePackages) && !exists(kWorkDir)
 		&& !exists(kSavedSettings);
 	report("daemon.backstop.cleaned_up", clean, "%s", clean
