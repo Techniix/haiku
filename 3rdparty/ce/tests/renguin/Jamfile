@@ -155,6 +155,10 @@ programs += [ RenguinLinuxProgram libc-ptrace : libc-ptrace.c : libc
 # the zygote's clone() and maps, chroot() to /proc/self/fdinfo/.
 programs += [ RenguinLinuxProgram libc-chromens : libc-chromens.c : libc
 	: -static -pthread ] ;
+# fix/seccomp-ptrace-recheck: a tracer's rewrite at the syscall-enter-stop
+# is what the seccomp filters see, from eight threads under load.
+programs += [ RenguinLinuxProgram libc-seccomp-ptrace : libc-seccomp-ptrace.c
+	: libc : -static -pthread ] ;
 # batch 17 (R6): Chromium's sandbox from the outside (chrome://sandbox over
 # the DevTools pipe; a renderer's forbidden call made through ptrace), for
 # renguin_test chrome.sandbox_* in images with the Chromium layer.
