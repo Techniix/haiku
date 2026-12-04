@@ -103,6 +103,12 @@ public:
 	off_t SizeLimit() const { return fSizeLimit; }
 	status_t ChargeData(off_t bytes);
 	void UnchargeData(off_t bytes);
+	// Renga (batch 17, R3b security review): the kernel memory of a
+	// directory entry and its name, of an attribute and its name, and of a
+	// symbolic link's target counts against the same limits, in bytes;
+	// \a force charges past them (a rename's undo)
+	static const off_t kMetaOverhead = 128;	// tree and table nodes
+	status_t ChargeMeta(off_t bytes, bool force = false);
 
 	dev_t GetID() const { return fVolume != NULL ? fVolume->id : -1; }
 	fs_volume* FSVolume() const { return fVolume; }
@@ -205,6 +211,7 @@ private:
 	off_t					fNodeCharge;
 	int64					fNodeBytes;
 	bool					fGroupActive;
+	bool					fRootPublished;
 };
 
 

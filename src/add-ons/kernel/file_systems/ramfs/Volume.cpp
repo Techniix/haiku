@@ -148,7 +148,8 @@ Volume::Volume(fs_volume* volume)
 	fGroupLimit(0),
 	fNodeCharge(0),
 	fNodeBytes(0),
-	fGroupActive(false)
+	fGroupActive(false),
+	fRootPublished(false)
 {
 	rw_lock_init(&fLocker, "ramfs volume");
 	recursive_lock_init(&fListenersLock, "ramfs listeners");
@@ -223,6 +224,7 @@ Volume::Mount(uint32 flags, off_t sizeLimit, mode_t rootMode,
 			fRootDirectory->SetMode(rootMode != 0 ? rootMode & 07777
 				: S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH);
 			error = PublishVNode(fRootDirectory);
+			fRootPublished = error == B_OK;
 		} else
 			SET_ERROR(error, B_NO_MEMORY);
 	}
@@ -251,9 +253,12 @@ Volume::Unmount()
 		// Renga (batch 17, R3b): give up the root's vnode reference the
 		// volume owns (publish_vnode()); PutVNode() is a no-op once
 		// fMounted is false, so it never was, and the VFS kept the root
-		// vnode of an unmounted ramfs (KDEBUG: ~fs_mount()'s assertion)
-		if (fVolume != NULL)
+		// vnode of an unmounted ramfs (KDEBUG: ~fs_mount()'s assertion).
+		// Only a published root has one (security review: Mount() cleans
+		// up here after PublishVNode() failed)
+		if (fVolume != NULL && fRootPublished)
 			put_vnode(fVolume, fRootDirectory->GetID());
+		fRootPublished = false;
 		// deleting the root directory destroys the complete hierarchy
 		delete fRootDirectory;
 		fRootDirectory = NULL;
@@ -336,6 +341,20 @@ Volume::ChargeData(off_t bytes)
 		atomic_add64(&fUsedBytes, -bytes);
 		return B_DEVICE_FULL;
 	}
+	return B_OK;
+}
+
+
+status_t
+Volume::ChargeMeta(off_t bytes, bool force)
+{
+	if (!force)
+		return ChargeData(bytes);
+	if (bytes <= 0)
+		return B_OK;
+	atomic_add64(&fUsedBytes, bytes);
+	if (fGroupActive)
+		atomic_add64(&sGroupUsed, bytes);
 	return B_OK;
 }
 

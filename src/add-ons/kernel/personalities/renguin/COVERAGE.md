@@ -185,9 +185,9 @@ message queues (`mq_*`), which Renga has natively and only need mapping; `copy_f
   user namespace; a root position by vnode), `mprotect()` adding `PROT_EXEC` to a mapping of a
   `noexec` file `EACCES`. Labelled: `MS_SHARED` and `MS_UNBINDABLE` are `EINVAL`; `mount()` and
   `pivot_root()` in the first table are `EPERM`; `..` from a descriptor under no mount of the
-  table stays there (its flags are the first table's, as on Linux); `pivot_root()` moves only the
-  caller's root and working directory; a remount of a tmpfs's own options is `EPERM`; the device
-  allowlist of section 6.2 comes with R5.
+  table stays there (its flags are the first table's, as on Linux); a tmpfs counts names,
+  attributes and link targets against `size=` (Linux: `nr_inodes`); a remount of a tmpfs's own
+  options is `EPERM`; the device allowlist of section 6.2 comes with R5.
 - **Hard links on BFS are copies** (batch 11, switch `hardlink_copy` in the
   renguin driver settings and the Renguin Manager, on): BFS has no hard
   links, so `link()`/`linkat()` there copy the file (contents, mode, owner,

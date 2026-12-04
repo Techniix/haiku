@@ -760,7 +760,10 @@ mounted in its mount namespace (Linux's `mount_too_revealing()`).
   memory) and `mode=`; `nr_inodes=0`; anything else `EINVAL`. The default size is half the memory,
   and all of Renguin's tmpfs, devpts and mqueue volumes together are held to half the memory too,
   each file counting 512 bytes of kernel structures (Linux bounds them by the memory cgroup, which
-  Renga lacks). The volume goes with its last mount; while an open file or a working directory is
+  Renga lacks). Security review of R3b: every name (also a hard link's), every attribute (also one
+  with an empty value) with its name, and every symbolic link's target count against `size=` and
+  that budget by their length, and come back when removed; before, `link()` and empty attributes
+  cost nothing, so a loop of them grew the kernel heap without bound. The volume goes with its last mount; while an open file or a working directory is
   in it, a kernel daemon retries each second.
 - **`proc`** of the team's PID namespace, the one PID view until R4, under `mount_too_revealing()`
   (Linux 6.1's `mnt_already_visible()`: a whole proc mount without a locked mount on it, whose
@@ -778,8 +781,11 @@ mounted in its mount namespace (Linux's `mount_too_revealing()`).
 - **`mqueue`** of the team's IPC namespace: Renguin has no POSIX message queues yet (`mq_open()` is
   `ENOSYS`), so the directory is empty and nothing can be made in it (`EPERM`).
 - **`pivot_root()`**, Linux 6.1's checks and errors, the root's lock moved to the new root (so the
-  old root can be detached), the caller's root and its working directory, if it was the old root,
-  moved to the new root; bubblewrap's `pivot_root(".", ".")` then `umount2(".", MNT_DETACH)`.
+  old root can be detached), and the root and working directory of every team of the namespace
+  that were the old root moved to the new root (Linux's `chroot_fs_refs()`; security review of
+  R3b: before, only the caller's, so a sibling whose working directory or `chroot()` root was the
+  old root kept it after the detach, with the flags it was entered with); bubblewrap's
+  `pivot_root(".", ".")` then `umount2(".", MNT_DETACH)`.
   mountinfo's paths are rewritten for the new root.
 - **`umount2()`** goes onto the newest mount on the place it names, also for `.` (Linux's
   `LOOKUP_MOUNTPOINT`); `MNT_DETACH` takes the mounts below too, locked ones included, as Linux's
@@ -792,9 +798,14 @@ mounted in its mount namespace (Linux's `mount_too_revealing()`).
   descriptor or working directory from outside leads out of it, as on Linux, but never out of the
   namespace's table. `unshare(CLONE_NEWUSER)` of a chrooted team is `EPERM`.
 - **`mprotect()`** adding `PROT_EXEC` to a mapping of a file opened through a `noexec` mount is
-  `EACCES` (the area's maximum protection loses `B_EXECUTE_AREA`), as Linux's `VM_MAYEXEC`.
+  `EACCES` (the area's maximum protection lacks `B_EXECUTE_AREA`), as Linux's `VM_MAYEXEC`.
+  Security review of R3b: the area is created so (`vm_map_file_deny_execute()`); before, the bit was
+  dropped after `mmap()` had made it, and another thread's `mprotect()` in between succeeded.
 - The team's own `/proc/<pid>/exe`, `cwd` and `root` are followed in the middle of a path by vnode
   (`/proc/self/root/...`); `root` is the team's root position itself, so `..` stays there.
+  Security review of R3b: as Linux's `nd_jump_link()`, no magic link (these, `fd/<n>`, `ns/*`,
+  `map_files/*`) is followed by an `openat2()` walk with `RESOLVE_BENEATH` or `RESOLVE_IN_ROOT`, nor
+  with `RESOLVE_NO_XDEV` (its object is never in the `/proc` mount): `EXDEV`.
 
 **Read-only binds** refuse every write route with `EROFS`:
 
@@ -1308,10 +1319,11 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | A descriptor's or working directory's mount flags after a remount | The flags of the mount it was opened (or `chdir()`ed) through stay with it as they were then: a remount to rw does not lift them until the next `open()` or `chdir()` through the mount (R3b). A remount to read-only takes effect at once for walks from it inside the table | Linux keeps the mount and reads its flags at each use. Renguin records the flags in the open file description (spare `open_mode` bits); keeping the stricter ones is fail-closed. Section 4.3 |
 | `..` from a descriptor or working directory under no mount of the table | Stays there; the walk down has its own recorded flags, or the first table's (R3b) | Linux walks up the descriptor's own (older) namespace's tree, which Renguin does not keep. Section 4.3 |
 | `proc` mounts in a user namespace without a PID namespace of its own | Allowed under `mount_too_revealing()` (R3b) | Linux needs the user namespace to own the PID namespace; Renguin has none before R4, and the new mount shows only what a visible one already does. Section 4.3 |
-| `pivot_root()` and other teams | Only the caller's root and working directory move to the new root; teams whose root is the namespace's follow it anyway | Linux moves every process of the namespace whose root or working directory was the old root (`chroot_fs_refs()`). bubblewrap pivots with one team in the namespace. Section 4.3 |
 | Creating in an `mqueue` or `devpts` mount | `EPERM` for every name (`open(O_CREAT)` too) | Renguin has no POSIX message queues yet (`mq_open()` is `ENOSYS`); Linux's devpts says `EACCES` for `open(O_CREAT)`. Section 4.3 |
 | devpts modes and owners | Haiku's devfs modes; `ptmxmode=`, `mode=`, `gid=` are accepted and not shown | The ptys are Haiku's devices. Section 4.3 |
-| `tmpfs` size | Counted by file sizes in whole pages (a sparse file counts whole); all of Renguin's tmpfs together are held to half the memory; a remount of a tmpfs's own options is `EPERM` | Linux counts allocated pages and lets the owner remount `size=`; Renga has no memory cgroup. Section 4.3 |
+| `tmpfs` size | Counted by file sizes in whole pages (a sparse file counts whole), plus names, attributes and link targets by their length; all of Renguin's tmpfs together are held to half the memory; a remount of a tmpfs's own options is `EPERM` | Linux counts allocated pages, bounds names, links and attributes by `nr_inodes` (which Renguin does not keep: only `nr_inodes=0`), and lets the owner remount `size=`; Renga has no memory cgroup. Section 4.3 |
+| The tmpfs budget | One budget, half the memory, for all of Renguin's tmpfs, devpts and mqueue volumes of every user and sandbox together; one user namespace can use all of it, and the others' new files then get `ENOSPC` | Linux charges each tmpfs page to the memory cgroup of whoever wrote it; Renga has no memory cgroups, and a per-user-namespace share would need the owner carried down to ramfs's accounting (security review of R3b: left for the resource-limit work, not R3). Native programs and the rest of memory are not affected. Section 4.3 |
+| A devpts slave opened while its master closes | The walk finds `/dev/pts/<n>` and opens Haiku's slave by vnode microseconds later. If in between the master is closed, the entry pruned (once a second, or at the instance's next lookup or `ptmx` open) and the pty taken by another program's `/dev/ptmx` open (a native terminal's included), the open reaches that program's slave and its input and output | Linux's devpts dentry keeps the pty until the open is done. Closing the window means opening the slave through the instance's reference to the master instead of by number, through the walk's result; all three events must fall inside the window. Security review of R3b; until R5's device work. Section 4.3 |
 | `chroot()` inside a namespace to a `/proc` directory, `pivot_root()` with a `/proc` place | `EINVAL` | `/proc` entries have no vnode for a root position (Chromium chroots into `/proc/self/fdinfo/` in the first table, which the batch 14 chroot handles). Section 4.3 |
 | `mount()` and `pivot_root()` in the first table | `EPERM` for every caller | It is Haiku's tree. Section 4.3 |
 

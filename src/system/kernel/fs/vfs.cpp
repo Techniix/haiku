@@ -9977,6 +9977,54 @@ vfs_set_root_vnode(struct vnode* vnode)
 }
 
 
+/*!	Renga (batch 17, R3b security review): Linux's chroot_fs_refs() for the
+	team \a teamID: its I/O context's root and working directory, where they
+	are \a from, become \a to (Renguin's pivot_root() for the other teams of
+	a mount namespace). \a _cwdMoved says whether the working directory
+	did.
+*/
+status_t
+vfs_replace_team_dirs(team_id teamID, struct vnode* from, struct vnode* to,
+	bool* _cwdMoved)
+{
+	*_cwdMoved = false;
+	if (from == NULL || to == NULL || !S_ISDIR(to->Type()))
+		return B_BAD_VALUE;
+	Team* team = Team::Get(teamID);
+	if (team == NULL)
+		return B_BAD_TEAM_ID;
+	BReference<Team> teamReference(team, true);
+	TeamLocker teamLocker(team);
+	io_context* context = team->io_context;
+	if (context == NULL)
+		return B_BAD_TEAM_ID;
+	struct vnode* oldCwd = NULL;
+	struct vnode* oldRoot = NULL;
+	{
+		WriteLocker contextLocker(context->lock);
+		teamLocker.Unlock();
+		if (context->cwd == from) {
+			inc_vnode_ref_count(to);
+			oldCwd = context->cwd;
+			context->cwd = to;
+			*_cwdMoved = true;
+		}
+		rw_lock_write_lock(&sIOContextRootLock);
+		if (context->root == from) {
+			inc_vnode_ref_count(to);
+			oldRoot = context->root;
+			context->root = to;
+		}
+		rw_lock_write_unlock(&sIOContextRootLock);
+	}
+	if (oldCwd != NULL)
+		put_vnode(oldCwd);
+	if (oldRoot != NULL)
+		put_vnode(oldRoot);
+	return B_OK;
+}
+
+
 /*!	vfs_create_special_node() in the directory  directory, as  name
 	(a single component): AF_UNIX sockets bound inside a mount namespace.
 */

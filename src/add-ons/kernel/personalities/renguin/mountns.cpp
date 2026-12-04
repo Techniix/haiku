@@ -1053,6 +1053,89 @@ set_team_root(struct vnode* vnode, int32 mountID)
 }
 
 
+/*!	R3b (security review): pivot_root()'s chroot_fs_refs() for the other
+	teams of \a ns: a root position that was the old root (\a oldRoot in
+	the mount \a oldMountID) becomes the new root (NULL when the new root
+	is the namespace's own, \a newRoot in \a newMountID otherwise), and a
+	working directory or I/O context root that was the old root's vnode
+	becomes \a newRoot, recorded with \a newFlags. Otherwise such a team
+	would keep the old root, detached by bubblewrap right after the pivot,
+	with the flags it was entered with. The calling team does its own.
+*/
+static void
+members_pivoted(renguin_mntns* ns, struct vnode* oldRoot, int32 oldMountID,
+	bool toNamespaceRoot, struct vnode* newRoot, int32 newMountID,
+	uint32 newFlags)
+{
+	team_id self = thread_get_current_thread()->team->id;
+	team_id* teams = NULL;
+	int32 count = 0;
+	struct vnode** released = NULL;
+	int32 releasedCount = 0;
+	{
+		MutexLocker locker(sMembersLock);
+		int32 capacity = 0;
+		for (mntns_member* member = sMembers; member != NULL;
+				member = member->next) {
+			if (member->ns == ns && member->team != self)
+				capacity++;
+		}
+		if (capacity == 0)
+			return;
+		teams = (team_id*)malloc(capacity * sizeof(team_id));
+		released = (struct vnode**)malloc(capacity * sizeof(struct vnode*));
+		if (teams == NULL || released == NULL) {
+			locker.Unlock();
+			free(teams);
+			free(released);
+			dprintf("renguin: pivot_root: the namespace's other teams keep "
+				"their places (no memory)\n");
+			return;
+		}
+		for (mntns_member* member = sMembers; member != NULL;
+				member = member->next) {
+			if (member->ns != ns || member->team == self)
+				continue;
+			teams[count++] = member->team;
+			if (member->root_vnode != NULL
+				&& member->root_mount == oldMountID
+				&& same_node(member->root_vnode, oldRoot)) {
+				released[releasedCount++] = member->root_vnode;
+				member->root_vnode = toNamespaceRoot ? NULL : newRoot;
+				member->root_mount = toNamespaceRoot ? -1 : newMountID;
+				if (member->root_vnode != NULL)
+					vfs_acquire_vnode(member->root_vnode);
+			}
+		}
+	}
+	for (int32 i = 0; i < releasedCount; i++)
+		vfs_put_vnode(released[i]);
+	free(released);
+
+	dev_t oldDevice, newDevice;
+	ino_t oldNode, newNode;
+	node_ref_of(oldRoot, &oldDevice, &oldNode);
+	node_ref_of(newRoot, &newDevice, &newNode);
+	for (int32 i = 0; i < count; i++) {
+		bool cwdMoved;
+		if (vfs_replace_team_dirs(teams[i], oldRoot, newRoot, &cwdMoved)
+				!= B_OK || !cwdMoved) {
+			continue;
+		}
+		// the record goes with it, unless the team has chdir()ed since
+		MutexLocker locker(sMembersLock);
+		mntns_member* member = member_locked(teams[i]);
+		if (member != NULL && member->cwd_device == oldDevice
+			&& member->cwd_node == oldNode) {
+			member->cwd_device = newDevice;
+			member->cwd_node = newNode;
+			member->cwd_flags = newFlags;
+		}
+	}
+	free(teams);
+}
+
+
 status_t
 renguin_mntns_forked(team_id child, renguin_mntns* ns)
 {
@@ -1844,6 +1927,14 @@ follow_proc_link(walk_context& context, walk_pos& pos, const char* procPath,
 		vfs_put_vnode(object);
 		return B_LINK_LIMIT;
 	}
+	// security review of R3b: Linux's nd_jump_link() refuses a scoped walk
+	// (RESOLVE_BENEATH, RESOLVE_IN_ROOT) and, with RESOLVE_NO_XDEV, a jump
+	// into another mount (the object is never in this /proc mount): EXDEV
+	if ((context.flags & (RENGUIN_NS_BENEATH | RENGUIN_NS_IN_ROOT)) != 0
+		|| ((context.flags & RENGUIN_NS_NO_XDEV) != 0 && index != pos.mount)) {
+		vfs_put_vnode(object);
+		return EXDEV;
+	}
 	struct stat st;
 	if (!isLast && (node_stat(object, &st) != B_OK || !S_ISDIR(st.st_mode))) {
 		vfs_put_vnode(object);
@@ -2574,6 +2665,13 @@ proc_result(renguin_mntns* ns, ns_table* table, uint32 flags,
 		return B_LINK_LIMIT;
 	if ((flags & RENGUIN_NS_NO_MAGICLINKS) != 0 && magic)
 		return B_LINK_LIMIT;
+	// security review of R3b: a magic link is followed by nd_jump_link(),
+	// which refuses scoped walks and, with RESOLVE_NO_XDEV, a jump out of
+	// the /proc mount (every object of one is elsewhere): EXDEV
+	if (magic && (flags & (RENGUIN_NS_BENEATH | RENGUIN_NS_IN_ROOT
+			| RENGUIN_NS_NO_XDEV)) != 0) {
+		return EXDEV;
+	}
 	if (ns == NULL || !follow)
 		return B_OK;
 
@@ -4203,10 +4301,9 @@ reachable(const ns_table* table, int32 mount, struct vnode* vnode,
 	root's place; the root's mount goes to put_old. The root's lock moves
 	to new_root's mount, so the old root can be unmounted (bubblewrap's
 	umount2(oldroot, MNT_DETACH)). The calling team's root, and its working
-	directory where it was the old root, become new_root (chroot_fs_refs()).
-	**Deviation:** Linux also moves those of every other process of the
-	namespace; Renguin moves the caller's, and teams whose root is the
-	namespace's follow it anyway (section 7).
+	directory where it was the old root, become new_root, and so do those of
+	every other team of the namespace (chroot_fs_refs(); security review of
+	R3b: before, only the caller's moved).
 */
 int64
 renguin_sys_pivot_root(uint64 userNewRoot, uint64 userPutOld)
@@ -4355,14 +4452,18 @@ renguin_sys_pivot_root(uint64 userNewRoot, uint64 userPutOld)
 		return -LX_ENOMEM;
 	}
 	const bool rootWasNamespaceRoot = table->mounts[rootMount].parent_id < 0;
+	const int32 oldRootID = table->mounts[rootMount].id;
 	int32 newID = fromNew.id;
 	status = set_table(ns, fresh);
 	if (status != B_OK)
 		return renguin_encode(status);
 	locker.Unlock();
 
-	// chroot_fs_refs() for the caller: its root, and its working directory
-	// if that was the old root
+	// chroot_fs_refs(): the namespace's other teams (security review of
+	// R3b), then the caller: its root, and its working directory if that
+	// was the old root
+	members_pivoted(ns, root.vnode, oldRootID, rootWasNamespaceRoot,
+		newRoot.vnode, newID, newRoot.flags | RENGUIN_MNT_KNOWN);
 	if (rootWasNamespaceRoot)
 		set_team_root(NULL, -1);
 	else

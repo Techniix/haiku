@@ -661,6 +661,21 @@ ramfs_rename(fs_volume* _volume, fs_vnode* _oldDir, const char *oldName,
 			// temporarily acquire an additional reference to make
 			// sure the node isn't deleted when we remove the entry
 			error = node->AddReference();
+			// Renga (batch 17, R3b security review): what the new name
+			// costs more than the old one is taken first, so that a full
+			// volume fails the rename (ENOSPC) before anything changes; a
+			// name no longer than the old one always fits, as on Linux
+			off_t reserved = 0;
+			if (error == B_OK && clobberEntry == NULL) {
+				reserved = Directory::EntryCharge(newName)
+					- Directory::EntryCharge(oldName);
+				if (reserved > 0) {
+					error = volume->ChargeMeta(reserved);
+					if (error != B_OK)
+						node->RemoveReference();
+				} else
+					reserved = 0;
+			}
 			if (error == B_OK) {
 				// delete the original entry
 				error = oldDir->DeleteEntry(entry);
@@ -669,8 +684,12 @@ ramfs_rename(fs_volume* _volume, fs_vnode* _oldDir, const char *oldName,
 					if (clobberEntry != NULL) {
 						clobberEntry->Unlink();
 						error = clobberEntry->Link(node);
-					} else
-						error = newDir->CreateEntry(node, newName);
+					} else {
+						// (Renga) within the reservation and what the old
+						// name gave back
+						error = newDir->CreateEntry(node, newName, NULL,
+							Directory::CHARGE_ENTRY_FORCED);
+					}
 
 					if (error == B_OK) {
 						// send a "removed" notification for the clobbered
@@ -682,10 +701,14 @@ ramfs_rename(fs_volume* _volume, fs_vnode* _oldDir, const char *oldName,
 						}
 					} else {
 						// try to recreate the original entry, in case of
-						// failure
-						newDir->CreateEntry(node, oldName);
+						// failure (Renga: in its own directory, and past
+						// the volume's limits, which its removal just
+						// gave back)
+						oldDir->CreateEntry(node, oldName, NULL,
+							Directory::CHARGE_ENTRY_FORCED);
 					}
 				}
+				volume->UnchargeData(reserved);
 				node->RemoveReference();
 			}
 		}

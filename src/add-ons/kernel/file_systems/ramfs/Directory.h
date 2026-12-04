@@ -35,7 +35,15 @@ public:
 	bool IsEmpty() const { return fEntries.IsEmpty(); }
 
 	status_t AddEntry(Entry *entry);
-	status_t CreateEntry(Node *node, const char *name, Entry **entry = NULL);
+	// Renga (batch 17, R3b security review): an entry's kernel memory is
+	// charged to the volume (Volume::ChargeMeta()); \a charge says how
+	enum {
+		CHARGE_ENTRY,			// charge it, B_DEVICE_FULL past the limits
+		CHARGE_ENTRY_FORCED		// charge it past them (ramfs_rename())
+	};
+	static off_t EntryCharge(const char *name);
+	status_t CreateEntry(Node *node, const char *name, Entry **entry = NULL,
+		int charge = CHARGE_ENTRY);
 	status_t RemoveEntry(Entry *entry);
 	status_t DeleteEntry(Entry *entry);
 
