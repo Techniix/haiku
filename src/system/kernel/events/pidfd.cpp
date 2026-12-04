@@ -337,11 +337,10 @@ pidfd_open_team(team_id teamID, int openFlags)
 	Team* team = Team::Get(teamID);
 	if (team != NULL) {
 		team->ReleaseReference();
-		int fd = pidfd_create(teamID, openFlags, false,
-			is_dead_child(teamID));
-		if (fd != B_BAD_TEAM_ID)
-			return fd;
-		// it died in between: a zombie of ours is still fine
+		// it existed a moment ago: if its watcher cannot be installed now,
+		// it has exited in between, and the descriptor is made exited
+		// (review fix round 2)
+		return pidfd_create(teamID, openFlags, false, true);
 	}
 	if (is_dead_child(teamID))
 		return pidfd_create(teamID, openFlags, false, true);
@@ -354,9 +353,12 @@ pidfd_open_team(team_id teamID, int openFlags)
 }
 
 
-/*!	\a allowed is called with the team locked after the descriptor has
-	been taken from its table (R4 review, finding 5: the check and the take
-	are atomic with respect to a credential change or an exec); false is
+/*!	\a allowed (the caller's permission check) is called after the
+	descriptor has been taken from the team's table, with no lock held;
+	the callbacks lock the team themselves to read its credentials (R4
+	review, finding 5: a credential change or an exec between the caller's
+	first check and the take is seen; one after the take is as on Linux,
+	whose pidfd_getfd() also checks before it installs). false is
 	B_NOT_ALLOWED.
 */
 int
