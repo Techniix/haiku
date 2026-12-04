@@ -213,7 +213,12 @@ setup_boundary(BString& error)
 		|| !make_package("cetestdboth", "Haiku Project",
 			"\tlib:libcetestdrenga = 1\n\tlib:libcetestdrenga2 = 1", error)
 		|| !make_package("cetestdrenga", "Haiku Project",
-			"\tlib:libcetestdrenga = 2", error, "2-1")) {
+			"\tlib:libcetestdrenga = 2", error, "2-1")
+		// M-4 PR 6: the build the repository switches to while the
+		// question is open (renga_depot.plan_changed)
+		|| !make_package("cetestdboth", "Haiku Project",
+			"\tlib:libcetestdrenga = 1\n\tlib:libcetestdrenga2 = 1", error,
+			"2-1")) {
 		return false;
 	}
 	BString output;
@@ -251,6 +256,23 @@ clean_up_boundary()
 	shell(BString("rm -rf ") << kWork << " " << kRepoConfig << " "
 		<< kRepoCache);
 	restore_configs();
+}
+
+
+/*!	Rebuilds CETestDepot with \a bothFile as its cetestdboth build and puts
+	it into the repository cache directly (Depot's rerun after a question
+	reads the cache without refreshing).
+*/
+static bool
+rebuild_repository(const char* bothFile)
+{
+	BString command;
+	command << "cd " << kWork << "/repo && rm -f repo && package_repo create "
+		"-q repo.info packages/cetestdshadow-1-1-any.hpkg packages/"
+		<< bothFile << " packages/cetestdrenga-2-1-any.hpkg"
+		" && sha256sum repo | cut -d' ' -f1 > repo.sha256"
+		" && cp repo " << kRepoCache;
+	return shell(command) == 0;
 }
 
 
@@ -383,6 +405,54 @@ test_boundary()
 	report("renga_label_kept", source == "Renga",
 		"cetestdrenga (installed 1-100 Renga, CETestDepot offers a foreign "
 		"2-1): Source \"%s\"", source.String());
+
+	// renga_depot.plan_changed (M-4 PR 6): the repository changes between
+	// the question and the install; the plan then confirms a pair that
+	// was not answered for (cetestdboth-2-1 instead of 1-1) and is refused
+	// with nothing installed
+	shell("pkgman uninstall -y cetestdboth");
+	BMessage waitRequest(kMsgRengaHarnessInstall);
+	waitRequest.AddString("name", "cetestdboth");
+	waitRequest.AddString("answer", "wait");
+	reply.MakeEmpty();
+	BMessenger(kSignature).SendMessage(&waitRequest, &reply, 2000000,
+		2000000);
+	bool asked = false;
+	for (int i = 0; i < 120 && !asked; i++) {
+		snooze(1000000);
+		BMessage report(kMsgRengaHarnessReport);
+		reply.MakeEmpty();
+		asked = BMessenger(kSignature).SendMessage(&report, &reply, 1000000,
+				5000000) == B_OK
+			&& strlen(reply.GetString("boundary_question", "")) > 0;
+	}
+	bool rebuilt = asked && rebuild_repository("cetestdboth-2-1-any.hpkg");
+	BMessage resume(kMsgRengaHarnessInstall);
+	resume.AddString("name", "cetestdboth");
+	resume.AddString("answer", "replace");
+	resume.AddBool("resume", true);
+	reply.MakeEmpty();
+	BMessenger(kSignature).SendMessage(&resume, &reply, 2000000, 2000000);
+	reply.MakeEmpty();
+	for (int i = 0; i < 180; i++) {
+		snooze(1000000);
+		BMessage report(kMsgRengaHarnessReport);
+		reply.MakeEmpty();
+		if (BMessenger(kSignature).SendMessage(&report, &reply, 1000000,
+				5000000) == B_OK && reply.GetBool("boundary_done", false)) {
+			break;
+		}
+	}
+	BString error = reply.GetString("boundary_error", "");
+	bool anyBoth = access("/boot/system/packages/cetestdboth-1-1-any.hpkg",
+			F_OK) == 0
+		|| access("/boot/system/packages/cetestdboth-2-1-any.hpkg", F_OK) == 0;
+	report("plan_changed", asked && rebuilt && !anyBoth
+			&& error.FindFirst("cetestdboth-2-1") >= 0,
+		"asked %s, repository changed %s; %s; error \"%s\"",
+		asked ? "yes" : "no", rebuilt ? "yes" : "no",
+		anyBoth ? "installed anyway" : "nothing installed", error.String());
+	rebuild_repository("cetestdboth-1-1-any.hpkg");
 }
 
 
