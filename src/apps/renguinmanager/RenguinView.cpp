@@ -6,6 +6,8 @@
 
 #include "RenguinView.h"
 
+#include "FlatpakView.h"
+
 #include <Alert.h>
 #include <Bitmap.h>
 #include <Button.h>
@@ -333,16 +335,21 @@ static const renguin_switch kSwitches[] = {
 		// client's request, see HaikuServerDecoration.cpp)
 	{ "deskbar_entries", false, B_TRANSLATE_MARK("Give each running Linux "
 		"program its own Deskbar entry") },
-	// batch 14 (maintainer, 2026-11-27): Flatpak step 1, unsandboxed
-	{ "flatpak", false, B_TRANSLATE_MARK("Run Flatpak programs, without a "
-		"sandbox (Renguin has none yet)"), true },
+	// batch 14 (maintainer, 2026-11-27): Flatpak step 1, unsandboxed;
+	// R5: sandboxed by default (below)
+	{ "flatpak", false, B_TRANSLATE_MARK("Run Flatpak programs (the Flatpak "
+		"tab installs them)"), true },
+	// R5: Alpine's bubblewrap runs them in Flatpak's sandbox; off: Renga's
+	// shim, with the user's rights (for a program the sandbox breaks)
+	{ "flatpak_sandbox", false, B_TRANSLATE_MARK("Run Flatpak programs in "
+		"their sandbox, with only the permissions they ask for") },
 	// batch 17 (R7): Yama's ptrace_scope 1 (on) or 0 (off)
 	{ "ptrace_restricted", true, B_TRANSLATE_MARK("Linux debuggers may "
 		"attach only to their own child processes, or to programs that "
 		"allow it") },
 };
 static const int32 kSwitchCount = sizeof(kSwitches) / sizeof(kSwitches[0]);
-static_assert(kSwitchCount <= 16, "RenguinView::fSwitches holds 16");
+static_assert(kSwitchCount <= 24, "RenguinView::fSwitches holds 24");
 
 
 static std::string
@@ -489,6 +496,7 @@ RenguinView::RenguinView()
 	:
 	BGroupView("renguin", B_VERTICAL),
 	fProcessRunner(NULL),
+	fFlatpak(NULL),
 	fSwitchCount(0)
 {
 	fTabs = new BTabView("renguinTabs", B_WIDTH_FROM_LABEL);
@@ -501,6 +509,11 @@ RenguinView::RenguinView()
 	tab = new BTab();
 	fTabs->AddTab(_RunningTab(), tab);
 	tab->SetLabel(B_TRANSLATE("Running"));
+	// R5 PR B: Flatpak applications: search, install, remove, permissions
+	tab = new BTab();
+	fFlatpak = new FlatpakView();
+	fTabs->AddTab(fFlatpak, tab);
+	tab->SetLabel(B_TRANSLATE("Flatpak"));
 	tab = new BTab();
 	fTabs->AddTab(_SettingsTab(), tab);
 	tab->SetLabel(B_TRANSLATE("Settings"));
@@ -961,9 +974,12 @@ RenguinView::_SaveSwitches()
 	}
 
 	// "flatpak" (batch 14): Renga's bwrap goes into the Linux root, or
-	// leaves it, now rather than at the next start of a Linux program
+	// leaves it, now rather than at the next start of a Linux program;
+	// R5: "flatpak_sandbox" chooses Alpine's bubblewrap or the shim
 	if (access("/boot/system/bin/linux", X_OK) == 0)
 		system("/boot/system/bin/linux --ensure-flatpak > /dev/null 2>&1 &");
+	if (fFlatpak != NULL)
+		fFlatpak->Refresh();
 }
 
 

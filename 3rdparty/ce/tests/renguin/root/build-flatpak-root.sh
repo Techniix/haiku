@@ -13,6 +13,8 @@
 #    Flatpak's sandbox; with the setting "flatpak_sandbox" off the "linux"
 #    command puts Renga's shim at /usr/bin/bwrap instead). /var/lib/flatpak/repo/config is written as the package's
 #    post-install script does (apk does not run here).
+#  - Flathub's flathub.flatpakrepo at /opt/renguin-data/flatpak (R5 PR B),
+#    pinned by SHA-256, for the offline Flathub remote check.
 #  - A local Flatpak repository at /opt/renguin-data/flatpak/repo, built here
 #    on the build host because the harness has no network:
 #      runtime/org.renga.TestPlatform/x86_64/1  a hand-made runtime: Alpine's
@@ -138,6 +140,29 @@ grep -v '^#' "$pins" | grep -v '^branch ' | while read -r kind file sum; do
 			;;
 	esac
 done
+
+# R5 PR B: Flathub's .flatpakrepo (its URL and public key), so that the
+# harness can add the Flathub remote without a network (installing from it
+# needs one); pinned by SHA-256 like the packages.
+flathubUrl=https://dl.flathub.org/repo/flathub.flatpakrepo
+flathubSum=3371dd250e61d9e1633630073fefda153cd4426f72f4afa0c3373ae2e8fea03a
+if [ ! -f "$cache/flathub.flatpakrepo" ]; then
+	wget -q --timeout 60 -O "$cache/flathub.flatpakrepo.part" "$flathubUrl" || {
+		rm -f "$cache/flathub.flatpakrepo.part"
+		echo "build-flatpak-root.sh: cannot fetch $flathubUrl" >&2
+		exit 1
+	}
+	mv "$cache/flathub.flatpakrepo.part" "$cache/flathub.flatpakrepo"
+fi
+if [ "$(sha256sum "$cache/flathub.flatpakrepo" | cut -d' ' -f1)" \
+		!= "$flathubSum" ]; then
+	echo "build-flatpak-root.sh: flathub.flatpakrepo does not match its" \
+		"pinned SHA-256 (Flathub changed it? update flathubSum)" >&2
+	rm -f "$cache/flathub.flatpakrepo"
+	exit 1
+fi
+mkdir -p "$root/opt/renguin-data/flatpak"
+cp "$cache/flathub.flatpakrepo" "$root/opt/renguin-data/flatpak/"
 
 # What flatpak's post-install script does (Alpine issue 16912).
 mkdir -p "$root/var/lib/flatpak/repo"

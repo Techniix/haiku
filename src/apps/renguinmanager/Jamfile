@@ -8,6 +8,8 @@ UsePrivateHeaders shared ;
 Application RenguinManager :
 	RenguinManager.cpp
 	RenguinView.cpp
+	FlatpakModel.cpp
+	FlatpakView.cpp
 	: be localestub [ TargetLibstdc++ ]
 	: RenguinManager.rdef RenguinManagerIcon.rdef
 ;
@@ -17,4 +19,6 @@ DoCatalogs RenguinManager :
 	:
 	RenguinManager.cpp
 	RenguinView.cpp
+	FlatpakModel.cpp
+	FlatpakView.cpp
 ;

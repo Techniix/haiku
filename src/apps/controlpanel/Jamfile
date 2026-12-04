@@ -36,6 +36,8 @@ Application ControlPanel :
 	ApplicationVolumesView.cpp
 	MixerControl.cpp
 	RenguinView.cpp
+	FlatpakModel.cpp
+	FlatpakView.cpp
 	WindowsPage.cpp
 	: liblinuxkpi_manage.a
 		libcolumnlistview.a be media bnetapi network package localestub

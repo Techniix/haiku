@@ -1161,6 +1161,13 @@ run_chromium_check()
 	  flatpak.sandboxed_app     the test application cannot read a file
 	                            in the home without a permission, and can
 	                            with --filesystem=home
+	R5 PR B:
+	  flatpak.dbus_proxy        xdg-dbus-proxy on a session bus with an
+	                            echo service: answered directly, refused
+	                            through --filter, answered with --talk
+	  flatpak.session_bus       with a session bus, the sandboxed
+	                            application's bus is Flatpak's proxy socket
+	                            (/run/flatpak/bus)
 	While the switch is on, the test application from the Flatpak layer
 	(root/build-flatpak-root.sh: Alpine's flatpak and ostree, and a local
 	OSTree repository built on the build host) is installed with the
@@ -1298,8 +1305,65 @@ run_flatpak_ostree_checks()
 		"no permission: %s; --filesystem=home: %s",
 		last_line(denied, 240).c_str(), last_line(allowed, 240).c_str());
 
+	// R5 PR B: with a session bus, Flatpak puts xdg-dbus-proxy between it
+	// and the application: the application's bus is the proxy's socket
+	std::string bus = run(prefix
+		+ "dbus-daemon --session --address=unix:path=/tmp/rg-fp-bus "
+		"--fork --print-pid > /tmp/rg-fp-bus.pid; "
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/rg-fp-bus "
+		"flatpak --user run --no-a11y-bus --no-documents-portal "
+		"--command=sh org.renga.Hello -c \"echo bus=\\$DBUS_SESSION_BUS_"
+		"ADDRESS; [ -S /run/flatpak/bus ] && echo proxied-socket\"; "
+		"echo run-status=$?; kill $(cat /tmp/rg-fp-bus.pid) 2>/dev/null; "
+		"rm -f /tmp/rg-fp-bus /tmp/rg-fp-bus.pid' 2>&1");
+	report("flatpak.session_bus",
+		bus.find("bus=unix:path=/run/flatpak/bus") != std::string::npos
+			&& bus.find("proxied-socket") != std::string::npos
+			&& bus.find("run-status=0") != std::string::npos,
+		"%s", last_line(bus, 400).c_str());
+
 	// and the per-application directory "flatpak run" made in the home
 	run("rm -rf " + userDir + " /boot/home/.var/app/org.renga.Hello");
+}
+
+
+/*!	R5 PR B: xdg-dbus-proxy (the layer's, Alpine's) on a session bus of
+	its own with an echo service (dbus-test-tool): reached directly, through
+	a proxy that filters with no permission for it (refused), and through
+	one with --talk for it (answered).
+*/
+static void
+run_flatpak_dbus_proxy_check()
+{
+	if (access((std::string(kRoot) + "/usr/bin/xdg-dbus-proxy").c_str(), X_OK)
+			!= 0) {
+		report("flatpak.dbus_proxy", false, "no xdg-dbus-proxy in the layer");
+		return;
+	}
+	std::string output = run("cd /tmp && timeout 120 /bin/linux /bin/sh -c '"
+		"B=/tmp/rg-dbus; rm -rf $B; mkdir -p $B; "
+		"dbus-daemon --session --address=unix:path=$B/bus --fork "
+		"--print-pid > $B/daemon.pid || echo daemon-failed; "
+		"export DBUS_SESSION_BUS_ADDRESS=unix:path=$B/bus; "
+		"dbus-test-tool echo --name=org.renga.Echo > /dev/null 2>&1 & E=$!; "
+		"xdg-dbus-proxy $DBUS_SESSION_BUS_ADDRESS $B/filtered --filter & P1=$!; "
+		"xdg-dbus-proxy $DBUS_SESSION_BUS_ADDRESS $B/talk --filter "
+		"--talk=org.renga.Echo & P2=$!; "
+		"for i in 1 2 3 4 5 6 7 8 9 10; do [ -S $B/filtered ] && [ -S $B/talk ]"
+		" && break; sleep 1; done; sleep 1; "
+		"call() { dbus-send --bus=unix:path=$1 --print-reply --type=method_call "
+		"--dest=org.renga.Echo /org/renga/Echo org.renga.Echo.Ping > $B/out "
+		"2>&1; echo \"$2=$? $(head -n 1 $B/out | head -c 160)\"; }; "
+		"call $B/bus direct; call $B/filtered filtered; call $B/talk talk; "
+		"kill $E $P1 $P2 $(cat $B/daemon.pid) 2>/dev/null; rm -rf $B' 2>&1");
+	bool direct = output.find("direct=0 method return") != std::string::npos;
+	bool filtered = output.find("filtered=0") == std::string::npos
+		&& output.find("filtered=") != std::string::npos;
+	bool talk = output.find("talk=0 method return") != std::string::npos;
+	report("flatpak.dbus_proxy", direct && filtered && talk,
+		"direct %s, filtered %s, --talk %s: %s", direct ? "answered" : "not",
+		filtered ? "refused" : "not refused", talk ? "answered" : "not",
+		one_line(output).c_str());
 }
 
 
@@ -1397,6 +1461,7 @@ run_flatpak_checks()
 		"\"echo env=\\$RG_FLATPAK; pwd; [ -d /work ] && [ -e /usr/bin/sh ] "
 		"&& [ ! -e /etc/apk ] && [ -d /proc/self ] && echo own-root\"' "
 		"2>&1");
+	run_flatpak_dbus_proxy_check();
 	report("flatpak.real_bwrap_runs",
 		output.find("env=inside") != std::string::npos
 			&& output.find("/work") != std::string::npos

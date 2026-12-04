@@ -21,6 +21,21 @@
 	                                100% with no program scale left
 	  renguin_manager.flatpak_switch (batch 14) the Flatpak switch is off by
 	                                default and on after "flatpak true"
+	  renguin_manager.flatpak_sandbox_switch (R5 PR B) "flatpak_sandbox" is
+	                                on by default; "--flatpak sandbox" says
+	                                enforced with "flatpak" on as well
+	  renguin_manager.flatpak_tab   (R5 PR B) the window's Flatpak tab: the
+	                                search, results, installed list,
+	                                permissions and Add Flathub controls
+	  renguin_manager.flatpak_backend (R5 PR B) the tab's operations through
+	                                "--flatpak": the layer's test app
+	                                installed from its local repository,
+	                                listed, its permissions with "enforced
+	                                yes", removed and gone from the list
+	  renguin_manager.flatpak_flathub (R5 PR B) "--flatpak add-flathub" with
+	                                the layer's pinned flathub.flatpakrepo
+	                                (no network): the remote is there with
+	                                Flathub's URL; a second time does no harm
 */
 
 
@@ -89,6 +104,84 @@ has_view(BMessenger& app, const char* view)
 	BRect frame;
 	return app.SendMessage(&request, &reply, 2000000, 2000000) == B_OK
 		&& reply.FindRect("result", &frame) == B_OK;
+}
+
+
+/*!	R5 PR B: the Flatpak tab's operations through "--flatpak", with the
+	harness's Flatpak layer (its local repository and Flathub's pinned
+	.flatpakrepo). The user installation is the default one
+	(~/.local/share/flatpak in the Linux root's view of the home); it is
+	removed afterwards if the test made it.
+*/
+static void
+run_flatpak_checks()
+{
+	const char* kManager = "/boot/system/apps/RenguinManager --flatpak";
+	const char* kRoot = "/boot/system/non-packaged/compat/linux";
+	BString repo = BString(kRoot) << "/opt/renguin-data/flatpak/repo/summary";
+	if (access((BString(kRoot) << "/usr/bin/flatpak").String(), X_OK) != 0
+		|| access(repo.String(), F_OK) != 0) {
+		printf("CE-INFO no Flatpak layer: flatpak_backend and "
+			"flatpak_flathub not checked\n");
+		return;
+	}
+	bool hadUserDir = access("/boot/home/.local/share/flatpak", F_OK) == 0;
+	const char* kLinux = "cd /tmp && /bin/linux /bin/sh -c '"
+		"mkdir -p \"$XDG_RUNTIME_DIR\"; ";
+
+	// the layer's local repository as a remote (as the harness's other
+	// Flatpak checks add it), with a small free-space floor
+	run(BString(kLinux) << "flatpak --user remote-add --if-not-exists "
+		"--no-gpg-verify renga-test /opt/renguin-data/flatpak/repo && "
+		"ostree --repo=$HOME/.local/share/flatpak/repo config set "
+		"core.min-free-space-size 16MB' 2>&1", NULL);
+	int installStatus = -1;
+	BString install = run(BString(kManager) << " install renga-test "
+		"org.renga.Hello 2>&1", &installStatus);
+	BString listed = run(BString(kManager) << " list 2>&1", NULL);
+	BString permissions = run(BString(kManager)
+		<< " permissions org.renga.Hello 2>&1", NULL);
+	int removeStatus = -1;
+	BString removed = run(BString(kManager) << " remove org.renga.Hello 2>&1",
+		&removeStatus);
+	BString after = run(BString(kManager) << " list 2>&1", NULL);
+	BString shown(permissions);
+	shown.ReplaceAll("\n", "; ");
+	report("flatpak_backend", installStatus == 0
+			&& listed.FindFirst("org.renga.Hello\t") >= 0
+			&& permissions.FindFirst("enforced\tyes") >= 0
+			&& permissions.FindFirst("shared=ipc;") >= 0
+			&& removeStatus == 0
+			&& after.FindFirst("org.renga.Hello\t") < 0,
+		"install %d, listed %s, permissions [%s], remove %d, after %s",
+		installStatus, listed.FindFirst("org.renga.Hello\t") >= 0
+			? "yes" : "no", shown.String(), removeStatus,
+		after.FindFirst("org.renga.Hello\t") >= 0 ? "still listed"
+			: "gone");
+
+	// Flathub from the pinned file (no network needed to add it)
+	int first = -1, second = -1;
+	run(BString(kManager) << " add-flathub /opt/renguin-data/flatpak/"
+		"flathub.flatpakrepo 2>&1", &first);
+	run(BString(kManager) << " add-flathub /opt/renguin-data/flatpak/"
+		"flathub.flatpakrepo 2>&1", &second);
+	BString remotes = run(BString(kLinux) << "flatpak --user remotes "
+		"--columns=name,url' 2>&1", NULL);
+	BString remotesShown(remotes);
+	remotesShown.ReplaceAll("\n", "; ");
+	report("flatpak_flathub", first == 0 && second == 0
+			&& remotes.FindFirst("flathub") >= 0
+			&& remotes.FindFirst("https://dl.flathub.org/repo/") >= 0,
+		"add %d, again %d; remotes: %s", first, second,
+		remotesShown.String());
+
+	// what the test made goes
+	run(BString(kLinux) << "flatpak --user uninstall --all -y; "
+		"flatpak --user remote-delete --force flathub; "
+		"flatpak --user remote-delete --force renga-test' >/dev/null 2>&1",
+		NULL);
+	if (!hadUserDir)
+		run("rm -rf /boot/home/.local/share/flatpak", NULL);
 }
 
 
@@ -169,6 +262,18 @@ main()
 		output.FindFirst("switch\tflatpak\toff") >= 0 ? "off"
 			: output.FindFirst("switch\tflatpak\ton") >= 0 ? "on" : "missing",
 		changed.FindFirst("switch\tflatpak\ton") >= 0 ? "on" : "not on");
+
+	// R5 PR B: the sandbox switch, on by default
+	report("flatpak_sandbox_switch",
+		output.FindFirst("switch\tflatpak_sandbox\ton") >= 0
+			&& run("/boot/system/apps/RenguinManager --flatpak sandbox", NULL)
+				.FindFirst("sandbox\tenforced") >= 0,
+		"default %s; with \"flatpak true\": %s",
+		output.FindFirst("switch\tflatpak_sandbox\ton") >= 0 ? "on" : "not on",
+		run("/boot/system/apps/RenguinManager --flatpak sandbox", NULL)
+			.Trim().String());
+	run_flatpak_checks();
+
 	if (kernelSettings.IsEmpty())
 		run("rm -f ~/config/settings/kernel/drivers/renguin", NULL);
 	if (userSettings.IsEmpty())
@@ -179,6 +284,21 @@ main()
 	report("window", messenger.IsValid() && has_view(messenger, "openShell")
 			&& has_view(messenger, "renguinTabs"),
 		"team %" B_PRId32, team);
+	// R5 PR B: the Flatpak tab's controls
+	{
+		const char* const kFlatpakViews[] = { "flatpakSandbox",
+			"flatpakSearch", "flatpakSearchButton", "flatpakResults",
+			"flatpakInstall", "flatpakInstalled", "flatpakRemove",
+			"flatpakPermissions", "flatpakAddFlathub",
+			"switch_flatpak_sandbox", NULL };
+		BString missing;
+		for (int i = 0; kFlatpakViews[i] != NULL; i++) {
+			if (!has_view(messenger, kFlatpakViews[i]))
+				missing << " " << kFlatpakViews[i];
+		}
+		report("flatpak_tab", missing.IsEmpty(), "%s",
+			missing.IsEmpty() ? "all there" : missing.String());
+	}
 	{
 		bool menus = has_view(messenger, "displayScale")
 			&& has_view(messenger, "programScale");
