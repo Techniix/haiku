@@ -298,7 +298,7 @@ x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kerne
 | `TRAP` | See the paragraph below the table |
 | `ERRNO` | The call does not run and returns `-data`. The data is clamped to 4095 (`MAX_ERRNO`) |
 | `USER_NOTIF` | Never installed (section 3.2). If it wins anyway, for example from a hand-made program, the call returns `ENOSYS`, as Linux does without a listener |
-| `TRACE` | Without a tracer that set `PTRACE_O_TRACESECCOMP`, the call returns `ENOSYS`. With one (R7), see the paragraph below the table. Until R7 lands, `TRACE` always gives `ENOSYS` |
+| `TRACE` | Without a tracer that set `PTRACE_O_TRACESECCOMP`, the call returns `ENOSYS`. With one (R7), see the paragraph below the table. Since R7 (batch 17) a tracer decides (section 5.2) |
 | `LOG` | The call runs and is logged to syslog, rate-limited |
 | `ALLOW` | The call runs |
 
@@ -390,8 +390,8 @@ Linux's `__seccomp_filter(…, recheck_after_trace)` does:
 - A namespace belongs to a set of teams and is reference-counted.
 - It has an inode number, shown in `/proc/<pid>/ns/<kind>` as a link `kind:[number]`.
 - Opening that link needs ptrace read access to the team (section 6.2).
-  - **R2:** until R7 brings `ptrace_may_access()`, the check for another team is its
-    same-user test: the caller's effective IDs are the target's real, effective and saved IDs,
+  - **R7:** the check is section 5.1's read mode (`renguin_ptrace_may_access()`). Before R7 it
+    was R2's same-user test: the caller's effective IDs are the target's real, effective and saved IDs,
     or the caller holds `CAP_SYS_PTRACE` over the target's user namespace. A native team never
     passes. Every Linux team counts as dumpable, because `PR_SET_DUMPABLE` is not kept yet
     (section 7).
@@ -978,12 +978,12 @@ replaces it with bubblewrap.
   | Orphans adopted by pid 1 | `getppid()` says 1, but pid 1 cannot `wait()` for them | pid 1 reaps them | Haiku re-parents orphans to the kernel team, which reaps them |
   | `PR_SET_CHILD_SUBREAPER` | Not offered | Re-parents to the subreaper | Same reason; deferred |
   | `clone3()` `set_tid` | `ENOSYS` (as before) | Chooses the numbers | Deferred (CRIU only) |
-  | Not translated yet | `capget()`'s pid, `F_GETOWN`/`F_SETOWN`, `ptrace` and `PTRACE_GETEVENTMSG`, `process_vm_*`, `/proc/<pid>/fdinfo` | Translated | R7 (ptrace) and later; none of the targets uses them inside a PID namespace |
+  | Not translated yet | `/proc/<pid>/fdinfo`; `F_GETOWN`/`F_SETOWN` have no owner to translate (accepted, never signalled) | Translated | R7 translated `ptrace` (its pids and `PTRACE_GETEVENTMSG`'s), `process_vm_*` and `capget()`'s pid |
   | `setns()` into a PID namespace | Single-threaded callers only (`EINVAL`) | Any thread | `pid_for_children` is the team's on Haiku; review fix round |
   | A parent that sets `SIG_IGN` for `SIGCHLD` after its child died | The number stays until the parent dies | Freed at the change | Renguin learns of a wait only through its own `wait*()` (review fix round covers the disposition at the child's death) |
 
 - **Follow-ups (recorded by the review, not done in R4):** an `ATTACH`-level ptrace check
-  with a dumpable flag for `pidfd_getfd()` (R7); running `zap_namespace()` outside the team
+  with a dumpable flag for `pidfd_getfd()` (done in R7: section 5.1); running `zap_namespace()` outside the team
   watcher (it sends signals from `team_delete_team()`'s context today); the 31-bit team ID wrap,
   after which a dead entry's host ID could be reused.
 
@@ -1165,8 +1165,8 @@ libroot, roadmap `F-69`, decision A-8) and Linux programs (Renguin's `pidfd_open
 - **`pidfd_getfd()`:** flags must be 0; the new descriptor shares the open file description and is
   close-on-exec. Who may: native callers, root or the user of all of the team's IDs (Haiku's rule
   for who may debug whom, in place of Linux's `PTRACE_MODE_ATTACH_REALCREDS`); Linux programs,
-  the interim ptrace check of section 4.1 until R7 (`renguin_may_read_team()`), so never a native
-  team. The kernel team's descriptors are never given (`EPERM`). The check runs again after the
+  section 5.1's attach check since R7 (`renguin_ptrace_may_access()`, Yama's scope included), so
+  never a native team. The kernel team's descriptors are never given (`EPERM`). The check runs again after the
   descriptor has been taken from the team's table, so a team that changes its credentials or
   executes a native program in between is `EPERM` (review fix round).
 - **`waitid(P_PIDFD)`** waits for the descriptor's team when it is the caller's child (`ECHILD`
@@ -1242,81 +1242,119 @@ is there.
 
 ## 5. ptrace (R7)
 
+Implemented in batch 17 (R7): `ptrace.cpp` in Renguin, `process_vm.cpp` and a `signal_delivery` hook
+in the kernel. The tests are `libc-ptrace`, `ladder.gdb`, `ladder.strace` (renguin_test) and
+`process_vm_test` (posix_compat).
+
 ### 5.1 Who may trace
 
-The access check is Linux's `ptrace_may_access()`, with its modes. The same check guards:
+One function decides, `renguin_ptrace_may_access()` (Linux's `__ptrace_may_access()` with Yama), for
+every way into another team:
 
-- `/proc` access to another team (section 6.2);
-- `process_vm_readv` and `process_vm_writev`, `/proc/<pid>/mem` and `pidfd_getfd` (attach mode);
-- `kcmp` (read mode).
+- `PTRACE_ATTACH`, `PTRACE_SEIZE`, `/proc/<pid>/mem`, `process_vm_readv` and `process_vm_writev`,
+  and `pidfd_getfd` (attach modes; `pidfd_getfd` checks again once the descriptor is taken);
+- the `/proc` files of another team that Linux guards with `PTRACE_MODE_READ_FSCREDS` (read mode,
+  `renguin_may_read_team()`).
 
-The conditions:
+The conditions, in order:
 
-- **Namespaces.** The tracer is in the tracee's PID namespace or an ancestor of it. In user namespace
-  terms, the tracer either holds `CAP_SYS_PTRACE` over the tracee's namespace, or has the same IDs
-  and the tracee is dumpable.
-- **Dumpability.** A team that set `PR_SET_DUMPABLE` to 0 can be accessed only with
-  `CAP_SYS_PTRACE`.
-- **Attach scope.** This applies to the attach modes: `PTRACE_ATTACH` and `PTRACE_SEIZE`,
-  `/proc/<pid>/mem` (read and write), `process_vm_readv` and `process_vm_writev`, and
-  `pidfd_getfd`.
-  - The tracer must also be an ancestor of the tracee, as with Yama's `ptrace_scope=1`
-    (`YAMA_SCOPE_RELATIONAL`, the upstream default and Ubuntu's setting).
-  - The exceptions:
-    - the tracee named the tracer with `PR_SET_PTRACER`;
-    - the tracee set `PR_SET_PTRACER_ANY`;
-    - the tracer holds `CAP_SYS_PTRACE`.
-  - As with Yama, the read modes are not limited by this scope.
-  - `PTRACE_TRACEME` is the tracee asking to be traced by its parent.
-- **Filters.** This is a **deviation**, a Renguin rule with no Linux equivalent. A team under seccomp
-  may attach only to a team whose chain descends from its own: the same chain, or that chain with
-  more filters added. Otherwise a filtered tracer could drive the system calls of an unfiltered
-  tracee.
-- **Native teams.** A native team never matches a Linux team's credentials. A Linux team can never
-  trace one, or read its `/proc` entries.
+- **Never the kernel team, never a native team.** A team that does not run a Linux program cannot
+  be traced, read or written by a Linux team, whatever its credentials (`EPERM`). Neither can a team
+  that has a native debugger installed.
+- **Confined callers stay in their PID namespace.** A caller with a seccomp mode, `no_new_privs` or
+  any namespace other than the first reaches only teams its own PID namespace numbers. The numbers
+  of all these calls go through R4's translation first, so a team outside is already `ESRCH`; the
+  check catches what a descriptor (`pidfd_getfd`) names.
+- **Filters.** A caller with a seccomp mode reaches only a team every thread of which has a filter
+  chain that descends from the caller's own (the same chain, or more filters on it). A filtered
+  tracer cannot drive the system calls of a team with fewer filters.
+- **Credentials and dumpability.** The caller's IDs (the real ones for `REALCREDS`: `ptrace`,
+  `process_vm_*`, `pidfd_getfd`; the effective ones for `FSCREDS`: `/proc`) must be the target's
+  real, effective and saved user and group IDs, and the target must be dumpable
+  (`PR_SET_DUMPABLE`; a set-uid or set-gid program is not), unless the caller holds
+  `CAP_SYS_PTRACE` over the target's user namespace.
+- **Set-uid programs (attach modes).** A team running a set-uid or set-gid program (`AT_SECURE`) is
+  refused even to a caller with `CAP_SYS_PTRACE`. This is a **deviation**, stricter than Linux.
+- **Attach scope (attach modes).** Yama's `ptrace_scope` 1, `YAMA_SCOPE_RELATIONAL`: the target is
+  a descendant of the caller, or named it (or an ancestor of it) with `PR_SET_PTRACER`, or allowed
+  anyone with `PR_SET_PTRACER_ANY`, or the caller holds `CAP_SYS_PTRACE` over the target's user
+  namespace. The switch "ptrace_restricted" (Renguin Manager, on by default) turns this off
+  (scope 0); `/proc/sys/kernel/yama/ptrace_scope` shows it. Read modes are not limited by it.
+- **`PTRACE_TRACEME`** makes the parent the tracer, if the parent is a Linux team.
+
+A Linux program runs as a normal user by default (the switch "linux_user"), with no capabilities;
+only `RENGUIN_ROOT=1` (`linux --root`, the root's `sudo`) gives `CAP_SYS_PTRACE`.
+
+A traced team's `execve` ignores set-uid and set-gid bits (Linux's `LSM_UNSAFE_PTRACE`).
 
 ### 5.2 What a tracer can do
 
-A tracer can:
+- **Requests.** `TRACEME`, `ATTACH`, `SEIZE`, `INTERRUPT`, `PEEKTEXT`, `PEEKDATA`, `PEEKUSER`,
+  `POKETEXT`, `POKEDATA`, `POKEUSER`, `GETREGS`, `SETREGS`, `GETFPREGS`, `SETFPREGS`, `GETREGSET` and
+  `SETREGSET` (`NT_PRSTATUS`, `NT_PRFPREG`, `NT_X86_XSTATE`), `GETSIGINFO`, `SETSIGINFO`, `SYSCALL`,
+  `SINGLESTEP`, `CONT`, `DETACH`, `KILL`, `LISTEN`, `GETEVENTMSG`, `SETOPTIONS`, `ARCH_PRCTL` and
+  `GET_SYSCALL_INFO`. Others are `EIO`.
+- **Options.** `TRACESYSGOOD`, `TRACEFORK`, `TRACEVFORK`, `TRACEVFORKDONE`, `TRACECLONE`,
+  `TRACEEXEC`, `TRACEEXIT`, `TRACESECCOMP`, `EXITKILL`. `SUSPEND_SECCOMP` is `EINVAL`, as on a
+  kernel without checkpoint/restore.
+- **Stops.** Signal-delivery-stops come from the kernel's `signal_delivery` hook in
+  `handle_signals()`, which offers each dequeued signal but `SIGKILL` and the kernel's own thread
+  signals. A breakpoint (`int3`) and a single step arrive as `SIGTRAP` this way (`SI_KERNEL` and
+  `TRAP_TRACE`). Syscall-enter-stops come before the seccomp check (rule 2.2), so a changed call is
+  what the filters see; syscall-exit-stops at the end of the call. `SECCOMP_RET_TRACE` with
+  `TRACESECCOMP` stops with `PTRACE_EVENT_SECCOMP`; afterwards the filters run again for the call
+  the tracer left (Linux 4.8's `recheck_after_trace`; a second `TRACE` lets it run). Without such a
+  tracer `TRACE` is `ENOSYS` (section 3.5).
+- **Wait.** The tracer's `wait4` and `waitid` report its tracees' stops and ends with Linux's status
+  encoding, together with its children's. A tracee's end reaches a tracer that is not its parent;
+  the parent reaps the team as before. A tracer that ends detaches its tracees, or kills them with
+  `EXITKILL`.
 
-- read and write the tracee's memory and registers;
-- stop it at system calls with `PTRACE_SYSCALL`. The stop comes before seccomp (rule 2.2);
-- get events on fork, clone, exec and exit;
-- answer `SECCOMP_RET_TRACE` (section 3.5).
+**Memory.** The target's pages are reached through the target's own address space, wired one page
+at a time (`vm_wire_page_etc()` with `VM_WIRE_DEBUGGER`, `process_vm.cpp`), never through the
+caller's. This covers `PEEK*`/`POKE*`, `/proc/<pid>/mem` and `process_vm_*`.
 
-**Memory writes.** This covers `POKETEXT` and `POKEDATA`, writes to `/proc/<pid>/mem`, and
-`process_vm_writev`. They follow Linux's `FOLL_FORCE` rules (mm/gup.c `check_vma_flags()`):
+- **The kernel-only window.** The range of `Team::kernel_only_base` (PR #101, the scratch areas) is
+  refused before any page is wired, and its areas (`B_KERNEL_AREA`) are refused again by
+  `vm_wire_page_etc()`: `process_vm_*` `EFAULT`, `PEEK*`/`POKE*` and `/proc/<pid>/mem` `EIO`. These
+  copies do not pass the caller's `user_memcpy()` guard, so the check is their own.
+- **Forced writes.** `POKE*` and `/proc/<pid>/mem` follow Linux's `FOLL_FORCE`: a write to a
+  private mapping without write permission copies that page into the area's own cache
+  (copy-on-write) and leaves the area's protection, and the page's, as they were. A shared mapping,
+  or a file mapping with no private cache, is not written (`EIO`). `process_vm_writev` never forces
+  (`EFAULT`). Nothing changes the protection of an area: Haiku's
+  `BreakpointManager::WriteMemory()`, which makes the whole area writable while it copies, is not
+  used.
 
-- A write to a private mapping that has no write permission makes a private copy-on-write copy of
-  that page only.
-- A write to a shared mapping that has no write permission fails (`EIO` or `EFAULT`).
-- `process_vm_writev` never forces.
-- Nothing changes the protection of an area that the tracee, or any other team, can see.
-- Kernel areas and the commpage are never written.
+**Registers.** The tracer reads and writes the stopped thread's user iframe and its saved FPU state
+(`Thread::arch_info.user_fpu_state`) under the lock the tracee leaves its stop under.
 
-Haiku's `BreakpointManager::WriteMemory()` does not meet these rules: it makes the whole area
-writable while it copies. That would let the tracer write through a shared mapping of a read-only
-bind or of a SysV segment. It would also let the tracee's other threads write in that window. R7
-therefore does not use it for Linux teams; it uses a copy-on-write path of its own.
+- The instruction pointer and the FS and GS bases must be user addresses (`EIO`); only user flags
+  can be set; `cs` and `ss` show Linux's 64-bit selectors (`0x33`, `0x2b`) and cannot be changed.
+- `SETFPREGS` and `SETREGSET` go through the kernel's `x86_sanitize_user_fpu_state()`.
+- The thread returns through IRET.
 
-**Register writes.** `SETREGS`, `POKEUSER` and `SETFPREGS` are validated the same way as
-`rt_sigreturn` (signal.cpp):
+**Native debuggers** keep using Haiku's debugger interface; a team with one installed cannot be
+ptraced.
 
-- the instruction pointer is a user-mode address;
-- only user flags can be set;
-- `cs` is only one of the two user code segments, the 32-bit one with a 32-bit instruction
-  pointer, as Linux; `ss` is fixed;
-- addresses are canonical.
+### 5.3 Deviations from Linux
 
-The thread returns through IRET. If the tracer changes the call at the syscall-entry stop, the
-changed call is what the filters see, since that stop comes before seccomp. After a `TRACE` stop,
-3.5 applies.
-
-**Native debuggers** keep using Haiku's debugger interface.
-
-- A native debugger may attach to any team, as today. It runs with the user's rights and is outside
-  the attacker model.
-- A confined Linux team cannot reach it (section 6.2).
+| Linux | Renguin | Why |
+| --- | --- | --- |
+| A tracer is a thread; other threads of its process get `ESRCH` | A tracer is a team: any of its threads may operate on its tracees | Haiku's wait is per team; gdb and strace use one thread |
+| `CAP_SYS_PTRACE` may attach to a set-uid program | Refused | Stricter on purpose (5.1) |
+| A confined tracer: no rule | Only inside its PID namespace, and only to a team with its filter chain or more | Renguin's sandbox rules (5.1) |
+| `ATTACH`'s `SIGSTOP` goes to the thread group | To the attached thread | So the thread that was attached reports the stop |
+| A group-stop stops every thread and notifies the parent | It stops the traced thread for its tracer only | Haiku's job-control stop is not used for a traced thread |
+| `LISTEN` wakes at once for `SIGCONT` | Looks for `SIGCONT` every 50 ms | A wait that any signal interrupts would spin |
+| The real parent may reap a traced child only after the tracer has | The parent reaps it when it ends; the tracer gets its own report | Haiku's zombies are the parent's |
+| `SETSIGINFO` changes what the handler receives | Changes what `GETSIGINFO` reads back; the handler gets the original | The signal is Haiku's own object |
+| `vfork()` waits for the child; `VFORK_DONE` when it execs or exits | `VFORK_DONE` follows the `VFORK` event at once | Renguin's `vfork()` is a `fork()` |
+| Hardware breakpoints and watchpoints (`u_debugreg`) | `DR0`-`DR3` and `DR6` are kept; enabling one in `DR7` is `EIO` | Not offered yet; gdb uses software breakpoints and watchpoints then |
+| `NT_X86_XSTATE` has every enabled component | x87, SSE and AVX (`xcr0` reported as such) | AVX-512 and later components are not converted from Haiku's compacted save area |
+| `PTRACE_EVENT_EXIT` also for deaths by signal | Only for `exit` and `exit_group` | Haiku ends such teams outside the personality |
+| `/proc/<pid>/mem` stays on the memory it was opened for | Follows the team across `execve` | Haiku keeps the team ID |
+| `PEEKSIGINFO`, `GETSIGMASK`, `SETSIGMASK`, `SECCOMP_GET_FILTER` | `EIO` | Not needed by gdb or strace yet |
 
 ## 6. Escape routes, and what closes each
 
@@ -1636,7 +1674,7 @@ threads commit far less than 128 MiB).
 | `perf_event_open` | `ENOSYS` | None for the targets |
 | `keyctl`, `add_key`, `request_key` | `ENOSYS` | None for the targets |
 | `open_by_handle_at`, `name_to_handle_at` | `EPERM` and `EOPNOTSUPP`, as for an unprivileged caller | It is a classic way out of a mount namespace (section 4.3) |
-| `kcmp` | `ENOSYS` before R7, then the ptrace read check (section 5.1) | |
+| `kcmp` | `ENOSYS`; R7 did not add it (deferred: it would use the read check of section 5.1) | |
 | `process_vm_readv`, `process_vm_writev` | `ENOSYS` before R7, then the ptrace check | |
 | `modify_ldt`, `iopl`, `ioperm` | `ENOSYS` and `EPERM` | They reach 32-bit segments and port I/O (section 6.1) |
 | Shared mount propagation | Refused (`EINVAL`) | Nothing in the targets needs it |
