@@ -46,6 +46,7 @@
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -288,6 +289,77 @@ part_shm()
 		printf("shm: %s\n", problem);
 	else
 		printf("shm\n");
+}
+
+
+/*!	fix/devshm-hardening: /dev/shm stays one volume while it is used
+	hard (four threads, 2000 rounds each of stat(), and a file made,
+	written and removed): Renguin's kernel must never replace the mount
+	under its users (it force-unmounted it when one check of the mount
+	point failed for any reason, ENOMEM included). And where Renguin
+	mounts it (/boot/system/var/renguin/shm, Renguin only), the directory
+	above the mount point must be root's and not group- or world-writable.
+*/
+static dev_t sShmDevice;
+static volatile int sShmChanged;
+
+
+static void*
+shm_user(void* argument)
+{
+	int index = (int)(intptr_t)argument;
+	char path[64];
+	snprintf(path, sizeof(path), "/dev/shm/rg-stable-%d-%d", (int)getpid(),
+		index);
+	for (int i = 0; i < 2000 && !sShmChanged; i++) {
+		struct stat st;
+		if (stat("/dev/shm", &st) != 0 || st.st_dev != sShmDevice) {
+			sShmChanged = 1;
+			break;
+		}
+		if ((i % 50) == 0) {
+			int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+			if (fd < 0 || write(fd, "x", 1) != 1)
+				sShmChanged = 2;
+			if (fd >= 0)
+				close(fd);
+			unlink(path);
+		}
+	}
+	return NULL;
+}
+
+
+static void
+part_shmstable()
+{
+	struct stat st;
+	if (stat("/dev/shm", &st) != 0) {
+		printf("shmstable: /dev/shm: %s\n", strerror(errno));
+		return;
+	}
+	sShmDevice = st.st_dev;
+	pthread_t threads[4];
+	for (int i = 0; i < 4; i++)
+		pthread_create(&threads[i], NULL, shm_user, (void*)(intptr_t)i);
+	for (int i = 0; i < 4; i++)
+		pthread_join(threads[i], NULL);
+	// (the mount point itself shows the tmpfs's root, mode 1777; the
+	// directory above it is the one that must keep others out)
+	const char* parent = "/boot/system/var/renguin";
+	int writable = 0;
+	if (access("/boot/system/var", F_OK) == 0
+		&& (lstat(parent, &st) != 0 || (st.st_mode & 022) != 0
+			|| st.st_uid != 0)) {
+		writable = 1;
+	}
+	if (sShmChanged != 0 || writable != 0) {
+		printf("shmstable: /dev/shm changed %d, %s group- or "
+			"world-writable or not root's %d\n", sShmChanged, parent,
+			writable);
+		return;
+	}
+	printf("shmstable\n");
 }
 
 
@@ -778,6 +850,7 @@ main(int argc, char** argv)
 	part_pivot();
 	part_fdinfo();
 	part_shm();
+	part_shmstable();
 	part_zygote("/proc/self/exe");
 	printf("ok\n");
 	return 0;
