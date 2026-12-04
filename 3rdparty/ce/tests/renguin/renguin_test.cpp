@@ -92,6 +92,12 @@
 	  dyn.apk_update           apk update from a local repository on a
 	                           dual-stack name (IPv6 unreachable first),
 	                           well inside libfetch's 60 s timeout
+	  dyn.udev_musl            (batch 17, R8) the root's libudev-zero on
+	                           Renguin's /sys and uevents: a uinput pad's
+	                           "add" on the udev monitor with
+	                           ID_INPUT_JOYSTICK, udev_enumerate finds it
+	                           and its parent's name, lookup by device
+	                           number, its "remove"
 	  dyn.sys_musl/glibc       connect() to an unreachable IPv6 address
 	                           fails and polls writable, UDP connect()
 	                           there fails ENETUNREACH (apk), SIGINT
@@ -124,6 +130,9 @@
 	                           shared futexes between processes, gamepads
 	                           through evdev and uinput, extended
 	                           attributes on Haiku attributes;
+	                           libc-sysfs (batch 17, R8): /sys's tree,
+	                           a uinput pad's entries and links, its
+	                           uevents in the kernel's and udevd's formats;
 	                           libc-dualstack (batch 11): IPv4-mapped IPv6
 	                           (an AF_INET6 socket to ::ffff:127.0.0.1)
 	  xattr.native             what libc-xattr wrote is a BFS attribute
@@ -361,6 +370,9 @@ static const RootCheck kRootChecks[] = {
 		"sigint_read ok\nsigint_poll ok\nmemfd_fallocate ok\n"
 		"fallocate_keep ok\nmemfd_shared ok\npty ok\nforkpty ok\npty_ctrl_c ok\n"
 		"termios2 ok\nok" },
+	// batch 17 (R8): libudev-zero (dyn-udev/udev-check.c, musl only)
+	{ "dyn.udev_musl", "$R/opt/renguin-tests/udev-check-musl", 0,
+		"load\nmonitor_add\nenumerate\ndevnum\nmonitor_remove\nok" },
 	// Alpine's busybox has no httpd: busybox nc answers one request with a
 	// canned HTTP response (a Linux TCP server, on 127.0.0.1: Haiku's IPv6
 	// has no IPv4-mapped addresses, so nc's default [::] listener would
@@ -487,6 +499,10 @@ run_root_checks()
 	                          and audio): 120 frames with keyboard events,
 	                          software rendering read back, timer, threads,
 	                          the audio callback thread, SDL_GetBasePath()
+	  debian.sdl_gamepad      (batch 17, R9) SDL2 with Debian's libudev1
+	                          uses udev for pads: a uinput pad made after
+	                          SDL_Init() is added through the udev monitor,
+	                          opened, a button press arrives, its removal
 	  debian.gl_llvmpipe      renga-* images (the root's gl layer): EGL
 	                          surfaceless, GLES2 on Mesa's llvmpipe, a
 	                          cleared framebuffer and a shaded triangle
@@ -542,6 +558,10 @@ static const RootCheck kDebianChecks[] = {
 	{ "debian.sdl_game", DC " /opt/renguin-tests/sdl-game headless", 0,
 		"platform ok\nbasepath ok\nvideo ok\nrender ok\nevents ok\ntimer ok\n"
 		"thread ok\naudio ok\nok" },
+	// batch 17 (R9): SDL2 finds a pad through udev (libudev1 on Renguin's
+	// /sys and uevents), hot-plugged after SDL_Init()
+	{ "debian.sdl_gamepad", DC " /opt/renguin-tests/sdl-gamepad", 0,
+		"udev\nhotplug_add\nbuttons\npress\nhotplug_remove\nok" },
 	{ NULL, NULL, 0, NULL }
 };
 

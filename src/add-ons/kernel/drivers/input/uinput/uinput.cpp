@@ -21,8 +21,9 @@
  * gamepad core itself, so the program never sees UI_FF_UPLOAD requests; it
  * reads EV_FF play and stop events like on Linux, and UI_RENGA_GET_RUMBLE
  * returns the combined strength the core would send to a real pad.
- * UI_GET_SYSNAME gives "input<N>" for /dev/input/event<N>; there is no
- * sysfs. /dev/uinput (the other Linux name) is not published, because
+ * UI_GET_SYSNAME gives "input<N>" for /dev/input/event<N>, the name Linux
+ * programs under Renguin find in its /sys (/sys/devices/virtual/input/
+ * input<N>, batch 17 R8); native programs have no sysfs. /dev/uinput (the other Linux name) is not published, because
  * Haiku's devfs loads drivers by directory.
  */
 

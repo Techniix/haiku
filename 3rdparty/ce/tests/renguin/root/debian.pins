@@ -9,7 +9,7 @@
 #  dev   headers and link files for the test programs; never installed
 suite trixie
 snapshot 20261128T021321Z
-seeds base base-files libc6 libc-bin libstdc++6 dash mawk libsdl2-2.0-0
+seeds base base-files libc6 libc-bin libstdc++6 dash mawk libsdl2-2.0-0 libudev1
 exclude base mesa-libgallium
 seeds gl libegl1 libegl-mesa0 libgles2 libgl1 libopengl0
 nodeps dev libc6-dev linux-libc-dev libgcc-14-dev libstdc++-14-dev libsdl2-dev libegl-dev libgles-dev libgl-dev
@@ -47,6 +47,7 @@ base pool/main/libs/libsigsegv/libsigsegv2_2.14-1+b2_amd64.deb bac603b965f303ea8
 base pool/main/libs/libsndfile/libsndfile1_1.2.2-2+deb13u1_amd64.deb d92263a045554e6f39c6b1c2ee4cca44a3248d9b9339301ff195969bf84b75eb
 base pool/main/g/gcc-14/libstdc++6_14.2.0-19_amd64.deb ab1fa05837aa7a92aae748fd07a18a35f7d18bb4a71c4724fe2bbf0e32089de0
 base pool/main/s/systemd/libsystemd0_257.13-1~deb13u1_amd64.deb ab0d4127b5e46e6f8c015a1db15a62ba9ae274cdefa150083adf90ada0600ea1
+base pool/main/s/systemd/libudev1_257.13-1~deb13u1_amd64.deb 5d41c284f5a93b05bc7d648b61a02dd2bb9ff05b2261ad1a8b7d96044a0cfa88
 base pool/main/n/ncurses/libtinfo6_6.5+20250216-2_amd64.deb 8b9f6a7983e9418564e48a627518de4c03917b56efe68d7f3e93bd8fffa1cc10
 base pool/main/libv/libvorbis/libvorbis0a_1.3.7-3_amd64.deb 0465f7f602f7b00965e58e7273b5876060ab7946f0452a9f95d979046932cc42
 base pool/main/libv/libvorbis/libvorbisenc2_1.3.7-3_amd64.deb 5fbbf06a5b196235aa2753cd12bbe7f843328571d368f15b1c337578e29f73a2

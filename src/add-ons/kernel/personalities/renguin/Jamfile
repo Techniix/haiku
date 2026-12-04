@@ -26,6 +26,11 @@ actions BuildRenguinVdso1
 		-Wl,--no-undefined -o $(1) $(2[1])
 }
 
+# batch 17 (R8): sysfs.cpp reads the gamepad core's pads, whose header
+# uses <linux/input.h> from Haiku's GNU compatibility headers; only that
+# file sees them.
+ObjectSysHdrs sysfs.cpp : [ FDirName $(HAIKU_TOP) headers compatibility gnu ] ;
+
 # Linux ABI binaries are x86-64 only for now.
 if $(TARGET_ARCH) = x86_64 {
 	BuildRenguinVdso [ FGristFiles renguin_vdso.so ] : <renguin-vdso>vdso.c
@@ -65,5 +70,6 @@ if $(TARGET_ARCH) = x86_64 {
 		mountns.cpp
 		pidns.cpp
 		mountfs.cpp
+		sysfs.cpp
 	;
 }
