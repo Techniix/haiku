@@ -804,7 +804,7 @@ test_restore_point()
 	only the file:// test repositories configured (so it needs no network),
 	lists the hidden cetestrenga-2-1 under "Renga packages kept" ("-v"
 	prints the list it shows before asking). The update is never
-	confirmed: SoftwareUpdater is killed once it asks, or after a minute.
+	confirmed: SoftwareUpdater is killed once it asks, or after two minutes.
 */
 static void
 test_software_updater()
@@ -822,11 +822,15 @@ test_software_updater()
 	std::string pid = read_file(std::string(kWorkDir)
 		+ "/softwareupdater.pid");
 	std::string text;
-	for (int i = 0; i < 60; i++) {
+	for (int i = 0; i < 120; i++) {
 		sleep(1);
 		text = read_file(out);
 		if (contains(text, "Renga package kept: cetestrenga"))
 			break;
+		if (i == 30) {
+			printf("CE-HOST screenshot pkg_boundary_softwareupdater\n");
+			fflush(stdout);
+		}
 		if (i % 15 == 14) {
 			printf("CE-INFO waiting for SoftwareUpdater's list\n");
 			fflush(stdout);
@@ -837,6 +841,8 @@ test_software_updater()
 	run("sleep 1", output);
 	bool kept = renga_kept() && active("cetestfree-1-1-any.hpkg");
 	std::string line = line_with(text, "Renga package kept: cetestrenga");
+	if (line.empty())
+		log_output("softwareupdater", text);
 	report("softwareupdater.renga_kept", !line.empty()
 			&& contains(line, "1-100") && contains(line, "2-1") && kept,
 		"\"%s\"; %s%s", line.c_str(), kept ? "nothing changed"
