@@ -143,9 +143,10 @@ parts.
 - Rule 3 applies to r only when rules 1 and 2 did not already name r, so a same-name replacement
   gives one pair, not one per foreign package.
   - It counts only foreign packages in A that are tied to r (r's name, `replaces` r, or a conflict
-    either way), or whose name is new: no package of that name is active in its location.
-  - An update between two foreign builds of a package that is already active is therefore no
-    "foreign install".
+    either way), that provide something r requires (added in PR 2, below), or whose name is new:
+    no package of that name is active in its location.
+  - An update between two foreign builds of an unrelated package that is already active is
+    therefore no "foreign install".
   - The caller passes all active packages, not only R.
 - Rule 4 compares against the Renga set *after* the transaction: R minus the packages in D, plus
   the Renga packages in A. A Renga package being replaced is not shadowed, and a Renga package
@@ -157,6 +158,40 @@ parts.
   - Its confirmation pair is `system:<name> -> <foreign file>`. `RengaBoundary::ConfirmationPair`
     and `IsConfirmed` accept that form.
   - PR 3 implements the daemon side.
+
+**Decided in PR 2 (implemented in `BPackageManager` and pkgman):**
+- **Rule 3 and foreign dependencies (the PR 1 review's open point).** A foreign package in A that
+  only updates an active one counts for rule 3 when it provides a resolvable that r requires (by
+  name). Recommended and implemented: a solver that drops r because a foreign dependency changed
+  under it is exactly the accident M-4 is about, and only the update of r's own dependency can
+  cause that. If r stays, or a Renga package takes its place, nothing is flagged. Unit cases
+  `unit.rule3.foreign_dependency_update` and `unit.allowed.foreign_dependency_update_kept`.
+- **R for hiding.** `Init()` copies the installed packages of each installed repository as it is
+  added: the system repository always, home when home is the installation location. A system
+  package can neither cross nor shadow one in home (home is searched first), so home packages
+  matter only for a home transaction; the daemon's own `PackageManager` thus never has to ask the
+  roster (and through it the daemon) for them.
+- **Override names (architect decision, PR 2 review, reversing the PR's first draft).** A name
+  covers a crossing or a hidden candidate only when it is the Renga side of the pair: the Renga
+  package's name, or for rule 5 the listed system package name (which equals the foreign name).
+  The foreign package's name never unlocks anything. The bare flag covers the packages named on the
+  command line by their Renga names, so a same-name file works (its name is the Renga name). For a
+  shadow under another name the user names the shadowed Renga package, as the refusal message and
+  the hidden-candidate lines suggest. Bare `--allow-non-renga` on `update` without names, or on
+  `full-sync` (which takes none), is refused with a message asking for the names. Harness check
+  `override.foreign_name_does_not_unlock`.
+- **Reports.** Hidden candidates reach the client through a new `UserInteractionHandler` virtual,
+  `ReportHiddenForeignCandidates()`, appended at the end (default: nothing). pkgman prints them on
+  stderr, also before "Nothing to do" and before a "Failed to find a match" error. The pairs an
+  override confirms are kept (`BPackageManager::RengaConfirmations()`) and printed as
+  `confirmed replacement: <pair>`; PR 3 sends them with the transaction. A refused plan also
+  reports the hidden candidates that matter, before the refusal.
+- **For PR 5.** Renga Depot and SoftwareUpdater keep the default (no-op)
+  `ReportHiddenForeignCandidates()` until PR 5 shows them. `Init()` reads the switch once per
+  `BPackageManager`, so PR 5 must make Depot read it for each transaction (a new manager per job,
+  or a re-read), never only once per Depot session.
+- **`pkgman full-sync -R`** (`BPackageManager::FullSync(bool refresh)`), so the harness can run a
+  full-sync on its test repositories only.
 
 These are not crossings:
 - a removal with nothing foreign activated (`pkgman uninstall`);
@@ -454,7 +489,7 @@ touches the image's own packages.
 | `uninstall.allowed`, `renga_to_renga.allowed`, `foreign_to_renga.allowed` | Plans of a plain removal, a 1-100 → 1-101 update, and a HaikuPorts → Renga update are not refused | Pass on both (they guard against over-blocking) |
 | `switch.off` | With `guard off`, `update.renga_kept`'s plan takes 2-1 and prints the warning; the file is removed afterwards | No warning: fails |
 | `origin.labels` | Plan lines carry `[Renga -> HaikuPorts]` | Fails |
-| `marker.coverage` | As implemented in PR 1. Every package in `/boot/system/packages` built from this tree (packager "The Haiku build system", vendor Techniix) provides `renga_package`. Every other vendor-Techniix package (RengaPorts) provides it or counts as Renga's through the transition rule; the latter are listed as "Renga (unmarked)". Anything else fails. `marker.system_list`: the haiku package's list names `haiku` and `haiku_loader`, and each name on it is an installed, marked package. | Fails on the image (no marker). On renga-raw it also fails with the new code until the image pins move to rebuilt, marked packages (section 1). |
+| `marker.coverage` | As implemented in PR 1. Every package in `/boot/system/packages` built from this tree (packager "The Haiku build system", vendor Techniix) provides `renga_package`. Every other vendor-Techniix package (RengaPorts) provides it or counts as Renga's through the transition rule; the latter are listed as "Renga (unmarked)". Anything else fails. `marker.system_list`: the haiku package's list names `haiku` and `haiku_loader`, each name on it is an installed, marked package, and every installed package this tree built (vendor Techniix, packager "The Haiku build system") is on it. | Fails on the image (no marker). On renga-raw it also fails with the new code until the image pins move to rebuilt, marked packages (section 1). |
 
 - **Not harness-covered: the daemon's drop-in path.** This is a file copied into
   `/boot/system/packages`. The daemon would open a modal window (`Root.cpp:455-459`), which would hang

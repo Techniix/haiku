@@ -33,6 +33,13 @@ public:
 
 			void				SetInteractive(bool interactive);
 
+			// Renga (M-4): --allow-non-renga[=name,...]. Without a value
+			// (NULL) it covers the packages named on the command line;
+			// exits with a message when there are none.
+			void				SetAllowNonRenga(const char* value,
+									const char* const* packages,
+									int packageCount);
+
 	virtual	void				JobFailed(BSupportKit::BJob* job);
 
 private:
@@ -63,8 +70,12 @@ private:
 									const BCommitTransactionResult& result);
 	virtual	void				ProgressApplyingChangesDone(
 									InstalledRepository& repository);
+	virtual	void				ReportHiddenForeignCandidates(
+									const HiddenForeignCandidateList&
+										candidates);
 
 private:
+			void				_ConfirmRengaCrossings();
 			void				_PrintResult(InstalledRepository&
 									installationRepository);
 

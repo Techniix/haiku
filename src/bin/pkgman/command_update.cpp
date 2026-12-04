@@ -44,6 +44,12 @@ static const char* const kLongUsage =
 	"    update in the system directory.\n"
 	"  -R, --no-refresh\n"
 	"    Do not refresh the repository caches.\n"
+	"  --allow-non-renga[=<name>,...]\n"
+	"    Allow packages from other sources (Haiku, HaikuPorts, local files)\n"
+	"    to replace or shadow the named Renga packages; without names, the\n"
+	"    packages named on the command line (an update of everything needs\n"
+	"    the names). Without it Renga's packages are kept; -y never implies\n"
+	"    it.\n"
 	"  -y\n"
 	"    Non-interactive mode. Automatically confirm changes, but fail when\n"
 	"    encountering problems.\n"
@@ -61,6 +67,8 @@ UpdateCommand::Execute(int argc, const char* const* argv)
 		= B_PACKAGE_INSTALLATION_LOCATION_SYSTEM;
 	bool interactive = true;
 	bool refresh = true;
+	bool allowNonRenga = false;
+	const char* allowNonRengaNames = NULL;
 
 	while (true) {
 		static struct option sLongOptions[] = {
@@ -68,6 +76,8 @@ UpdateCommand::Execute(int argc, const char* const* argv)
 			{ "help", no_argument, 0, 'h' },
 			{ "home", no_argument, 0, 'H' },
 			{ "no-refresh", no_argument, 0, 'R' },
+			{ "allow-non-renga", optional_argument, 0,
+				OPTION_ALLOW_NON_RENGA },
 			{ 0, 0, 0, 0 }
 		};
 
@@ -96,6 +106,11 @@ UpdateCommand::Execute(int argc, const char* const* argv)
 				refresh = false;
 				break;
 
+			case OPTION_ALLOW_NON_RENGA:
+				allowNonRenga = true;
+				allowNonRengaNames = optarg;
+				break;
+
 			default:
 				PrintUsageAndExit(true);
 				break;
@@ -109,6 +124,10 @@ UpdateCommand::Execute(int argc, const char* const* argv)
 	// perform the update
 	PackageManager packageManager(location, interactive);
 	packageManager.SetDebugLevel(fCommonOptions.DebugLevel());
+	if (allowNonRenga) {
+		packageManager.SetAllowNonRenga(allowNonRengaNames, packages,
+			packageCount);
+	}
 	packageManager.Update(packages, packageCount, refresh);
 
 	return 0;

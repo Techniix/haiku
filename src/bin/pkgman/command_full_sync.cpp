@@ -40,6 +40,12 @@ static const char* const kLongUsage =
 	"  -H, --home\n"
 	"    Synchronizes the packages in the user's home directory. Default is\n"
 	"    to synchronize the packages in the system directory.\n"
+	"  -R, --no-refresh\n"
+	"    Do not refresh the repository caches.\n"
+	"  --allow-non-renga=<name>,...\n"
+	"    Allow packages from other sources (Haiku, HaikuPorts, local files)\n"
+	"    to replace or shadow the named Renga packages. Without it Renga's\n"
+	"    packages are kept; -y never implies it.\n"
 	"  -y\n"
 	"    Non-interactive mode. Automatically confirm changes, but fail when\n"
 	"    encountering problems.\n"
@@ -56,17 +62,22 @@ FullSyncCommand::Execute(int argc, const char* const* argv)
 	BPackageInstallationLocation location
 		= B_PACKAGE_INSTALLATION_LOCATION_SYSTEM;
 	bool interactive = true;
+	bool refresh = true;
+	const char* allowNonRengaNames = NULL;
 
 	while (true) {
 		static struct option sLongOptions[] = {
 			{ "debug", required_argument, 0, OPTION_DEBUG },
 			{ "help", no_argument, 0, 'h' },
 			{ "home", no_argument, 0, 'H' },
+			{ "no-refresh", no_argument, 0, 'R' },
+			{ "allow-non-renga", required_argument, 0,
+				OPTION_ALLOW_NON_RENGA },
 			{ 0, 0, 0, 0 }
 		};
 
 		opterr = 0; // don't print errors
-		int c = getopt_long(argc, (char**)argv, "hHy", sLongOptions, NULL);
+		int c = getopt_long(argc, (char**)argv, "hHRy", sLongOptions, NULL);
 		if (c == -1)
 			break;
 
@@ -86,6 +97,14 @@ FullSyncCommand::Execute(int argc, const char* const* argv)
 				interactive = false;
 				break;
 
+			case 'R':
+				refresh = false;
+				break;
+
+			case OPTION_ALLOW_NON_RENGA:
+				allowNonRengaNames = optarg;
+				break;
+
 			default:
 				PrintUsageAndExit(true);
 				break;
@@ -99,7 +118,9 @@ FullSyncCommand::Execute(int argc, const char* const* argv)
 	// perform the sync
 	PackageManager packageManager(location, interactive);
 	packageManager.SetDebugLevel(fCommonOptions.DebugLevel());
-	packageManager.FullSync();
+	if (allowNonRengaNames != NULL)
+		packageManager.SetAllowNonRenga(allowNonRengaNames, NULL, 0);
+	packageManager.FullSync(refresh);
 
 	return 0;
 }

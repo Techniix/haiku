@@ -18,12 +18,16 @@
 #include <InterfaceDefs.h>
 
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <package/CleanUpAdminDirectoryRequest.h>
 #include <package/CommitTransactionResult.h>
 #include <package/DownloadFileRequest.h>
+#include <package/PackageInfo.h>
+#include <package/PackageResolvableExpression.h>
 #include <package/RefreshRepositoryRequest.h>
+#include <package/manager/RengaBoundary.h>
 #include <package/solver/SolverPackage.h>
 #include <package/solver/SolverProblem.h>
 #include <package/solver/SolverProblemSolution.h>
@@ -56,6 +60,52 @@ PackageManager::SetInteractive(bool interactive)
 {
 	fInteractive = interactive;
 	fDecisionProvider.SetInteractive(interactive);
+}
+
+
+void
+PackageManager::SetAllowNonRenga(const char* value,
+	const char* const* packages, int packageCount)
+{
+	BStringList names;
+	if (value != NULL) {
+		BString(value).Split(",", true, names);
+	} else {
+		// the packages named on the command line: a file's package name,
+		// a specifier's name ("libsdl2>=2.34" names libsdl2)
+		for (int i = 0; i < packageCount; i++) {
+			BString name;
+			struct stat st;
+			if (strstr(packages[i], ".hpkg") != NULL
+				&& stat(packages[i], &st) == 0 && S_ISREG(st.st_mode)) {
+				BPackageInfo info;
+				if (info.ReadFromPackageFile(packages[i]) == B_OK)
+					name = info.Name();
+			} else {
+				BPackageResolvableExpression expression(packages[i]);
+				name = expression.InitCheck() == B_OK
+					? expression.Name() : BString(packages[i]);
+			}
+			if (!name.IsEmpty() && !names.HasString(name))
+				names.Add(name);
+		}
+	}
+
+	for (int32 i = names.CountStrings() - 1; i >= 0; i--) {
+		BString name = names.StringAt(i);
+		name.Trim();
+		names.Remove(i);
+		if (!name.IsEmpty())
+			names.Add(name, i);
+	}
+	if (names.IsEmpty()) {
+		fprintf(stderr, "*** --allow-non-renga without names covers only the "
+			"packages named on the command line, and there are none here. "
+			"Name the Renga packages that may be replaced: "
+			"--allow-non-renga=<name>,...\n");
+		exit(1);
+	}
+	SetRengaBoundaryOverride(names);
 }
 
 
@@ -149,9 +199,62 @@ PackageManager::ConfirmChanges(bool fromMostSpecific)
 			_PrintResult(*fInstalledRepositories.ItemAt(i));
 	}
 
+	_ConfirmRengaCrossings();
+
 	if (!fDecisionProvider.YesNoDecisionNeeded(BString(), "Continue?", "yes",
 			"no", "yes")) {
 		exit(1);
+	}
+}
+
+
+/*!	The crossings of the plan: allowed by --allow-non-renga, or with Renga's
+	guard switched off (otherwise libpackage has refused the plan already).
+	With the override, interactively, the user confirms them once more; the
+	default answer is no. -y alone never gets here with a crossing.
+*/
+void
+PackageManager::_ConfirmRengaCrossings()
+{
+	const RengaCrossingList& crossings = RengaCrossings();
+	if (crossings.IsEmpty())
+		return;
+
+	printf("Renga's packages that this change replaces or shadows:\n");
+	for (int32 i = 0; const RengaCrossing* crossing = crossings.ItemAt(i);
+			i++) {
+		printf("  %s\n", crossing->ToString().String());
+	}
+
+	if (!IsRengaBoundaryGuardEnabled()) {
+		printf("Renga's guard is off (settings file package-boundary): "
+			"nothing is refused.\n");
+		return;
+	}
+
+	BStringList pairs = RengaConfirmations();
+	for (int32 i = 0; i < pairs.CountStrings(); i++)
+		printf("  confirmed replacement: %s\n", pairs.StringAt(i).String());
+
+	if (fInteractive && !fDecisionProvider.YesNoDecisionNeeded(BString(),
+			"Replace these Renga packages? A restore point is made first.",
+			"yes", "no", "no")) {
+		exit(1);
+	}
+}
+
+
+void
+PackageManager::ReportHiddenForeignCandidates(
+	const HiddenForeignCandidateList& candidates)
+{
+	// stderr: HaikuPorter reads it when pkgman fails
+	fflush(stdout);
+	for (int32 i = 0;
+			const HiddenForeignCandidate* candidate = candidates.ItemAt(i);
+			i++) {
+		fprintf(stderr, "%s: --allow-non-renga=%s\n",
+			candidate->ToString().String(), candidate->rengaName.String());
 	}
 }
 
@@ -367,6 +470,7 @@ PackageManager::_PrintResult(InstalledRepository& installationRepository)
 
 	BStringList upgradedPackages;
 	BStringList upgradedPackageVersions;
+	BStringList upgradedPackageOrigins;
 	for (int32 i = 0;
 		BSolverPackage* installPackage = packagesToActivate.ItemAt(i);
 		i++) {
@@ -376,6 +480,7 @@ PackageManager::_PrintResult(InstalledRepository& installationRepository)
 			if (installPackage->Info().Name() == uninstallPackage->Info().Name()) {
 				upgradedPackages.Add(installPackage->Info().Name());
 				upgradedPackageVersions.Add(uninstallPackage->Info().Version().ToString());
+				upgradedPackageOrigins.Add(RengaOrigin(uninstallPackage));
 				break;
 			}
 		}
@@ -389,18 +494,30 @@ PackageManager::_PrintResult(InstalledRepository& installationRepository)
 		else
 			repository.SetToFormat("repository %s", package->Repository()->Name().String());
 
+		// Renga (M-4): the origins as a suffix, so that parsers of the
+		// line's start keep working; a crossing is marked
+		BString origin = RengaOrigin(package);
+		BString mark;
+		if (const RengaCrossing* crossing = RengaCrossingFor(package)) {
+			mark = crossing->rule == RengaBoundary::RULE_SHADOW
+				? " ! shadows a Renga package"
+				: " ! replaces a Renga package";
+		}
+
 		int position = upgradedPackages.IndexOf(package->Info().Name());
 		if (position >= 0) {
-			printf("    upgrade package %s-%s to %s from %s\n",
+			printf("    upgrade package %s-%s to %s from %s [%s -> %s]%s\n",
 				package->Info().Name().String(),
 				upgradedPackageVersions.StringAt(position).String(),
 				package->Info().Version().ToString().String(),
-				repository.String());
+				repository.String(),
+				upgradedPackageOrigins.StringAt(position).String(),
+				origin.String(), mark.String());
 		} else {
-			printf("    install package %s-%s from %s\n",
+			printf("    install package %s-%s from %s [%s]%s\n",
 				package->Info().Name().String(),
 				package->Info().Version().ToString().String(),
-				repository.String());
+				repository.String(), origin.String(), mark.String());
 		}
 	}
 
@@ -408,7 +525,9 @@ PackageManager::_PrintResult(InstalledRepository& installationRepository)
 		i++) {
 		if (upgradedPackages.HasString(package->Info().Name()))
 			continue;
-		printf("    uninstall package %s\n", package->VersionedName().String());
+		printf("    uninstall package %s [%s]\n",
+			package->VersionedName().String(),
+			RengaOrigin(package).String());
 	}
 // TODO: Print file/download sizes. Unfortunately our package infos don't
 // contain the file size. Which is probably correct. The file size (and possibly

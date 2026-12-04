@@ -93,6 +93,15 @@ main(int argc, const char* const* argv)
 	} catch (std::bad_alloc&) {
 		fprintf(stderr, "Out of memory!\n");
 		return 1;
+	} catch (BPackageBoundaryException& exception) {
+		// Renga (M-4): the crossings, and the exact flag that allows them
+		fflush(stdout);
+		fprintf(stderr, "*** %s\n", exception.Message().String());
+		fprintf(stderr, "*** To replace them anyway: pkgman %s "
+			"--allow-non-renga=%s ... (a restore point is made first; -y "
+			"alone never allows it)\n", command,
+			exception.OverrideNames().Join(",").String());
+		return 1;
 	} catch (BFatalErrorException& exception) {
 		if (!exception.Details().IsEmpty())
 			fprintf(stderr, "%s", exception.Details().String());

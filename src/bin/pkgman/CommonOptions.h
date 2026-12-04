@@ -12,6 +12,8 @@
 // common options
 enum {
 	OPTION_DEBUG	= 256,
+	// Renga (M-4): install, update, full-sync
+	OPTION_ALLOW_NON_RENGA	= 257,
 };
 
 

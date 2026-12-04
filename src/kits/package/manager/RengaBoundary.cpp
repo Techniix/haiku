@@ -236,10 +236,28 @@ add_crossing(RengaBoundary::CrossingList& crossings,
 }
 
 
+//! \a renga requires something \a foreign provides (by name).
+static bool
+is_required_by(const BPackageInfo& foreign, const BPackageInfo& renga)
+{
+	const BObjectList<BPackageResolvableExpression, true>& requirements
+		= renga.RequiresList();
+	for (int32 i = 0; i < requirements.CountItems(); i++) {
+		if (provides_name(foreign, requirements.ItemAt(i)->Name()))
+			return true;
+	}
+	return false;
+}
+
+
 /*!	Whether \a foreign counts for rule 3 against \a renga: it is tied to
-	renga (its name, replaces or conflicts), or its name is new, that is no
-	package of that name is active in its location. An update of a foreign
-	package that is already active is not a "foreign install".
+	renga (its name, replaces or conflicts), it provides something renga
+	requires, or its name is new, that is no package of that name is active
+	in its location. An update of an unrelated foreign package that is
+	already active is not a "foreign install"; an update of one that renga
+	depends on is (PR 2 review point: a solver that drops renga because a
+	foreign dependency changed under it must be stopped, not just one that
+	installs something new).
 */
 static bool
 counts_for_rule3(const RengaBoundary::Package& foreign,
@@ -247,7 +265,8 @@ counts_for_rule3(const RengaBoundary::Package& foreign,
 	const RengaBoundary::PackageList& active)
 {
 	if (foreign.info->Name() == renga.info->Name()
-		|| RengaBoundary::ReplacesUnderOtherName(*foreign.info, *renga.info)) {
+		|| RengaBoundary::ReplacesUnderOtherName(*foreign.info, *renga.info)
+		|| is_required_by(*foreign.info, *renga.info)) {
 		return true;
 	}
 	for (int32 i = 0; i < active.CountItems(); i++) {
