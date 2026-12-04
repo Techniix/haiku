@@ -99,6 +99,8 @@ private:
 			BCheckBox*			fSwitches[16];
 				// batch 11: 16 (10 switches now; 8 overflowed)
 			int32				fSwitchCount;
+			BStringView*		fChromiumSandbox;
+				// batch 17 (R6): whether Linux Chromium runs sandboxed
 };
 
 

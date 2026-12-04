@@ -150,7 +150,8 @@ main()
 		"2>/dev/null", NULL);
 	run("mkdir -p ~/config/settings/kernel/drivers ~/config/settings/Renguin "
 		"&& echo 'vdso false' > ~/config/settings/kernel/drivers/renguin "
-		"&& printf 'badge false\\nflatpak true\\n' "
+		"&& printf 'badge false\\nflatpak true\\n"
+			"chromium_no_sandbox true\\n' "
 			"> ~/config/settings/Renguin/settings", NULL);
 	BString changed = run("/boot/system/apps/RenguinManager --status "
 		"2>/dev/null", NULL);
@@ -169,6 +170,30 @@ main()
 		output.FindFirst("switch\tflatpak\toff") >= 0 ? "off"
 			: output.FindFirst("switch\tflatpak\ton") >= 0 ? "on" : "missing",
 		changed.FindFirst("switch\tflatpak\ton") >= 0 ? "on" : "not on");
+	// batch 17 (R6): Linux Chromium's sandbox is on by default and said so;
+	// the switch "chromium_no_sandbox" (off by default) turns it off, and
+	// the status says that plainly
+	// review of PR #109, finding 6: without a GPU render node (QEMU) the
+	// launcher runs the GPU process without its sandbox, and the line says so
+	bool renderNode = access("/dev/dri/renderD128", F_OK) == 0;
+	bool gpuSaid = renderNode
+		|| output.FindFirst("GPU process unsandboxed") >= 0;
+	report("chromium_sandbox", (userSettings.FindFirst("chromium_no_sandbox")
+				>= 0 || (output.FindFirst("switch\tchromium_no_sandbox\toff")
+					>= 0 && output.FindFirst("chromiumSandbox\tLinux "
+						"Chromium's sandbox: on") >= 0 && gpuSaid))
+			&& changed.FindFirst("switch\tchromium_no_sandbox\ton") >= 0
+			&& changed.FindFirst("chromiumSandbox\tLinux Chromium's sandbox: "
+				"off") >= 0,
+		"default: switch %s, [%s], GPU process said %d (render node %d); "
+		"after \"chromium_no_sandbox true\": %s",
+		output.FindFirst("switch\tchromium_no_sandbox\toff") >= 0 ? "off"
+			: output.FindFirst("switch\tchromium_no_sandbox\ton") >= 0 ? "on"
+			: "missing",
+		output.FindFirst("chromiumSandbox\tLinux Chromium's sandbox: on")
+			>= 0 ? "says on" : "does not say on", gpuSaid, renderNode,
+		changed.FindFirst("chromiumSandbox\tLinux Chromium's sandbox: off")
+			>= 0 ? "says off" : "does not say off");
 	if (kernelSettings.IsEmpty())
 		run("rm -f ~/config/settings/kernel/drivers/renguin", NULL);
 	if (userSettings.IsEmpty())

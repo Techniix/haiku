@@ -35,15 +35,21 @@ mkdir -p "$downloads"
 	printf 'Content-Length: %d\r\n\r\n' $payload
 	head -c $payload /dev/zero | tr '\0' 'r'
 } > /tmp/rg-use-response
-# (in a loop: Chromium may open a connection ahead of the request, a
-# preconnect, which a one-shot nc would answer and then be gone)
-(
-	while :; do
-		nc -l -p $port -s 127.0.0.1 < /tmp/rg-use-response > /dev/null 2>&1 &
-		echo $! > /tmp/rg-use-nc.pid
-		wait $!
-	done
-) &
+# One listener for every connection (nc -lk: it forks a server per
+# connection and keeps listening). Chromium may open connections ahead of
+# the request (preconnects) and in parallel; the earlier loop of one-shot
+# listeners left a gap after each, and a connection in it was refused:
+# the HTTP download then never came (chrome.usable_download, --smp 2, runs
+# 20261204-143619 and -165207). Each server sends the response, then reads
+# what the client sent (so that closing does not reset the connection
+# before the client has read it), for at most 5 s.
+cat > /tmp/rg-use-serve.sh <<'END'
+#!/bin/sh
+cat /tmp/rg-use-response
+timeout 5 cat > /dev/null
+END
+chmod 755 /tmp/rg-use-serve.sh
+nc -lk -p $port -s 127.0.0.1 -e /tmp/rg-use-serve.sh > /dev/null 2>&1 &
 server=$!
 sleep 1
 
@@ -163,6 +169,16 @@ done
 # one GPU process start per "in process gpu-process" line: more is a
 # restart; and none may have died
 gpu=$(grep -c 'in process gpu-process' "$log")
+# (batch 17, R6: without a render node the GPU process runs without its
+# seccomp policy, --disable-gpu-sandbox, and logs no such line: then the
+# browser's children whose command line names the GPU process)
+if [ "$gpu" -eq 0 ]; then
+	for child in $(children "$browser"); do
+		case $(tr '\0' ' ' < "/proc/$child/cmdline" 2>/dev/null) in
+		*gpu-process*) gpu=$((gpu + 1)) ;;
+		esac
+	done
+fi
 gpu_failures=$(grep -c -E 'GPU process exited unexpectedly|GPU process launch failed|GPU process has crashed|GPU process isn.t usable' "$log")
 echo "RESULT processes zygote=$zygotes renderer=$renderers gpu=$gpu utility=$((others - (gpu > 0 ? 1 : 0))) gpu_failures=$gpu_failures"
 echo "$processes" | head -n 16 | sed 's/^/INFO process (pid ppid): /'
@@ -177,12 +193,11 @@ http=$(wc -c < "$downloads/renguin-download.bin" 2>/dev/null)
 echo "RESULT download_http file=${http:-none} want=$payload"
 echo "RESULT partial $(ls "$downloads"/*.crdownload 2>/dev/null | wc -l)"
 quit_browser "$browser" first
-grep -E 'FATAL|Check failed|Received signal|exited unexpectedly|launch failed|crashed' "$log" \
+grep -E 'FATAL|Check failed|Received signal|CRASHING|exited unexpectedly|launch failed|crashed' "$log" \
 	| cut -c 1-240 | head -n 10 | sed 's/^/INFO /'
 kill "$server" 2>/dev/null
 wait "$server" 2>/dev/null
-kill "$(cat /tmp/rg-use-nc.pid 2>/dev/null)" 2>/dev/null
-rm -f /tmp/rg-use-nc.pid
+rm -f /tmp/rg-use-serve.sh
 
 # 2. the downloaded clip, played from the Downloads folder
 rm -rf "$profile"
@@ -196,7 +211,7 @@ echo "INFO second browser: waited $seconds s"
 echo "RESULT file_video $(console renguin-file-video-ok)"
 echo "RESULT file_media_error $(console renguin-media-error)"
 quit_browser "$browser" second
-grep -E 'FATAL|Check failed|Received signal|exited unexpectedly|launch failed|crashed' "$log" \
+grep -E 'FATAL|Check failed|Received signal|CRASHING|exited unexpectedly|launch failed|crashed' "$log" \
 	| cut -c 1-240 | head -n 10 | sed 's/^/INFO /'
 
 rm -rf "$profile" "$log" /tmp/rg-use-response /tmp/rg-chrome-use.ready \

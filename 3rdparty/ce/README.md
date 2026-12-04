@@ -1456,7 +1456,10 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   and that all of them are native programs. Other options for this kind of
   run: `--cpu max` (a richer emulated CPU without KVM) and
   `--linux-chromium` (Alpine's Chromium in the Linux root for
-  `renguin.chrome.dump_dom`; work in progress).
+  `renguin.chrome.*`; batch 17, R6: `chrome.sandbox_layers`,
+  `chrome.sandbox_sigsys` and `chrome.sandbox_page` read chrome://sandbox
+  over the DevTools pipe and trap a renderer's forbidden call, with
+  `linux/chrome-sandbox-probe.c`).
 - **renguin** (`renguin_test`, x86_64): Linux programs under Renguin
   (roadmap F-27). The Linux test programs in `tests/renguin/linux` (from
   Techniix/Renguin) are built with the build host's Linux gcc during the
@@ -1485,7 +1488,10 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   the root's libudev-zero (ISC, Alpine's community repository, pinned in
   `alpine.pins`) on Renguin's `/sys` and uevents, from
   `dyn-udev/udev-check.c` (musl only). `libc-sysfs` checks `/sys` and
-  `NETLINK_KOBJECT_UEVENT` directly.
+  `NETLINK_KOBJECT_UEVENT` directly. `libc-chromens` (R6) runs
+  Chromium's namespace sandbox step by step: `clone(CLONE_FS)`,
+  `/proc/self/fdinfo`, the zygote's `clone()` and ID maps, `chroot()` to
+  `/proc/self/fdinfo/`.
   Since batch 14 (Steam groundwork) harness images also carry a Debian 13
   root beside it, in `/boot/system/non-packaged/compat/linux-roots/debian`
   (`tests/renguin/root/build-debian-root.sh`, packages pinned in
