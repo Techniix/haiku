@@ -108,6 +108,13 @@ extern int			_kern_signalfd(int fd, const sigset_t* mask, int openFlags);
 extern int			_kern_eventfd(uint32 initialValue, int openFlags,
 						bool semaphore);
 
+/* pidfd (Renga, F-69 and R4; user API in libroot, <sys/pidfd.h>) */
+extern int			_kern_pidfd_open(pid_t pid, uint32 flags);
+extern status_t		_kern_pidfd_send_signal(int fd, int signal,
+						const siginfo_t* info, uint32 flags);
+extern int			_kern_pidfd_getfd(int pidfd, int targetFD, uint32 flags);
+extern pid_t		_kern_pidfd_get_pid(int fd);
+
 /* timerfd (Renga; user API in libgnu) */
 extern int			_kern_timerfd_create(clockid_t clock, int openFlags);
 extern status_t		_kern_timerfd_settime(int fd, bool absolute,
