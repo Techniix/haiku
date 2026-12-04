@@ -136,13 +136,16 @@ shell(const BString& command, BString* _output = NULL)
 
 static bool
 make_package(const char* name, const char* vendor, const char* provides,
-	BString& error)
+	BString& error, const char* version = NULL)
 {
+	bool renga = strcmp(vendor, "Techniix") == 0;
+	if (version == NULL)
+		version = renga ? "1-100" : "1-1";
 	BString content;
-	content << kWork << "/content-" << name;
+	content << kWork << "/content-" << name << "-" << version;
 	BString info;
 	info << "name\t\t\t" << name << "\n"
-		"version\t\t\t1-" << (strcmp(vendor, "Techniix") == 0 ? "100" : "1")
+		"version\t\t\t" << version
 		<< "\narchitecture\tany\n"
 		"summary\t\t\t\"Renga harness test package\"\n"
 		"description\t\t\"Only used by the renga_depot test.\"\n"
@@ -162,10 +165,8 @@ make_package(const char* name, const char* vendor, const char* provides,
 		B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
 	file.Write(info.String(), info.Length());
 	BString target;
-	target << kWork << (strcmp(vendor, "Techniix") == 0 ? "/"
-			: "/repo/packages/")
-		<< name << "-1-" << (strcmp(vendor, "Techniix") == 0 ? "100" : "1")
-		<< "-any.hpkg";
+	target << kWork << (renga ? "/" : "/repo/packages/") << name << "-"
+		<< version << "-any.hpkg";
 	if (shell(BString("package create -q -C ") << content << " " << target,
 			&output) != 0) {
 		error = output;
@@ -204,7 +205,15 @@ setup_boundary(BString& error)
 	if (!make_package("cetestdrenga", "Techniix",
 			"\trenga_package = 1\n\tlib:libcetestdrenga = 1", error)
 		|| !make_package("cetestdshadow", "Haiku Project",
-			"\tlib:libcetestdrenga = 1", error)) {
+			"\tlib:libcetestdrenga = 1", error)
+		// PR #95 review: a second Renga package, a foreign package that
+		// shadows both, and a foreign build with a Renga package's name
+		|| !make_package("cetestdrenga2", "Techniix",
+			"\trenga_package = 1\n\tlib:libcetestdrenga2 = 1", error)
+		|| !make_package("cetestdboth", "Haiku Project",
+			"\tlib:libcetestdrenga = 1\n\tlib:libcetestdrenga2 = 1", error)
+		|| !make_package("cetestdrenga", "Haiku Project",
+			"\tlib:libcetestdrenga = 2", error, "2-1")) {
 		return false;
 	}
 	BString output;
@@ -215,6 +224,7 @@ setup_boundary(BString& error)
 		"tag:haikuports.org,2013:repositories/haikuports/ce-depot/x86_64\\n"
 		"architecture x86_64\\n' > repo.info"
 		" && package_repo create -q repo.info packages/cetestdshadow-1-1-any.hpkg"
+		" packages/cetestdboth-1-1-any.hpkg packages/cetestdrenga-2-1-any.hpkg"
 		" && sha256sum repo | cut -d' ' -f1 > repo.sha256"
 		" && cp repo " << kRepoCache
 		<< " && printf 'cfgversion=2\\nbaseurl=file://" << kWork << "/repo"
@@ -222,7 +232,8 @@ setup_boundary(BString& error)
 		"ce-depot/x86_64\\nurl=tag:haikuports.org,2013:repositories/"
 		"haikuports/ce-depot/x86_64\\npriority=3\\n' > " << kRepoConfig
 		<< " && pkgman install -y -R " << kWork
-		<< "/cetestdrenga-1-100-any.hpkg";
+		<< "/cetestdrenga-1-100-any.hpkg " << kWork
+		<< "/cetestdrenga2-1-100-any.hpkg";
 	if (shell(command, &output) != 0) {
 		error = output;
 		return false;
@@ -235,7 +246,8 @@ static void
 clean_up_boundary()
 {
 	shell("pkgman uninstall -y cetestdshadow; pkgman uninstall -y "
-		"cetestdrenga");
+		"cetestdboth; pkgman uninstall -y cetestdrenga; pkgman uninstall -y "
+		"cetestdrenga2");
 	shell(BString("rm -rf ") << kWork << " " << kRepoConfig << " "
 		<< kRepoCache);
 	restore_configs();
@@ -336,6 +348,41 @@ test_boundary()
 		"%s; result window: %s; restore point: \"%s\"",
 		shadowActive ? "installed" : "not installed", lines.String(),
 		restorePoint.String());
+
+	// renga_depot.boundary_two_renga (PR #95 review, finding 1): a foreign
+	// package that shadows two Renga packages; "Install anyway" must allow
+	// both, and the plan confirms exactly the two pairs
+	shell("pkgman uninstall -y cetestdshadow");
+	reply = scripted_install("cetestdboth", "replace");
+	bool bothActive = access("/boot/system/packages/"
+		"cetestdboth-1-1-any.hpkg", F_OK) == 0;
+	BString pairs;
+	int32 pairCount = 0;
+	const char* pair;
+	for (int32 i = 0; reply.FindString("boundary_pair", i, &pair) == B_OK;
+			i++) {
+		pairs << pair << " | ";
+		pairCount++;
+	}
+	report("boundary_two_renga", bothActive && pairCount == 2
+			&& pairs.FindFirst("cetestdrenga-1-100-any.hpkg -> "
+				"cetestdboth-1-1-any.hpkg") >= 0
+			&& pairs.FindFirst("cetestdrenga2-1-100-any.hpkg -> "
+				"cetestdboth-1-1-any.hpkg") >= 0,
+		"%s; confirmed pairs: %s", bothActive ? "installed" : "not installed",
+		pairs.String());
+
+	// renga_depot.renga_label_kept (PR #95 review, finding 3): CETestDepot
+	// also offers a foreign cetestdrenga-2-1; the list still shows the
+	// installed Renga package's source as "Renga"
+	BMessage request(kMsgRengaHarnessReport);
+	request.AddString("package", "cetestdrenga");
+	reply.MakeEmpty();
+	BMessenger(kSignature).SendMessage(&request, &reply, 2000000, 5000000);
+	BString source = reply.GetString("package_source", "");
+	report("renga_label_kept", source == "Renga",
+		"cetestdrenga (installed 1-100 Renga, CETestDepot offers a foreign "
+		"2-1): Source \"%s\"", source.String());
 }
 
 
