@@ -112,6 +112,9 @@ struct renguin_fork_request {
 		// R3a: clone(CLONE_NEWNS)'s new mount namespace, or NULL
 	struct renguin_pidns* pidns;
 		// R4: clone(CLONE_NEWPID)'s new PID namespace, or NULL
+	struct renguin_simplens** simplens;
+		// R4 PR B: clone()'s new UTS, IPC, network and cgroup namespaces
+		// (RENGUIN_SIMPLE_NS_KINDS entries, NULL where none)
 };
 
 
@@ -192,6 +195,17 @@ renguin_team_forked(Team* parent, Team* child)
 			free(data);
 			return B_NO_MEMORY;
 		}
+
+		// R4 PR B: and the UTS, IPC, network and cgroup namespaces
+		if (renguin_simplens_forked(child->id, data, parentData,
+				request != NULL ? request->simplens : NULL) != B_OK) {
+			renguin_pidns_team_gone(child->id, true);
+			renguin_mntns_team_gone(child->id);
+			renguin_userns_team_gone(child->id);
+			renguin_confinement_put(&data->initial_confinement);
+			free(data);
+			return B_NO_MEMORY;
+		}
 	}
 
 	// Area and image IDs differ in the child. The heap area is at the same
@@ -254,11 +268,20 @@ renguin_clone_namespace_check(uint64 flags, bool clone3)
 		&& (flags & (LX_CLONE_NEWUSER | LX_CLONE_NEWPID)) != 0) {
 		return -LX_EINVAL;
 	}
-	uint64 later = LX_CLONE_NEWCGROUP | LX_CLONE_NEWUTS
-		| LX_CLONE_NEWIPC | LX_CLONE_NEWNET;
-	if (clone3)
-		later |= LX_CLONE_NEWTIME;
-	if ((flags & later) != 0)
+	// R4 PR B: copy_process(): CLONE_SYSVSEM with CLONE_NEWIPC is EINVAL.
+	// **Deviation:** Linux gives a thread made with a CLONE_NEW* flag a
+	// namespace of its own; Haiku's threads share their team's, so that is
+	// EINVAL here.
+	if ((flags & (LX_CLONE_NEWIPC | LX_CLONE_SYSVSEM))
+			== (LX_CLONE_NEWIPC | LX_CLONE_SYSVSEM)) {
+		return -LX_EINVAL;
+	}
+	if ((flags & LX_CLONE_THREAD) != 0
+		&& (flags & (LX_CLONE_NEWNS | LX_CLONE_NEWUTS | LX_CLONE_NEWIPC
+			| LX_CLONE_NEWNET | LX_CLONE_NEWCGROUP)) != 0) {
+		return -LX_EINVAL;
+	}
+	if (clone3 && (flags & LX_CLONE_NEWTIME) != 0)
 		return -LX_EINVAL;
 	return 0;
 }
@@ -308,7 +331,9 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	uint64 supported = LX_CLONE_VFORK | LX_CLONE_PARENT_SETTID
 		| LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID | LX_CLONE_DETACHED
 		| LX_CLONE_UNTRACED | LX_CLONE_PTRACE | LX_CLONE_NEWUSER
-		| LX_CLONE_NEWNS | LX_CLONE_NEWPID | LX_CLONE_PIDFD;
+		| LX_CLONE_NEWNS | LX_CLONE_NEWPID | LX_CLONE_PIDFD
+		| LX_CLONE_NEWUTS | LX_CLONE_NEWIPC | LX_CLONE_NEWNET
+		| LX_CLONE_NEWCGROUP;
 	if (vforkSpawn)
 		supported |= LX_CLONE_VM;
 	if ((cloneFlags & ~supported) != 0) {
@@ -376,6 +401,23 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 		~PidNamespacePutter() { renguin_pidns_put(ns); }
 	} pidNamespacePutter = { newPidNamespace };
 
+	// R4 PR B: CLONE_NEWUTS, CLONE_NEWIPC, CLONE_NEWNET and CLONE_NEWCGROUP
+	// make the child's namespaces now, owned by its user namespace
+	renguin_simplens* newSimple[RENGUIN_SIMPLE_NS_KINDS];
+	{
+		renguin_team* data = renguin_current_team();
+		int64 created = renguin_simplens_create_for_clone(cloneFlags,
+			newNamespace != NULL ? newNamespace
+				: data != NULL ? data->userns : NULL,
+			newSimple);
+		if (created != 0)
+			return created;
+	}
+	struct SimpleNamespacePutter {
+		renguin_simplens** ns;
+		~SimpleNamespacePutter() { renguin_simplens_put_all(ns); }
+	} simpleNamespacePutter = { newSimple };
+
 	// R4: no team is made in a namespace whose pid 1 has exited (checked
 	// here: a fork hook that fails would leave the half-made team behind)
 	int64 forkCheck = renguin_pidns_fork_check(newPidNamespace);
@@ -396,10 +438,12 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	// (arch_store_fork_frame()). Give it the new stack, if any, and tell the
 	// fork hook what was asked for.
 	renguin_fork_request request = { cloneFlags, childTid, newNamespace,
-		newMountNamespace, newPidNamespace };
+		newMountNamespace, newPidNamespace, newSimple };
 	renguin_thread* threadData = NULL;
 	if ((cloneFlags & (LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID
-			| LX_CLONE_NEWUSER | LX_CLONE_NEWNS | LX_CLONE_NEWPID)) != 0) {
+			| LX_CLONE_NEWUSER | LX_CLONE_NEWNS | LX_CLONE_NEWPID
+			| LX_CLONE_NEWUTS | LX_CLONE_NEWIPC | LX_CLONE_NEWNET
+			| LX_CLONE_NEWCGROUP)) != 0) {
 		threadData = renguin_current_thread_data(true);
 		if (threadData == NULL)
 			return -LX_ENOMEM;

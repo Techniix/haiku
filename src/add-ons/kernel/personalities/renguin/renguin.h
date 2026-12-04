@@ -184,6 +184,22 @@ renguin_confined(const renguin_confinement& confinement)
 struct renguin_userns;
 struct renguin_mntns;			// R3a: a mount namespace (mountns.cpp)
 struct renguin_pidns;			// R4: a PID namespace (pidns.cpp)
+struct renguin_simplens;		// R4 PR B: a UTS, IPC, network or cgroup
+								// namespace (simplens.cpp)
+
+// R4 PR B: the kinds simplens.cpp keeps, and the System V object kinds
+#define RENGUIN_SIMPLE_NS_KINDS	4
+enum {
+	RENGUIN_NS_UTS = 0,
+	RENGUIN_NS_IPC,
+	RENGUIN_NS_NET,
+	RENGUIN_NS_CGROUP
+};
+enum {
+	RENGUIN_IPC_SHM = 1,
+	RENGUIN_IPC_SEM,
+	RENGUIN_IPC_MSG
+};
 struct renguin_userns_handle;	// userns.cpp: what an open map, setgroups or
 								// ns/user file carries (procfs.cpp)
 struct file_descriptor;
@@ -295,6 +311,10 @@ struct renguin_team {
 		// pidns.cpp's membership list (which holds the references, like
 		// userns above); changed only by the team itself (unshare(),
 		// setns()), under the lock below, or by the fork hook
+	struct renguin_simplens* simplens[RENGUIN_SIMPLE_NS_KINDS];
+		// R4 PR B: the team's UTS, IPC, network and cgroup namespaces (NULL:
+		// the first), borrowed from simplens.cpp's membership list, changed
+		// as pidns above
 	int32	ns_pid;				// R4: the team's number in its own PID
 								// namespace (its host ID in the first)
 	struct renguin_mntns* mntns;
@@ -823,6 +843,43 @@ struct renguin_userns* renguin_pidns_owner(const struct renguin_pidns* ns);
 int64		renguin_pidns_join(struct renguin_pidns* target);
 bool		renguin_pidns_list(void (*callback)(int32 host, int32 local,
 				void* cookie), void* cookie);
+// simplens.cpp (R4 PR B, security model section 4.4): UTS, IPC, network
+// and cgroup namespaces
+struct renguin_simplens* renguin_simplens_acquire(
+				struct renguin_simplens* ns);
+void		renguin_simplens_put(struct renguin_simplens* ns);
+void		renguin_simplens_put_all(struct renguin_simplens** namespaces);
+void		renguin_simplens_entered(struct renguin_team* data, team_id team);
+void		renguin_simplens_team_gone(team_id team);
+status_t	renguin_simplens_forked(team_id child,
+				struct renguin_team* childData,
+				struct renguin_team* parentData,
+				struct renguin_simplens* const* fresh);
+int64		renguin_simplens_create_for_clone(uint64 flags,
+				struct renguin_userns* owner,
+				struct renguin_simplens** fresh);
+	// \a fresh: RENGUIN_SIMPLE_NS_KINDS entries
+int64		renguin_simplens_unshare(uint64 flags);
+int64		renguin_simplens_join(int32 kind, struct renguin_simplens* target);
+int32		renguin_simplens_kind(const char* name);
+const char*	renguin_simplens_kind_name(int32 kind);
+struct renguin_simplens* renguin_simplens_acquire_of(team_id team,
+				int32 kind);
+uint32		renguin_simplens_inode(int32 kind,
+				const struct renguin_simplens* ns);
+struct renguin_userns* renguin_simplens_owner(
+				const struct renguin_simplens* ns);
+void		renguin_uts_names(char* hostname, size_t hostSize,
+				char* domainname, size_t domainSize);
+int64		renguin_sys_set_uts_name(uint64 name, int64 length, bool domain);
+int64		renguin_ipcns_get(int32 kind, int32 key, int flags,
+				int (*create)(key_t key, int flags, void* cookie),
+				void* cookie);
+bool		renguin_ipcns_check(int32 kind, int32 id, int32* _key);
+void		renguin_ipcns_removed(int32 kind, int32 id);
+bool		renguin_netns_active();
+uint32		renguin_netns_inode();
+
 int64		renguin_sys_pidfd_open(int64 pid, uint64 flags);
 int64		renguin_sys_pidfd_send_signal(int fd, int64 signal, uint64 info,
 				uint64 flags);

@@ -56,6 +56,7 @@
 #include "renguin.h"
 #include "linux_defs.h"
 
+#include <ctype.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -106,6 +107,7 @@
 #define LX_ESOCKTNOSUPPORT	94
 #define LX_EAFNOSUPPORT		97
 #define LX_EADDRNOTAVAIL	99
+#define LX_ENETUNREACH		101
 #define LX_ENOBUFS			105
 #define LX_ENODEV			19
 
@@ -524,7 +526,7 @@ family_from_haiku(int family)
 	Returns 0 or a negative Linux errno.
 */
 static int64
-address_from_linux(uint64 userAddress, uint32 length,
+address_from_linux_plain(uint64 userAddress, uint32 length,
 	sockaddr_storage* address, socklen_t* _length, bool create)
 {
 	memset(address, 0, sizeof(*address));
@@ -640,6 +642,143 @@ address_from_linux(uint64 userAddress, uint32 length,
 }
 
 
+// #pragma mark - network namespaces (R4 PR B)
+
+
+/*!	R4 PR B (security model section 4.4): an abstract AF_UNIX name of a
+	team in a network namespace other than the first carries the
+	namespace's tag after its null byte, so that abstract names are the
+	namespace's own, as on Linux. Haiku's autobind names ("\0" and five hex
+	digits) are left alone: the stack makes them, and they are random.
+*/
+static const size_t kAbstractTagLength = 12;	// "\x01rn" + 8 hex + ":"
+
+static void
+abstract_tag(char* tag)
+{
+	char text[16];
+	snprintf(text, sizeof(text), "\x01rn%08" B_PRIx32 ":",
+		renguin_netns_inode());
+	memcpy(tag, text, kAbstractTagLength);
+}
+
+
+static bool
+is_autobind_name(const char* name, size_t length)
+{
+	if (length != 6 || name[0] != '\0')
+		return false;
+	for (size_t i = 1; i < 6; i++) {
+		if (!isxdigit((uint8)name[i]))
+			return false;
+	}
+	return true;
+}
+
+
+static bool
+is_loopback(const sockaddr_storage& address)
+{
+	if (address.ss_family == AF_INET) {
+		uint32 host = B_BENDIAN_TO_HOST_INT32(
+			((const sockaddr_in&)address).sin_addr.s_addr);
+		return (host >> 24) == 127;
+	}
+	const uint8* bytes = ((const sockaddr_in6&)address).sin6_addr.s6_addr;
+	static const uint8 kLoopback[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 1 };
+	if (memcmp(bytes, kLoopback, 16) == 0)
+		return true;
+	// IPv4-mapped 127.x.y.z
+	static const uint8 kMapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff,
+		0xff };
+	return memcmp(bytes, kMapped, 12) == 0 && bytes[12] == 127;
+}
+
+
+static bool
+is_unspecified(const sockaddr_storage& address)
+{
+	if (address.ss_family == AF_INET) {
+		return ((const sockaddr_in&)address).sin_addr.s_addr == INADDR_ANY;
+	}
+	const uint8* bytes = ((const sockaddr_in6&)address).sin6_addr.s6_addr;
+	for (int i = 0; i < 16; i++) {
+		if (bytes[i] != 0)
+			return false;
+	}
+	return true;
+}
+
+
+/*!	The network namespace's rules, after the address was read: it has a
+	loopback interface and nothing else. bind() (\a create) to the
+	unspecified address binds loopback, to loopback is allowed, to anything
+	else EADDRNOTAVAIL; a destination (connect(), sendto(), sendmsg()) that
+	is not loopback is ENETUNREACH (no route); the unspecified one, as
+	Linux, means this host's loopback. Abstract AF_UNIX names get the
+	namespace's tag.
+*/
+static int64
+netns_filter(sockaddr_storage* address, socklen_t* _length, bool create)
+{
+	switch (address->ss_family) {
+		case AF_INET:
+		case AF_INET6:
+			if (is_loopback(*address))
+				return 0;
+			if (is_unspecified(*address)) {
+				if (address->ss_family == AF_INET) {
+					((sockaddr_in*)address)->sin_addr.s_addr
+						= B_HOST_TO_BENDIAN_INT32(INADDR_LOOPBACK);
+				} else {
+					uint8* bytes = ((sockaddr_in6*)address)->sin6_addr.s6_addr;
+					bytes[15] = 1;
+				}
+				return 0;
+			}
+			return create ? -LX_EADDRNOTAVAIL : -LX_ENETUNREACH;
+
+		case AF_UNIX:
+		{
+			sockaddr_un* un = (sockaddr_un*)address;
+			size_t nameLength = un->sun_len > offsetof(sockaddr_un, sun_path)
+				? un->sun_len - offsetof(sockaddr_un, sun_path) : 0;
+			if (nameLength < 2 || un->sun_path[0] != '\0'
+				|| is_autobind_name(un->sun_path, nameLength)) {
+				return 0;
+			}
+			if (nameLength + kAbstractTagLength > LX_UNIX_PATH_MAX
+				|| nameLength + kAbstractTagLength > sizeof(un->sun_path)) {
+				return -LX_EINVAL;
+			}
+			memmove(un->sun_path + 1 + kAbstractTagLength, un->sun_path + 1,
+				nameLength - 1);
+			abstract_tag(un->sun_path + 1);
+			un->sun_len += kAbstractTagLength;
+			*_length = un->sun_len;
+			return 0;
+		}
+	}
+	return 0;
+}
+
+
+/*!	Reads a Linux socket address (address_from_linux_plain()) and applies
+	the caller's network namespace's rules (R4 PR B).
+*/
+static int64
+address_from_linux(uint64 userAddress, uint32 length,
+	sockaddr_storage* address, socklen_t* _length, bool create)
+{
+	int64 result = address_from_linux_plain(userAddress, length, address,
+		_length, create);
+	if (result != 0 || !renguin_netns_active())
+		return result;
+	return netns_filter(address, _length, create);
+}
+
+
 /*!	Writes the Haiku socket address \a address (of \a length bytes) to the
 	Linux program as a Linux one, truncated to the buffer's size as Linux
 	does; the full length goes to \a userLength.
@@ -707,6 +846,21 @@ address_to_linux(const sockaddr* address, socklen_t length,
 				nameLength = end > offsetof(sockaddr_un, sun_path)
 					? end - offsetof(sockaddr_un, sun_path) : 0;
 				memcpy(lx->sun_path, un->sun_path, nameLength);
+				// R4 PR B: the caller's own network namespace's tag goes
+				if (renguin_netns_active()
+					&& nameLength >= 1 + kAbstractTagLength) {
+					char tag[kAbstractTagLength];
+					abstract_tag(tag);
+					if (memcmp(lx->sun_path + 1, tag, kAbstractTagLength)
+							== 0) {
+						memmove(lx->sun_path + 1,
+							lx->sun_path + 1 + kAbstractTagLength,
+							nameLength - 1 - kAbstractTagLength);
+						nameLength -= kAbstractTagLength;
+						memset(lx->sun_path + nameLength, 0,
+							kAbstractTagLength);
+					}
+				}
 				outLength = offsetof(linux_sockaddr_un, sun_path) + nameLength;
 				break;
 			}
@@ -1053,6 +1207,9 @@ collect_interfaces(NetInterface* interfaces, int maxCount)
 				&request) == B_OK) {
 			haikuFlags = request.ifr_flags;
 		}
+		// R4 PR B: a network namespace has its loopback interface only
+		if ((haikuFlags & IFF_LOOPBACK) == 0 && renguin_netns_active())
+			continue;
 		interface.flags = interface_flags_from_haiku(haikuFlags);
 		interface.mtu = 1500;
 		if (interface_request(linkSocket, interface.haikuName, SIOCGIFMTU,
@@ -1988,6 +2145,11 @@ renguin_sys_socket(int64 family, uint64 type, int64 protocol)
 	if (haikuFamily < 0 || haikuFamily == AF_UNSPEC)
 		return -LX_EAFNOSUPPORT;
 	int kind = type & LX_SOCK_TYPE_MASK;
+	// R4 PR B: no raw sockets in a network namespace: Haiku's reach the
+	// real interfaces (section 4.4; Linux gives the namespace's owner
+	// CAP_NET_RAW there)
+	if (kind == SOCK_RAW && renguin_netns_active())
+		return -LX_EPERM;
 	if ((type & ~(uint64)(LX_SOCK_TYPE_MASK | LX_SOCK_NONBLOCK
 			| LX_SOCK_CLOEXEC)) != 0) {
 		return -LX_EINVAL;

@@ -154,6 +154,7 @@ static const char* const kTaskFiles[] = {
 // The /proc/sys tree: directories end in '/'.
 static const char* const kSysTree[] = {
 	"kernel/", "kernel/osrelease", "kernel/ostype", "kernel/hostname",
+	"kernel/domainname",
 	"kernel/version", "kernel/pid_max", "kernel/threads-max",
 	"kernel/ngroups_max", "kernel/cap_last_cap", "kernel/random/",
 	"kernel/random/uuid", "kernel/random/boot_id",
@@ -633,7 +634,8 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 		if (strcmp(expanded[2], "user") != 0
 			&& strcmp(expanded[2], "mnt") != 0
 			&& strcmp(expanded[2], "pid") != 0
-			&& strcmp(expanded[2], "pid_for_children") != 0) {
+			&& strcmp(expanded[2], "pid_for_children") != 0
+			&& renguin_simplens_kind(expanded[2]) < 0) {
 			return false;
 		}
 		node->type = PROC_LINK;
@@ -1571,8 +1573,15 @@ generate_sys(proc_buffer& out, const char* name)
 		out.Printf("%s\n", RENGUIN_LINUX_RELEASE);
 	else if (strcmp(name, "kernel/ostype") == 0)
 		out.Printf("Linux\n");
-	else if (strcmp(name, "kernel/hostname") == 0)
-		out.Printf("%s\n", RENGUIN_LINUX_HOSTNAME);
+	else if (strcmp(name, "kernel/hostname") == 0
+		|| strcmp(name, "kernel/domainname") == 0) {
+		// R4 PR B: the reader's UTS namespace's
+		char hostname[65], domainname[65];
+		renguin_uts_names(hostname, sizeof(hostname), domainname,
+			sizeof(domainname));
+		out.Printf("%s\n", strcmp(name, "kernel/hostname") == 0 ? hostname
+			: domainname);
+	}
 	else if (strcmp(name, "kernel/version") == 0)
 		out.Printf("%s\n", RENGUIN_LINUX_VERSION);
 	else if (strcmp(name, "kernel/pid_max") == 0)
@@ -1809,10 +1818,14 @@ list_directory(const proc_node& node, entry_list& list)
 			list.Add("ns", LX_DT_DIR);
 			break;
 		case KIND_PID_NS_DIR:
+			list.Add("cgroup", LX_DT_LNK);
+			list.Add("ipc", LX_DT_LNK);
 			list.Add("mnt", LX_DT_LNK);
+			list.Add("net", LX_DT_LNK);
 			list.Add("pid", LX_DT_LNK);
 			list.Add("pid_for_children", LX_DT_LNK);
 			list.Add("user", LX_DT_LNK);
+			list.Add("uts", LX_DT_LNK);
 			break;
 		case KIND_PID_FD_DIR:
 		{
@@ -2816,6 +2829,11 @@ renguin_proc_open(const char* procPath, uint64 flags)
 				name = "ns/pid";
 			else if (strcmp(node.name, "pid_for_children") == 0)
 				name = "ns/pid_for_children";
+			char simpleName[16];
+			if (renguin_simplens_kind(node.name) >= 0) {
+				snprintf(simpleName, sizeof(simpleName), "ns/%s", node.name);
+				name = simpleName;
+			}
 			return renguin_userns_proc_open(node.pid, name, flags, NULL,
 				NULL);
 		}

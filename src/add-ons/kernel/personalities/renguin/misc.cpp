@@ -135,11 +135,12 @@ renguin_sys_uname(uint64 buffer)
 	linux_utsname info;
 	memset(&info, 0, sizeof(info));
 	strlcpy(info.sysname, "Linux", sizeof(info.sysname));
-	strlcpy(info.nodename, RENGUIN_LINUX_HOSTNAME, sizeof(info.nodename));
+	// R4 PR B: the names of the caller's UTS namespace
+	renguin_uts_names(info.nodename, sizeof(info.nodename), info.domainname,
+		sizeof(info.domainname));
 	strlcpy(info.release, RENGUIN_LINUX_RELEASE, sizeof(info.release));
 	strlcpy(info.version, RENGUIN_LINUX_VERSION, sizeof(info.version));
 	strlcpy(info.machine, "x86_64", sizeof(info.machine));
-	strlcpy(info.domainname, "(none)", sizeof(info.domainname));
 
 	if (renguin_copy_out(buffer, &info, sizeof(info)) != B_OK)
 		return -LX_EFAULT;
