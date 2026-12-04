@@ -230,7 +230,26 @@ scripted_install(const char* name, const char* answer)
 	request.AddString("name", name);
 	request.AddString("answer", answer);
 	BMessage reply;
-	BMessenger(kSignature).SendMessage(&request, &reply, 2000000, 2000000);
+	// Depot reads the repositories in the background after its window
+	// appears: ask again until the package is in its model
+	bool started = false;
+	for (int i = 0; i < 120 && !started; i++) {
+		reply.MakeEmpty();
+		started = BMessenger(kSignature).SendMessage(&request, &reply,
+				2000000, 2000000) == B_OK
+			&& reply.GetBool("started", false);
+		if (!started) {
+			if (i % 10 == 9) {
+				printf("CE-INFO renga_depot: %s not in Depot's model yet\n",
+					name);
+				fflush(stdout);
+			}
+			snooze(1000000);
+		}
+	}
+	reply.MakeEmpty();
+	if (!started)
+		return reply;
 	for (int i = 0; i < 120; i++) {
 		snooze(1000000);
 		BMessage report(kMsgRengaHarnessReport);
