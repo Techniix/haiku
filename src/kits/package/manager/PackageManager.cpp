@@ -12,6 +12,8 @@
 
 #include <glob.h>
 
+#include <set>
+
 #include <Catalog.h>
 #include <Directory.h>
 #include <package/CommitTransactionResult.h>
@@ -29,6 +31,7 @@
 #include <CopyEngine.h>
 #include <package/ActivationTransaction.h>
 #include <package/DaemonClient.h>
+#include <package/manager/RengaBoundary.h>
 #include <package/manager/RepositoryBuilder.h>
 
 #include "FetchFileJob.h"
@@ -43,6 +46,7 @@
 using BPackageKit::BPrivate::FetchUtils;
 using BPackageKit::BPrivate::FetchFileJob;
 using BPackageKit::BPrivate::ValidateChecksumJob;
+using BPackageKit::BPrivate::RengaBoundary;
 
 
 namespace BPackageKit {
@@ -50,6 +54,176 @@ namespace BPackageKit {
 namespace BManager {
 
 namespace BPrivate {
+
+
+// #pragma mark - Renga package boundary state
+
+
+/*!	What the Renga package boundary (M-4) keeps for one BPackageManager:
+	the switch, the image's list of system package names, the override,
+	the installed packages of both locations as they were before the
+	transaction (copies, with an index of the Renga packages' names,
+	provides and conflicts), the hidden candidates and the crossings of the
+	last plan.
+*/
+struct BPackageManager::RengaBoundaryState {
+	typedef std::multimap<BString, int32> Index;
+
+								RengaBoundaryState()
+									:
+									initialized(false),
+									guardEnabled(true),
+									activeInfos(20),
+									active(20),
+									hiddenOwned(10),
+									hidden(10),
+									crossingsOwned(10),
+									crossings(10),
+									specifiers(NULL),
+									updateMode(false)
+								{
+								}
+
+			bool				initialized;
+			bool				guardEnabled;
+			BStringList			systemNames;
+			BStringList			overrideNames;
+			BObjectList<BPackageInfo, true> activeInfos;
+			RengaBoundary::PackageList active;
+			Index				rengaIndex;
+									// Renga packages' names and provides,
+									// and the names their conflicts list
+			BObjectList<HiddenForeignCandidate, true> hiddenOwned;
+			HiddenForeignCandidateList hidden;
+			BObjectList<RengaCrossing, true> crossingsOwned;
+			RengaCrossingList	crossings;
+			const BSolverPackageSpecifierList* specifiers;
+			bool				updateMode;
+};
+
+
+static int32
+boundary_location(BPackageInstallationLocation location)
+{
+	return location == B_PACKAGE_INSTALLATION_LOCATION_HOME
+		? RengaBoundary::LOCATION_HOME : RengaBoundary::LOCATION_SYSTEM;
+}
+
+
+static const char*
+location_name(int32 location)
+{
+	return location == RengaBoundary::LOCATION_HOME ? "home" : "system";
+}
+
+
+//! \a info provides \a name, counting its own package name.
+static bool
+package_provides(const BPackageInfo& info, const BString& name)
+{
+	if (info.Name() == name)
+		return true;
+	const BObjectList<BPackageResolvable, true>& provides
+		= info.ProvidesList();
+	for (int32 i = 0; i < provides.CountItems(); i++) {
+		if (provides.ItemAt(i)->Name() == name)
+			return true;
+	}
+	return false;
+}
+
+
+//! The name a "replaces" or "conflicts" entry names.
+static BString
+entry_name(const BString& entry)
+{
+	BPackageResolvableExpression expression(entry);
+	if (expression.InitCheck() == B_OK)
+		return expression.Name();
+	BString name(entry);
+	name.Trim();
+	return name;
+}
+
+
+/*!	Whether \a version satisfies \a expression's operator and version, with
+	the plain operator semantics the solver applies to a select string
+	("libsdl2>=2.34" takes 2.34.0-1). BPackageResolvableExpression::
+	Matches() is the requires rule, which without a compatible version
+	accepts only an exact match.
+*/
+static bool
+version_matches(const BPackageResolvableExpression& expression,
+	const BPackageVersion& version)
+{
+	if (expression.Version().InitCheck() != B_OK)
+		return true;
+	if (version.InitCheck() != B_OK)
+		return false;
+	int compare = version.Compare(expression.Version());
+	switch (expression.Operator()) {
+		case B_PACKAGE_RESOLVABLE_OP_LESS:
+			return compare < 0;
+		case B_PACKAGE_RESOLVABLE_OP_LESS_EQUAL:
+			return compare <= 0;
+		case B_PACKAGE_RESOLVABLE_OP_EQUAL:
+			return compare == 0;
+		case B_PACKAGE_RESOLVABLE_OP_NOT_EQUAL:
+			return compare != 0;
+		case B_PACKAGE_RESOLVABLE_OP_GREATER_EQUAL:
+			return compare >= 0;
+		case B_PACKAGE_RESOLVABLE_OP_GREATER:
+			return compare > 0;
+		default:
+			return false;
+	}
+}
+
+
+//! Whether a requested specifier (a select string) asks for \a info.
+static bool
+specifier_matches(const BSolverPackageSpecifier& specifier,
+	const BPackageInfo& info)
+{
+	if (specifier.Type() != BSolverPackageSpecifier::B_SELECT_STRING)
+		return false;
+	const BString& select = specifier.SelectString();
+	BPackageResolvableExpression expression(select);
+	if (expression.InitCheck() != B_OK)
+		return select == info.Name();
+	if (expression.Name() == info.Name())
+		return version_matches(expression, info.Version());
+	const BObjectList<BPackageResolvable, true>& provides
+		= info.ProvidesList();
+	for (int32 i = 0; i < provides.CountItems(); i++) {
+		const BPackageResolvable* resolvable = provides.ItemAt(i);
+		if (resolvable->Name() == expression.Name()
+			&& version_matches(expression, resolvable->Version())) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+static const char*
+crossing_reason(int32 rule)
+{
+	switch (rule) {
+		case RengaBoundary::RULE_SAME_NAME:
+			return "same name";
+		case RengaBoundary::RULE_REPLACED_UNDER_OTHER_NAME:
+			return "replaces it or conflicts with it";
+		case RengaBoundary::RULE_REMOVED_BY_FOREIGN_INSTALL:
+			return "the Renga one would be removed by this change";
+		case RengaBoundary::RULE_SHADOW:
+			return "would be found first (shadow)";
+		case RengaBoundary::RULE_LISTED_SYSTEM_NAME:
+			return "a system package of this Renga image";
+		default:
+			return "crossing";
+	}
+}
 
 
 // #pragma mark - BPackageManager
@@ -71,7 +245,8 @@ BPackageManager::BPackageManager(BPackageInstallationLocation location,
 	fLocalRepository(new (std::nothrow) MiscLocalRepository),
 	fTransactions(5),
 	fInstallationInterface(installationInterface),
-	fUserInteractionHandler(userInteractionHandler)
+	fUserInteractionHandler(userInteractionHandler),
+	fRengaBoundary(new (std::nothrow) RengaBoundaryState)
 {
 }
 
@@ -82,6 +257,7 @@ BPackageManager::~BPackageManager()
 	delete fSystemRepository;
 	delete fHomeRepository;
 	delete fLocalRepository;
+	delete fRengaBoundary;
 }
 
 
@@ -97,9 +273,11 @@ BPackageManager::Init(uint32 flags)
 		DIE(error, "Failed to create solver");
 
 	if (fSystemRepository == NULL || fHomeRepository == NULL
-		|| fLocalRepository == NULL) {
+		|| fLocalRepository == NULL || fRengaBoundary == NULL) {
 		throw std::bad_alloc();
 	}
+
+	_InitRengaBoundary();
 
 	fSolver->SetDebugLevel(fDebugLevel);
 
@@ -173,11 +351,14 @@ BPackageManager::Install(const BSolverPackageSpecifierList& packages, bool refre
 		flags |= B_REFRESH_REPOSITORIES;
 
 	Init(flags);
+	fRengaBoundary->specifiers = &packages;
 
 	// solve
 	const BSolverPackageSpecifier* unmatchedSpecifier;
 	status_t error = fSolver->Install(packages, &unmatchedSpecifier);
 	if (error != B_OK) {
+		// what was hidden may be why nothing matched
+		_ReportHiddenForeignCandidates(false);
 		if (unmatchedSpecifier != NULL) {
 			DIE(error, "Failed to find a match for \"%s\"",
 				unmatchedSpecifier->SelectString().String());
@@ -191,6 +372,7 @@ BPackageManager::Install(const BSolverPackageSpecifierList& packages, bool refre
 	_AnalyzeResult();
 	_ConfirmChanges();
 	_ApplyPackageChanges();
+	fRengaBoundary->specifiers = NULL;
 }
 
 
@@ -318,12 +500,15 @@ BPackageManager::Update(const BSolverPackageSpecifierList& packages,
 	if (refresh)
 		flags |= B_REFRESH_REPOSITORIES;
 	Init(flags);
+	fRengaBoundary->specifiers = &packages;
+	fRengaBoundary->updateMode = true;
 
 	// solve
 	const BSolverPackageSpecifier* unmatchedSpecifier;
 	status_t error = fSolver->Update(packages, true,
 		&unmatchedSpecifier);
 	if (error != B_OK) {
+		_ReportHiddenForeignCandidates(false);
 		if (unmatchedSpecifier != NULL) {
 			DIE(error, "Failed to find a match for \"%s\"",
 				unmatchedSpecifier->SelectString().String());
@@ -337,19 +522,32 @@ BPackageManager::Update(const BSolverPackageSpecifierList& packages,
 	_AnalyzeResult();
 	_ConfirmChanges();
 	_ApplyPackageChanges();
+	fRengaBoundary->specifiers = NULL;
 }
 
 
 void
 BPackageManager::FullSync()
 {
-	Init(B_ADD_INSTALLED_REPOSITORIES | B_ADD_REMOTE_REPOSITORIES
-		| B_REFRESH_REPOSITORIES);
+	FullSync(true);
+}
+
+
+void
+BPackageManager::FullSync(bool refresh)
+{
+	uint32 flags = B_ADD_INSTALLED_REPOSITORIES | B_ADD_REMOTE_REPOSITORIES;
+	if (refresh)
+		flags |= B_REFRESH_REPOSITORIES;
+	Init(flags);
+	fRengaBoundary->updateMode = true;
 
 	// solve
 	status_t error = fSolver->FullSync();
-	if (error != B_OK)
+	if (error != B_OK) {
+		_ReportHiddenForeignCandidates(false);
 		DIE(error, "Failed to compute packages to synchronize");
+	}
 
 	_HandleProblems();
 
@@ -445,6 +643,8 @@ void
 BPackageManager::_HandleProblems()
 {
 	while (fSolver->HasProblems()) {
+		// a hidden candidate that provides what a problem misses
+		_ReportHiddenForeignCandidates(true);
 		fUserInteractionHandler->HandleProblems();
 
 		status_t error = fSolver->SolveAgain();
@@ -507,12 +707,20 @@ BPackageManager::_AnalyzeResult()
 	}
 
 	fInstallationInterface->ResultComputed(installationRepository);
+
+	// Renga: no package from another source may replace or shadow a Renga
+	// package without an override; throws BPackageBoundaryException
+	_CheckRengaBoundary(installationRepository);
 }
 
 
 void
 BPackageManager::_ConfirmChanges(bool fromMostSpecific)
 {
+	// What was hidden and matters, also when nothing is left to do (the
+	// Renga package was kept).
+	_ReportHiddenForeignCandidates(false);
+
 	// check, if there are any changes at all
 	int32 count = fInstalledRepositories.CountItems();
 	bool hasChanges = false;
@@ -797,6 +1005,8 @@ BPackageManager::_AddInstalledRepository(InstalledRepository* repository)
 
 	if (!fInstalledRepositories.AddItem(repository))
 		throw std::bad_alloc();
+
+	_SnapshotInstalledRepository(repository);
 }
 
 
@@ -834,6 +1044,10 @@ BPackageManager::_AddRemoteRepository(BPackageRoster& roster, const char* name,
 	// or the distribution's choice and wins, unless it is unset.
 	if (config.Priority() != BRepositoryConfig::kUnsetPriority)
 		repository->SetPriority(config.Priority());
+
+	// Renga: foreign candidates for installed Renga packages stay out of
+	// the solver (M-4)
+	_HideForeignCandidates(repository);
 
 	builder.AddToSolver(fSolver, false);
 }
@@ -929,6 +1143,547 @@ BPackageManager::RefreshRepository(const BRepositoryConfig& repoConfig)
 	BDecisionProvider provider;
 	BContext context(provider, *this);
 	return BRefreshRepositoryRequest(context, repoConfig).Process();
+}
+
+
+// #pragma mark - Renga package boundary
+
+
+void
+BPackageManager::SetRengaBoundaryOverride(const BStringList& names)
+{
+	if (fRengaBoundary == NULL)
+		throw std::bad_alloc();
+	fRengaBoundary->overrideNames = names;
+}
+
+
+const BStringList&
+BPackageManager::RengaBoundaryOverride() const
+{
+	static const BStringList kEmpty;
+	return fRengaBoundary != NULL ? fRengaBoundary->overrideNames : kEmpty;
+}
+
+
+bool
+BPackageManager::IsRengaBoundaryGuardEnabled() const
+{
+	return fRengaBoundary == NULL || fRengaBoundary->guardEnabled;
+}
+
+
+const BPackageManager::HiddenForeignCandidateList&
+BPackageManager::HiddenForeignCandidates() const
+{
+	static const HiddenForeignCandidateList kEmpty;
+	return fRengaBoundary != NULL ? fRengaBoundary->hidden : kEmpty;
+}
+
+
+const BPackageManager::RengaCrossingList&
+BPackageManager::RengaCrossings() const
+{
+	static const RengaCrossingList kEmpty;
+	return fRengaBoundary != NULL ? fRengaBoundary->crossings : kEmpty;
+}
+
+
+const BPackageManager::RengaCrossing*
+BPackageManager::RengaCrossingFor(const BSolverPackage* package) const
+{
+	if (fRengaBoundary == NULL)
+		return NULL;
+	for (int32 i = 0;
+			const RengaCrossing* crossing = fRengaBoundary->crossings.ItemAt(i);
+			i++) {
+		if (crossing->foreignPackage == package)
+			return crossing;
+	}
+	return NULL;
+}
+
+
+BStringList
+BPackageManager::RengaConfirmations() const
+{
+	BStringList pairs;
+	if (fRengaBoundary == NULL || !fRengaBoundary->guardEnabled)
+		return pairs;
+	for (int32 i = 0;
+			const RengaCrossing* crossing = fRengaBoundary->crossings.ItemAt(i);
+			i++) {
+		if (crossing->allowed && !pairs.HasString(crossing->confirmationPair))
+			pairs.Add(crossing->confirmationPair);
+	}
+	return pairs;
+}
+
+
+BString
+BPackageManager::RengaOrigin(const BSolverPackage* package) const
+{
+	BSolverRepository* repository = package->Repository();
+	RemoteRepository* remote = dynamic_cast<RemoteRepository*>(repository);
+	if (remote != NULL) {
+		return RengaBoundary::Origin(package->Info(),
+			remote->Config().Identifier());
+	}
+	if (dynamic_cast<MiscLocalRepository*>(repository) != NULL)
+		return RengaBoundary::Origin(package->Info(), BString(), true);
+	return RengaBoundary::Origin(package->Info(), BString());
+}
+
+
+/*!	Reads the switch and the image's list of system package names, once per
+	manager. The installed packages follow with each installed repository
+	(_SnapshotInstalledRepository()).
+*/
+void
+BPackageManager::_InitRengaBoundary()
+{
+	RengaBoundaryState& state = *fRengaBoundary;
+	if (state.initialized)
+		return;
+	state.initialized = true;
+	state.guardEnabled = RengaBoundary::IsGuardEnabled();
+	if (RengaBoundary::ReadSystemPackageNames(state.systemNames) != B_OK)
+		state.systemNames.MakeEmpty();
+}
+
+
+/*!	Copies the packages \a repository has before any change: the "active"
+	set of RengaBoundary::FindCrossings() and R, the Renga set (system and
+	home; the system repository is always added, home when it is the
+	installation location, which is the only case in which home packages
+	can be crossed or shadowed).
+*/
+void
+BPackageManager::_SnapshotInstalledRepository(InstalledRepository* repository)
+{
+	RengaBoundaryState& state = *fRengaBoundary;
+	int32 location = boundary_location(repository->Location());
+
+	for (int32 i = 0; i < state.active.CountItems(); i++) {
+		if (state.active.ItemAt(i)->location == location)
+			return;
+				// already taken (VerifyInstallation() adds home later)
+	}
+
+	for (int32 i = 0; BSolverPackage* package = repository->PackageAt(i);
+			i++) {
+		BPackageInfo* info = new BPackageInfo(package->Info());
+		if (!state.activeInfos.AddItem(info)) {
+			delete info;
+			throw std::bad_alloc();
+		}
+		RengaBoundary::Package* entry
+			= new RengaBoundary::Package(info, location);
+		if (!state.active.AddItem(entry)) {
+			delete entry;
+			throw std::bad_alloc();
+		}
+		if (!RengaBoundary::IsRengaPackage(*info))
+			continue;
+
+		int32 index = state.active.CountItems() - 1;
+		state.rengaIndex.insert(std::make_pair(info->Name(), index));
+		const BObjectList<BPackageResolvable, true>& provides
+			= info->ProvidesList();
+		for (int32 k = 0; k < provides.CountItems(); k++) {
+			state.rengaIndex.insert(
+				std::make_pair(provides.ItemAt(k)->Name(), index));
+		}
+		const BObjectList<BPackageResolvableExpression, true>& conflicts
+			= info->ConflictsList();
+		for (int32 k = 0; k < conflicts.CountItems(); k++) {
+			state.rengaIndex.insert(
+				std::make_pair(conflicts.ItemAt(k)->Name(), index));
+		}
+	}
+}
+
+
+/*!	The Renga side of a pair is in the override: the Renga package's name,
+	or for a listed system package name that name. The foreign package's
+	name never unlocks anything (architect decision, PR 2 review).
+*/
+bool
+BPackageManager::_IsRengaOverridden(const BString& rengaName) const
+{
+	return !rengaName.IsEmpty()
+		&& fRengaBoundary->overrideNames.HasString(rengaName);
+}
+
+
+/*!	Whether a foreign remote package \a info, installed in \a location,
+	would be flagged by rules 1, 2 or 4 against the Renga set, or has a
+	listed system package name, with no override covering it. Returns the
+	rule (0 if none) and the Renga package (NULL for a listed name).
+	Before the transaction nothing is deactivated, except that installing
+	a package whose name is active in that location replaces it: that
+	package is the "existing neighbour" of rule 4.
+*/
+int32
+BPackageManager::_HidingRule(const BPackageInfo& info, int32 location,
+	const BPackageInfo** _renga) const
+{
+	const RengaBoundaryState& state = *fRengaBoundary;
+	*_renga = NULL;
+
+	// The Renga packages that may be involved: by name, provides, replaces
+	// and conflicts, both ways.
+	std::set<int32> candidates;
+	BStringList keys;
+	keys.Add(info.Name());
+	const BObjectList<BPackageResolvable, true>& provides
+		= info.ProvidesList();
+	for (int32 i = 0; i < provides.CountItems(); i++)
+		keys.Add(provides.ItemAt(i)->Name());
+	const BStringList& replaces = info.ReplacesList();
+	for (int32 i = 0; i < replaces.CountStrings(); i++)
+		keys.Add(entry_name(replaces.StringAt(i)));
+	const BObjectList<BPackageResolvableExpression, true>& conflicts
+		= info.ConflictsList();
+	for (int32 i = 0; i < conflicts.CountItems(); i++)
+		keys.Add(conflicts.ItemAt(i)->Name());
+	for (int32 i = 0; i < keys.CountStrings(); i++) {
+		std::pair<RengaBoundaryState::Index::const_iterator,
+			RengaBoundaryState::Index::const_iterator> range
+				= state.rengaIndex.equal_range(keys.StringAt(i));
+		for (RengaBoundaryState::Index::const_iterator it = range.first;
+				it != range.second; ++it) {
+			candidates.insert(it->second);
+		}
+	}
+
+	if (!candidates.empty()) {
+		RengaBoundary::Package foreign(&info, location);
+		RengaBoundary::PackageList neighbours(2);
+		for (int32 i = 0; i < state.active.CountItems(); i++) {
+			const RengaBoundary::Package* package = state.active.ItemAt(i);
+			if (package->location == location
+				&& package->info->Name() == info.Name()) {
+				neighbours.AddItem(new RengaBoundary::Package(package->info,
+					package->location));
+			}
+		}
+
+		for (std::set<int32>::const_iterator it = candidates.begin();
+				it != candidates.end(); ++it) {
+			const RengaBoundary::Package* renga = state.active.ItemAt(*it);
+			if (_IsRengaOverridden(renga->info->Name()))
+				continue;
+			int32 rule = 0;
+			if (renga->location == location
+				&& renga->info->Name() == info.Name()) {
+				rule = RengaBoundary::RULE_SAME_NAME;
+			} else if (renga->location == location
+				&& RengaBoundary::ReplacesUnderOtherName(info, *renga->info)) {
+				rule = RengaBoundary::RULE_REPLACED_UNDER_OTHER_NAME;
+			} else if (RengaBoundary::IsShadow(foreign, *renga, neighbours))
+				rule = RengaBoundary::RULE_SHADOW;
+			if (rule != 0) {
+				*_renga = renga->info;
+				return rule;
+			}
+		}
+	}
+
+	if (RengaBoundary::IsSystemPackageName(state.systemNames, info.Name())
+		&& !_IsRengaOverridden(info.Name())) {
+		return RengaBoundary::RULE_LISTED_SYSTEM_NAME;
+	}
+	return 0;
+}
+
+
+/*!	Before solving (note, section 2, layer 1): takes every package of
+	\a repository out that is not a Renga package and that _HidingRule()
+	flags, and keeps it as a hidden candidate for the reports. Nothing is
+	hidden with the switch off.
+*/
+void
+BPackageManager::_HideForeignCandidates(RemoteRepository* repository)
+{
+	RengaBoundaryState& state = *fRengaBoundary;
+	if (!state.guardEnabled)
+		return;
+
+	int32 location = boundary_location(fLocation);
+	BString identifier = repository->Config().Identifier();
+	for (int32 i = repository->CountPackages() - 1; i >= 0; i--) {
+		BSolverPackage* package = repository->PackageAt(i);
+		const BPackageInfo& info = package->Info();
+		if (RengaBoundary::IsRengaPackage(info))
+			continue;
+
+		const BPackageInfo* renga;
+		int32 rule = _HidingRule(info, location, &renga);
+		if (rule == 0)
+			continue;
+
+		HiddenForeignCandidate* candidate
+			= new(std::nothrow) HiddenForeignCandidate;
+		if (candidate == NULL || !state.hiddenOwned.AddItem(candidate)) {
+			delete candidate;
+			throw std::bad_alloc();
+		}
+		if (!state.hidden.AddItem(candidate))
+			throw std::bad_alloc();
+		repository->RemovePackage(package);
+		candidate->package = package;
+		candidate->repositoryName = repository->Name();
+		candidate->origin = RengaBoundary::Origin(info, identifier);
+		candidate->rule = rule;
+		if (renga != NULL) {
+			candidate->rengaName = renga->Name();
+			candidate->rengaVersion = renga->Version().ToString();
+			candidate->rengaOrigin = RengaBoundary::Origin(*renga, BString());
+		} else
+			candidate->rengaName = info.Name();
+	}
+}
+
+
+/*!	Passes the hidden candidates that matter now, and were not passed yet,
+	to the UserInteractionHandler: newer than the Renga package of the same
+	name (update, full-sync), matching a requested specifier, or, with
+	\a withProblems, providing a dependency named in a solver problem.
+*/
+void
+BPackageManager::_ReportHiddenForeignCandidates(bool withProblems)
+{
+	RengaBoundaryState& state = *fRengaBoundary;
+	HiddenForeignCandidateList report(5);
+	for (int32 i = 0;
+			HiddenForeignCandidate* candidate = state.hidden.ItemAt(i); i++) {
+		if (candidate->reported)
+			continue;
+		const BPackageInfo& info = candidate->package->Info();
+
+		bool matters = false;
+		if (state.updateMode && !candidate->rengaVersion.IsEmpty()
+			&& candidate->rengaName == info.Name()) {
+			BPackageVersion rengaVersion;
+			matters = rengaVersion.SetTo(candidate->rengaVersion) == B_OK
+				&& info.Version().Compare(rengaVersion) > 0;
+		}
+		if (!matters && state.specifiers != NULL) {
+			for (int32 k = 0; const BSolverPackageSpecifier* specifier
+					= state.specifiers->SpecifierAt(k); k++) {
+				if (specifier_matches(*specifier, info)) {
+					matters = true;
+					break;
+				}
+			}
+		}
+		if (!matters && withProblems) {
+			for (int32 k = 0; k < fSolver->CountProblems(); k++) {
+				const BString& dependency
+					= fSolver->ProblemAt(k)->Dependency().Name();
+				if (!dependency.IsEmpty()
+					&& package_provides(info, dependency)) {
+					matters = true;
+					break;
+				}
+			}
+		}
+		if (!matters)
+			continue;
+
+		candidate->reported = true;
+		if (!report.AddItem(candidate))
+			throw std::bad_alloc();
+	}
+
+	if (!report.IsEmpty())
+		fUserInteractionHandler->ReportHiddenForeignCandidates(report);
+}
+
+
+/*!	After solving (note, section 2, layer 1): the crossings and shadows of
+	\a repository's planned changes, whatever the solver mode and the
+	packages' source. Each is recorded (RengaCrossings()); with the switch
+	on, a crossing that the override does not cover refuses the plan with a
+	BPackageBoundaryException that lists them all.
+*/
+void
+BPackageManager::_CheckRengaBoundary(InstalledRepository& repository)
+{
+	RengaBoundaryState& state = *fRengaBoundary;
+	int32 location = boundary_location(repository.Location());
+
+	// this location's crossings of an earlier pass are replaced
+	for (int32 i = state.crossings.CountItems() - 1; i >= 0; i--) {
+		RengaCrossing* crossing = state.crossings.ItemAt(i);
+		if (boundary_location(crossing->location) == location) {
+			state.crossings.RemoveItemAt(i);
+			state.crossingsOwned.RemoveItem(crossing, true);
+		}
+	}
+
+	RengaBoundary::PackageList deactivated(10);
+	RengaBoundary::PackageList activated(10);
+	BObjectList<BSolverPackage> activatedPackages(10);
+	PackageList& packagesToDeactivate = repository.PackagesToDeactivate();
+	for (int32 i = 0; BSolverPackage* package = packagesToDeactivate.ItemAt(i);
+			i++) {
+		if (!deactivated.AddItem(
+				new RengaBoundary::Package(&package->Info(), location))) {
+			throw std::bad_alloc();
+		}
+	}
+	PackageList& packagesToActivate = repository.PackagesToActivate();
+	for (int32 i = 0; BSolverPackage* package = packagesToActivate.ItemAt(i);
+			i++) {
+		if (!activated.AddItem(
+				new RengaBoundary::Package(&package->Info(), location))
+			|| !activatedPackages.AddItem(package)) {
+			throw std::bad_alloc();
+		}
+	}
+	if (activated.IsEmpty())
+		return;
+
+	RengaBoundary::CrossingList crossings(5);
+	status_t error = RengaBoundary::FindCrossings(state.active, deactivated,
+		activated, &state.systemNames, crossings);
+	if (error != B_OK)
+		DIE(error, "Failed to check the plan against Renga's packages");
+
+	BString refused;
+	BStringList overrideNames;
+	BStringList pairs;
+	for (int32 i = 0;
+			const RengaBoundary::Crossing* found = crossings.ItemAt(i); i++) {
+		RengaCrossing* crossing = new(std::nothrow) RengaCrossing;
+		if (crossing == NULL || !state.crossingsOwned.AddItem(crossing)) {
+			delete crossing;
+			throw std::bad_alloc();
+		}
+		if (!state.crossings.AddItem(crossing))
+			throw std::bad_alloc();
+
+		const BPackageInfo& foreign = *found->foreign->info;
+		BSolverPackage* foreignPackage
+			= activatedPackages.ItemAt(activated.IndexOf(found->foreign));
+		crossing->foreignPackage = foreignPackage;
+		crossing->foreignName = foreign.Name();
+		crossing->foreignVersion = foreign.Version().ToString();
+		if (foreignPackage != NULL) {
+			crossing->foreignOrigin = RengaOrigin(foreignPackage);
+			BSolverRepository* source = foreignPackage->Repository();
+			if (dynamic_cast<RemoteRepository*>(source) != NULL)
+				crossing->foreignSource << "repository " << source->Name();
+			else if (dynamic_cast<MiscLocalRepository*>(source) != NULL)
+				crossing->foreignSource = "local file";
+			else
+				crossing->foreignSource = "installed";
+		}
+		crossing->location = repository.Location();
+		crossing->rule = found->rule;
+		if (found->renga != NULL) {
+			const BPackageInfo& renga = *found->renga->info;
+			crossing->rengaName = renga.Name();
+			crossing->rengaVersion = renga.Version().ToString();
+			crossing->rengaOrigin = RengaBoundary::Origin(renga, BString());
+		} else
+			crossing->rengaName = foreign.Name();
+		crossing->confirmationPair = RengaBoundary::ConfirmationPair(*found);
+		crossing->allowed = !state.guardEnabled
+			|| _IsRengaOverridden(crossing->rengaName);
+
+		if (crossing->allowed)
+			continue;
+		refused << "  " << crossing->ToString() << "\n";
+		if (!overrideNames.HasString(crossing->rengaName))
+			overrideNames.Add(crossing->rengaName);
+		pairs.Add(crossing->confirmationPair);
+	}
+
+	if (refused.IsEmpty())
+		return;
+
+	// what was hidden and matters, before the plan is refused
+	_ReportHiddenForeignCandidates(false);
+
+	BString message;
+	message << "Renga's packages are kept: this change would replace or "
+		"shadow them with packages from other sources (in "
+		<< location_name(location) << "):\n" << refused
+		<< "Nothing was changed.";
+	throw BPackageBoundaryException(message, overrideNames, pairs);
+}
+
+
+// #pragma mark - HiddenForeignCandidate
+
+
+BPackageManager::HiddenForeignCandidate::HiddenForeignCandidate()
+	:
+	package(NULL),
+	rule(0),
+	reported(false)
+{
+}
+
+
+BPackageManager::HiddenForeignCandidate::~HiddenForeignCandidate()
+{
+	delete package;
+}
+
+
+BString
+BPackageManager::HiddenForeignCandidate::ToString() const
+{
+	BString text("kept ");
+	if (rengaVersion.IsEmpty()) {
+		text << rengaName << " (a system package of this Renga image, "
+			"changed only by a new image)";
+	} else {
+		text << rengaName << "-" << rengaVersion << " (" << rengaOrigin
+			<< ")";
+	}
+	text << "; " << repositoryName << " (" << origin << ") offers "
+		<< package->Info().Name() << "-"
+		<< package->Info().Version().ToString() << ", not taken";
+	if (rule == RengaBoundary::RULE_SHADOW)
+		text << " (it would be found first)";
+	else if (rule == RengaBoundary::RULE_REPLACED_UNDER_OTHER_NAME)
+		text << " (it replaces or conflicts with it)";
+	return text;
+}
+
+
+// #pragma mark - RengaCrossing
+
+
+BPackageManager::RengaCrossing::RengaCrossing()
+	:
+	foreignPackage(NULL),
+	location(B_PACKAGE_INSTALLATION_LOCATION_SYSTEM),
+	rule(0),
+	allowed(false)
+{
+}
+
+
+BString
+BPackageManager::RengaCrossing::ToString() const
+{
+	BString text;
+	if (rengaVersion.IsEmpty())
+		text << "system:" << rengaName << " (Renga image)";
+	else {
+		text << rengaName << "-" << rengaVersion << " (" << rengaOrigin
+			<< ")";
+	}
+	text << " -> " << foreignName << "-" << foreignVersion << " from "
+		<< foreignSource << " (" << foreignOrigin << "): "
+		<< crossing_reason(rule);
+	return text;
 }
 
 
@@ -1264,6 +2019,13 @@ BPackageManager::UserInteractionHandler::ProgressTransactionCommitted(
 void
 BPackageManager::UserInteractionHandler::ProgressApplyingChangesDone(
 	InstalledRepository& repository)
+{
+}
+
+
+void
+BPackageManager::UserInteractionHandler::ReportHiddenForeignCandidates(
+	const HiddenForeignCandidateList& candidates)
 {
 }
 

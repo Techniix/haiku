@@ -100,6 +100,19 @@ BFatalErrorException::SetDetails(const BString& details)
 }
 
 
+// #pragma mark - BPackageBoundaryException
+
+
+BPackageBoundaryException::BPackageBoundaryException(const BString& message,
+	const BStringList& overrideNames, const BStringList& confirmationPairs)
+	:
+	BFatalErrorException(B_NOT_ALLOWED, "%s", message.String()),
+	fOverrideNames(overrideNames),
+	fConfirmationPairs(confirmationPairs)
+{
+}
+
+
 // #pragma mark - BAbortedByUserException
 
 

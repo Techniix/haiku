@@ -133,6 +133,9 @@ static BPackageInfo* sCmdForeign;		// foreign, the same cmd:
 static BPackageInfo* sNeighbourOld;		// foreign, shares lib:, 1-1
 static BPackageInfo* sNeighbourNew;		// foreign, shares lib:, 2-1
 static BPackageInfo* sForeignLoader;	// foreign haiku_loader
+static BPackageInfo* sRengaNeedsDep;	// marked, requires lib:libcetestdep
+static BPackageInfo* sDepOld;			// foreign cetestdep-1-1, provides it
+static BPackageInfo* sDepNew;			// foreign cetestdep-2-1, provides it
 
 
 static void
@@ -173,6 +176,12 @@ make_fixtures()
 		"\tlib:libcetestrenga = 1");
 	sForeignLoader = make("haiku_loader", "r1~beta5_hrev58000-1", ports,
 		"The Haiku build system");
+	sRengaNeedsDep = make("cetestuser", "1-100", "Techniix", "Renga harness",
+		"\trenga_package = 1", "requires {\n\tlib:libcetestdep >= 1\n}");
+	sDepOld = make("cetestdep", "1-1", ports, "A porter",
+		"\tlib:libcetestdep = 1");
+	sDepNew = make("cetestdep", "2-1", ports, "A porter",
+		"\tlib:libcetestdep = 2");
 }
 
 
@@ -387,6 +396,19 @@ test_rules()
 	fill(activated, sFree, kSystem, END);
 	expect("unit.rule3.foreign_update_not_counted", active, deactivated,
 		activated, 0, 0);
+
+	// Rule 3 (PR 2 decision): an update of a foreign package that the
+	// Renga package depends on counts, so a solver that drops the Renga
+	// package because its dependency changed is stopped; the same update
+	// that keeps the Renga package is fine.
+	fill(active, sRengaNeedsDep, kSystem, sDepOld, kSystem, END);
+	fill(deactivated, sRengaNeedsDep, kSystem, sDepOld, kSystem, END);
+	fill(activated, sDepNew, kSystem, END);
+	expect("unit.rule3.foreign_dependency_update", active, deactivated,
+		activated, 1, RengaBoundary::RULE_REMOVED_BY_FOREIGN_INSTALL);
+	fill(deactivated, sDepOld, kSystem, END);
+	expect("unit.allowed.foreign_dependency_update_kept", active,
+		deactivated, activated, 0, 0);
 
 	// Rule 3: removed by a foreign install, one pair per foreign package.
 	fill(active, sRenga, kSystem, END);
