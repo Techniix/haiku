@@ -346,17 +346,21 @@ part_shmstable()
 		pthread_join(threads[i], NULL);
 	// (the mount point itself shows the tmpfs's root, mode 1777; the
 	// directory above it is the one that must keep others out)
+	// (root as this program sees it: the owner of /boot/system/var; a
+	// normal Linux user sees Haiku's root as uid 1000, "linux_user")
 	const char* parent = "/boot/system/var/renguin";
 	int writable = 0;
-	if (access("/boot/system/var", F_OK) == 0
+	struct stat var;
+	if (stat("/boot/system/var", &var) == 0
 		&& (lstat(parent, &st) != 0 || (st.st_mode & 022) != 0
-			|| st.st_uid != 0)) {
+			|| st.st_uid != var.st_uid)) {
 		writable = 1;
 	}
 	if (sShmChanged != 0 || writable != 0) {
 		printf("shmstable: /dev/shm changed %d, %s group- or "
-			"world-writable or not root's %d\n", sShmChanged, parent,
-			writable);
+			"world-writable or not root's %d (mode %o, owner %d)\n",
+			sShmChanged, parent, writable, (unsigned)st.st_mode,
+			(int)st.st_uid);
 		return;
 	}
 	printf("shmstable\n");
