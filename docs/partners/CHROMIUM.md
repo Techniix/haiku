@@ -8,6 +8,10 @@ Renga's side of the Chromium work is item `F-43` in `RENGA_MASTER_ROADMAP.md`. E
 
 ## Latest
 
+### 2026-12-04: batch 17 (R6): Linux Chromium runs with its own sandbox
+
+- Under Renguin, Alpine's Chromium now runs with both of its sandbox layers (namespaces and seccomp-bpf); `/etc/chromium/renguin.conf` no longer passes `--no-sandbox`. `chrome://sandbox` reports "You are adequately sandboxed." (QEMU Tested; hardware pending). The Renguin Manager's switch "chromium_no_sandbox" (off by default) puts `--no-sandbox` back for troubleshooting. Details: `docs/design/renguin-security-model.md` section 9.
+
 ### 2026-11-21: batch 11: Linux Chromium on real hardware, and what Renga changed
 
 - First hardware result (maintainer, batch 10 image): Alpine's Chromium 158 under Renguin opened a real window through Renga's Wayland compositor and browsed real sites, with `--no-sandbox --no-zygote --single-process --in-process-gpu --disable-gpu --ozone-platform=wayland`.
