@@ -15,8 +15,6 @@
 #include <package/PackageRoster.h>
 #include <package/manager/RengaBoundary.h>
 
-#include <map>
-#include <string>
 
 #include "Logger.h"
 
@@ -26,7 +24,9 @@
 
 
 static BLocker sLock("renga boundary choices");
-static std::map<std::string, BStringList> sAllowed;
+static BStringList sModelRengaNames;
+static bool sModelRengaNamesSet = false;
+static BString sError;
 static BString sHarnessAnswer;
 static BString sQuestion;
 static BStringList sResultLines;
@@ -43,11 +43,34 @@ RengaBoundaryChoices::Ask(const BString& title, const BString& text,
 		BAutolock locker(sLock);
 		if (!sHarnessAnswer.IsEmpty()) {
 			sQuestion = text;
-			bool yes = sHarnessAnswer == "replace";
-			HDINFO("renga boundary (harness): asked \"%s\", answered %s",
-				text.String(), yes ? "replace" : "cancel");
-			return yes;
+			if (sHarnessAnswer != "wait") {
+				bool yes = sHarnessAnswer == "replace";
+				HDINFO("renga boundary (harness): asked \"%s\", answered %s",
+					text.String(), yes ? "replace" : "cancel");
+				return yes;
+			}
 		}
+	}
+	// harness "wait": the test answers later (ResumeHarness()), at most
+	// five minutes
+	for (int32 i = 0; i < 1500; i++) {
+		{
+			BAutolock locker(sLock);
+			if (sHarnessAnswer.IsEmpty())
+				break;
+			if (sHarnessAnswer != "wait") {
+				bool yes = sHarnessAnswer == "replace";
+				HDINFO("renga boundary (harness): asked \"%s\", answered %s "
+					"later", text.String(), yes ? "replace" : "cancel");
+				return yes;
+			}
+		}
+		snooze(200000);
+	}
+	{
+		BAutolock locker(sLock);
+		if (!sHarnessAnswer.IsEmpty())
+			return false;
 	}
 
 	BAlert* alert = new(std::nothrow) BAlert(title.String(), text.String(),
@@ -90,26 +113,25 @@ RengaBoundaryChoices::RengaPackageNames()
 
 
 /*static*/ void
-RengaBoundaryChoices::AllowForInstall(const BString& packageName,
-	const BStringList& rengaNames)
+RengaBoundaryChoices::SetModelRengaNames(const BStringList& names)
 {
 	BAutolock locker(sLock);
-	sAllowed[packageName.String()] = rengaNames;
+	sModelRengaNames = names;
+	sModelRengaNamesSet = true;
 }
 
 
-/*static*/ BStringList
-RengaBoundaryChoices::TakeAllowed(const BString& packageName)
+/*static*/ bool
+RengaBoundaryChoices::IsModelRengaName(const BString& name)
 {
-	BAutolock locker(sLock);
-	BStringList names;
-	std::map<std::string, BStringList>::iterator it
-		= sAllowed.find(packageName.String());
-	if (it != sAllowed.end()) {
-		names = it->second;
-		sAllowed.erase(it);
+	{
+		BAutolock locker(sLock);
+		if (sModelRengaNamesSet)
+			return sModelRengaNames.HasString(name);
 	}
-	return names;
+	SetModelRengaNames(RengaPackageNames());
+	BAutolock locker(sLock);
+	return sModelRengaNames.HasString(name);
 }
 
 
@@ -122,7 +144,16 @@ RengaBoundaryChoices::SetHarnessAnswer(const BString& answer)
 	sResultLines.MakeEmpty();
 	sPairs.MakeEmpty();
 	sRestorePoint = "";
+	sError = "";
 	sDone = false;
+}
+
+
+/*static*/ void
+RengaBoundaryChoices::ResumeHarness(const BString& answer)
+{
+	BAutolock locker(sLock);
+	sHarnessAnswer = answer;
 }
 
 
@@ -159,6 +190,14 @@ RengaBoundaryChoices::RecordRestorePoint(const BString& text)
 
 
 /*static*/ void
+RengaBoundaryChoices::RecordError(const BString& text)
+{
+	BAutolock locker(sLock);
+	sError = text;
+}
+
+
+/*static*/ void
 RengaBoundaryChoices::RecordDone()
 {
 	BAutolock locker(sLock);
@@ -178,4 +217,5 @@ RengaBoundaryChoices::HarnessReport(BMessage& reply)
 	for (int32 i = 0; i < sPairs.CountStrings(); i++)
 		reply.AddString("boundary_pair", sPairs.StringAt(i));
 	reply.AddString("boundary_restore_point", sRestorePoint);
+	reply.AddString("boundary_error", sError);
 }

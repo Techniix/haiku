@@ -907,17 +907,6 @@ renga_source_label(const BString& depotName)
 }
 
 
-/*!	The names of the installed Renga packages (system and home) and of the
-	image's system packages, read once.
-*/
-static const BStringList&
-renga_package_names()
-{
-	static BStringList sNames = RengaBoundaryChoices::RengaPackageNames();
-	return sNames;
-}
-
-
 bool
 renga_replaces_renga_package(const BString& packageName,
 	const BString& depotName)
@@ -925,7 +914,7 @@ renga_replaces_renga_package(const BString& packageName,
 	BString source = renga_source_label(depotName);
 	if (source == "Renga" || depotName.IsEmpty())
 		return false;
-	return renga_package_names().HasString(packageName);
+	return RengaBoundaryChoices::IsModelRengaName(packageName);
 }
 
 
@@ -936,7 +925,7 @@ renga_package_source_label(const PackageInfoRef& package)
 	BString label = renga_source_label(depotName);
 	PackageState state = PackageUtils::State(package);
 	bool installed = state == ACTIVATED || state == INSTALLED;
-	if (installed && renga_package_names().HasString(package->Name())
+	if (installed && RengaBoundaryChoices::IsModelRengaName(package->Name())
 		&& (depotName.IsEmpty() || depotName == REPOSITORY_NAME_SYSTEM
 			|| depotName == REPOSITORY_NAME_INSTALLED)) {
 		// an installed Renga package from no Renga repository (the image,

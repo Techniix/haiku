@@ -1,6 +1,15 @@
 # The Renga package boundary: no accidental swap of Renga packages
 
-**Status:** design note for batch 17, before any code is written.
+**Status: complete** (M-4 PR 6, 2026-12-04).
+- **Merged:**
+  - PRs 1-5: #81, #91, #93, #94, #95;
+  - PR 6: the deferred items, SoftwareUpdater and drop-in tests, docs.
+- **Open: the build-VM HaikuPorter check (section 7, "Real HaikuPorter").** It is not run. The build
+  VM still boots an image from before M-4 (Renga c86a9e6e, hrev60381+519), whose pkgman has no
+  boundary. Running the check means preparing the VM with a current renga-raw image
+  (`renga-buildvm prepare`), which replaces its system disk, and that is the maintainer's
+  decision.
+- Originally a design note for batch 17, written before any code.
 
 - **Sources:** maintainer direction M-4 (2026-11-29); decision A-7 (system packages are updated only by
   a new image; the Renga repository carries no system packages); M-3 and PR #75, merged at ea91c7b501 (package-integrity
@@ -492,11 +501,33 @@ the daemon's own user-change handling.**
   - The clean-up never removes the running or last working state.
   - Settings writes use a unique temporary file and re-read the other key.
   - Control Panel runs `bootstate` without a shell and debounces the N control (500 ms).
-- **For PR 6 (from the PR #95 review):**
+- **Done in PR 6 (from the PR #95 review):**
   - the preflight confirming by version or pair instead of by name;
   - the preflight off the window thread;
   - the badge's names refreshed when the model reloads;
   - tests for the "plan changed" refusal and SoftwareUpdater's kept list.
+- **Decided in PR 6:**
+  - The preflight runs in the install process's thread
+    (`InstallPackageProcess::_RengaPreflight()`), after the repository refresh, not in the window
+    thread.
+  - "Install anyway" allows the exact pairs it showed (`<renga file> -> <this build's file>`), and
+    `ConfirmChanges` refuses a plan that would confirm any other pair, for example after the
+    repository changed between the question and the install (`renga_depot.plan_changed`).
+  - The badge's names come from each model load (`RengaBoundaryChoices::SetModelRengaNames()`).
+  - SoftwareUpdater needs no network when every configured repository is local (`file://`). Its
+    `-v` output lists the kept Renga packages as its window does (`softwareupdater.renga_kept`).
+  - package_daemon's drop-in question takes a harness answer file on harness images, so
+    `KeepPendingPackagesInactive()` is tested (`daemon.dropin.kept_inactive`).
+- **PR #97 review.**
+  - Once names are allowed, only the shown pairs are confirmed, even when no pair could be built. The
+    Renga file of a pair comes from the installed packages, else from the roster, so it covers a
+    Renga package outside the target location.
+  - A failed preflight leaves the repository refresh to the install.
+  - System-name pairs use the foreign package's name, as `ConfirmationPair()` does.
+  - The drop-in answer file can only refuse.
+  - `test_dropin` restores what it moved at the start of the next run.
+- **Follow-up (after M-4):** the badge lookup keeps the names in a list, and every row checks it under
+  a lock; a set or a per-load cache would be cheaper with large repositories.
 - **Harness hook:** Depot's `'Trdb'`, on harness images only, answers the question, confirms the
   result window without showing it, and records the question, the lines and the restore point for
   `renga_depot_test`. The dialogs' text and buttons are therefore not harness-tested as windows.

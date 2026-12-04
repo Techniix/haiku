@@ -13,12 +13,16 @@
 #ifndef INSTALL_PACKAGE_PROCESS_H
 #define INSTALL_PACKAGE_PROCESS_H
 
+#include <StringList.h>
+
 
 #include <vector>
 
 #include "AbstractPackageProcess.h"
 #include "PackageProgressListener.h"
 
+
+class PackageManager;
 
 typedef std::set<PackageInfoRef> PackageInfoSet;
 
@@ -73,6 +77,15 @@ private:
 	static	float				_DerivedAverageDownloadProgress(
 									const std::vector<PackageInfoRef>& packages);
 	static	off_t				_TotalSizeIfKnown(const std::vector<PackageInfoRef>& packages);
+
+private:
+			void				_RengaPreflight(const PackageInfoRef& package,
+									BStringList& _names, BStringList& _pairs,
+									bool& _canceled, bool& _refreshed);
+									// Renga (M-4 PR 6)
+	static	BString				_RengaFileName(PackageManager& manager,
+									const BString& name,
+									const BString& version);
 
 private:
 			std::set<BString>	fInstallingPackageNames;

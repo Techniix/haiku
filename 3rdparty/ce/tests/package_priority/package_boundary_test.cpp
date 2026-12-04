@@ -800,6 +800,57 @@ test_restore_point()
 }
 
 
+/*!	softwareupdater.renga_kept (M-4 PR 6): SoftwareUpdater's update, with
+	only the file:// test repositories configured (so it needs no network),
+	lists the hidden cetestrenga-2-1 under "Renga packages kept" ("-v"
+	prints the list it shows before asking). The update is never
+	confirmed: SoftwareUpdater is killed once it asks, or after two minutes.
+*/
+static void
+test_software_updater()
+{
+	const char* app = "/boot/system/apps/SoftwareUpdater";
+	if (access(app, X_OK) != 0) {
+		printf("CE-INFO no SoftwareUpdater on this image\n");
+		fflush(stdout);
+		return;
+	}
+	std::string out = std::string(kWorkDir) + "/softwareupdater.out";
+	std::string output;
+	run(std::string(app) + " -v update > " + out + " 2>&1 & echo $! > "
+		+ kWorkDir + "/softwareupdater.pid", output, NULL, 10);
+	std::string pid = read_file(std::string(kWorkDir)
+		+ "/softwareupdater.pid");
+	std::string text;
+	for (int i = 0; i < 120; i++) {
+		sleep(1);
+		text = read_file(out);
+		if (contains(text, "Renga package kept: cetestrenga"))
+			break;
+		if (i == 30) {
+			printf("CE-HOST screenshot pkg_boundary_softwareupdater\n");
+			fflush(stdout);
+		}
+		if (i % 15 == 14) {
+			printf("CE-INFO waiting for SoftwareUpdater's list\n");
+			fflush(stdout);
+		}
+	}
+	if (!pid.empty())
+		run("kill -9 " + pid, output);
+	run("sleep 1", output);
+	bool kept = renga_kept() && active("cetestfree-1-1-any.hpkg");
+	std::string line = line_with(text, "Renga package kept: cetestrenga");
+	if (line.empty())
+		log_output("softwareupdater", text);
+	report("softwareupdater.renga_kept", !line.empty()
+			&& contains(line, "1-100") && contains(line, "2-1") && kept,
+		"\"%s\"; %s%s", line.c_str(), kept ? "nothing changed"
+			: "packages changed", line.empty()
+			? ("; " + excerpt(text, 240)).c_str() : "");
+}
+
+
 static void
 test_boundary()
 {
@@ -827,6 +878,8 @@ test_boundary()
 		status, status2, installed ? "" : excerpt(output).c_str());
 	if (!installed)
 		return;
+
+	test_software_updater();
 
 	// update.renga_kept (M-4 check 1)
 	status = run("pkgman update -y -R cetestrenga", output);

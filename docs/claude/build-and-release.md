@@ -253,6 +253,38 @@ Known problems (2026-11-27):
   "cleaning chroot folder" of the haikuwebkit build (exit status 149; the harness image's debug_server
   setting kills crashing programs), before moving the packages; both packages were complete.
 
+### The Renga package boundary (maintainer direction M-4)
+
+Since batch 17 the package tools themselves keep Renga's packages from being replaced by a build
+from another source (docs/design/renga-package-boundary.md):
+
+- **What counts as Renga's.** A package that provides `renga_package` (every system package the
+  image builds, and every RengaPorts recipe). During the transition, a package also counts when its
+  vendor is Techniix and it is a system package, was built by the Haiku build system, or requires
+  `renga`. New RengaPorts recipes must carry the marker; `update-repo.sh` refuses packages without it.
+- **What happens.** pkgman, Renga Depot, SoftwareUpdater and HaikuPorter's `--get-dependencies`
+  keep the Renga package. A foreign build that would replace or shadow it is hidden, and the tools
+  name it ("kept … (Renga); HaikuPorts offers …, not taken"). package_daemon refuses any
+  transaction that replaces one without the exact confirmation.
+- **On purpose:**
+  - pkgman: `--allow-non-renga=<renga package>[,…]` with `install`, `update` or `full-sync`. It is
+    asked once, and with `-y` it goes ahead. `-y` alone never implies it, so HaikuPorter and
+    scripts stay refused.
+  - Renga Depot: "Install anyway" or "Replace anyway". Cancel is the default.
+- **The switch.** "Protect Renga's packages from replacement by other sources" in the Repositories
+  preference or in Renga Depot's Settings window. It writes
+  `/boot/system/settings/package-boundary` (`guard on|off`, `keep_restore_points <n>`) and is on by
+  default. Off, nothing is refused, but the warnings and the labelled restore point stay. In the
+  build VM it stays on.
+- **Restore points.** A replacement first saves the old state. Its label is "Before replacing Renga
+  packages, <date>": in the boot menu, Control Panel's "Boot and recovery" and `bootstate list`.
+  The pairs are in the state directory's `renga-replaced` file.
+  - The clean-up keeps the newest N such states (default 3; Control Panel sets N).
+  - "Remove…" in "Boot and recovery", or `bootstate remove [--home] <state>`, removes one. It
+    refuses the running and last working state, and needs `--force` without a readable boot state
+    file.
+  - For home, pkgman prints only the old state's path.
+
 ## Revision and hrev tags
 
 The "Renga hrev tag" workflow (`.github/workflows/ce-hrev-tag.yml`) pushes the nearest upstream `hrev` tag
