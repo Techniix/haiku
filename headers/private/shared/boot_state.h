@@ -69,6 +69,20 @@ static const size_t kNextLength = 128;
 // state) and "changes <count>" (packages added or removed).
 static const char* const kRestorePointFile = "restore-point";
 
+// Renga (M-4, docs/design/renga-package-boundary.md, section 3): a state
+// saved before a transaction replaced Renga packages with packages from
+// another source also has "reason renga-replacement <count>" in its note
+// (written before anything moves, and kept when the note is rewritten after
+// the activation), and the replaced pairs, "<renga file> -> <foreign file>"
+// one per line, in kRengaReplacedFile beside it: the boot loader reads only
+// the first kRestorePointNoteSize - 1 bytes of the note. Such a state is
+// labelled "Before replacing Renga packages, <date>", and the automatic
+// clean-up of old states keeps it.
+static const char* const kRestorePointReasonKey = "reason";
+static const char* const kRengaReplacementReason = "renga-replacement";
+static const char* const kRengaReplacedFile = "renga-replaced";
+static const size_t kRestorePointNoteSize = 512;
+
 
 struct Record {
 	uint32_t	magic;
@@ -330,10 +344,29 @@ note_value(const char* text, const char* key, char* buffer, size_t size)
 }
 
 
+/*!	Whether the restore point \a note (may be NULL) has the reason line of
+	a state saved before Renga packages were replaced by packages from
+	another source ("reason renga-replacement <count>").
+*/
+static inline bool
+is_renga_replacement(const char* note)
+{
+	char reason[64];
+	if (note == NULL || !note_value(note, kRestorePointReasonKey, reason,
+			sizeof(reason)))
+		return false;
+	size_t length = strlen(kRengaReplacementReason);
+	return strncmp(reason, kRengaReplacementReason, length) == 0
+		&& (reason[length] == '\0' || reason[length] == ' ');
+}
+
+
 /*!	The label the boot menu shows for an old package state: "Before the
 	update of <date>" when its restore point \a note (may be NULL) says
-	when an update replaced it, otherwise "System of <date>" from the
-	directory \a name. Returns false if neither has a date.
+	when an update replaced it, "Before replacing Renga packages, <date>"
+	when that update replaced Renga packages with packages from another
+	source, otherwise "System of <date>" from the directory \a name.
+	Returns false if none has a date.
 */
 static inline bool
 format_state_label(const char* name, const char* note, char* buffer,
@@ -341,9 +374,15 @@ format_state_label(const char* name, const char* note, char* buffer,
 {
 	char date[64];
 	char replaced[32];
-	if (note != NULL && note_value(note, "replaced", replaced,
+	bool dated = note != NULL && note_value(note, "replaced", replaced,
 			sizeof(replaced))
-		&& format_date(replaced, date, sizeof(date))) {
+		&& format_date(replaced, date, sizeof(date));
+	if (is_renga_replacement(note)
+		&& (dated || format_date(name, date, sizeof(date)))) {
+		snprintf(buffer, size, "Before replacing Renga packages, %s", date);
+		return true;
+	}
+	if (dated) {
 		snprintf(buffer, size, "Before the update of %s", date);
 		return true;
 	}

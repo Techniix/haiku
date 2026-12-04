@@ -594,6 +594,10 @@ CommitTransactionHandler::_ApplyChanges()
 		// create an old state directory
 		_CreateOldStateDirectory();
 
+		// Renga (M-4): a replacement of Renga packages is labelled as such
+		// before anything moves; failing that, the transaction fails
+		_WriteRengaRestorePointNote();
+
 		// move packages to deactivate to old state directory
 		_RemovePackagesToDeactivate();
 
@@ -712,11 +716,128 @@ CommitTransactionHandler::_CreateOldStateDirectory()
 }
 
 
+namespace {
+
+// Renga (M-4): fault injection for the harness (pkg_boundary,
+// override.restore_point.note_failure). While this file exists in the
+// administrative directory, writing the early restore point note fails, so
+// a test can show that the transaction is then refused with nothing
+// changed. Only transactions that replace Renga packages look for it.
+const char* const kRengaTestFailNoteFile
+	= "renga-test-fail-restore-point-note";
+
+
+BString
+restore_point_note(int32 changes, const BString& reasonLine)
+{
+	time_t now = time(NULL);
+	struct tm local;
+	BString note;
+	if (localtime_r(&now, &local) != NULL) {
+		note.SetToFormat("replaced %d-%02d-%02d_%02d:%02d:%02d\n"
+			"changes %" B_PRId32 "\n", 1900 + local.tm_year,
+			local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min,
+			local.tm_sec, changes);
+	}
+	note << reasonLine;
+	return note;
+}
+
+
+status_t
+write_note_file(BDirectory& directory, const char* name,
+	const BString& content)
+{
+	BFile file(&directory, name, B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+	status_t error = file.InitCheck();
+	if (error != B_OK)
+		return error;
+	ssize_t written = file.Write(content.String(), content.Length());
+	if (written < 0)
+		return (status_t)written;
+	if (written != content.Length())
+		return B_IO_ERROR;
+	return file.Sync();
+}
+
+}	// namespace
+
+
+/*!	Renga (M-4, docs/design/renga-package-boundary.md, section 3): a
+	transaction that replaces Renga packages with packages from another
+	source (confirmed, or with the switch off accepted; see
+	_CheckPackageBoundary()) labels its old state directory before anything
+	moves:
+	- the restore point note gets "replaced <time>", "changes <count>" and
+	  "reason renga-replacement <count>" (_RecordRestorePoint() keeps the
+	  reason line when it rewrites the note after the activation);
+	- BootState::kRengaReplacedFile gets the pairs, one per line (the boot
+	  loader reads only the first 511 bytes of the note).
+	If either cannot be written the transaction fails: Revert() removes the
+	old state directory with both files, and nothing has moved yet.
+*/
+void
+CommitTransactionHandler::_WriteRengaRestorePointNote()
+{
+	if (fRengaReplacementPairs.IsEmpty() || fOldStateDirectoryName.IsEmpty())
+		return;
+
+	int32 pairCount = fRengaReplacementPairs.CountStrings();
+	BString reasonLine;
+	reasonLine.SetToFormat("%s %s %" B_PRId32 "\n",
+		BootState::kRestorePointReasonKey, BootState::kRengaReplacementReason,
+		pairCount);
+	BString note = restore_point_note(fPackagesToActivate.CountItems()
+		+ (int32)fPackagesToDeactivate.size(), reasonLine);
+	BString pairs = fRengaReplacementPairs.Join("\n");
+	pairs << "\n";
+	if (note.IsEmpty() || pairs.Length() < 2)
+		throw Exception(B_TRANSACTION_NO_MEMORY);
+
+	BDirectory adminDirectory;
+	if (_OpenPackagesSubDirectory(RelativePath(kAdminDirectoryName), false,
+			adminDirectory) == B_OK
+		&& BEntry(&adminDirectory, kRengaTestFailNoteFile).Exists()) {
+		// the error names the fault-injection file, so whoever meets it
+		// sees why
+		WARN("Renga package boundary: %s exists, failing the restore point "
+			"note (test)\n", kRengaTestFailNoteFile);
+		throw Exception(B_TRANSACTION_FAILED_TO_ACCESS_ENTRY)
+			.SetPath1(_GetPath(
+				FSUtils::Entry(adminDirectory, kRengaTestFailNoteFile),
+				kRengaTestFailNoteFile))
+			.SetSystemError(B_IO_ERROR);
+	}
+
+	const char* fileName = BootState::kRestorePointFile;
+	status_t error = write_note_file(fOldStateDirectory, fileName, note);
+	if (error == B_OK) {
+		fileName = BootState::kRengaReplacedFile;
+		error = write_note_file(fOldStateDirectory, fileName, pairs);
+	}
+	if (error != B_OK) {
+		ERROR("Failed to write %s of the restore point %s: %s\n", fileName,
+			fOldStateDirectoryName.String(), strerror(error));
+		throw Exception(B_TRANSACTION_FAILED_TO_ACCESS_ENTRY)
+			.SetPath1(_GetPath(
+				FSUtils::Entry(fOldStateDirectory, fileName),
+				fileName))
+			.SetSystemError(error);
+	}
+
+	INFORM("Renga package boundary: restore point %s before replacing %"
+		B_PRId32 " Renga package(s)\n", fOldStateDirectoryName.String(),
+		pairCount);
+}
+
+
 /*!	Renga (boot loader batch A): the state this update replaced is a
 	restore point the boot menu lists by date. Once the change is active:
 	- a note in the old state directory (BootState::kRestorePointFile):
 	  when it was replaced and how many packages changed, for its label
-	  ("Before the update of 20 November 2026, 15:30");
+	  ("Before the update of 20 November 2026, 15:30"); a "reason" line
+	  _WriteRengaRestorePointNote() wrote before anything moved is kept
+	  ("Before replacing Renga packages, ...");
 	- on the system volume, the boot state's names for "the latest state"
 	  (the last working one, the one being started) are turned into the old
 	  state directory's name, since that is what they meant: after the
@@ -729,22 +850,44 @@ CommitTransactionHandler::_RecordRestorePoint()
 	if (fOldStateDirectoryName.IsEmpty())
 		return;
 
-	time_t now = time(NULL);
-	struct tm local;
-	BString note;
-	if (localtime_r(&now, &local) != NULL) {
-		note.SetToFormat("replaced %d-%02d-%02d_%02d:%02d:%02d\n"
-			"changes %" B_PRId32 "\n", 1900 + local.tm_year,
-			local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min,
-			local.tm_sec, (int32)(fAddedPackages.size()
-				+ fRemovedPackages.size()));
+	// Renga (M-4): keep the reason line of the early note
+	BString reasonLine;
+	{
+		char text[BootState::kRestorePointNoteSize];
+		ssize_t bytes = 0;
+		BFile oldNote(&fOldStateDirectory, BootState::kRestorePointFile,
+			B_READ_ONLY);
+		if (oldNote.InitCheck() == B_OK)
+			bytes = oldNote.Read(text, sizeof(text) - 1);
+		text[bytes > 0 ? bytes : 0] = '\0';
+		char reason[64];
+		if (BootState::note_value(text, BootState::kRestorePointReasonKey,
+				reason, sizeof(reason))) {
+			reasonLine.SetToFormat("%s %s\n",
+				BootState::kRestorePointReasonKey, reason);
+		}
 	}
-	BFile noteFile(&fOldStateDirectory, BootState::kRestorePointFile,
-		B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
-	if (noteFile.InitCheck() != B_OK
-		|| noteFile.Write(note.String(), note.Length()) != note.Length()) {
-		ERROR("Failed to write the restore point note of %s\n",
-			fOldStateDirectoryName.String());
+
+	// Written to a temporary file, synced and renamed over the note, so a
+	// full disk or a power cut leaves the old note (and its reason line)
+	// rather than an empty one.
+	BString note = restore_point_note(
+		(int32)(fAddedPackages.size() + fRemovedPackages.size()), reasonLine);
+	BString temporaryName = BootState::kRestorePointFile;
+	temporaryName << ".new";
+	status_t noteError = write_note_file(fOldStateDirectory,
+		temporaryName.String(), note);
+	BEntry temporaryEntry(&fOldStateDirectory, temporaryName.String());
+	if (noteError == B_OK) {
+		noteError = temporaryEntry.InitCheck();
+		if (noteError == B_OK)
+			noteError = temporaryEntry.Rename(BootState::kRestorePointFile,
+				true);
+	}
+	if (noteError != B_OK) {
+		ERROR("Failed to write the restore point note of %s: %s\n",
+			fOldStateDirectoryName.String(), strerror(noteError));
+		temporaryEntry.Remove();
 	}
 
 	if (fVolume->MountType() != PACKAGE_FS_MOUNT_TYPE_SYSTEM)

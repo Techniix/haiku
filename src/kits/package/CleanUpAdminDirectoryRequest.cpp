@@ -8,6 +8,7 @@
 
 #include <Directory.h>
 #include <Entry.h>
+#include <File.h>
 #include <JobQueue.h>
 #include <Path.h>
 #include <RemoveEngine.h>
@@ -15,6 +16,7 @@
 #include <StringFormat.h>
 
 #include <StringForSize.h>
+#include <boot_state.h>
 
 #include <package/PackagesDirectoryDefs.h>
 
@@ -118,6 +120,32 @@ CleanUpAdminDirectoryJob::Execute()
 }
 
 
+/*!	Renga (M-4, docs/design/renga-package-boundary.md, section 3): whether
+	the old state \a name was saved before Renga packages were replaced by
+	packages from another source: it holds package_daemon's renga-replaced
+	file, or its restore point note has the reason line. The automatic clean-up never
+	removes such a state; only the user does, explicitly.
+*/
+static bool
+is_renga_replacement_state(const BDirectory& administrative,
+	const BString& name)
+{
+	BDirectory state(&administrative, name.String());
+	// package_daemon writes renga-replaced only for such a state, before
+	// anything moves; it marks the state even if the note's reason line was
+	// lost (a rewrite cut short)
+	if (BEntry(&state, BootState::kRengaReplacedFile).Exists())
+		return true;
+	BFile noteFile(&state, BootState::kRestorePointFile, B_READ_ONLY);
+	if (noteFile.InitCheck() != B_OK)
+		return false;
+	char note[BootState::kRestorePointNoteSize];
+	ssize_t bytes = noteFile.Read(note, sizeof(note) - 1);
+	note[bytes > 0 ? bytes : 0] = '\0';
+	return BootState::is_renga_replacement(note);
+}
+
+
 status_t
 CleanUpAdminDirectoryJob::_GetOldStateDirectories(BStringList& directories)
 {
@@ -145,6 +173,11 @@ CleanUpAdminDirectoryJob::_GetOldStateDirectories(BStringList& directories)
 
 			list = &transactions;
 		} else if (name.StartsWith("state_")) {
+			if (is_renga_replacement_state(administrative, name)) {
+				// Renga (M-4): kept apart, not counted as one of the
+				// states to keep
+				continue;
+			}
 			if (mtime >= fCleanupBefore) {
 				skippedStates++;
 				continue;

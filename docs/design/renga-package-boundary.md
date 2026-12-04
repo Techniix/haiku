@@ -408,6 +408,42 @@ the daemon's own user-change handling.**
 - `boot_state.h` is also compiled into the boot loader, so this PR counts as a boot-path change: an
   Opus review and one quick default-profile boot run.
 
+**Decided in PR 4:**
+- **When.** The daemon labels a state when its crossing pairs (`RengaReplacementPairs()`) are not
+  empty. With the switch on, a transaction with an unconfirmed crossing never gets that far, so this
+  means "confirmed"; with it off, "accepted". The count in the reason line is the number of pairs.
+- **The early note** is written and synced right after `_CreateOldStateDirectory`, then
+  `renga-replaced`. If either fails, the transaction fails with `B_TRANSACTION_FAILED_TO_ACCESS_ENTRY`
+  (path and system error set). `Revert()` removes the state directory with both files: it is the
+  `FSTransaction` create operation, removed recursively. No package has moved yet.
+- **Fault injection** for the harness: while `administrative/renga-test-fail-restore-point-note`
+  exists, the early note fails, and the error names that file. Only transactions that would be
+  labelled look for it. (No compile-time harness define exists for daemon code; `CE_HARNESS` only
+  selects image contents.)
+- **The rewrite** after activation reads the first 511 bytes of the note and keeps its `reason` line.
+  It writes `restore-point.new`, syncs it and renames it over the note, so a full disk or a power cut
+  leaves the early note in place. The note stays about 80 bytes, so the boot loader reads it whole.
+- **Cleanup (architect brief, 2026-12-03, wider than "the newest" above).** `CleanUpAdminDirectoryJob`
+  never removes a labelled state, and such states do not count toward the states it keeps. A state
+  counts as labelled if its note has the reason line or it holds `renga-replaced` (which survives a
+  lost note). Only the
+  user removes one, by deleting its directory. pkgman's `cleanup` and its "can be cleaned up" count,
+  and SoftwareUpdater, all use that job. Depot runs no cleanup.
+- **pkgman** prints `[system] Restore point: <label>` and a line naming "Boot and recovery" in
+  Control Panel and the boot menu. For home it prints only
+  `The replaced Renga packages are kept in "<path of the old state>".` It reads the note, so the
+  switch-off case is covered too.
+- **Moved to PR 5:** Depot's result line. Depot cannot override until PR 5's dialog, and its
+  `ProgressTransactionCommitted` is still upstream's empty stub.
+- **Hand-dropped packages:** packages moved into the directory by hand and applied without a
+  transaction (`HandleRequest()` without one, non-system roots) get an unlabelled state, as PR 3's
+  check skips that path.
+- **Boot loader:** no source change. `format_state_label` (in `boot_state.h`) gives the label to the
+  boot menu, Control Panel's "Boot and recovery", the Boot menu preferences, Deskbar and `bootstate
+  list`.
+- **M-6:** nothing is imported. The restore point is Haiku's own old-state directory, with the note
+  Renga's boot loader batch A added.
+
 ## 4. Origin labels
 
 **Decision: four labels, Renga / Haiku / HaikuPorts / other (`<vendor>`), plus "Renga (unmarked)" during the transition, all from one function,
@@ -514,7 +550,7 @@ touches the image's own packages.
 | `shadow.existing_update.allowed` | `pkgman update -y -R` a foreign package that already coexisted with the Renga one and shares a resolvable: updated | Allowed before too (guards against over-blocking) |
 | `override.replaces` (M-4 check 2) | `pkgman install -y --allow-non-renga=cetestrenga …`: 2-1 active; one confirmation pair is sent | Unknown option, exit 1. That fails, but only trivially ("where practical") |
 | `override.names_only` | `pkgman update -y -R --allow-non-renga=cetestfree cetestrenga cetestfree`: cetestrenga is still kept | Unknown option (trivial) |
-| `override.restore_point` | After the override, the newest state directory's note has `reason renga-replacement 1` after activation; `renga-replaced` holds the pair; the directory holds `cetestrenga-1-100-any.hpkg`; `restore_point_label` gives "Before replacing Renga packages, …" | No reason line: fails |
+| `override.restore_point` | After the override, the newest state directory's note has `reason renga-replacement 1` after activation; `renga-replaced` holds the pair; the directory holds `cetestrenga-1-100-any.hpkg`; `restore_point_label` gives "Before replacing Renga packages, …". As implemented in PR 4: also pkgman's "Restore point:" line, `.note_failure` (fault injection: refused, nothing changed), `.switch_off` (a crossing with `guard off` is labelled), `.home` (only the path is printed), `cleanup.keeps_restore_point` (keep 1), `bootstate_test.label_renga_replacement`, and in `--restore-points` runs `restore_points.renga_replacement_note` and `restore_points.listed_renga_replacement` (the boot menu lists it) | No reason line: fails |
 | `daemon.backstop` | A small in-guest client commits a raw `BActivationTransaction` through `BDaemonClient` (deactivate 1-100, activate 2-1). Checked three ways: with no confirmation, and with a pair naming another file, it is refused with the new error and the package set is unchanged; with the exact pair it passes. As implemented in PR 3 (`package_daemon_backstop_test`): also an old client's hand-made message, a reversed pair and a shadow from home (refused), the error's fields, and foreign back to Renga, an unrelated foreign package and `guard off` (accepted). | Accepted: fails |
 | `uninstall.allowed`, `renga_to_renga.allowed`, `foreign_to_renga.allowed` | Plans of a plain removal, a 1-100 → 1-101 update, and a HaikuPorts → Renga update are not refused | Pass on both (they guard against over-blocking) |
 | `switch.off` | With `guard off`, `update.renga_kept`'s plan takes 2-1 and prints the warning; the file is removed afterwards | No warning: fails |

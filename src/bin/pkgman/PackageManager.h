@@ -76,6 +76,9 @@ private:
 
 private:
 			void				_ConfirmRengaCrossings();
+			void				_PrintRengaRestorePoint(
+									InstalledRepository& repository,
+									const BString& stateName);
 			void				_PrintResult(InstalledRepository&
 									installationRepository);
 

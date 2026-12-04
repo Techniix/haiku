@@ -147,7 +147,7 @@ restore_point_label(const char* name, char* label, size_t size)
 	char path[B_PATH_NAME_LENGTH];
 	snprintf(path, sizeof(path), "%s/%s/%s", administrative, name,
 		kRestorePointFile);
-	char note[512] = "";
+	char note[kRestorePointNoteSize] = "";
 	int fd = open(path, O_RDONLY);
 	if (fd >= 0) {
 		ssize_t bytes = read(fd, note, sizeof(note) - 1);

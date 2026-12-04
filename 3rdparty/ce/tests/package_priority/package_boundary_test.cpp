@@ -35,7 +35,17 @@
 	shadow.provides, override.foreign_name_does_not_unlock,
 	shadow.system_package.allowed, override.names_only,
 	origin.labels, renga_to_renga.allowed, override.replaces,
-	foreign_to_renga.allowed, uninstall.allowed. The image's repository
+	foreign_to_renga.allowed, uninstall.allowed; PR 4 (restore point):
+	override.restore_point (the note's reason line, renga-replaced, the
+	replaced file in the old state, the label, pkgman's "Restore point:"
+	line), override.restore_point.note_failure (a failing early note, by
+	package_daemon's fault-injection file, refuses the transaction with
+	nothing changed), override.restore_point.switch_off (with "guard off"
+	a crossing is still labelled), override.restore_point.home (pkgman
+	prints only the old state's path) and cleanup.keeps_restore_point (a
+	clean-up with keep 1 after more home transactions leaves the labelled
+	state; .note_lost: a labelled state whose note was emptied is still
+	kept for its renga-replaced file). The image's repository
 	configurations are moved aside while the test runs (and back in
 	clean_up()), so only the test repositories are seen; updates name their
 	packages, so the image's own packages are never touched; full-sync is
@@ -55,8 +65,19 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
+
+#include <dirent.h>
+
+#include <Job.h>
+#include <package/CleanUpAdminDirectoryRequest.h>
+#include <package/Context.h>
+#include <package/InstallationLocationInfo.h>
+#include <package/PackageRoster.h>
+
+#include <boot_state.h>
 
 
 #define SUITE "pkg_boundary"
@@ -68,6 +89,10 @@ static const char* kConfigDir = "/boot/system/settings/package-repositories";
 static const char* kCacheDir = "/boot/system/cache/package-repositories";
 static const char* kSystemPackages = "/boot/system/packages";
 static const char* kHomePackages = "/boot/home/config/packages";
+static const char* kSettingsFile = "/boot/system/settings/package-boundary";
+static const char* kFaultFile = "/boot/system/packages/administrative/"
+	"renga-test-fail-restore-point-note";
+	// package_daemon's fault injection for the early restore point note
 
 static const char* kPortsIdentifier
 	= "tag:haikuports.org,2013:repositories/haikuports/ce-test/x86_64";
@@ -408,6 +433,8 @@ clean_up()
 			+ "-*-any.hpkg >/dev/null 2>&1; then pkgman uninstall -H -y "
 			+ name + "; fi", output);
 	}
+	unlink(kFaultFile);
+	unlink(kSettingsFile);
 	run(std::string("rm -rf ") + kWorkDir + " " + kConfigDir
 		+ "/CETestPorts " + kConfigDir + "/CETestRengaRepo " + kCacheDir
 		+ "/CETestPorts " + kCacheDir + "/CETestRengaRepo", output);
@@ -505,6 +532,115 @@ file(const char* name)
 }
 
 
+//! The old state directories (state_*) of \a packages, sorted.
+static std::vector<std::string>
+states(const char* packages)
+{
+	std::vector<std::string> names;
+	DIR* dir = opendir((std::string(packages) + "/administrative").c_str());
+	if (dir == NULL)
+		return names;
+	while (dirent* entry = readdir(dir)) {
+		if (strncmp(entry->d_name, "state_", 6) == 0)
+			names.push_back(entry->d_name);
+	}
+	closedir(dir);
+	std::sort(names.begin(), names.end());
+	return names;
+}
+
+
+//! The state directories in \a after that are not in \a before.
+static std::vector<std::string>
+new_states(const std::vector<std::string>& before,
+	const std::vector<std::string>& after)
+{
+	std::vector<std::string> created;
+	for (size_t i = 0; i < after.size(); i++) {
+		if (std::find(before.begin(), before.end(), after[i]) == before.end())
+			created.push_back(after[i]);
+	}
+	return created;
+}
+
+
+/*!	The restore point package_daemon made for a transaction that replaced
+	the Renga package \a rengaFile with \a foreignFile in \a packages: the
+	single new state of \a created, its note with the reason line, the
+	pair in renga-replaced, the replaced file in it and its label. Returns
+	a description of what is missing ("" if nothing), the state in \a
+	_state and its label in \a _label.
+*/
+static std::string
+check_restore_point(const char* packages,
+	const std::vector<std::string>& created, const std::string& rengaFile,
+	const std::string& foreignFile, std::string& _state, std::string& _label)
+{
+	_state.clear();
+	_label.clear();
+	if (created.size() != 1) {
+		char text[64];
+		snprintf(text, sizeof(text), "%d new states, want 1",
+			(int)created.size());
+		return text;
+	}
+	_state = created[0];
+	std::string directory = std::string(packages) + "/administrative/"
+		+ _state + "/";
+	std::string note = read_file(directory + BootState::kRestorePointFile);
+	std::string pairs = read_file(directory + "renga-replaced");
+	char label[160] = "";
+	BootState::format_state_label(_state.c_str(), note.c_str(), label,
+		sizeof(label));
+	_label = label;
+
+	std::string missing;
+	if (!contains(note, "replaced ") || !contains(note, "changes "))
+		missing += "note without replaced/changes; ";
+	if (!contains(note, "\nreason renga-replacement 1\n"))
+		missing += "no \"reason renga-replacement 1\" line; ";
+	if (pairs != rengaFile + " -> " + foreignFile + "\n")
+		missing += "renga-replaced is \"" + pairs + "\"; ";
+	if (access((directory + rengaFile).c_str(), F_OK) != 0)
+		missing += rengaFile + " not in the state; ";
+	if (_label.compare(0, 33, "Before replacing Renga packages, ") != 0)
+		missing += "label \"" + _label + "\"; ";
+	if (!missing.empty())
+		missing += "note \"" + note + "\"";
+	return missing;
+}
+
+
+struct YesDecisionProvider : BPackageKit::BDecisionProvider {
+	virtual bool YesNoDecisionNeeded(const BString& description,
+		const BString& question, const BString& yes, const BString& no,
+		const BString& defaultChoice)
+	{
+		return true;
+	}
+};
+
+
+/*!	The clean-up pkgman and SoftwareUpdater run (CleanUpAdminDirectory-
+	Request), for home, keeping \a keep states and not by age.
+*/
+static status_t
+clean_up_home_states(int32 keep)
+{
+	BPackageKit::BInstallationLocationInfo info;
+	status_t error = BPackageKit::BPackageRoster().GetInstallationLocationInfo(
+		BPackageKit::B_PACKAGE_INSTALLATION_LOCATION_HOME, info);
+	if (error != B_OK)
+		return error;
+	YesDecisionProvider decisionProvider;
+	BSupportKit::BJobStateListener listener;
+	BPackageKit::BContext context(decisionProvider, listener);
+	BPackageKit::CleanUpAdminDirectoryRequest request(context, info,
+		time(NULL) + 3600, keep);
+	return request.Process();
+}
+
+
 //! The Renga test package is still 1-100, and nothing else of its name.
 static bool
 renga_kept()
@@ -512,6 +648,131 @@ renga_kept()
 	return active("cetestrenga-1-100-any.hpkg")
 		&& !active("cetestrenga-2-1-any.hpkg")
 		&& !active("cetestrenga-1-101-any.hpkg");
+}
+
+
+/*!	M-4 PR 4: the restore point of a replacement when its early note
+	cannot be written, with the switch off, and in home; the clean-up
+	keeps it. Starts with the foreign cetestrenga-2-1 active in system
+	(override.replaces).
+*/
+static void
+test_restore_point()
+{
+	std::string output, state, label;
+	std::string renga100 = "cetestrenga-1-100-any.hpkg";
+	std::string foreign21 = "cetestrenga-2-1-any.hpkg";
+
+	// back to the Renga package (foreign -> Renga, allowed)
+	int status = run("pkgman install -y -R " + file(renga100.c_str()),
+		output);
+	bool back = status == 0 && renga_kept();
+
+	// override.restore_point.note_failure: package_daemon fails writing
+	// the early note (fault injection), so the replacement is refused
+	// before anything moves
+	std::vector<std::string> before = states(kSystemPackages);
+	bool fault = write_file(kFaultFile, "pkg_boundary\n");
+	status = run("pkgman install -y -R --allow-non-renga=cetestrenga "
+		+ file(foreign21.c_str()), output);
+	std::vector<std::string> created = new_states(before,
+		states(kSystemPackages));
+	unlink(kFaultFile);
+	bool kept = renga_kept();
+	report("override.restore_point.note_failure", back && fault
+			&& status != 0 && kept && created.empty()
+			&& contains(output, "renga-test-fail-restore-point-note"),
+		"back to 1-100 %s; fault file %s; override install: exit %d, %s, %d "
+		"new states; \"%s\"", back ? "ok" : "failed",
+		fault ? "written" : "not written", status,
+		renga_kept() ? "1-100 kept" : "replaced", (int)created.size(),
+		line_with(output, "failed to commit").c_str());
+	if (!renga_kept())
+		run("pkgman install -y -R " + file(renga100.c_str()), output);
+
+	// override.restore_point.switch_off: "guard off" accepts the
+	// replacement without an override, and still labels the old state
+	before = states(kSystemPackages);
+	bool off = write_file(kSettingsFile, "guard off\n");
+	status = run("pkgman install -y -R " + file(foreign21.c_str()), output);
+	unlink(kSettingsFile);
+	bool replaced = active(foreign21.c_str()) && !active(renga100.c_str());
+	std::string missing = check_restore_point(kSystemPackages,
+		new_states(before, states(kSystemPackages)), renga100, foreign21,
+		state, label);
+	report("override.restore_point.switch_off", off && status == 0
+			&& replaced && missing.empty(),
+		"guard off, pkgman install -y <2-1.hpkg>: exit %d, %s; state %s, "
+		"label \"%s\"%s%s", status, replaced ? "2-1 active" : "not replaced",
+		state.c_str(), label.c_str(), missing.empty() ? "" : ": ",
+		missing.c_str());
+
+	// override.restore_point.home: the same replacement in home; pkgman
+	// gives the old state's path, not "restore point" (the boot menu
+	// starts only system states)
+	int installed = run("pkgman install -H -y -R " + file(renga100.c_str()),
+		output);
+	before = states(kHomePackages);
+	status = run("pkgman install -H -y -R --allow-non-renga=cetestrenga "
+		+ file(foreign21.c_str()), output);
+	created = new_states(before, states(kHomePackages));
+	replaced = active(foreign21.c_str(), kHomePackages)
+		&& !active(renga100.c_str(), kHomePackages);
+	missing = check_restore_point(kHomePackages, created, renga100,
+		foreign21, state, label);
+	std::string pathLine = "The replaced Renga packages are kept in \""
+		+ std::string(kHomePackages) + "/administrative/" + state + "\"";
+	if (!contains(output, pathLine.c_str()))
+		missing += "; no line \"" + pathLine + "\"";
+	if (contains(output, "Restore point"))
+		missing += "; pkgman said \"" + line_with(output, "Restore point")
+			+ "\"";
+	report("override.restore_point.home", installed == 0 && status == 0
+			&& replaced && missing.empty(),
+		"1-100 into home: exit %d; override install -H: exit %d, %s; \"%s\"%s"
+		"%s", installed, status, replaced ? "2-1 active" : "not replaced",
+		line_with(output, "Renga packages are kept").c_str(),
+		missing.empty() ? "" : ": ", missing.c_str());
+	std::string labelled = created.size() == 1 ? created[0] : "";
+
+	// a second labelled home state, then three more home transactions
+	run("pkgman uninstall -H -y cetestrenga", output);
+	run("pkgman install -H -y -R " + file(renga100.c_str()), output);
+	before = states(kHomePackages);
+	run("pkgman install -H -y -R --allow-non-renga=cetestrenga "
+		+ file(foreign21.c_str()), output);
+	created = new_states(before, states(kHomePackages));
+	std::string labelled2 = created.size() == 1 ? created[0] : "";
+	run("pkgman uninstall -H -y cetestrenga", output);
+	run("pkgman install -H -y -R " + file("cetestfree-1-1-any.hpkg"), output);
+	run("pkgman uninstall -H -y cetestfree", output);
+
+	// The first labelled state loses its note (as if a rewrite had been
+	// cut short); its renga-replaced file still marks it.
+	bool emptied = !labelled.empty() && write_file(std::string(kHomePackages)
+		+ "/administrative/" + labelled + "/restore-point", "");
+
+	// cleanup.keeps_restore_point and .note_lost: a clean-up that keeps
+	// one state
+	std::vector<std::string> beforeCleanUp = states(kHomePackages);
+	status_t error = clean_up_home_states(1);
+	std::vector<std::string> after = states(kHomePackages);
+	bool labelKept = !labelled2.empty() && std::find(after.begin(),
+		after.end(), labelled2) != after.end();
+	bool lostKept = !labelled.empty() && std::find(after.begin(),
+		after.end(), labelled) != after.end();
+	report("cleanup.keeps_restore_point", error == B_OK && labelKept
+			&& after.size() < beforeCleanUp.size(),
+		"labelled home state %s; clean-up (keep 1): %s; %d states before, %d "
+		"after, the labelled one %s", labelled2.empty() ? "none"
+			: labelled2.c_str(), strerror(error), (int)beforeCleanUp.size(),
+		(int)after.size(), labelKept ? "kept" : "removed");
+	report("cleanup.keeps_restore_point.note_lost", error == B_OK && emptied
+			&& lostKept && after.size() == 3,
+		"home state %s with renga-replaced and an empty note: %s; %d states "
+		"after (want the two labelled ones and the newest)",
+		labelled.empty() ? "none" : labelled.c_str(),
+		lostKept ? "kept" : "removed", (int)after.size());
 }
 
 
@@ -769,6 +1030,7 @@ test_boundary()
 	// override.replaces (M-4 check 2)
 	std::string rengaFile = to101 ? "cetestrenga-1-101-any.hpkg"
 		: "cetestrenga-1-100-any.hpkg";
+	std::vector<std::string> statesBefore = states(kSystemPackages);
 	status = run("pkgman install -y -R --allow-non-renga=cetestrenga "
 		+ file("cetestrenga-2-1-any.hpkg"), output);
 	std::string pair = "confirmed replacement: " + rengaFile
@@ -781,6 +1043,19 @@ test_boundary()
 		"pkgman install -y --allow-non-renga=cetestrenga <2-1.hpkg>: exit %d, "
 		"%s; \"%s\"", status, replaced ? "2-1 active" : "not replaced",
 		line_with(output, "confirmed replacement").c_str());
+
+	// override.restore_point (M-4 PR 4): the old state is labelled
+	std::string state, label;
+	std::string missing = check_restore_point(kSystemPackages,
+		new_states(statesBefore, states(kSystemPackages)), rengaFile,
+		"cetestrenga-2-1-any.hpkg", state, label);
+	std::string printed = line_with(output, "Restore point: ");
+	if (!contains(printed, ("Restore point: " + label).c_str())
+		|| !contains(output, "\"Boot and recovery\" in Control Panel"))
+		missing += "; pkgman printed \"" + printed + "\"";
+	report("override.restore_point", replaced && missing.empty(),
+		"state %s, label \"%s\"%s%s", state.c_str(), label.c_str(),
+		missing.empty() ? "" : ": ", missing.c_str());
 
 	// foreign_to_renga.allowed: a HaikuPorts build replaced by Renga's
 	run("pkgman install -y -R " + file("cetestrv-1-1-any.hpkg"), output);
@@ -796,6 +1071,8 @@ test_boundary()
 	report("uninstall.allowed", status == 0 && !rv,
 		"pkgman uninstall -y cetestrv (Renga): exit %d, %s", status,
 		rv ? excerpt(output, 200).c_str() : "removed");
+
+	test_restore_point();
 }
 
 
