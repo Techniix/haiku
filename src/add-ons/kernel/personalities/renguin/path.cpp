@@ -41,6 +41,7 @@
 #include <syscalls.h>
 #include <vfs.h>
 
+#include <NodeMonitor.h>
 #include <sys/stat.h>
 
 
@@ -441,6 +442,44 @@ renguin_get_user_path(uint64 userPath, uint32 flags, char* path,
 }
 
 
+/*!	R6 (batch 17): /dev/shm. Linux always has a tmpfs there, and Chromium
+	puts the shared memory files it cannot make as memfds in it
+	(base::GetShmemTempDir(); its GPU process's broker allows /dev/shm and
+	refuses /tmp). Haiku's devfs cannot hold files, so /dev/shm is
+	the directory ".renguin-shm" (mode 1777, made on first use) of the
+	ramfs Haiku mounts for its own POSIX shared memory at
+	/var/shared_memory (launch_daemon, InitSharedMemoryDirectoryJob): in
+	memory, gone at the next boot, as Linux's. Native shm_open() names
+	stay in the directory above it. Its size is that ramfs's (Haiku's
+	memory), not half the memory as Linux's default.
+*/
+static status_t
+dev_shm_path(char* path, size_t pathSize)
+{
+	static const char* kShmDir = "/var/shared_memory/.renguin-shm";
+	static int32 sMade = 0;
+	if (atomic_get(&sMade) == 0) {
+		// as the kernel (root owns it); EEXIST is fine
+		status_t status = _kern_create_dir(-1, kShmDir, 01777);
+		if (status == B_OK || status == B_FILE_EXISTS) {
+			// the sticky bit, which create_dir()'s mode may have lost to
+			// the umask
+			struct stat st;
+			st.st_mode = 01777;
+			_kern_write_stat(-1, kShmDir, true, &st, sizeof(st),
+				B_STAT_MODE);
+			atomic_set(&sMade, 1);
+		}
+	}
+	char rest[B_PATH_NAME_LENGTH];
+	strlcpy(rest, path + 8, sizeof(rest));
+	int written = snprintf(path, pathSize, "%s%s", kShmDir, rest);
+	if (written < 0 || (size_t)written >= pathSize)
+		return B_NAME_TOO_LONG;
+	return B_OK;
+}
+
+
 status_t
 renguin_translate_path(char* path, size_t pathSize, uint32 flags)
 {
@@ -451,6 +490,11 @@ renguin_translate_path(char* path, size_t pathSize, uint32 flags)
 	// the devfs mounted at /compat/linux/dev. Otherwise "> /dev/null" (an
 	// O_CREAT open) would create a plain file inside the Linux root.
 	if (strncmp(path, "/dev", 4) == 0 && (path[4] == '\0' || path[4] == '/')) {
+		// R6: /dev/shm is a directory of Haiku's /var/shared_memory ramfs
+		if (strncmp(path, "/dev/shm", 8) == 0
+			&& (path[8] == '\0' || path[8] == '/')) {
+			return dev_shm_path(path, pathSize);
+		}
 		// devpts: /dev/pts/<n> is Haiku's /dev/tt/<l><h>
 		char host[32];
 		if (renguin_linux_pts_to_host(path, host, sizeof(host)))
@@ -1016,8 +1060,20 @@ renguin_sys_chroot(uint64 userPath)
 
 	status_t status = renguin_get_user_path(userPath,
 		RENGUIN_PATH_FOLLOW_LEAF, path, B_PATH_NAME_LENGTH);
-	if (status == RENGUIN_STATUS_IN_PROC)
-		return -LX_EINVAL;
+	if (status == RENGUIN_STATUS_IN_PROC) {
+		// R6: a /proc directory (Chromium's sandbox chroot()s to
+		// /proc/self/fdinfo/): an empty root (mountns.cpp)
+		struct stat procStat;
+		int64 result = renguin_proc_stat(path, true, &procStat);
+		if (result != 0)
+			return result;
+		if (!S_ISDIR(procStat.st_mode))
+			return -LX_ENOTDIR;
+		result = renguin_ns_chroot_empty();
+		if (result == 0)
+			renguin_fs_share_changed();
+		return result;
+	}
 	if (status != B_OK)
 		return renguin_encode(status);
 	if (path[0] == '\0')
@@ -1066,5 +1122,8 @@ renguin_sys_chroot(uint64 userPath)
 	// Path translation is on from now on, also in a program that started
 	// without a Linux root (the root is a directory that exists).
 	data->have_linux_root = true;
+	locker.Unlock();
+	// R6: a clone(CLONE_FS) relative sees it too (fsshare.cpp)
+	renguin_fs_share_changed();
 	return 0;
 }

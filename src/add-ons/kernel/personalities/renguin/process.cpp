@@ -970,6 +970,10 @@ renguin_sys_umask(uint64 mask)
 	renguin_team* data = renguin_current_team();
 	if (data == NULL)
 		return 022;
-	return (uint32)atomic_get_and_set((int32*)&data->umask,
+	uint32 old = (uint32)atomic_get_and_set((int32*)&data->umask,
 		(int32)(mask & 0777));
+	// R6: a clone(CLONE_FS) relative sees it too (fsshare.cpp)
+	if (data->fs_share != NULL)
+		renguin_fs_share_changed();
+	return old;
 }

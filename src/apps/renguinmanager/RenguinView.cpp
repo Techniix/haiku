@@ -319,8 +319,12 @@ static const renguin_switch kSwitches[] = {
 	{ "linux_user", true, B_TRANSLATE_MARK("Linux programs run as a normal "
 		"user, not as root (\"linux --root\" and \"sudo\" for root)") },
 	{ "chromium_flags", false, B_TRANSLATE_MARK("Start Linux Chromium with "
-		"the flags Renguin needs (web content runs without Chromium's "
-		"sandbox)") },
+		"the flags Renguin needs (Wayland; software rendering without a GPU "
+		"driver)") },
+	// batch 17 (R6): Chromium's sandbox is on; this puts --no-sandbox back
+	{ "chromium_no_sandbox", false, B_TRANSLATE_MARK("Run Linux Chromium "
+		"without its sandbox (--no-sandbox). Warning: web pages then run "
+		"unconfined; for troubleshooting only"), true },
 	{ "hidpi", false, B_TRANSLATE_MARK("Scale Linux programs like Renga "
 		"(HiDPI from the font size: GTK and Qt)") },
 	// batch 12
@@ -637,6 +641,9 @@ RenguinView::_SettingsTab()
 		builder.Add(fSwitches[i]);
 	}
 	fSwitchCount = kSwitchCount;
+	// batch 17 (R6): said plainly, whatever the switches are
+	fChromiumSandbox = new BStringView("chromiumSandbox", "");
+	builder.Add(fChromiumSandbox);
 	builder.Add(short_note("switchNote", B_TRANSLATE("Changes apply to "
 		"Linux programs started from now on.")));
 
@@ -861,10 +868,24 @@ RenguinView::Refresh()
 	fTrace->SetEnabled(layer);
 	fRemoveRoot->SetEnabled(root);
 
+	// batch 17 (R6): "chromium_no_sandbox" acts through the flags file,
+	// which "chromium_flags" writes; without that file Chromium keeps its
+	// sandbox
+	bool flagsOn = SwitchValue("chromium_flags");
+	bool sandboxOff = flagsOn && SwitchValue("chromium_no_sandbox");
 	for (int32 i = 0; i < fSwitchCount; i++) {
 		fSwitches[i]->SetValue(SwitchValue(kSwitches[i].key));
-		fSwitches[i]->SetEnabled(layer);
+		fSwitches[i]->SetEnabled(layer
+			&& (strcmp(kSwitches[i].key, "chromium_no_sandbox") != 0
+				|| flagsOn));
 	}
+	fChromiumSandbox->SetText(sandboxOff
+		? B_TRANSLATE("Linux Chromium's sandbox: off. Web pages run without "
+			"it (--no-sandbox).")
+		: B_TRANSLATE("Linux Chromium's sandbox: on (namespaces and "
+			"seccomp-bpf)."));
+	fChromiumSandbox->SetHighUIColor(sandboxOff ? B_FAILURE_COLOR
+		: B_PANEL_TEXT_COLOR);
 }
 
 

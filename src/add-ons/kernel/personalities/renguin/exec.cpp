@@ -141,6 +141,8 @@ renguin_team_forked(Team* parent, Team* child)
 		// Another thread may be moving the break.
 		MutexLocker locker(parentData->lock);
 		memcpy(data, parentData, sizeof(*data));
+		// R6: the share (if any) is joined below, with a reference
+		data->fs_share = NULL;
 		// PR #101: the parent's list of free scratch slots is not the
 		// child's (renguin_scratch_forked() below starts it afresh)
 		data->scratch_free_slots = NULL;
@@ -252,6 +254,11 @@ renguin_team_forked(Team* parent, Team* child)
 	if (data->exe_vnode != NULL)
 		vfs_acquire_vnode(data->exe_vnode);
 
+	// R6: clone(CLONE_FS) shares the root, working directory and umask
+	// (fsshare.cpp; renguin_clone() made the parent's share)
+	renguin_fs_share_forked(parentData, data,
+		request != NULL && (request->flags & LX_CLONE_FS) != 0);
+
 	child->personality_data = data;
 
 	// R7: a traced parent's tracer may trace the child from its start
@@ -347,7 +354,7 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 		| LX_CLONE_UNTRACED | LX_CLONE_PTRACE | LX_CLONE_NEWUSER
 		| LX_CLONE_NEWNS | LX_CLONE_NEWPID | LX_CLONE_PIDFD
 		| LX_CLONE_NEWUTS | LX_CLONE_NEWIPC | LX_CLONE_NEWNET
-		| LX_CLONE_NEWCGROUP;
+		| LX_CLONE_NEWCGROUP | LX_CLONE_FS;
 	if (vforkSpawn)
 		supported |= LX_CLONE_VM;
 	if ((cloneFlags & ~supported) != 0) {
@@ -358,6 +365,13 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	}
 	if (newStack != 0 && !IS_USER_ADDRESS((addr_t)newStack))
 		return -LX_EINVAL;
+	// R6: CLONE_FS (Chromium's sandbox, ChrootToSafeEmptyDir()): the
+	// parent's share of its file system information, made now so that the
+	// fork hook cannot fail on it (fsshare.cpp)
+	if ((cloneFlags & LX_CLONE_FS) != 0
+		&& renguin_fs_share_prepare() != B_OK) {
+		return -LX_ENOMEM;
+	}
 
 	iframe* frame = x86_get_user_iframe();
 	if (frame == NULL)
@@ -464,7 +478,7 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	if ((cloneFlags & (LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID
 			| LX_CLONE_NEWUSER | LX_CLONE_NEWNS | LX_CLONE_NEWPID
 			| LX_CLONE_NEWUTS | LX_CLONE_NEWIPC | LX_CLONE_NEWNET
-			| LX_CLONE_NEWCGROUP)) != 0
+			| LX_CLONE_NEWCGROUP | LX_CLONE_FS)) != 0
 		|| reservation.ns != NULL) {
 		threadData = renguin_current_thread_data(true);
 		if (threadData == NULL)

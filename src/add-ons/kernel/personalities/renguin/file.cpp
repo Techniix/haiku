@@ -926,6 +926,8 @@ renguin_sys_chdir(uint64 path)
 		// with it, as Linux's fs->pwd.mnt
 		status = renguin_ns_set_cwd(fd, found.flags | RENGUIN_MNT_KNOWN);
 		_user_close(fd);
+		if (status == B_OK)
+			renguin_fs_share_changed();
 		return renguin_encode(status);
 	}
 
@@ -936,19 +938,26 @@ renguin_sys_chdir(uint64 path)
 		RENGUIN_PATH_FOLLOW_LEAF, &status);
 	if (status != B_OK)
 		return renguin_encode(status);
-	return renguin_encode(_user_setcwd(-1, (const char*)(addr_t)hostPath));
+	status = _user_setcwd(-1, (const char*)(addr_t)hostPath);
+	if (status == B_OK)
+		renguin_fs_share_changed();
+	return renguin_encode(status);
 }
 
 
 int64
 renguin_sys_fchdir(int fd)
 {
+	status_t status;
 	if (renguin_ns_active()) {
 		// the descriptor's mount goes with it (security review of R3a)
-		return renguin_encode(renguin_ns_set_cwd(fd,
-			renguin_fd_mount_flags(fd)));
-	}
-	return renguin_encode(_user_setcwd(fd, NULL));
+		status = renguin_ns_set_cwd(fd, renguin_fd_mount_flags(fd));
+	} else
+		status = _user_setcwd(fd, NULL);
+	// R6: a clone(CLONE_FS) relative sees it too (fsshare.cpp)
+	if (status == B_OK)
+		renguin_fs_share_changed();
+	return renguin_encode(status);
 }
 
 

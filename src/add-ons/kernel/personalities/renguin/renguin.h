@@ -324,6 +324,11 @@ struct renguin_team {
 		// as pidns above
 	int32	ns_pid;				// R4: the team's number in its own PID
 								// namespace (its host ID in the first)
+	struct renguin_fs_share* fs_share;
+		// R6: the clone(CLONE_FS) share of the root, working directory and
+		// umask (fsshare.cpp), with a reference; NULL: none. Set by the
+		// team itself (under the lock below) or by the fork hook
+	int32	fs_share_seen;		// the share's generation last taken over
 	struct renguin_mntns* mntns;
 		// R3a: the team's mount namespace, NULL for the first table.
 		// Borrowed from mountns.cpp's membership list (which holds the
@@ -1003,6 +1008,21 @@ int			renguin_install_kernel_fd(int kernelFD, bool closeOnExec);
 int64		renguin_sys_pivot_root(uint64 newRoot, uint64 putOld);
 	// R3b: pivot_root() inside a mount namespace
 int64		renguin_ns_chroot(uint64 userPath);
+int64		renguin_ns_chroot_empty();
+	// R6: chroot() to a /proc directory: an empty root (mountns.cpp)
+void		renguin_mntns_fs_snapshot(struct renguin_mntns** _ns,
+				struct vnode** _root, int32* _rootMount, uint32* _cwdFlags);
+status_t	renguin_mntns_fs_adopt(struct renguin_mntns* ns, struct vnode* root,
+				int32 rootMount, struct vnode* cwd, uint32 cwdFlags);
+	// R6: clone(CLONE_FS) (fsshare.cpp)
+struct renguin_fs_share;
+status_t	renguin_fs_share_prepare();
+void		renguin_fs_share_forked(struct renguin_team* parent,
+				struct renguin_team* child, bool cloneFS);
+void		renguin_fs_share_leave(struct renguin_team* data);
+void		renguin_fs_share_put(struct renguin_fs_share* share);
+void		renguin_fs_share_changed();
+void		renguin_fs_share_apply(struct renguin_team* data);
 	// R3b: chroot() inside a mount namespace (the team's root position)
 bool		renguin_ns_chrooted();
 	// R3b: Linux's current_chrooted() inside a namespace
