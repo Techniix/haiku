@@ -1084,8 +1084,10 @@ changes Haiku's.
 
 - `unshare()`, `clone()` and `clone3()` with `CLONE_NEWUTS`, `CLONE_NEWIPC`, `CLONE_NEWNET` or
   `CLONE_NEWCGROUP` need `CAP_SYS_ADMIN` in the caller's user namespace (the new one with
-  `CLONE_NEWUSER` in the same call), which owns the namespace. They are allowed from a
-  multi-threaded team. A thread clone with any `CLONE_NEW*` flag fails with `EINVAL`
+  `CLONE_NEWUSER` in the same call), which owns the namespace. `unshare()` and `setns()` of these
+  kinds need a single-threaded team (`EINVAL`; **deviation**: Linux changes the calling thread's
+  only; Renguin's are the team's, read by its other threads without a lock, the hazard the PR A
+  review found for `pid_for_children`). A thread clone with any `CLONE_NEW*` flag fails with `EINVAL`
   (**deviation**: Linux gives such a thread namespaces of its own; Haiku's threads share their
   team's). `clone()` with `CLONE_NEWIPC | CLONE_SYSVSEM` fails with `EINVAL`, as on Linux.
 - `setns()` through `/proc/<pid>/ns/uts`, `ipc`, `net`, `cgroup`: the type, if given, must match

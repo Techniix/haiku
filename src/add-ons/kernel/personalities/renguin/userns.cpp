@@ -777,10 +777,13 @@ renguin_sys_unshare(uint64 flags)
 		return -LX_EINVAL;
 	Thread* thread = thread_get_current_thread();
 	// R4: CLONE_NEWPID implies nothing (Linux's check_unshare_flags()), so
-	// a thread of a multi-threaded team may use it alone; R4 PR B: so may
-	// it the UTS, IPC, network and cgroup kinds
+	// a thread of a multi-threaded team may use it alone. R4 PR B: the UTS,
+	// IPC, network and cgroup kinds need a single-threaded team
+	// (**deviation**: Linux changes the calling thread's only; Renguin's
+	// are the team's, which its other threads read without a lock, as the
+	// review of PR A found for pid_for_children)
 	if ((flags & (LX_CLONE_THREAD | LX_CLONE_SIGHAND | LX_CLONE_VM
-			| LX_CLONE_FS | LX_CLONE_FILES)) != 0) {
+			| LX_CLONE_FS | LX_CLONE_FILES | kSimpleKinds)) != 0) {
 		MutexLocker locker(data->lock);
 		if (!renguin_team_single_threaded_locked(thread->team, data))
 			return -LX_EINVAL;
@@ -1611,12 +1614,22 @@ renguin_sys_setns(int fd, int type)
 			LX_CLONE_NEWCGROUP
 		};
 		renguin_team* data = renguin_current_team();
+		Thread* thread = thread_get_current_thread();
 		int64 result = 0;
 		if (type != 0 && type != kTypes[simpleKind])
 			result = -LX_EINVAL;
 		else if (data == NULL)
 			result = -LX_EINVAL;
-		else if (!renguin_userns_capable(LX_CAP_SYS_ADMIN,
+		else {
+			// single-threaded only, as unshare() of these kinds (a
+			// deviation: Linux changes the calling thread's)
+			MutexLocker locker(data->lock);
+			if (!renguin_team_single_threaded_locked(thread->team, data))
+				result = -LX_EINVAL;
+		}
+		if (result != 0) {
+			// refused above
+		} else if (!renguin_userns_capable(LX_CAP_SYS_ADMIN,
 				renguin_simplens_owner(target))
 			|| !renguin_userns_capable(LX_CAP_SYS_ADMIN, data->userns)) {
 			result = -LX_EPERM;
