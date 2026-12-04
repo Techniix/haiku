@@ -123,6 +123,11 @@ class EntryListenerTree : public _EntryListenerTree {};
 */
 
 
+// Renga (batch 17, R3b): what the volumes mounted with "group=" hold
+// together (Renguin's tmpfs, devpts and mqueue mounts)
+static int64 sGroupUsed = 0;
+
+
 Volume::Volume(fs_volume* volume)
 	:
 	fVolume(volume),
@@ -137,7 +142,13 @@ Volume::Volume(fs_volume* volume)
 	fEntryListeners(NULL),
 	fAnyEntryListeners(),
 	fAccessTime(0),
-	fMounted(false)
+	fMounted(false),
+	fSizeLimit(0),
+	fUsedBytes(0),
+	fGroupLimit(0),
+	fNodeCharge(0),
+	fNodeBytes(0),
+	fGroupActive(false)
 {
 	rw_lock_init(&fLocker, "ramfs volume");
 	recursive_lock_init(&fListenersLock, "ramfs listeners");
@@ -160,9 +171,15 @@ Volume::~Volume()
 
 
 status_t
-Volume::Mount(uint32 flags)
+Volume::Mount(uint32 flags, off_t sizeLimit, mode_t rootMode,
+	off_t groupLimit, off_t nodeCharge)
 {
 	Unmount();
+	fSizeLimit = sizeLimit > 0 ? (sizeLimit + B_PAGE_SIZE - 1)
+		/ B_PAGE_SIZE * B_PAGE_SIZE : 0;
+	fGroupLimit = groupLimit;
+	fNodeCharge = groupLimit > 0 ? nodeCharge : 0;
+	fGroupActive = groupLimit > 0;
 
 	status_t error = B_OK;
 	// create the listener trees
@@ -203,8 +220,8 @@ Volume::Mount(uint32 flags)
 		fRootDirectory = new(nothrow) Directory(this);
 		if (fRootDirectory) {
 			// set permissions: -rwxr-xr-x
-			fRootDirectory->SetMode(
-				S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH);
+			fRootDirectory->SetMode(rootMode != 0 ? rootMode & 07777
+				: S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH);
 			error = PublishVNode(fRootDirectory);
 		} else
 			SET_ERROR(error, B_NO_MEMORY);
@@ -222,10 +239,22 @@ status_t
 Volume::Unmount()
 {
 	fMounted = false;
+	if (fGroupActive) {
+		// Renga (batch 17, R3b): what is left goes back to the group at
+		// once; the nodes freed below then count only here
+		fGroupActive = false;
+		atomic_add64(&sGroupUsed, -(atomic_get64(&fUsedBytes)
+			+ atomic_get64(&fNodeBytes)));
+	}
 	// delete the root directory
 	if (fRootDirectory) {
+		// Renga (batch 17, R3b): give up the root's vnode reference the
+		// volume owns (publish_vnode()); PutVNode() is a no-op once
+		// fMounted is false, so it never was, and the VFS kept the root
+		// vnode of an unmounted ramfs (KDEBUG: ~fs_mount()'s assertion)
+		if (fVolume != NULL)
+			put_vnode(fVolume, fRootDirectory->GetID());
 		// deleting the root directory destroys the complete hierarchy
-		PutVNode(fRootDirectory);
 		delete fRootDirectory;
 		fRootDirectory = NULL;
 	}
@@ -259,6 +288,8 @@ Volume::Unmount()
 off_t
 Volume::CountBlocks() const
 {
+	if (fSizeLimit > 0)
+		return fSizeLimit / B_PAGE_SIZE;
 	// TODO: Compute how many pages we are using across all DataContainers.
 	return 0;
 }
@@ -267,7 +298,56 @@ Volume::CountBlocks() const
 off_t
 Volume::CountFreeBlocks() const
 {
+	if (fSizeLimit > 0) {
+		off_t used = atomic_get64((int64*)&fUsedBytes);
+		return used < fSizeLimit ? (fSizeLimit - used) / B_PAGE_SIZE : 0;
+	}
 	return vm_page_num_free_pages();
+}
+
+
+/*!	Renga (batch 17, R3b): \a bytes more of file or attribute data (whole
+	pages). B_DEVICE_FULL past the volume's size limit, as Linux's tmpfs
+	says ENOSPC past size=.
+*/
+static status_t
+charge_group(off_t limit, off_t bytes)
+{
+	int64 before = atomic_add64(&sGroupUsed, bytes);
+	if (before + bytes > limit) {
+		atomic_add64(&sGroupUsed, -bytes);
+		return B_DEVICE_FULL;
+	}
+	return B_OK;
+}
+
+
+status_t
+Volume::ChargeData(off_t bytes)
+{
+	if (bytes <= 0)
+		return B_OK;
+	int64 before = atomic_add64(&fUsedBytes, bytes);
+	if (fSizeLimit > 0 && before + bytes > fSizeLimit) {
+		atomic_add64(&fUsedBytes, -bytes);
+		return B_DEVICE_FULL;
+	}
+	if (fGroupActive && charge_group(fGroupLimit, bytes) != B_OK) {
+		atomic_add64(&fUsedBytes, -bytes);
+		return B_DEVICE_FULL;
+	}
+	return B_OK;
+}
+
+
+void
+Volume::UnchargeData(off_t bytes)
+{
+	if (bytes <= 0)
+		return;
+	atomic_add64(&fUsedBytes, -bytes);
+	if (fGroupActive)
+		atomic_add64(&sGroupUsed, -bytes);
 }
 
 
@@ -377,8 +457,19 @@ status_t
 Volume::NodeAdded(Node *node)
 {
 	status_t error = (node ? B_OK : B_BAD_VALUE);
+	if (error == B_OK && fGroupActive && fNodeCharge > 0) {
+		// Renga (batch 17, R3b): a node's kernel structures count against
+		// the group's budget
+		error = charge_group(fGroupLimit, fNodeCharge);
+		if (error == B_OK)
+			atomic_add64(&fNodeBytes, fNodeCharge);
+	}
 	if (error == B_OK) {
 		error = fNodeTable->AddNode(node);
+		if (error != B_OK && fGroupActive && fNodeCharge > 0) {
+			atomic_add64(&fNodeBytes, -fNodeCharge);
+			atomic_add64(&sGroupUsed, -fNodeCharge);
+		}
 		// notify listeners
 		if (error == B_OK) {
 			// listeners interested in that node
@@ -410,6 +501,10 @@ Volume::NodeRemoved(Node *node)
 	status_t error = (node ? B_OK : B_BAD_VALUE);
 	if (error == B_OK) {
 		error = fNodeTable->RemoveNode(node);
+		if (error == B_OK && fGroupActive && fNodeCharge > 0) {
+			atomic_add64(&fNodeBytes, -fNodeCharge);
+			atomic_add64(&sGroupUsed, -fNodeCharge);
+		}
 		// notify listeners
 		if (error == B_OK) {
 			// listeners interested in that node

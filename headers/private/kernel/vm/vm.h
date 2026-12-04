@@ -109,6 +109,8 @@ struct VMCache *vm_area_get_locked_cache(struct VMArea *area);
 void vm_area_put_locked_cache(struct VMCache *cache);
 bool vm_cache_has_writable_mappings(struct VMCache* cache);
 void vm_cache_deny_writable_mappings(struct VMCache* cache);
+status_t vm_area_deny_execute(team_id team, area_id id);
+	// Renga (R3b): the area's maximum protection loses B_EXECUTE_AREA
 area_id vm_create_null_area(team_id team, const char *name, void **address,
 			uint32 addressSpec, addr_t size, uint32 flags);
 area_id vm_copy_area(team_id team, const char *name, void **_address,

@@ -8196,26 +8196,30 @@ fs_mount(char* path, const char* device, const char* fsName, uint32 flags,
 		if (status != B_OK || mount->volume->ops == NULL)
 			goto err2;
 	} else {
-		{
-			VnodePutter temp;
-			status = path_to_vnode(path, true, temp, NULL, kernel);
-			coveredNode = temp.Detach();
-		}
-		if (status != B_OK)
-			goto err2;
+		// Renga (batch 17, R3b): a NULL path is a detached volume, which
+		// covers no vnode and has no path (vfs_mount_detached())
+		if (path != NULL) {
+			{
+				VnodePutter temp;
+				status = path_to_vnode(path, true, temp, NULL, kernel);
+				coveredNode = temp.Detach();
+			}
+			if (status != B_OK)
+				goto err2;
 
-		mount->covers_vnode = coveredNode;
+			mount->covers_vnode = coveredNode;
 
-		// make sure covered_vnode is a directory
-		if (!S_ISDIR(coveredNode->Type())) {
-			status = B_NOT_A_DIRECTORY;
-			goto err3;
-		}
+			// make sure covered_vnode is a directory
+			if (!S_ISDIR(coveredNode->Type())) {
+				status = B_NOT_A_DIRECTORY;
+				goto err3;
+			}
 
-		if (coveredNode->IsCovered()) {
-			// this is already a covered vnode
-			status = B_BUSY;
-			goto err3;
+			if (coveredNode->IsCovered()) {
+				// this is already a covered vnode
+				status = B_BUSY;
+				goto err3;
+			}
 		}
 
 		// mount it/them
@@ -8290,9 +8294,13 @@ fs_mount(char* path, const char* device, const char* fsName, uint32 flags,
 		fileDeviceDeleter.id = -1;
 	}
 
-	notify_mount(mount->id,
-		coveredNode != NULL ? coveredNode->device : -1,
-		coveredNode ? coveredNode->id : -1);
+	// Renga (batch 17, R3b): a detached volume is nobody's to watch (native
+	// mount watchers would open it and keep it from going away)
+	if (coveredNode != NULL || path != NULL) {
+		notify_mount(mount->id,
+			coveredNode != NULL ? coveredNode->device : -1,
+			coveredNode ? coveredNode->id : -1);
+	}
 
 	return mount->id;
 
@@ -8535,8 +8543,10 @@ fs_unmount(char* path, dev_t mountID, uint32 flags, bool kernel)
 
 	mountOpLocker.Unlock();
 
+	bool detached = mount->covers_vnode == NULL;
 	FS_MOUNT_CALL_NO_PARAMS(mount, unmount);
-	notify_unmount(mount->id);
+	if (!detached)
+		notify_unmount(mount->id);
 
 	// dereference the partition and mark it unmounted
 	if (partition) {
@@ -9804,6 +9814,60 @@ vfs_reopen_fd(int fd, int openMode, bool kernel)
 
 
 //	#pragma mark - Renga: Renguin's mount namespaces (batch 17, R3a)
+
+
+/*!	Renga (batch 17, R3b): mounts a volume of the virtual file system
+	\a fsName that covers no vnode, so no path of any team reaches it:
+	Renguin's tmpfs, devpts and mqueue mounts, which exist only in the mount
+	table of one Linux mount namespace (docs/design/renguin-security-model.md
+	section 4.3). The caller gets the volume's ID and a reference to its
+	root; vfs_unmount_detached() takes the volume down once nothing uses it.
+*/
+status_t
+vfs_mount_detached(const char* fsName, const char* args, dev_t* _device,
+	struct vnode** _root)
+{
+	if (fsName == NULL || sRoot == NULL)
+		return B_BAD_VALUE;
+	dev_t device = fs_mount(NULL, NULL, fsName, B_MOUNT_VIRTUAL_DEVICE, args,
+		true);
+	if (device < 0)
+		return device;
+	struct fs_mount* mount;
+	status_t status = get_mount(device, &mount);
+	if (status == B_OK) {
+		*_root = mount->root_vnode;
+		inc_vnode_ref_count(*_root);
+		put_mount(mount);
+	}
+	if (status != B_OK) {
+		fs_unmount(NULL, device, 0, true);
+		return status;
+	}
+	*_device = device;
+	return B_OK;
+}
+
+
+/*!	Renga (batch 17, R3b): unmounts a volume vfs_mount_detached() made.
+	B_BUSY while any of its vnodes is still referenced (an open file, a
+	working directory); nothing is forced.
+*/
+status_t
+vfs_unmount_detached(dev_t device)
+{
+	struct fs_mount* mount;
+	status_t status = get_mount(device, &mount);
+	if (status != B_OK)
+		return status;
+	bool detached = mount->covers_vnode == NULL && mount->root_vnode != sRoot;
+	put_mount(mount);
+	if (!detached)
+		return B_BAD_VALUE;
+	return fs_unmount(NULL, device, 0, true);
+}
+
+
 
 
 /*!	Renguin's mount namespaces (src/add-ons/kernel/personalities/renguin/

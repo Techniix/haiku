@@ -94,8 +94,15 @@ public:
 							Volume(fs_volume* volume);
 							~Volume();
 
-	status_t Mount(uint32 flags);
+	status_t Mount(uint32 flags, off_t sizeLimit = 0, mode_t rootMode = 0,
+		off_t groupLimit = 0, off_t nodeCharge = 0);
 	status_t Unmount();
+
+	// Renga (batch 17, R3b): a size limit in bytes (0: none), as Linux's
+	// tmpfs size= option; file and attribute data count in whole pages
+	off_t SizeLimit() const { return fSizeLimit; }
+	status_t ChargeData(off_t bytes);
+	void UnchargeData(off_t bytes);
 
 	dev_t GetID() const { return fVolume != NULL ? fVolume->id : -1; }
 	fs_volume* FSVolume() const { return fVolume; }
@@ -192,6 +199,12 @@ private:
 
 	bigtime_t				fAccessTime;
 	bool					fMounted;
+	off_t					fSizeLimit;
+	int64					fUsedBytes;
+	off_t					fGroupLimit;	// 0: not in the group
+	off_t					fNodeCharge;
+	int64					fNodeBytes;
+	bool					fGroupActive;
 };
 
 

@@ -143,6 +143,11 @@ status_t	vfs_create_special_node_at(struct vnode* directory,
 				const char* name, fs_vnode* subVnode, mode_t mode,
 				uint32 flags, fs_vnode* _superVnode,
 				struct vnode** _createdVnode);
+/* Renga (batch 17, R3b): volumes no path reaches (Renguin's tmpfs, devpts
+   and mqueue mounts) */
+status_t	vfs_mount_detached(const char* fsName, const char* args,
+				dev_t* _device, struct vnode** _root);
+status_t	vfs_unmount_detached(dev_t device);
 status_t	vfs_get_file_map(struct vnode *vnode, off_t offset, size_t size,
 				struct file_io_vec *vecs, size_t *_count);
 status_t	vfs_get_fs_node_from_path(fs_volume *volume, const char *path,

@@ -637,6 +637,28 @@ vm_cache_deny_writable_mappings(VMCache* cache)
 }
 
 
+/*!	Renga (batch 17, R3b): the area \a id of \a team may never become
+	executable: B_EXECUTE_AREA is dropped from its maximum protection.
+	Renguin's mappings of a file opened through a noexec mount (Linux's
+	do_mmap() clears VM_MAYEXEC there, so mprotect(PROT_EXEC) is EACCES).
+*/
+status_t
+vm_area_deny_execute(team_id team, area_id id)
+{
+	AddressSpaceWriteLocker locker;
+	VMArea* area;
+	status_t status = locker.SetFromArea(id, area);
+	if (status != B_OK)
+		return status;
+	if (area->address_space->ID() != team)
+		return B_BAD_VALUE;
+	uint32 maximum = area->protection_max != 0
+		? area->protection_max : (uint32)B_USER_PROTECTION;
+	area->protection_max = maximum & ~(uint32)B_EXECUTE_AREA;
+	return B_OK;
+}
+
+
 /*! Computes the committed size an area's cache ought to have,
 	based on the area's page_protections and any pages already present.
 */
