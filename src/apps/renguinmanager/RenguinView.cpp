@@ -879,11 +879,19 @@ RenguinView::Refresh()
 			&& (strcmp(kSwitches[i].key, "chromium_no_sandbox") != 0
 				|| flagsOn));
 	}
+	// review of PR #109, finding 6: without a GPU render node the launcher
+	// runs the GPU process without its sandbox (--disable-gpu-sandbox,
+	// linux.cpp); said here too
+	bool gpuUnsandboxed = flagsOn && !sandboxOff
+		&& access("/dev/dri/renderD128", F_OK) != 0;
 	fChromiumSandbox->SetText(sandboxOff
 		? B_TRANSLATE("Linux Chromium's sandbox: off. Web pages run without "
 			"it (--no-sandbox).")
-		: B_TRANSLATE("Linux Chromium's sandbox: on (namespaces and "
-			"seccomp-bpf)."));
+		: gpuUnsandboxed
+			? B_TRANSLATE("Linux Chromium's sandbox: on (namespaces and "
+				"seccomp-bpf); GPU process unsandboxed (no GPU driver).")
+			: B_TRANSLATE("Linux Chromium's sandbox: on (namespaces and "
+				"seccomp-bpf)."));
 	fChromiumSandbox->SetHighUIColor(sandboxOff ? B_FAILURE_COLOR
 		: B_PANEL_TEXT_COLOR);
 }

@@ -139,6 +139,7 @@ status_t	vfs_access_vnode(struct vnode* vnode, int mode);
 status_t	vfs_write_stat_vnode(struct vnode* vnode, const struct stat* stat,
 				int statMask);
 status_t	vfs_set_root_vnode(struct vnode* vnode);
+status_t	vfs_set_cwd_vnode(struct vnode* vnode);
 status_t	vfs_replace_team_dirs(team_id team, struct vnode* from,
 				struct vnode* to, bool* _cwdMoved);
 				/* Renga (R3b): pivot_root()'s chroot_fs_refs() */

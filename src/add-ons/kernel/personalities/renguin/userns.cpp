@@ -788,6 +788,14 @@ renguin_sys_unshare(uint64 flags)
 		if (!renguin_team_single_threaded_locked(thread->team, data))
 			return -LX_EINVAL;
 	}
+	// R6 (review of PR #109, finding 2): CLONE_FS, asked for or implied by
+	// CLONE_NEWUSER or CLONE_NEWNS, gives the caller file system
+	// information of its own: it leaves a clone(CLONE_FS) share, as Linux's
+	// unshare_fs() (the CVE-2013-1858 class: a partner with all
+	// capabilities in a user namespace of its own must not move this
+	// team's root or working directory). Single-threaded here.
+	if ((flags & LX_CLONE_FS) != 0)
+		renguin_fs_share_leave(data);
 	if ((flags & (LX_CLONE_NEWUSER | LX_CLONE_NEWNS | LX_CLONE_NEWPID
 			| kSimpleKinds)) == 0) {
 		return 0;
@@ -1579,7 +1587,10 @@ setns_mnt(renguin_mntns* target, int type)
 	if (target == data->mntns)
 		return 0;
 	if (target == NULL) {
-		// back to the first table: Linux allows it under the same rules
+		// back to the first table: Linux allows it under the same rules.
+		// R6 (review of PR #109, finding 4): it leaves a clone(CLONE_FS)
+		// share, as setns() into a namespace does (renguin_mntns_join())
+		renguin_fs_share_leave(data);
 		renguin_mntns_team_gone(thread->team->id);
 		{
 			MutexLocker locker(data->lock);
@@ -1710,6 +1721,10 @@ renguin_sys_setns(int fd, int type)
 		if (!renguin_team_single_threaded_locked(thread->team, data))
 			result = -LX_EINVAL;
 	}
+	// R6 (review of PR #109, finding 2): not while the file system
+	// information is shared (Linux's userns_install(): fs->users != 1)
+	if (result == 0 && renguin_fs_share_shared(data))
+		result = -LX_EINVAL;
 	if (result == 0 && !renguin_userns_capable(LX_CAP_SYS_ADMIN, target))
 		result = -LX_EPERM;
 	if (result == 0 && enter_ns(data, target) != B_OK)

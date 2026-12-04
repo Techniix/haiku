@@ -23,10 +23,16 @@
  * A share ends for a team at its execve() (the team data is made anew;
  * Linux keeps the fs_struct shared across exec, which nothing in the
  * targets uses: posix_spawn() and vfork() do not pass CLONE_FS), at its
- * end, and at unshare(CLONE_NEWNS) or setns() into a mount namespace
- * (Linux's unshare() gives the caller its own fs_struct there; setns()
- * refuses a shared one with EINVAL, here the caller leaves the share).
- * These are deviations, listed in section 7.
+ * end, at unshare() with CLONE_FS, given or implied by CLONE_NEWUSER or
+ * CLONE_NEWNS (as Linux's unshare_fs(); review of PR #109, finding 2), and
+ * at setns() into a mount namespace or back to the first table (Linux
+ * refuses a shared fs_struct there with EINVAL; here the caller leaves).
+ * setns() into a user namespace is EINVAL while shared, as on Linux.
+ * A team moves into another mount namespace only while single-threaded
+ * (finding 1); otherwise, and in the other cases that cannot be taken
+ * over, it is killed and the call that found the change does not run
+ * (finding 3). The working directory is handed over by vnode.
+ * The deviations are listed in section 7.
  *
  * Reuse (rule M-6): FreeBSD's Linuxulator maps CLONE_FS onto rfork(RFFDG
  * off)'s shared filedesc (sys/compat/linux/linux_fork.c), and NetBSD's onto
@@ -46,6 +52,7 @@
 
 #include <fcntl.h>
 
+#include <AutoDeleter.h>
 #include <kernel.h>
 #include <team.h>
 #include <thread.h>
@@ -209,13 +216,37 @@ renguin_fs_share_changed()
 }
 
 
+/*!	Fail closed (rule 2.1): a team that cannot take the shared state over
+	is ended, since its program counts on the new root or working
+	directory. Returns \a status.
+*/
+static status_t
+fail(status_t status)
+{
+	team_id team = thread_get_current_thread()->team->id;
+	dprintf("renguin: team %" B_PRId32 ": could not take over the file "
+		"system information of its clone(CLONE_FS) share (%s); killed\n",
+		team, strerror(status));
+	Signal signal(SIGKILL, SI_USER, B_OK, team_get_kernel_team_id());
+	send_signal_to_team_id(team, signal, 0);
+	return status;
+}
+
+
 /*!	At the entry of each system call (syscall.cpp), when the share's
 	generation is not the one the team last saw: the team takes over the
 	shared state. One thread of the team does it; another thread entering
 	at the same time goes on with the old state, as it would have had it
 	entered a moment earlier.
+
+	Review of PR #109, finding 3: B_OK, or an error after which the team is
+	being killed and the call that brought it here must not run (the caller
+	skips it). Nothing is half taken over: the cases that cannot be (a team
+	in a mount namespace offered the first table's state, finding 4; a
+	multi-threaded team offered another namespace, finding 1) are refused
+	before anything changes; the working directory is set by vnode.
 */
-void
+status_t
 renguin_fs_share_apply(renguin_team* data)
 {
 	renguin_fs_share* share = data->fs_share;
@@ -224,7 +255,7 @@ renguin_fs_share_apply(renguin_team* data)
 	if (seen == generation
 		|| atomic_test_and_set(&data->fs_share_seen, generation, seen)
 			!= seen) {
-		return;
+		return B_OK;
 	}
 
 	renguin_mntns* ns;
@@ -232,10 +263,18 @@ renguin_fs_share_apply(renguin_team* data)
 	struct vnode* cwd;
 	int32 nsRootMount;
 	uint32 cwdFlags;
+	bool haveLinuxRoot;
+	dev_t rootDevice;
+	ino_t rootNode;
+	uint32 umask;
+	char* root = (char*)malloc(B_PATH_NAME_LENGTH);
+	if (root == NULL)
+		return fail(B_NO_MEMORY);
+	MemoryDeleter rootDeleter(root);
 	{
 		MutexLocker locker(share->lock);
 		if (!share->valid)
-			return;
+			return B_OK;
 		ns = renguin_mntns_acquire(share->mntns);
 		nsRoot = share->ns_root;
 		if (nsRoot != NULL)
@@ -245,36 +284,41 @@ renguin_fs_share_apply(renguin_team* data)
 			vfs_acquire_vnode(cwd);
 		nsRootMount = share->ns_root_mount;
 		cwdFlags = share->cwd_flags;
+		haveLinuxRoot = share->have_linux_root;
+		rootDevice = share->root_device;
+		rootNode = share->root_node;
+		strlcpy(root, share->root, B_PATH_NAME_LENGTH);
+		umask = share->umask;
+	}
+
+	// finding 4: a team in a mount namespace never goes back to the first
+	// table this way (unshare() and setns() leave the share); refused
+	status_t status = ns == NULL && data->mntns != NULL ? B_NOT_ALLOWED
+		: renguin_mntns_fs_adopt(ns, nsRoot, nsRootMount, cwd, cwdFlags);
+	if (status == B_OK) {
 		MutexLocker dataLocker(data->lock);
 		if (ns == NULL) {
-			data->have_linux_root = share->have_linux_root;
-			data->root_device = share->root_device;
-			data->root_node = share->root_node;
-			strlcpy(data->root, share->root, sizeof(data->root));
+			data->have_linux_root = haveLinuxRoot;
+			data->root_device = rootDevice;
+			data->root_node = rootNode;
+			strlcpy(data->root, root, sizeof(data->root));
 		} else
 			data->root[0] = '\0';
-		data->umask = share->umask;
-	}
-	// a team in a namespace never goes back to the first table this way
-	// (only unshare() and setns() move a team between tables, and both
-	// leave the share)
-	if (ns != NULL || data->mntns == NULL) {
-		if (renguin_mntns_fs_adopt(ns, nsRoot, nsRootMount, cwd, cwdFlags)
-				!= B_OK) {
-			// fail closed (rule 2.1): a team left with its old root or
-			// working directory where its program counts on the new ones
-			// does not run on
-			team_id team = thread_get_current_thread()->team->id;
-			dprintf("renguin: team %" B_PRId32 ": could not take over the "
-				"file system information of its clone(CLONE_FS) share; "
-				"killed\n", team);
-			Signal signal(SIGKILL, SI_USER, B_OK, team_get_kernel_team_id());
-			send_signal_to_team_id(team, signal, 0);
-		}
+		data->umask = umask;
 	}
 	renguin_mntns_put(ns);
 	if (nsRoot != NULL)
 		vfs_put_vnode(nsRoot);
 	if (cwd != NULL)
 		vfs_put_vnode(cwd);
+	return status == B_OK ? B_OK : fail(status);
+}
+
+
+//! Whether \a data's file system information is shared with another team
+//! (setns() into a user namespace refuses that, as Linux's userns_install()).
+bool
+renguin_fs_share_shared(renguin_team* data)
+{
+	return data->fs_share != NULL && atomic_get(&data->fs_share->refs) > 1;
 }

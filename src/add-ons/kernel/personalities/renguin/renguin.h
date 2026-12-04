@@ -1022,7 +1022,8 @@ void		renguin_fs_share_forked(struct renguin_team* parent,
 void		renguin_fs_share_leave(struct renguin_team* data);
 void		renguin_fs_share_put(struct renguin_fs_share* share);
 void		renguin_fs_share_changed();
-void		renguin_fs_share_apply(struct renguin_team* data);
+status_t	renguin_fs_share_apply(struct renguin_team* data);
+bool		renguin_fs_share_shared(struct renguin_team* data);
 	// R3b: chroot() inside a mount namespace (the team's root position)
 bool		renguin_ns_chrooted();
 	// R3b: Linux's current_chrooted() inside a namespace
@@ -1034,6 +1035,11 @@ int64		renguin_ns_rofs_error(uint32 flags);
 #define RENGUIN_FS_DEVPTS		2
 #define RENGUIN_FS_MQUEUE		3
 struct renguin_fs_instance;
+status_t	renguin_fs_mount_tmpfs(const char* path, mode_t mode,
+				dev_t* _device);
+	// R6: /dev/shm (path.cpp)
+bool		renguin_dev_shm_sticky_denied(int dirfd, uint64 hostPath);
+	// R6: the sticky bit of /dev/shm for unlink and rename (path.cpp)
 void		renguin_fs_instances_init();
 void		renguin_fs_instances_uninit();
 status_t	renguin_fs_instance_new(int32 kind, off_t size, mode_t mode,

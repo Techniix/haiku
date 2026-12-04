@@ -2799,9 +2799,12 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 			// renguin_ns_chroot_empty()): a /proc directory opened before
 			// still reaches /proc, as on Linux (the zygote's proc_fd:
 			// ProcUtil::HasOpenDirectory(), ThreadHelpers). Inside /proc
-			// only (renguin_proc_path() keeps the joined path there); a
-			// link at the end is followed by vnode as in any walk
-			// (proc_result()), one inside the path is not found
+			// and /sys only (renguin_proc_path() keeps the joined path
+			// there: "../sys/..." from the descriptor reaches /sys, which
+			// is less than Linux, where ".." from an outside descriptor
+			// reaches the whole tree); a link at the end is followed by
+			// vnode as in any walk (proc_result()), one inside the path is
+			// not found
 			if (path[0] == '\0' || path[0] == '/'
 				|| !renguin_proc_path(dirfd, path, result->proc_path,
 					sizeof(result->proc_path))) {
@@ -4549,6 +4552,10 @@ renguin_sys_pivot_root(uint64 userNewRoot, uint64 userPutOld)
 		}
 		vfs_put_vnode(cwd);
 	}
+	// R6 (review of PR #109, finding 4): a clone(CLONE_FS) partner takes
+	// this over, not an older change still pending in the share (which
+	// would put the pre-pivot root back)
+	renguin_fs_share_changed();
 	return 0;
 }
 
@@ -4896,32 +4903,57 @@ renguin_mntns_fs_snapshot(renguin_mntns** _ns, struct vnode** _root,
 
 /*!	R6: the calling team takes over a snapshot of another team sharing its
 	file system information (clone(CLONE_FS), fsshare.cpp): the namespace
-	(moving into it when it is another, not out of one into the first
-	table, which nothing that shares can ask for), the root position, and
-	the working directory \a cwd (a vnode; NULL: kept).
+	(moving into it when it is another), the root position, and the
+	working directory \a cwd (a vnode; NULL: kept), set by vnode (a
+	directory of mode 0111 cannot be opened; no descriptor slot is used).
+	Review of PR #109, finding 1: a team moves into another namespace only
+	while single-threaded, as unshare() and setns() require: its other
+	threads read data->mntns without a lock, and the old namespace's last
+	reference goes with the move (a use-after-free, reproduced as a panic).
+	A multi-threaded team gets B_NOT_ALLOWED, and the caller ends it (fail
+	closed). Nothing has changed then.
 */
 status_t
 renguin_mntns_fs_adopt(renguin_mntns* ns, struct vnode* root,
 	int32 rootMount, struct vnode* cwd, uint32 cwdFlags)
 {
-	if (ns != NULL) {
-		if (ns != current_ns()) {
-			status_t status = enter(ns, false);
-			if (status != B_OK)
-				return status;
+	renguin_team* data = renguin_current_team();
+	if (data == NULL)
+		return B_BAD_VALUE;
+	if (ns != NULL && ns != current_ns()) {
+		{
+			Thread* thread = thread_get_current_thread();
+			MutexLocker locker(data->lock);
+			if (!renguin_team_single_threaded_locked(thread->team, data))
+				return B_NOT_ALLOWED;
 		}
+		status_t status = enter(ns, false);
+		if (status != B_OK)
+			return status;
+	}
+	if (ns != NULL) {
 		set_team_root(root, rootMount);
-		renguin_mntns_entered(renguin_current_team());
+		renguin_mntns_entered(data);
 	}
 	if (cwd == NULL)
 		return B_OK;
-	int fd = vfs_open_vnode_any(cwd, O_RDONLY, false);
-	if (fd < 0)
-		return fd;
-	status_t status = ns != NULL ? renguin_ns_set_cwd(fd, cwdFlags)
-		: _user_setcwd(fd, NULL);
-	_user_close(fd);
-	return status;
+	team_id team = thread_get_current_thread()->team->id;
+	MutexLocker locker(data->lock);
+	status_t status = vfs_set_cwd_vnode(cwd);
+	if (status != B_OK || ns == NULL)
+		return status;
+	// the mount it was entered through goes with it (renguin_ns_set_cwd())
+	dev_t device;
+	ino_t node;
+	node_ref_of(cwd, &device, &node);
+	MutexLocker membersLocker(sMembersLock);
+	mntns_member* member = member_locked(team);
+	if (member != NULL) {
+		member->cwd_device = device;
+		member->cwd_node = node;
+		member->cwd_flags = cwdFlags;
+	}
+	return B_OK;
 }
 
 

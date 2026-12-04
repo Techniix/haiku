@@ -839,8 +839,14 @@ renguin_syscall(struct iframe* frame)
 	{
 		renguin_team* teamData
 			= (renguin_team*)thread->team->personality_data;
-		if (teamData != NULL && teamData->fs_share != NULL)
-			renguin_fs_share_apply(teamData);
+		if (teamData != NULL && teamData->fs_share != NULL
+			&& renguin_fs_share_apply(teamData) != B_OK) {
+			// review of PR #109, finding 3: the team is being killed;
+			// the call that brought the change does not run
+			frame->ax = (uint64)-LX_EINTR;
+			renguin_ptrace_syscall_exit(frame);
+			return;
+		}
 	}
 
 	uint64 a1 = frame->di, a2 = frame->si, a3 = frame->dx;

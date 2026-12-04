@@ -1054,6 +1054,9 @@ renguin_sys_unlinkat(int dirfd, uint64 path, uint64 flags)
 	if (status != B_OK)
 		return renguin_encode(status);
 
+	// R6 (review of PR #109, finding 5): /dev/shm's sticky bit
+	if (renguin_dev_shm_sticky_denied(dirfd, hostPath))
+		return -LX_EPERM;
 	if ((flags & LX_AT_REMOVEDIR) != 0) {
 		return renguin_encode(_user_remove_dir(dirfd,
 			(const char*)(addr_t)hostPath));
@@ -1121,6 +1124,12 @@ renguin_sys_renameat(int olddirfd, uint64 oldpath, int newdirfd,
 		return renguin_encode(status);
 	if (renguin_creates_shadow(newdirfd, hostNew))
 		return -LX_EEXIST;
+	// R6 (review of PR #109, finding 5): /dev/shm's sticky bit, for the
+	// name moved and a name it would replace
+	if (renguin_dev_shm_sticky_denied(olddirfd, hostOld)
+		|| renguin_dev_shm_sticky_denied(newdirfd, hostNew)) {
+		return -LX_EPERM;
+	}
 	return renguin_encode(_user_rename(olddirfd, (const char*)(addr_t)hostOld,
 		newdirfd, (const char*)(addr_t)hostNew));
 }
