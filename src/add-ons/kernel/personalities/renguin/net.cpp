@@ -357,6 +357,10 @@ struct linux_ifconf {
 // Netlink (linux/netlink.h, linux/rtnetlink.h, linux/if_link.h,
 // linux/if_addr.h).
 #define LX_NETLINK_ROUTE	0
+#define LX_NETLINK_KOBJECT_UEVENT	15
+#define LX_SOL_NETLINK		270
+#define LX_NETLINK_ADD_MEMBERSHIP	1
+#define LX_NETLINK_DROP_MEMBERSHIP	2
 
 struct linux_nlmsghdr {
 	uint32	nlmsg_len;
@@ -970,9 +974,18 @@ struct NetlinkSocket {
 	int					kernelFD;
 	uint32				portID;
 	int					protocol;
+	uint32				groups;		// R8: NETLINK_KOBJECT_UEVENT groups
+	team_id				creator;	// whose socket() made it (the cap)
+	bool				reserved;	// a slot taken while the pair is made
+	bool				inNetNamespace;
+		// made in a network namespace: gets no uevents (PR #99 review)
 };
 
-static const int kMaxNetlinkSockets = 64;
+// PR #99 review: a larger table and a cap per team, so that one team
+// cannot take every netlink socket (NETLINK_ROUTE is how libcs list
+// interfaces).
+static const int kMaxNetlinkSockets = 256;
+static const int kMaxNetlinkSocketsPerTeam = 32;
 static NetlinkSocket sNetlinkSockets[kMaxNetlinkSockets];
 static mutex sNetlinkLock = MUTEX_INITIALIZER("renguin netlink");
 static int32 sNetlinkCount = 0;
@@ -1027,39 +1040,85 @@ is_netlink(int fd)
 }
 
 
+/*!	PR #99 review: whether the calling team is in a network namespace of
+	its own. Uevents describe the host's devices, which Linux sends only
+	to the initial network namespace's sockets.
+	TODO(PR #98, R4 PR B): return renguin_netns_active() once network
+	namespaces are merged; until then no team is in one.
+*/
+static bool
+in_network_namespace()
+{
+	return false;
+}
+
+
 static int64
 netlink_socket(int protocol, uint64 flags)
 {
-	if (protocol != LX_NETLINK_ROUTE)
+	if (protocol != LX_NETLINK_ROUTE && protocol != LX_NETLINK_KOBJECT_UEVENT)
 		return -LX_EPROTONOSUPPORT;
+
+	// A slot first (PR #99 review): when the table or the team's share is
+	// full nothing is made. (The old order made the socket pair and, with
+	// no slot, closed its kernel end before the user's end, which a KDEBUG
+	// kernel stopped on: UnixDatagramEndpoint::Free()'s assertion.)
+	team_id team = thread_get_current_thread()->team->id;
+	NetlinkSocket* slot = NULL;
+	{
+		MutexLocker locker(sNetlinkLock);
+		netlink_collect_locked();
+		int32 own = 0;
+		for (int i = 0; i < kMaxNetlinkSockets; i++) {
+			NetlinkSocket& socket = sNetlinkSockets[i];
+			if (socket.user == NULL && !socket.reserved) {
+				if (slot == NULL)
+					slot = &socket;
+			} else if (socket.creator == team)
+				own++;
+		}
+		if (slot == NULL || own >= kMaxNetlinkSocketsPerTeam)
+			return -LX_ENOBUFS;
+		slot->reserved = true;
+		slot->creator = team;
+	}
 
 	int fds[2];
 	status_t status = kernel_socketpair(AF_UNIX, SOCK_DGRAM, fds);
-	if (status != B_OK)
+	if (status != B_OK) {
+		MutexLocker locker(sNetlinkLock);
+		slot->reserved = false;
 		return renguin_encode(status);
+	}
 
 	io_context* kernelContext = get_current_io_context(true);
 	io_context* userContext = get_current_io_context(false);
 
-	// Move fds[0] into the caller's table.
+	// Move fds[0] into the caller's table. new_fd() counts the open
+	// itself (fix/unix-dgram-free: an extra inc_fd_open_count() here left
+	// the user's end one open too many, so closing it never ran the
+	// socket's close hook, its netlink entry was never collected, and on
+	// the table-full path the last put_fd() freed an endpoint that had not
+	// been closed: UnixDatagramEndpoint::Free()'s KDEBUG assertion).
 	file_descriptor* descriptor = get_fd(kernelContext, fds[0]);
-	if (descriptor == NULL) {
-		_kern_close(fds[0]);
-		_kern_close(fds[1]);
-		return -LX_ENOMEM;
+	int fd = -1;
+	if (descriptor != NULL) {
+		fd = new_fd(userContext, descriptor);
+		if (fd < 0)
+			put_fd(descriptor);		// the reference get_fd() took
 	}
-	inc_fd_open_count(descriptor);
-	int fd = new_fd(userContext, descriptor);
 	if (fd < 0) {
-		close_fd(kernelContext, descriptor);
-		put_fd(descriptor);
+		// the user's end first, then the kernel's (the order the normal
+		// close takes)
 		_kern_close(fds[0]);
 		_kern_close(fds[1]);
-		return renguin_encode(fd);
+		MutexLocker locker(sNetlinkLock);
+		slot->reserved = false;
+		return descriptor == NULL ? -LX_ENOMEM : renguin_encode(fd);
 	}
 	_kern_close(fds[0]);
 		// the caller's slot now holds the reference get_fd() took and the
-		// open count added above
+		// open new_fd() counted
 
 	if ((flags & LX_SOCK_CLOEXEC) != 0)
 		_user_fcntl(fd, F_SETFD, FD_CLOEXEC);
@@ -1070,25 +1129,17 @@ netlink_socket(int protocol, uint64 flags)
 	_kern_fcntl(fds[1], F_SETFL, O_NONBLOCK);
 
 	MutexLocker locker(sNetlinkLock);
-	netlink_collect_locked();
-	for (int i = 0; i < kMaxNetlinkSockets; i++) {
-		NetlinkSocket& socket = sNetlinkSockets[i];
-		if (socket.user != NULL)
-			continue;
-		inc_fd_ref_count(descriptor);
-		socket.user = descriptor;
-		atomic_add(&sNetlinkCount, 1);
-		socket.kernelFD = fds[1];
-		socket.portID = 0;
-		socket.protocol = protocol;
-		TRACE("netlink socket %d (kernel %d)\n", fd, fds[1]);
-		return fd;
-	}
-	locker.Unlock();
-
-	_kern_close(fds[1]);
-	_user_close(fd);
-	return -LX_ENOBUFS;
+	inc_fd_ref_count(descriptor);
+	slot->user = descriptor;
+	slot->reserved = false;
+	atomic_add(&sNetlinkCount, 1);
+	slot->kernelFD = fds[1];
+	slot->portID = 0;
+	slot->protocol = protocol;
+	slot->groups = 0;
+	slot->inNetNamespace = in_network_namespace();
+	TRACE("netlink socket %d (kernel %d)\n", fd, fds[1]);
+	return fd;
 }
 
 
@@ -1718,6 +1769,11 @@ netlink_routes(NetlinkWriter& writer, const linux_nlmsghdr* request,
 static void
 netlink_handle(NetlinkSocket* socket, const uint8* data, size_t length)
 {
+	if (socket->protocol == LX_NETLINK_KOBJECT_UEVENT) {
+		// R8: what a program sends on a uevent socket (a device manager's
+		// rebroadcast) goes nowhere; only Renguin's own uevents are sent
+		return;
+	}
 	while (length >= sizeof(linux_nlmsghdr)) {
 		const linux_nlmsghdr* request = (const linux_nlmsghdr*)data;
 		if (request->nlmsg_len < sizeof(linux_nlmsghdr)
@@ -1885,6 +1941,60 @@ netlink_name_out(NetlinkSocket* socket, uint64 userAddress, uint64 userLength,
 		return -LX_EFAULT;
 	}
 	return 0;
+}
+
+
+// #pragma mark - uevents (R8)
+
+
+/*!	Sends one uevent datagram to every NETLINK_KOBJECT_UEVENT socket in
+	\a group (a bit, 1 << (n - 1)). Called from sysfs.cpp's uevent thread,
+	a kernel thread: the kernel ends are the kernel team's descriptors, and
+	the credentials a receiver gets (SO_PASSCRED) are the kernel's, uid 0.
+	A socket whose queue is full loses the message (Linux: ENOBUFS).
+*/
+void
+renguin_uevent_broadcast(uint32 group, const void* data, size_t length)
+{
+	if (atomic_get(&sNetlinkCount) == 0)
+		return;
+	MutexLocker locker(sNetlinkLock);
+	netlink_collect_locked();
+	for (int i = 0; i < kMaxNetlinkSockets; i++) {
+		NetlinkSocket& socket = sNetlinkSockets[i];
+		if (socket.user == NULL
+			|| socket.protocol != LX_NETLINK_KOBJECT_UEVENT
+			|| (socket.groups & group) == 0 || socket.inNetNamespace) {
+			continue;
+		}
+		kernel_send(socket.kernelFD, data, length);
+	}
+}
+
+
+/*!	R8: the interfaces as Linux programs see them, for /sys/class/net. */
+int32
+renguin_net_interface_list(renguin_net_interface* list, int32 maxCount)
+{
+	NetInterface interfaces[kMaxInterfaces];
+	int count = collect_interfaces(interfaces, kMaxInterfaces);
+	if (count < 0)
+		return 0;
+	int32 result = 0;
+	for (int i = 0; i < count && result < maxCount; i++) {
+		renguin_net_interface& out = list[result++];
+		memset(&out, 0, sizeof(out));
+		out.index = interfaces[i].index;
+		strlcpy(out.name, interfaces[i].name, sizeof(out.name));
+		out.flags = interfaces[i].flags;
+		out.mtu = interfaces[i].mtu;
+		out.type = interfaces[i].type;
+		out.address_length = min_c(interfaces[i].hardwareLength,
+			sizeof(out.address));
+		memcpy(out.address, interfaces[i].hardwareAddress,
+			out.address_length);
+	}
+	return result;
 }
 
 
@@ -2269,8 +2379,15 @@ renguin_sys_bind(int fd, uint64 address, uint64 length)
 		else {
 			netlink->portID = local.nl_pid != 0 ? local.nl_pid
 				: (uint32)thread_get_current_thread()->team->id;
+			if (netlink->protocol == LX_NETLINK_KOBJECT_UEVENT)
+				netlink->groups = local.nl_groups;
 		}
+		bool start = netlink->protocol == LX_NETLINK_KOBJECT_UEVENT
+			&& netlink->groups != 0;
 		mutex_unlock(&sNetlinkLock);
+		if (start)
+			renguin_uevent_start();
+				// outside sNetlinkLock: it takes other modules' locks
 		return result;
 	}
 
@@ -2981,6 +3098,15 @@ do_recvmsg(int fd, uint64 userLinuxMessage, linux_msghdr& message,
 			linux_sockaddr_nl kernel;
 			memset(&kernel, 0, sizeof(kernel));
 			kernel.nl_family = LX_AF_NETLINK;
+			// R8: a uevent comes from the kernel (port 0) to a group:
+			// libudev-zero and systemd's libudev drop messages that name
+			// none. A socket in several groups is told the lowest one.
+			NetlinkSocket* socket = netlink_lookup(fd);
+			if (socket != NULL) {
+				if (socket->protocol == LX_NETLINK_KOBJECT_UEVENT)
+					kernel.nl_groups = socket->groups & (~socket->groups + 1);
+				mutex_unlock(&sNetlinkLock);
+			}
 			uint32 copy = min_c(message.msg_namelen, sizeof(kernel));
 			if (renguin_copy_out(message.msg_name, &kernel, copy) != B_OK)
 				return -LX_EFAULT;
@@ -3389,10 +3515,39 @@ renguin_sys_setsockopt(int fd, int64 level, int64 option, uint64 value,
 {
 	TRACE("setsockopt(%d, %" B_PRId64 ", %" B_PRId64 ")\n", fd, level,
 		option);
-	if (is_netlink(fd)) {
-		// SO_RCVBUF, NETLINK_EXT_ACK, NETLINK_GET_STRICT_CHK, group
-		// membership...: accepted.
-		return 0;
+	NetlinkSocket* netlink = netlink_lookup(fd);
+	if (netlink != NULL) {
+		// SO_RCVBUF, NETLINK_EXT_ACK, NETLINK_GET_STRICT_CHK, socket
+		// filters...: accepted. R8: group membership of uevent sockets,
+		// and SO_PASSCRED (systemd's libudev wants the sender's
+		// credentials with every uevent: uid 0, the kernel).
+		bool uevent = netlink->protocol == LX_NETLINK_KOBJECT_UEVENT;
+		int64 result = 0;
+		if (uevent && level == LX_SOL_NETLINK
+			&& (option == LX_NETLINK_ADD_MEMBERSHIP
+				|| option == LX_NETLINK_DROP_MEMBERSHIP)) {
+			uint32 group;
+			if (length < sizeof(group)
+				|| renguin_copy_in(&group, value, sizeof(group)) != B_OK) {
+				result = -LX_EINVAL;
+			} else if (group >= 1 && group <= 32) {
+				if (option == LX_NETLINK_ADD_MEMBERSHIP)
+					netlink->groups |= 1u << (group - 1);
+				else
+					netlink->groups &= ~(1u << (group - 1));
+			}
+		}
+		bool start = uevent && netlink->groups != 0;
+		mutex_unlock(&sNetlinkLock);
+		if (start)
+			renguin_uevent_start();
+		if (result == 0 && level == LX_SOL_SOCKET && option == LX_SO_PASSCRED
+			&& length >= sizeof(int32)) {
+			result = renguin_encode(_user_setsockopt(fd, SOL_SOCKET,
+				SO_PASSCRED_PRIVATE, (const void*)(addr_t)value,
+				sizeof(int32)));
+		}
+		return result;
 	}
 
 	if (level == LX_SOL_SOCKET && option == LX_SO_PASSCRED) {
@@ -3527,6 +3682,23 @@ renguin_sys_getsockopt(int fd, int64 level, int64 option, uint64 value,
 		return renguin_encode(status);
 
 	// Translate values that differ.
+	if (haikuLevel == SOL_SOCKET && (haikuOption == SO_RCVTIMEO
+			|| haikuOption == SO_SNDTIMEO) && length >= 16) {
+		// Haiku's struct timeval has a 32-bit tv_usec and leaves the
+		// padding after it unwritten; Linux's is 64 bits, so the program
+		// read whatever its buffer held there (dyn.net_*'s "timeouts"
+		// failed with tv_usec 100000 - 2^32 once that was not zero)
+		struct {
+			int64	seconds;
+			int32	microseconds;
+			int32	padding;
+		} haikuTime;
+		if (renguin_copy_in(&haikuTime, value, sizeof(haikuTime)) == B_OK) {
+			int64 linuxTime[2] = { haikuTime.seconds,
+				haikuTime.microseconds };
+			renguin_copy_out(value, linuxTime, sizeof(linuxTime));
+		}
+	}
 	if (haikuLevel == SOL_SOCKET && haikuOption == SO_ERROR && length >= 4) {
 		int32 error;
 		if (renguin_copy_in(&error, value, sizeof(error)) == B_OK

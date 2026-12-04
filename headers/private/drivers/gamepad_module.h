@@ -38,6 +38,14 @@
 
 typedef struct gamepad_device gamepad_device;
 
+/* Renga, batch 17 (R8): told after a pad was published as
+   /dev/input/event<index> (added) and after it was unpublished. Called from
+   the thread that registered or unregistered the pad, without the core's
+   locks held; it must not block or call back into the core. */
+typedef void (*gamepad_listener_hook)(void* cookie, int32 index, bool added);
+
+#define GAMEPAD_MAX_LISTENERS	4
+
 
 enum {
 	/* Also publish /dev/joystick/gamepad/<N> for BJoystick. */
@@ -104,6 +112,16 @@ typedef struct gamepad_module_info {
 	int32		(*player)(gamepad_device* device);
 	int32		(*index)(gamepad_device* device);
 		/* The N of /dev/input/event<N>. */
+
+	/* Renga, batch 17 (R8): what Renguin's /sys and its uevents need. */
+	status_t	(*get_info)(int32 index, gamepad_device_info* info);
+		/* A copy of the description of the pad published as
+		   /dev/input/event<index> (the current axis values included);
+		   B_ENTRY_NOT_FOUND when there is none. */
+	status_t	(*add_listener)(gamepad_listener_hook hook, void* cookie);
+		/* B_BUSY past GAMEPAD_MAX_LISTENERS. */
+	void		(*remove_listener)(gamepad_listener_hook hook, void* cookie);
+		/* No call of the hook runs any more once this returns. */
 } gamepad_module_info;
 
 

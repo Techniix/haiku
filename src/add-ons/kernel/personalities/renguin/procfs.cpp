@@ -76,6 +76,8 @@
 #define PROC_ROOT				"/proc"
 #define PROC_SUPER_MAGIC		0x9fa0
 #define PROC_DEVICE				((dev_t)0x70726f63)	// "proc"
+#define SYS_ROOT				"/sys"
+#define SYS_DEVICE				((dev_t)0x73797366)	// "sysf"
 
 static const size_t kMaxProcPath = RENGUIN_PROC_PATH_MAX;
 static const size_t kMaxContent = 1024 * 1024;
@@ -113,7 +115,8 @@ enum proc_kind {
 	KIND_TASK_DIR,		// tid in node.tid
 	KIND_TASK_FILE,		// name in node.name
 	KIND_PID_NS_DIR,	// R2: /proc/<pid>/ns
-	KIND_PID_NS			// R2: /proc/<pid>/ns/user; R3a: and ns/mnt (name)
+	KIND_PID_NS,		// R2: /proc/<pid>/ns/user; R3a: and ns/mnt (name)
+	KIND_SYSFS			// R8: anything in /sys (sysfs.cpp), canonical path
 };
 
 struct proc_node {
@@ -295,6 +298,27 @@ normalize(const char* path, char* out, size_t outSize)
 }
 
 
+//! R8: whether the directory \a fd is "/" as the program sees it.
+static bool
+fd_is_root(int fd)
+{
+	struct stat fdStat;
+	if (fd < 0 || vfs_read_stat(fd, NULL, false, &fdStat, false) != B_OK
+		|| !S_ISDIR(fdStat.st_mode)) {
+		return false;
+	}
+	renguin_team* data = renguin_current_team();
+	struct stat st;
+	if (data != NULL && data->have_linux_root
+		&& vfs_read_stat(-1, renguin_root_prefix(), true, &st, true)
+			== B_OK) {
+		return st.st_dev == fdStat.st_dev && st.st_ino == fdStat.st_ino;
+	}
+	return vfs_read_stat(-1, "/", true, &st, true) == B_OK
+		&& st.st_dev == fdStat.st_dev && st.st_ino == fdStat.st_ino;
+}
+
+
 //! Whether the working directory is "/" as the program sees it.
 static bool
 cwd_is_root()
@@ -326,23 +350,28 @@ renguin_proc_path(int dirfd, const char* rawPath, char* procPath,
 	char base[kMaxProcPath];
 	if (rawPath[0] == '/') {
 		if (strncmp(rawPath, "/proc", 5) != 0
+			&& (strncmp(rawPath, SYS_ROOT, 4) != 0
+				|| (rawPath[4] != '\0' && rawPath[4] != '/'))
 			&& strncmp(rawPath, "//", 2) != 0
 			&& strncmp(rawPath, "/.", 2) != 0) {
 			return false;		// the common case, quickly
 		}
-	} else if (dirfd == LX_AT_FDCWD) {
-		// "proc/..." from the root directory ("cd / && cat proc/uptime")
+	} else if (proc_dir_for_fd(dirfd, base, sizeof(base))) {
+		fromProcDir = true;
+	} else {
+		// "proc/..." or "sys/..." from the root directory ("cd / && cat
+		// proc/uptime"), or (R8) relative to a descriptor of the root
+		// directory: systemd's chase() walks /sys from open("/")
 		const char* p = rawPath;
 		while (p[0] == '.' && p[1] == '/')
 			p += 2;
-		if (strncmp(p, "proc", 4) != 0 || (p[4] != '\0' && p[4] != '/')
-			|| !cwd_is_root()) {
+		bool proc = strncmp(p, "proc", 4) == 0
+			&& (p[4] == '\0' || p[4] == '/');
+		bool sys = strncmp(p, "sys", 3) == 0 && (p[3] == '\0' || p[3] == '/');
+		if (!proc && !sys)
 			return false;
-		}
-	} else {
-		if (!proc_dir_for_fd(dirfd, base, sizeof(base)))
+		if (dirfd == LX_AT_FDCWD ? !cwd_is_root() : !fd_is_root(dirfd))
 			return false;
-		fromProcDir = true;
 	}
 
 	// Heap buffers: this runs deep in many system calls.
@@ -363,7 +392,9 @@ renguin_proc_path(int dirfd, const char* rawPath, char* procPath,
 	bool ok = length > 0 && length < B_PATH_NAME_LENGTH
 		&& normalize(joined, normalized, B_PATH_NAME_LENGTH)
 		&& (strcmp(normalized, PROC_ROOT) == 0
-			|| strncmp(normalized, PROC_ROOT "/", 6) == 0);
+			|| strncmp(normalized, PROC_ROOT "/", 6) == 0
+			|| strcmp(normalized, SYS_ROOT) == 0
+			|| strncmp(normalized, SYS_ROOT "/", 5) == 0);
 	// A trailing "/", "/." or "/.." makes the last component a directory
 	// that is looked through (lstat("/proc/self/") is the directory).
 	size_t rawLength = strlen(rawPath);
@@ -436,6 +467,19 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 		if (!lookup(trimmed, true, node))
 			return false;
 		return node->type == PROC_DIR;
+	}
+
+	// R8: /sys is sysfs.cpp's
+	if (strncmp(procPath, SYS_ROOT, 4) == 0
+		&& (procPath[4] == '\0' || procPath[4] == '/')) {
+		int32 type = renguin_sysfs_lookup(procPath, followLeaf, node->path,
+			sizeof(node->path));
+		if (type == RENGUIN_SYSFS_NONE)
+			return false;
+		node->kind = KIND_SYSFS;
+		node->type = type == RENGUIN_SYSFS_DIR ? PROC_DIR
+			: type == RENGUIN_SYSFS_LINK ? PROC_LINK : PROC_FILE;
+		return true;
 	}
 
 	// Split into components after "/proc".
@@ -851,6 +895,9 @@ link_target(const proc_node& node, char* target, size_t size)
 			// R2: "user:[inode]", R3a: "mnt:[inode]", behind the ptrace
 			// read check
 			return renguin_userns_ns_link(node.pid, node.name, target, size);
+		case KIND_SYSFS:
+			return renguin_sysfs_readlink(node.path, target, size)
+				? 0 : -LX_ENOENT;
 		default:
 			return -LX_EINVAL;
 	}
@@ -1663,6 +1710,21 @@ generate(const proc_node& node, proc_buffer& out)
 		case KIND_SYS:
 			generate_sys(out, node.name);
 			break;
+		case KIND_SYSFS:
+		{
+			// R8: an attribute, at most a page as on Linux
+			char* page = (char*)malloc(RENGUIN_SYSFS_ATTR_MAX);
+			if (page == NULL) {
+				out.failed = true;
+				break;
+			}
+			ssize_t length = renguin_sysfs_read(node.path, page,
+				RENGUIN_SYSFS_ATTR_MAX);
+			if (length > 0)
+				out.Append(page, length);
+			free(page);
+			break;
+		}
 		case KIND_PID_FILE:
 		case KIND_TASK_FILE:
 		{
@@ -1755,6 +1817,13 @@ add_pid_entry(int32 host, int32 local, void* cookie)
 
 
 static void
+add_sysfs_entry(void* cookie, const char* name, uint8 type)
+{
+	((entry_list*)cookie)->Add(name, type);
+}
+
+
+static void
 list_directory(const proc_node& node, entry_list& list)
 {
 	list.Add(".", LX_DT_DIR);
@@ -1762,6 +1831,9 @@ list_directory(const proc_node& node, entry_list& list)
 	char number[16];
 
 	switch (node.kind) {
+		case KIND_SYSFS:
+			renguin_sysfs_list(node.path, &add_sysfs_entry, &list);
+			break;
 		case KIND_ROOT:
 		{
 			for (int i = 0; kRootFiles[i] != NULL; i++)
@@ -1770,6 +1842,7 @@ list_directory(const proc_node& node, entry_list& list)
 			list.Add("thread-self", LX_DT_LNK);
 			list.Add("mounts", LX_DT_LNK);
 			list.Add("sys", LX_DT_DIR);
+				// (/proc/sys; R8's /sys is a root of its own)
 			// R4: inside a PID namespace, only its teams, by its numbers
 			if (renguin_pidns_list(&add_pid_entry, &list))
 				break;
@@ -1894,6 +1967,8 @@ struct proc_content {
 	struct renguin_userns_handle* handle;
 	team_id		charged_team;	// whose budget \a charged is counted in
 	size_t		charged;
+	bool		path_only;		// R8: an O_PATH descriptor of a /sys link:
+								// read() and write() give EBADF
 };
 
 static const size_t kMaxWritableContent = 4096;
@@ -2014,6 +2089,8 @@ content_read(struct file_descriptor* descriptor, off_t pos, void* buffer,
 {
 	proc_content* content = (proc_content*)descriptor->cookie;
 	MutexLocker locker(content->lock);
+	if (content->path_only)
+		return B_FILE_ERROR;	// EBADF, as Linux's O_PATH descriptors
 	off_t position = pos == -1 ? content->position : pos;
 	size_t length = 0;
 	if (position >= 0 && (uint64)position < content->size) {
@@ -2056,6 +2133,8 @@ content_write(struct file_descriptor* descriptor, off_t pos,
 {
 	proc_content* content = (proc_content*)descriptor->cookie;
 	MutexLocker locker(content->lock);
+	if (content->path_only)
+		return B_FILE_ERROR;
 	if (content->handle != NULL) {
 		// a map or setgroups file: map_write(), proc_setgroups_write()
 		if (pos != -1)
@@ -2169,7 +2248,8 @@ static struct fd_ops sContentOps = {
 static int64
 open_content(const char* data, size_t size, uint64 access, bool writable,
 	bool closeOnExec, const struct stat* st, const char* link,
-	const char* reopen, struct renguin_userns_handle* handle)
+	const char* reopen, struct renguin_userns_handle* handle,
+	bool pathOnly = false)
 {
 	// the budget first: what the descriptor will hold, a writable file's
 	// room to grow included
@@ -2194,6 +2274,7 @@ open_content(const char* data, size_t size, uint64 access, bool writable,
 	memcpy(content->data, data, size);
 	content->size = content->capacity = size;
 	content->writable = writable;
+	content->path_only = pathOnly;
 	content->st = *st;
 	strlcpy(content->link, link, sizeof(content->link));
 	if (reopen != NULL)
@@ -2514,6 +2595,20 @@ fill_stat(const proc_node& node, struct stat* st)
 	for (const char* p = node.path; *p != '\0'; p++)
 		hash = (hash ^ (uint8)*p) * 1099511628211ULL;
 	st->st_ino = (ino_t)(hash & 0x7fffffffffffffffULL);
+	if (node.kind == KIND_SYSFS) {
+		// R8: sysfs as Linux shows it: directories 0755, attributes 0444
+		// with the size of a page, owned by root
+		st->st_dev = SYS_DEVICE;
+		st->st_mode = node.type == PROC_DIR ? S_IFDIR | 0755
+			: node.type == PROC_LINK ? S_IFLNK | 0777 : S_IFREG | 0444;
+		st->st_nlink = node.type == PROC_DIR ? 2 : 1;
+		st->st_size = node.type == PROC_FILE ? RENGUIN_SYSFS_ATTR_MAX : 0;
+		st->st_blksize = 4096;
+		bigtime_t now = real_time_clock_usecs();
+		st->st_atim.tv_sec = st->st_mtim.tv_sec = st->st_ctim.tv_sec
+			= st->st_crtim.tv_sec = now / 1000000;
+		return;
+	}
 	switch (node.type) {
 		case PROC_DIR:
 		{
@@ -2735,6 +2830,20 @@ renguin_proc_open(const char* procPath, uint64 flags)
 	}
 
 	if (node.type == PROC_LINK) {
+		if (!follow && node.kind == KIND_SYSFS
+			&& (flags & LX_O_PATH) == LX_O_PATH) {
+			// R8: O_PATH | O_NOFOLLOW gives the link itself, as on Linux
+			// (systemd's chase() walks /sys so: fstat() says S_IFLNK, then
+			// readlinkat() of the name); it can only be fstat()ed and
+			// closed
+			struct stat st;
+			fill_stat(node, &st);
+			char target[kMaxProcPath];
+			if (!renguin_sysfs_readlink(node.path, target, sizeof(target)))
+				return -LX_ENOENT;
+			return open_content("", 0, LX_O_RDONLY, false, closeOnExec, &st,
+				node.path, NULL, NULL, true);
+		}
 		if (!follow)
 			return -LX_ELOOP;
 		if (node.kind == KIND_PID_FD

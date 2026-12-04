@@ -1480,8 +1480,12 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   netlink, an RTM_GETROUTE dump), `dyn.fds_musl`/`_glibc` (epoll,
   eventfd, timerfd, signalfd, inotify, memfd with seals), `dyn.wget`
   (busybox wget from a busybox nc server), `dyn.ip` (busybox ip over
-  netlink and ifconfig over SIOCGIF* ioctls), and `dyn.resolv_conf` when
-  the machine has a name server.
+  netlink and ifconfig over SIOCGIF* ioctls), `dyn.resolv_conf` when
+  the machine has a name server, and (batch 17, R8) `dyn.udev_musl`:
+  the root's libudev-zero (ISC, Alpine's community repository, pinned in
+  `alpine.pins`) on Renguin's `/sys` and uevents, from
+  `dyn-udev/udev-check.c` (musl only). `libc-sysfs` checks `/sys` and
+  `NETLINK_KOBJECT_UEVENT` directly.
   Since batch 14 (Steam groundwork) harness images also carry a Debian 13
   root beside it, in `/boot/system/non-packaged/compat/linux-roots/debian`
   (`tests/renguin/root/build-debian-root.sh`, packages pinned in
@@ -1498,7 +1502,11 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   built against the root's own libraries and run in it through Renguin's
   `chroot()`: `debian.present`, `debian.dash`, `debian.glibc_no_cache`,
   `debian.ldconfig`, `debian.ld_so_cache_used`, `debian.cxx`,
-  `debian.sdl_game` (an SDL2 game, headless) and, in renga-* images,
+  `debian.sdl_game` (an SDL2 game, headless), `debian.sdl_gamepad`
+  (batch 17, R9: SDL2 with Debian's libudev1 finds a uinput pad
+  hot-plugged after `SDL_Init()` through the udev monitor; the root has
+  `/run/udev/control`, the name systemd's libudev looks for) and, in
+  renga-* images,
   `debian.gl_llvmpipe` (a failure there when the gl layer is missing).
 - **wayland** (`wayland_test`, x86_64): Renga's Wayland compositor
   (roadmap F-43 phase C) seen by a native Wayland client on Renga's

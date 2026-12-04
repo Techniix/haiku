@@ -131,6 +131,13 @@ done
 # package; once more before the steps below write through the root).
 python3 -I "$unpackDeb" --check "$root"
 
+# batch 17 (R9): Renguin plays udevd's part: it sends udevd's monitor
+# messages (netlink group 2, "libudev" format, sysfs.cpp). systemd's
+# libudev (libudev1, which Debian's SDL2 loads) listens for them only when
+# this name exists, which udevd creates on Linux; nothing listens on it.
+mkdir -p "$root/run/udev"
+: > "$root/run/udev/control"
+
 # What the maintainer scripts would have made.
 cat > "$root/etc/passwd" <<'EOF'
 root:x:0:0:root:/root:/bin/sh
@@ -194,6 +201,7 @@ cc -x c++ -std=gnu++17 -nostdinc++ \
 	-pthread -o "$tests/cxx-check" "$sources/cxx-check.cpp" -x none \
 	-lstdc++ -lm
 cc -o "$tests/sdl-game" "$sources/sdl-game.c" -lSDL2
+cc -o "$tests/sdl-gamepad" "$sources/sdl-gamepad.c" -lSDL2
 case " $layers " in
 	*" gl "*)
 		cc -o "$tests/gl-check" "$sources/gl-check.c" -lEGL -lGLESv2 ;;

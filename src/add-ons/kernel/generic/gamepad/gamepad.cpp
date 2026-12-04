@@ -156,6 +156,18 @@ static bigtime_t sNextEffectEvent = B_INFINITE_TIMEOUT;
 extern device_hooks gEventHooks;
 extern device_hooks gJoystickHooks;
 
+// Renga, batch 17 (R8): who is told about pads coming and going (Renguin's
+// uevents). sListenerLock is held while the hooks run, so that
+// remove_listener() can wait for a call in flight; it is never taken with
+// sLock or a device lock held.
+struct gamepad_listener {
+	gamepad_listener_hook	hook;
+	void*					cookie;
+};
+
+static mutex sListenerLock = MUTEX_INITIALIZER("gamepad listeners");
+static gamepad_listener sListeners[GAMEPAD_MAX_LISTENERS];
+
 
 // A pad that was unplugged answers ENODEV, as on Linux (SDL and libevdev
 // test for it to notice a removed device).
@@ -1102,6 +1114,17 @@ device_hooks gEventHooks = {
 
 
 static void
+notify_listeners(int32 index, bool added)
+{
+	MutexLocker locker(sListenerLock);
+	for (int32 i = 0; i < GAMEPAD_MAX_LISTENERS; i++) {
+		if (sListeners[i].hook != NULL)
+			sListeners[i].hook(sListeners[i].cookie, index, added);
+	}
+}
+
+
+static void
 assign_player(gamepad_device* device)
 {
 	// called with sLock held
@@ -1199,6 +1222,8 @@ gamepad_register_device(const gamepad_device_info* info,
 		device->hooks.set_player(device->cookie, device->player);
 	}
 
+	notify_listeners(index, true);
+
 	*_device = device;
 	return B_OK;
 }
@@ -1235,6 +1260,7 @@ gamepad_unregister_device(gamepad_device* device)
 		devfs_unpublish_device(device->joystickPath, false);
 
 	dprintf("gamepad: %s removed\n", device->path);
+	notify_listeners(device->index, false);
 	put_device(device);
 }
 
@@ -1349,11 +1375,64 @@ gamepad_index(gamepad_device* device)
 
 
 static status_t
+gamepad_get_info(int32 index, gamepad_device_info* info)
+{
+	if (index < 0 || index >= GAMEPAD_MAX_DEVICES || info == NULL)
+		return B_BAD_VALUE;
+	gamepad_device* device;
+	{
+		MutexLocker locker(sLock);
+		device = sDevices[index];
+		if (device == NULL)
+			return B_ENTRY_NOT_FOUND;
+		atomic_add(&device->refCount, 1);
+	}
+	{
+		MutexLocker locker(device->lock);
+		memcpy(info, &device->info, sizeof(*info));
+	}
+	put_device(device);
+	return B_OK;
+}
+
+
+static status_t
+gamepad_add_listener(gamepad_listener_hook hook, void* cookie)
+{
+	if (hook == NULL)
+		return B_BAD_VALUE;
+	MutexLocker locker(sListenerLock);
+	for (int32 i = 0; i < GAMEPAD_MAX_LISTENERS; i++) {
+		if (sListeners[i].hook == NULL) {
+			sListeners[i].hook = hook;
+			sListeners[i].cookie = cookie;
+			return B_OK;
+		}
+	}
+	return B_BUSY;
+}
+
+
+static void
+gamepad_remove_listener(gamepad_listener_hook hook, void* cookie)
+{
+	MutexLocker locker(sListenerLock);
+	for (int32 i = 0; i < GAMEPAD_MAX_LISTENERS; i++) {
+		if (sListeners[i].hook == hook && sListeners[i].cookie == cookie) {
+			sListeners[i].hook = NULL;
+			sListeners[i].cookie = NULL;
+		}
+	}
+}
+
+
+static status_t
 gamepad_std_ops(int32 op, ...)
 {
 	switch (op) {
 		case B_MODULE_INIT:
 			memset(sDevices, 0, sizeof(sDevices));
+			memset(sListeners, 0, sizeof(sListeners));
 			sEffectCondition.Init(&sEffectCondition, "gamepad effects");
 			sEffectThreadQuit = false;
 			sNextEffectEvent = B_INFINITE_TIMEOUT;
@@ -1393,7 +1472,10 @@ static gamepad_module_info sGamepadModule = {
 	gamepad_report,
 	gamepad_set_battery,
 	gamepad_player,
-	gamepad_index
+	gamepad_index,
+	gamepad_get_info,
+	gamepad_add_listener,
+	gamepad_remove_listener
 };
 
 

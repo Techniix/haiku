@@ -1270,6 +1270,48 @@ int64		renguin_user_proc_path(int dirfd, uint64 userPath, char* procPath,
 				size_t procPathSize);
 	// 1 if the user path is a /proc path, 0 if not, or a negative errno
 
+// sysfs.cpp (batch 17, R8): the Linux /sys, generated, read-only, and the
+// uevents of NETLINK_KOBJECT_UEVENT. procfs.cpp hands it the /sys paths;
+// they are canonical ("/sys/...", no links, no "." or "..").
+enum {
+	RENGUIN_SYSFS_NONE = 0,
+	RENGUIN_SYSFS_DIR,
+	RENGUIN_SYSFS_FILE,
+	RENGUIN_SYSFS_LINK
+};
+#define RENGUIN_SYSFS_ATTR_MAX	4096	// Linux's PAGE_SIZE limit
+typedef void (*renguin_sysfs_entry_hook)(void* cookie, const char* name,
+	uint8 linuxType);
+int32		renguin_sysfs_lookup(const char* path, bool followLeaf,
+				char* canonical, size_t canonicalSize);
+	// RENGUIN_SYSFS_* (NONE: not there), and the canonical path: links on
+	// the way, and the last one with followLeaf, are followed
+bool		renguin_sysfs_list(const char* path, renguin_sysfs_entry_hook hook,
+				void* cookie);
+ssize_t		renguin_sysfs_read(const char* path, char* buffer, size_t size);
+	// the attribute's content (at most RENGUIN_SYSFS_ATTR_MAX), or -1
+bool		renguin_sysfs_readlink(const char* path, char* target, size_t size);
+void		renguin_uevent_start();
+	// the uevent thread and the hot-plug sources, once (a uevent socket
+	// joined a group)
+void		renguin_sysfs_uninit();
+
+// net.cpp, for sysfs.cpp
+struct renguin_net_interface {
+	uint32	index;
+	char	name[16];
+	uint32	flags;		// Linux IFF_*
+	uint32	mtu;
+	uint16	type;		// ARPHRD_*
+	uint8	address[16];
+	uint8	address_length;
+};
+int32		renguin_net_interface_list(struct renguin_net_interface* list,
+				int32 maxCount);
+void		renguin_uevent_broadcast(uint32 group, const void* data,
+				size_t length);
+	// one datagram to every uevent socket in \a group (a bit mask)
+
 // fsops.cpp
 int64		renguin_sys_statx(int dirfd, uint64 path, uint64 flags, uint64 mask,
 				uint64 buffer);

@@ -77,6 +77,11 @@ programs += [ RenguinLinuxProgram libc-evdev : libc-evdev.c : libc
 	: -static ] ;
 programs += [ RenguinLinuxProgram libc-xattr : libc-xattr.c : libc
 	: -static ] ;
+# batch 17 (R8): /sys (tree, attributes, links, a uinput pad's entries)
+# and NETLINK_KOBJECT_UEVENT (add and remove, kernel and udevd formats)
+# (docs/design/renguin-security-model.md section 4.6).
+programs += [ RenguinLinuxProgram libc-sysfs : libc-sysfs.c : libc
+	: -static ] ;
 # capget() and capset() (batch 16: Chromium's zygote drops capabilities).
 programs += [ RenguinLinuxProgram libc-caps : libc-caps.c : libc
 	: -static ] ;
@@ -173,12 +178,17 @@ SEARCH on $(dynSources) = $(dynDir) ;
 local waylandClientDir = [ FDirName $(SUBDIR) dyn-wayland ] ;
 local waylandClientSources = <renguin-dyn-wayland>wlclient.c ;
 SEARCH on $(waylandClientSources) = $(waylandClientDir) ;
+# batch 17 (R8): libudev-zero's test, musl only (dyn-udev/)
+local udevDir = [ FDirName $(SUBDIR) dyn-udev ] ;
+local udevSources = <renguin-dyn-udev>udev-check.c ;
+SEARCH on $(udevSources) = $(udevDir) ;
 Depends $(linuxRoot) : $(rootInputs) $(dynSources) $(waylandClientSources)
-	<build>wayland_scanner ;
+	$(udevSources) <build>wayland_scanner ;
 RENGUIN_DYN_DIR on $(linuxRoot) = $(dynDir) ;
 RENGUIN_WAYLAND_DIR on $(linuxRoot)
 	= [ FDirName $(HAIKU_TOP) src libs wayland ] ;
 RENGUIN_WAYLAND_CLIENT_DIR on $(linuxRoot) = $(waylandClientDir) ;
+RENGUIN_UDEV_DIR on $(linuxRoot) = $(udevDir) ;
 RENGUIN_ROOT_CACHE on $(linuxRoot)
 	= [ FDirName $(HAIKU_DOWNLOAD_DIR) renguin-linux-root ] ;
 
@@ -186,7 +196,7 @@ actions BuildRenguinLinuxRoot
 {
 	sh $(2[1]) $(1) "$(HOST_CC)" $(RENGUIN_DYN_DIR) $(2[2]) \
 		$(RENGUIN_ROOT_CACHE) $(2[3]) $(RENGUIN_WAYLAND_DIR) \
-		$(RENGUIN_WAYLAND_CLIENT_DIR)
+		$(RENGUIN_WAYLAND_CLIENT_DIR) $(RENGUIN_UDEV_DIR)
 }
 BuildRenguinLinuxRoot $(linuxRoot) : $(rootInputs) <build>wayland_scanner ;
 
@@ -217,7 +227,7 @@ SEARCH on $(debianInputs) = $(rootDir) ;
 local debianDir = [ FDirName $(SUBDIR) debian ] ;
 local debianSources = <renguin-debian>glibc-check.c
 	<renguin-debian>cxx-check.cpp <renguin-debian>sdl-game.c
-	<renguin-debian>gl-check.c ;
+	<renguin-debian>sdl-gamepad.c <renguin-debian>gl-check.c ;
 SEARCH on $(debianSources) = $(debianDir) ;
 Depends $(debianRoot) : $(debianInputs) $(debianSources) ;
 RENGUIN_DEBIAN_DIR on $(debianRoot) = $(debianDir) ;

@@ -29,6 +29,13 @@
 	  odd number of descriptors or the sender's credentials
 	  (SO_PASSCRED_PRIVATE, unix_credentials.h) are zero.
 
+	- fix/unix-dgram-free: SOCK_DGRAM socket pairs closed in either
+	  order, with a datagram still queued, and with one end in flight in
+	  an SCM_RIGHTS message (closed unreceived, or received and closed):
+	  every endpoint must go through its close before it is freed (a
+	  KDEBUG kernel asserts it in UnixDatagramEndpoint::Free()); 200
+	  rounds each, and no descriptor is left behind.
+
 	Output format: see 3rdparty/ce/README.md.
 */
 
@@ -601,6 +608,106 @@ test_padding()
 }
 
 
+/*!	One SOCK_DGRAM pair closed in \a order (0: first end first, 1: second
+	first), with a datagram queued first when \a queued. False on any
+	unexpected result.
+*/
+static bool
+dgram_close_round(int order, bool queued)
+{
+	int pair[2];
+	if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) != 0)
+		return false;
+	if (queued && send(pair[0], "q", 1, 0) != 1)
+		return false;
+	return close(pair[order]) == 0 && close(pair[1 - order]) == 0;
+}
+
+
+/*!	One SOCK_DGRAM pair's end passed over a carrier pair with SCM_RIGHTS:
+	the sender closes its copy; then the message is either left unreceived
+	when the carrier closes (\a receive false) or received and the new
+	descriptor closed; the pair's other end is closed first or last
+	(\a peerFirst).
+*/
+static bool
+dgram_rights_round(bool receive, bool peerFirst)
+{
+	int pair[2], carrier[2];
+	if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) != 0)
+		return false;
+	if (socketpair(AF_UNIX, SOCK_DGRAM, 0, carrier) != 0) {
+		close(pair[0]);
+		close(pair[1]);
+		return false;
+	}
+	bool ok = send(pair[1], "p", 1, 0) == 1
+		&& send_with_fds(carrier[0], "c", 1, &pair[0], 1) == 1
+		&& close(pair[0]) == 0;
+	if (peerFirst)
+		ok = close(pair[1]) == 0 && ok;
+	if (receive) {
+		char byte;
+		int fds[8], count = 0, flags = 0;
+		ok = receive_with_fds(carrier[1], &byte, 1, 8, fds, &count, &flags)
+			== 1 && count == 1 && ok;
+		for (int i = 0; i < count; i++)
+			ok = close(fds[i]) == 0 && ok;
+	}
+	ok = close(carrier[0]) == 0 && ok;
+	ok = close(carrier[1]) == 0 && ok;
+	if (!peerFirst)
+		ok = close(pair[1]) == 0 && ok;
+	return ok;
+}
+
+
+static void
+test_dgram_close()
+{
+	int before = open_descriptors();
+	struct {
+		const char*	name;
+		int			order;
+		bool		queued;
+	} closes[] = {
+		{ "dgram_close_first", 0, false },
+		{ "dgram_close_second", 1, false },
+		{ "dgram_close_queued_first", 0, true },
+		{ "dgram_close_queued_second", 1, true },
+	};
+	for (size_t i = 0; i < sizeof(closes) / sizeof(closes[0]); i++) {
+		int round = 0;
+		while (round < 200 && dgram_close_round(closes[i].order,
+				closes[i].queued)) {
+			round++;
+		}
+		report(closes[i].name, round == 200, "%d of 200 rounds", round);
+	}
+	struct {
+		const char*	name;
+		bool		receive;
+		bool		peerFirst;
+	} rights[] = {
+		{ "dgram_rights_unreceived", false, false },
+		{ "dgram_rights_unreceived_peer_first", false, true },
+		{ "dgram_rights_received", true, false },
+		{ "dgram_rights_received_peer_first", true, true },
+	};
+	for (size_t i = 0; i < sizeof(rights) / sizeof(rights[0]); i++) {
+		int round = 0;
+		while (round < 200 && dgram_rights_round(rights[i].receive,
+				rights[i].peerFirst)) {
+			round++;
+		}
+		report(rights[i].name, round == 200, "%d of 200 rounds", round);
+	}
+	int after = open_descriptors();
+	report("dgram_close_no_leak", after == before, "%d descriptors before, "
+		"%d after", before, after);
+}
+
+
 int
 main()
 {
@@ -611,6 +718,7 @@ main()
 	test_listen();
 	test_too_large();
 	test_padding();
+	test_dgram_close();
 	printf("CE-SUITE " SUITE " DONE failures=%d\n", sFailures);
 	fflush(stdout);
 	return sFailures == 0 ? 0 : 1;
