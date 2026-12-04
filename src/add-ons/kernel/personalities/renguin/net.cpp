@@ -3220,6 +3220,23 @@ renguin_sys_getsockopt(int fd, int64 level, int64 option, uint64 value,
 		return renguin_encode(status);
 
 	// Translate values that differ.
+	if (haikuLevel == SOL_SOCKET && (haikuOption == SO_RCVTIMEO
+			|| haikuOption == SO_SNDTIMEO) && length >= 16) {
+		// Haiku's struct timeval has a 32-bit tv_usec and leaves the
+		// padding after it unwritten; Linux's is 64 bits, so the program
+		// read whatever its buffer held there (dyn.net_*'s "timeouts"
+		// failed with tv_usec 100000 - 2^32 once that was not zero)
+		struct {
+			int64	seconds;
+			int32	microseconds;
+			int32	padding;
+		} haikuTime;
+		if (renguin_copy_in(&haikuTime, value, sizeof(haikuTime)) == B_OK) {
+			int64 linuxTime[2] = { haikuTime.seconds,
+				haikuTime.microseconds };
+			renguin_copy_out(value, linuxTime, sizeof(linuxTime));
+		}
+	}
 	if (haikuLevel == SOL_SOCKET && haikuOption == SO_ERROR && length >= 4) {
 		int32 error;
 		if (renguin_copy_in(&error, value, sizeof(error)) == B_OK
