@@ -240,11 +240,23 @@ make_renga_replacement_point()
 	std::string renga, foreign, error, output;
 	bool made = make_boundary_package(false, renga, error)
 		&& make_boundary_package(true, foreign, error);
-	int installed = made ? run("pkgman install -y " + renga, output) : -1;
+
+	// Only the local files: the image's repository configurations are
+	// moved aside meanwhile, so pkgman waits for no network (the run has
+	// none) and plans nothing else.
+	std::string configs = "/boot/system/settings/package-repositories";
+	std::string saved = std::string(kWork) + "/saved-repositories";
+	run("mkdir -p " + saved + " && mv " + configs + "/* " + saved
+		+ "/ 2>/dev/null", output);
+	printf("CE-INFO restore_point_test: replacing a Renga test package\n");
+	fflush(stdout);
+	int installed = made ? run("pkgman install -y -R " + renga, output) : -1;
 	std::vector<std::string> before = states();
-	int replaced = installed == 0 ? run("pkgman install -y "
+	int replaced = installed == 0 ? run("pkgman install -y -R "
 		"--allow-non-renga=ce_restore_renga " + foreign, output) : -1;
 	std::vector<std::string> after = states();
+	std::string moved;
+	run("mv " + saved + "/* " + configs + "/ 2>/dev/null", moved);
 	std::string created;
 	for (size_t i = 0; i < after.size(); i++) {
 		if (std::find(before.begin(), before.end(), after[i]) == before.end())
@@ -261,9 +273,10 @@ make_renga_replacement_point()
 	report("renga_replacement_note", replaced == 0
 		&& note.find("\nreason renga-replacement 1\n") != std::string::npos
 		&& strncmp(label, "Before replacing Renga packages, ", 33) == 0,
-		"%s; install %d, override %d; state %s, label \"%s\"",
+		"%s; install %d, override %d; state %s, label \"%s\"%s%s",
 		made ? "packages made" : error.c_str(), installed, replaced,
-		created.empty() ? "none" : created.c_str(), label);
+		created.empty() ? "none" : created.c_str(), label,
+		replaced == 0 ? "" : "; ", replaced == 0 ? "" : output.c_str());
 }
 
 
