@@ -138,6 +138,13 @@ int32 vm_clear_page_mapping_accessed_flags(struct vm_page *page);
 int32 vm_remove_all_page_mappings_if_unaccessed(struct vm_page *page);
 status_t vm_wire_page(team_id team, addr_t address, bool writable,
 			struct VMPageWiringInfo* info);
+status_t vm_wire_page_etc(team_id team, addr_t address, bool writable,
+			uint32 flags, struct VMPageWiringInfo* info);
+				// Renga (R7): a debugger's access to another team's page
+#define VM_WIRE_DEBUGGER	0x01	/* as the team may access it; never
+									   a kernel-only (B_KERNEL_AREA) area */
+#define VM_WIRE_FORCE		0x02	/* a write to a private read-only page
+									   (copy-on-write, Linux FOLL_FORCE) */
 void vm_unwire_page(struct VMPageWiringInfo* info);
 
 status_t vm_get_physical_page(phys_addr_t paddr, addr_t* vaddr, void** _handle);

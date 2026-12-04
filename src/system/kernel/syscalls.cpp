@@ -28,6 +28,7 @@
 #include <eventfd.h>
 #include <inotify.h>
 #include <pidfd.h>
+#include <process_vm.h>
 #include <signalfd.h>
 #include <timerfd.h>
 #include <frame_buffer_console.h>

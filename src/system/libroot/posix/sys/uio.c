@@ -68,3 +68,38 @@ writev_pos(int fd, off_t pos, const struct iovec *vecs, int count)
 	RETURN_AND_SET_ERRNO(bytes);
 }
 
+
+
+/* Renga (roadmap F-69, R7): process_vm_readv() and process_vm_writev(),
+   Linux's calls for another process's memory (src/system/kernel/vm/
+   process_vm.cpp). The counts are unsigned long, as in glibc; the kernel
+   refuses more than IOV_MAX vectors. Not in the kernel's copy of this
+   file. */
+#ifndef _KERNEL_MODE
+ssize_t
+process_vm_readv(pid_t pid, const struct iovec *localVectors,
+	unsigned long localCount, const struct iovec *remoteVectors,
+	unsigned long remoteCount, unsigned long flags)
+{
+	if (flags > 0xffffffffUL) {
+		__set_errno(B_BAD_VALUE);
+		return -1;
+	}
+	RETURN_AND_SET_ERRNO(_kern_process_vm_readv(pid, localVectors,
+		localCount, remoteVectors, remoteCount, (uint32)flags));
+}
+
+
+ssize_t
+process_vm_writev(pid_t pid, const struct iovec *localVectors,
+	unsigned long localCount, const struct iovec *remoteVectors,
+	unsigned long remoteCount, unsigned long flags)
+{
+	if (flags > 0xffffffffUL) {
+		__set_errno(B_BAD_VALUE);
+		return -1;
+	}
+	RETURN_AND_SET_ERRNO(_kern_process_vm_writev(pid, localVectors,
+		localCount, remoteVectors, remoteCount, (uint32)flags));
+}
+#endif	/* !_KERNEL_MODE */

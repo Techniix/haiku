@@ -4380,9 +4380,31 @@ fault_get_page(PageFaultContext& context)
 		via this parameter.
 	\return \c B_OK on success, another error code otherwise.
 */
+static status_t
+soft_fault(VMAddressSpace* addressSpace, addr_t originalAddress,
+	bool isWrite, bool isExecute, bool isUser, vm_page** wirePage,
+	bool forceWrite);
+
+
 status_t
 vm_soft_fault(VMAddressSpace* addressSpace, addr_t originalAddress,
 	bool isWrite, bool isExecute, bool isUser, vm_page** wirePage)
+{
+	return soft_fault(addressSpace, originalAddress, isWrite, isExecute,
+		isUser, wirePage, false);
+}
+
+
+/*!	vm_soft_fault(), and with \a forceWrite (Renga, batch 17, R7) a write
+	to a page of a private mapping that is not writable: the page is
+	copied into the area's own cache (copy-on-write) and stays mapped with
+	the area's protection. A debugger's breakpoint in program text (Linux's
+	FOLL_FORCE). The caller has checked that the area is a private one.
+*/
+static status_t
+soft_fault(VMAddressSpace* addressSpace, addr_t originalAddress,
+	bool isWrite, bool isExecute, bool isUser, vm_page** wirePage,
+	bool forceWrite)
 {
 	FTRACE(("vm_soft_fault: thid 0x%" B_PRIx32 " address 0x%" B_PRIxADDR ", "
 		"isWrite %d, isUser %d\n", thread_get_current_thread_id(),
@@ -4447,7 +4469,7 @@ vm_soft_fault(VMAddressSpace* addressSpace, addr_t originalAddress,
 			status = B_PERMISSION_DENIED;
 			break;
 		}
-		if (isWrite && (protection
+		if (isWrite && !forceWrite && (protection
 				& (B_WRITE_AREA | (isUser ? 0 : B_KERNEL_WRITE_AREA))) == 0) {
 			if (logFaults) {
 				dprintf("write access attempted on write-protected area 0x%"
@@ -5370,6 +5392,26 @@ status_t
 vm_wire_page(team_id team, addr_t address, bool writable,
 	VMPageWiringInfo* info)
 {
+	return vm_wire_page_etc(team, address, writable, 0, info);
+}
+
+
+/*!	vm_wire_page() with \a flags (Renga, batch 17, R7: ptrace and
+	process_vm_readv()/writev() reach another team's memory this way).
+	\a wireFlags VM_WIRE_DEBUGGER: a user page as the team itself may access it: an
+	area the kernel keeps for itself in a user team (B_KERNEL_AREA) is
+	refused, and so is a page the team may not read (or, for \a writable,
+	write). VM_WIRE_FORCE (with VM_WIRE_DEBUGGER): a page of a private
+	mapping that is readable but not writable can be wired for writing:
+	its copy in the area's own cache is wired, and stays mapped with the
+	area's protection (Linux's FOLL_FORCE; a breakpoint in program text).
+	Shared mappings and file mappings without a private cache are not
+	written that way. Refusals are \c B_PERMISSION_DENIED.
+*/
+status_t
+vm_wire_page_etc(team_id team, addr_t address, bool writable,
+	uint32 wireFlags, VMPageWiringInfo* info)
+{
 	addr_t pageAddress = ROUNDDOWN((addr_t)address, B_PAGE_SIZE);
 	info->range.SetTo(pageAddress, B_PAGE_SIZE, writable, false);
 
@@ -5404,6 +5446,27 @@ vm_wire_page(team_id team, addr_t address, bool writable,
 		return B_BAD_ADDRESS;
 	}
 
+	// Renga (R7): a debugger never reaches an area the kernel keeps for
+	// itself in a user team, and forces a write only into a private copy
+	bool forceWrite = false;
+	if ((wireFlags & VM_WIRE_DEBUGGER) != 0) {
+		uint32 protection = get_area_page_protection(area, pageAddress);
+		if (!isUser || (area->protection & B_KERNEL_AREA) != 0
+			|| (protection & B_READ_AREA) == 0) {
+			addressSpace->Put();
+			return B_PERMISSION_DENIED;
+		}
+		if (writable && (protection & B_WRITE_AREA) == 0) {
+			if ((wireFlags & VM_WIRE_FORCE) == 0
+				|| (area->protection & B_SHARED_AREA) != 0
+				|| area->cache->type != CACHE_TYPE_RAM) {
+				addressSpace->Put();
+				return B_PERMISSION_DENIED;
+			}
+			forceWrite = true;
+		}
+	}
+
 	// Lock the area's top cache. This is a requirement for VMArea::Wire().
 	VMCacheChainLocker cacheChainLocker(vm_area_get_locked_cache(area));
 
@@ -5418,7 +5481,9 @@ vm_wire_page(team_id team, addr_t address, bool writable,
 	phys_addr_t physicalAddress;
 	uint32 flags;
 	vm_page* page;
-	if (map->Query(pageAddress, &physicalAddress, &flags) == B_OK
+	// (a forced write always faults: the page must be the area's own copy)
+	if (!forceWrite
+		&& map->Query(pageAddress, &physicalAddress, &flags) == B_OK
 		&& (flags & requiredProtection) == requiredProtection
 		&& (page = vm_lookup_page(physicalAddress / B_PAGE_SIZE))
 			!= NULL) {
@@ -5438,8 +5503,8 @@ vm_wire_page(team_id team, addr_t address, bool writable,
 		cacheChainLocker.Unlock();
 		addressSpaceLocker.Unlock();
 
-		error = vm_soft_fault(addressSpace, pageAddress, writable, false,
-			isUser, &page);
+		error = soft_fault(addressSpace, pageAddress, writable, false,
+			isUser, &page, forceWrite);
 
 		if (error != B_OK) {
 			// The page could not be mapped -- clean up.
