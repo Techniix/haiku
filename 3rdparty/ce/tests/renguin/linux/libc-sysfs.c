@@ -27,7 +27,14 @@
  *  readonly writing an attribute or making a directory fails
  *  chase    open("/", O_PATH) then openat(..., "sys", O_PATH|O_NOFOLLOW):
  *           /sys from a descriptor of the root, and O_PATH|O_NOFOLLOW of a
- *           /sys link gives the link (systemd's chase())
+ *           /sys link gives the link (systemd's chase()), which read()
+ *           refuses with EBADF
+ *  inject   (PR #99 review) a pad whose name holds a quote, newlines and
+ *           variables: no variable of the name's arrives on netlink (kernel
+ *           or udevd format) or appears in the uevent file
+ *  nlcap    (PR #99 review) one team cannot take every netlink socket: it
+ *           is refused before the table is full, and another team can then
+ *           still open NETLINK_ROUTE
  */
 
 #define _GNU_SOURCE
@@ -48,6 +55,7 @@
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 
@@ -449,6 +457,10 @@ test_chase(void)
 	struct stat st;
 	CHECK(fstat(lo, &st) == 0 && S_ISLNK(st.st_mode), "fstat lo: %o",
 		st.st_mode);
+	char byte;
+	errno = 0;
+	CHECK(read(lo, &byte, 1) == -1 && errno == EBADF, "read of the O_PATH "
+		"link descriptor");
 	char target[256];
 	ssize_t length = readlinkat(net, "lo", target, sizeof(target) - 1);
 	CHECK(length > 0, "readlinkat(net, lo)");
@@ -470,6 +482,109 @@ test_chase(void)
 }
 
 
+//! Every property of a NUL-separated list must be one of the device's own.
+static int
+foreign_property(const char* properties, size_t length)
+{
+	for (size_t i = 0; i < length; i += strlen(properties + i) + 1) {
+		const char* p = properties + i;
+		if (strncmp(p, "INJECTED", 8) == 0 || strncmp(p, "DEVNAME=bogus", 13) == 0
+			|| strncmp(p, "ID_INPUT_KEYBOARD", 17) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+
+static void
+test_inject(void)
+{
+	int kernel = uevent_socket(1);
+	int udev = uevent_socket(2);
+	int pad = open("/dev/uinput", O_RDWR | O_CLOEXEC);
+	CHECK(pad >= 0, "open /dev/uinput");
+	CHECK(ioctl(pad, UI_SET_EVBIT, EV_KEY) == 0, "UI_SET_EVBIT");
+	CHECK(ioctl(pad, UI_SET_KEYBIT, BTN_SOUTH) == 0, "UI_SET_KEYBIT");
+	struct uinput_setup setup;
+	memset(&setup, 0, sizeof(setup));
+	setup.id.bustype = BUS_USB;
+	setup.id.vendor = 0x1209;
+	setup.id.product = 0x0002;
+	strcpy(setup.name, "x\"\nDEVNAME=bogus\nID_INPUT_KEYBOARD=1\rINJECTED=1\t");
+	CHECK(ioctl(pad, UI_DEV_SETUP, &setup) == 0, "UI_DEV_SETUP");
+	CHECK(ioctl(pad, UI_DEV_CREATE) == 0, "UI_DEV_CREATE");
+	char sysname[32] = "";
+	CHECK(ioctl(pad, UI_GET_SYSNAME(sizeof(sysname)), sysname) >= 0,
+		"UI_GET_SYSNAME");
+	int index = atoi(sysname + 5);
+	char inputPath[64], eventPath[80];
+	snprintf(inputPath, sizeof(inputPath), "/devices/virtual/input/input%d",
+		index);
+	snprintf(eventPath, sizeof(eventPath), "%s/event%d", inputPath, index);
+
+	char properties[4096];
+	size_t length;
+	CHECK(wait_uevent(kernel, "add", inputPath, 0, properties,
+		sizeof(properties), &length, NULL), "add %s", inputPath);
+	CHECK(!foreign_property(properties, length), "the name's variables "
+		"arrived (kernel format)");
+	CHECK(wait_uevent(udev, "add", inputPath, 1, properties,
+		sizeof(properties), &length, NULL), "udev add %s", inputPath);
+	CHECK(!foreign_property(properties, length), "the name's variables "
+		"arrived (udevd format)");
+
+	char path[128], text[4096];
+	snprintf(path, sizeof(path), "/sys/class/input/%s/uevent", sysname);
+	CHECK(read_text(path, text, sizeof(text)) > 0, "%s", path);
+	int lines = 0;
+	for (char* line = text; *line != '\0'; lines++) {
+		CHECK(strncmp(line, "DEVNAME=", 8) != 0
+			&& strncmp(line, "ID_INPUT", 8) != 0
+			&& strncmp(line, "INJECTED", 8) != 0, "uevent file line \"%.40s\"",
+			line);
+		char* end = strchr(line, '\n');
+		if (end == NULL)
+			break;
+		line = end + 1;
+	}
+	CHECK(ioctl(pad, UI_DEV_DESTROY) == 0, "UI_DEV_DESTROY");
+	close(pad);
+	close(kernel);
+	close(udev);
+	printf("inject\n");
+}
+
+
+static void
+test_netlink_cap(void)
+{
+	int fds[300];
+	int count = 0;
+	while (count < 300) {
+		int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+		if (fd < 0)
+			break;
+		fds[count++] = fd;
+	}
+	CHECK(count < 300, "%d netlink sockets in one team", count);
+	pid_t child = fork();
+	CHECK(child >= 0, "fork");
+	if (child == 0) {
+		// the parent's sockets are inherited and still open: the table
+		// must still have room for another team's
+		int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+		_exit(fd >= 0 ? 0 : 1);
+	}
+	int status = 0;
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status)
+		&& WEXITSTATUS(status) == 0, "another team could not open "
+		"NETLINK_ROUTE after %d sockets of one team", count);
+	for (int i = 0; i < count; i++)
+		close(fds[i]);
+	printf("nlcap\n");
+}
+
+
 int
 main(void)
 {
@@ -479,6 +594,8 @@ main(void)
 	test_net();
 	test_device();
 	test_readonly();
+	test_inject();
+	test_netlink_cap();
 	test_chase();
 	printf("ok\n");
 	return 0;

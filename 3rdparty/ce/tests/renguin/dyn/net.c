@@ -511,10 +511,14 @@ timeout_test(void)
 	struct timeval timeout = { 0, 100000 };
 	CHECK(name, setsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &timeout,
 		sizeof(timeout)) == 0, "SO_RCVTIMEO");
+	// all bits set first: the whole 64-bit tv_usec must be written (Haiku's
+	// is 32 bits with padding after it; PR #99 review)
 	struct timeval got;
+	memset(&got, 0xff, sizeof(got));
 	socklen_t length = sizeof(got);
 	CHECK(name, getsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &got, &length)
-		== 0 && got.tv_sec == 0 && got.tv_usec >= 90000
+		== 0 && length == sizeof(got) && got.tv_sec == 0
+		&& got.tv_usec >= 90000
 		&& got.tv_usec <= 110000, "get %ld.%06ld", (long)got.tv_sec,
 		(long)got.tv_usec);
 	char byte;
