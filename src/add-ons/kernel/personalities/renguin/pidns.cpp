@@ -737,8 +737,9 @@ view_locked(renguin_pidns* ns, int32 host)
 	if (entry != NULL)
 		return entry->reserved ? 0 : entry->local;
 	// A thread that has no number: since review fix round 2 threads are
-	// numbered when made (renguin_pidns_thread_created()); one made before
-	// its team was in the namespace is numbered now, if there is room.
+	// numbered when made (renguin_pidns_thread_created()) and teams enter a
+	// PID namespace only by fork, single-threaded, so this should not
+	// happen; it is logged, and the thread numbered now if there is room.
 	Thread* thread = Thread::Get(host);
 	if (thread == NULL)
 		return 0;
@@ -747,6 +748,11 @@ view_locked(renguin_pidns* ns, int32 host)
 	pid_entry* teamEntry = find_host_locked(ns, team);
 	if (teamEntry == NULL || teamEntry->dead)
 		return 0;
+	static int32 sLogged = 0;
+	if (atomic_add(&sLogged, 1) < 8) {
+		dprintf("renguin: pidns: thread %" B_PRId32 " of team %" B_PRId32
+			" had no number; numbered late\n", host, team);
+	}
 	entry = add_entry_locked(ns, host, team, -1, false);
 	return entry != NULL ? entry->local : 0;
 }
@@ -1254,15 +1260,25 @@ renguin_pidns_team_gone(team_id team, bool dying, bool neverStarted)
 
 
 void
-renguin_pidns_thread_gone(thread_id thread)
+renguin_pidns_thread_gone(team_id team, thread_id thread)
 {
 	if (atomic_get(&sNamespaceCount) == 0)
 		return;
 	MutexLocker locker(sLock);
-	for (renguin_pidns* ns = sLive; ns != NULL; ns = ns->live_next) {
-		pid_entry* entry = find_host_locked(ns, thread);
-		if (entry != NULL && !entry->is_team)
+	// its team's record holds its numbers at every level (PR A final
+	// review: no walk of every namespace)
+	team_record* record = record_of(team, false);
+	pid_entry* entry = record != NULL ? record->entries : NULL;
+	while (entry != NULL) {
+		pid_entry* next = entry->record_next;
+		if (!entry->is_team && entry->host == thread) {
+			bool last = next == NULL && record->children == NULL
+				&& record->entries == entry && entry->record_next == NULL;
 			remove_entry_locked(entry);
+			if (last || record_of(team, false) == NULL)
+				break;
+		}
+		entry = next;
 	}
 }
 
