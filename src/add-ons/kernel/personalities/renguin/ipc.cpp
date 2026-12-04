@@ -279,8 +279,9 @@ renguin_sys_shmctl(uint64 id, uint64 command, uint64 buffer)
 			linux.atime = haiku.shm_atime;
 			linux.dtime = haiku.shm_dtime;
 			linux.ctime = haiku.shm_ctime;
-			linux.cpid = haiku.shm_cpid;
-			linux.lpid = haiku.shm_lpid;
+			// R4 review: the pids as the caller's PID namespace numbers them
+			linux.cpid = renguin_pid_view(haiku.shm_cpid);
+			linux.lpid = renguin_pid_view(haiku.shm_lpid);
 			linux.nattch = haiku.shm_nattch;
 			if (renguin_copy_out(buffer, &linux, sizeof(linux)) != B_OK)
 				return -LX_EFAULT;
@@ -454,8 +455,11 @@ renguin_sys_semctl(uint64 id, uint64 number, uint64 command, uint64 argument)
 	uint64 userArgs = renguin_scratch_put(&scratch, &args, sizeof(args));
 	if (userArgs == 0)
 		return -LX_EFAULT;
-	return renguin_encode(_user_xsi_semctl((int)id, (int)number, haikuCommand,
-		(union semun*)(addr_t)userArgs));
+	int result = _user_xsi_semctl((int)id, (int)number, haikuCommand,
+		(union semun*)(addr_t)userArgs);
+	if (cmd == LX_GETPID && result > 0)
+		return renguin_pid_view(result);	// R4 review: the namespace's
+	return renguin_encode(result);
 }
 
 
@@ -533,8 +537,8 @@ renguin_sys_msgctl(uint64 id, uint64 command, uint64 buffer)
 	linux.ctime = haiku.msg_ctime;
 	linux.qnum = haiku.msg_qnum;
 	linux.qbytes = haiku.msg_qbytes;
-	linux.lspid = haiku.msg_lspid;
-	linux.lrpid = haiku.msg_lrpid;
+	linux.lspid = renguin_pid_view(haiku.msg_lspid);	// R4 review
+	linux.lrpid = renguin_pid_view(haiku.msg_lrpid);
 	if (renguin_copy_out(buffer, &linux, sizeof(linux)) != B_OK)
 		return -LX_EFAULT;
 	return 0;

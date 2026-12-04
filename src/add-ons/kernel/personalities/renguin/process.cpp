@@ -136,6 +136,10 @@ signal_status(status_t status)
 int64
 renguin_sys_getpid()
 {
+	// R4: the team's number in its PID namespace (its ID in the first)
+	renguin_team* data = renguin_current_team();
+	if (data != NULL && data->pidns != NULL)
+		return data->ns_pid;
 	return thread_get_current_thread()->team->id;
 }
 
@@ -143,13 +147,15 @@ renguin_sys_getpid()
 int64
 renguin_sys_gettid()
 {
-	return thread_get_current_thread()->id;
+	return renguin_self_tid(thread_get_current_thread());
 }
 
 
 int64
 renguin_sys_getppid()
 {
+	if (renguin_pidns_active())
+		return renguin_pid_parent_view();
 	return signal_status(_user_process_info(0, PARENT_ID));
 }
 
@@ -697,14 +703,89 @@ log_signal_send(const char* call, int64 target, int64 signal)
 }
 
 
+/*!	R4 review, finding 10: kill(0) and kill(-pgrp) of a confined team in
+	the first PID namespace: the group's Linux teams get the signal, its
+	native teams do not (EPERM if there were only those). Review fix round
+	2: \a group -1 is kill(-1): every Linux team but the caller.
+*/
+static int64
+kill_group_confined(team_id group, int haikuSignal, int linuxSignal)
+{
+	bool sent = false, refused = false;
+	team_id self = thread_get_current_thread()->team->id;
+	int32 cookie = 0;
+	team_info info;
+	while (get_next_team_info(&cookie, &info) == B_OK) {
+		if (info.team == self && group == -1)
+			continue;
+		Team* team = Team::Get(info.team);
+		if (team == NULL)
+			continue;
+		pid_t teamGroup;
+		{
+			TeamLocker teamLocker(team);
+			teamGroup = team->group_id;
+		}
+		bool member = group == -1 || teamGroup == group;
+		bool linux = renguin_is_linux_team(team);
+		team->ReleaseReference();
+		if (!member)
+			continue;
+		if (!linux) {
+			refused = true;
+			continue;
+		}
+		Signal signal(haikuSignal, SI_USER, B_OK,
+			thread_get_current_thread()->team->id);
+		if (send_signal_to_team_id(info.team, signal, B_CHECK_PERMISSION)
+				== B_OK) {
+			sent = true;
+		}
+	}
+	if (sent)
+		return 0;
+	return refused ? -LX_EPERM : -LX_ESRCH;
+}
+
+
 int64
 renguin_sys_kill(int64 pid, int64 signal)
 {
+	pid = (int32)pid;	// Linux's pid_t: the low 32 bits of the register
 	int haikuSignal = 0;
 	if (signal != 0) {
 		haikuSignal = renguin_signal_to_haiku((int)signal);
 		if (haikuSignal == 0)
 			return -LX_EINVAL;
+	}
+
+	// R4: inside a PID namespace, kill() reaches the namespace's teams
+	// only: a pid is its number there, and 0, -1 and -pgrp are the
+	// namespace's members (kill_something_info()). Its pid 1 drops what it
+	// has no handler for.
+	if (renguin_pidns_active()) {
+		log_signal_send("kill", pid, signal);
+		if (pid <= 0) {
+			return renguin_pidns_kill_many((int32)pid, haikuSignal,
+				(int)signal);
+		}
+		int32 host = renguin_pid_host((int32)pid);
+		if (host < 0)
+			return -LX_ESRCH;
+		pid = host;
+	}
+
+	// R4 review, finding 10: a confined team may not signal a native one
+	// (EPERM); pid 1's protection drops a signal quietly
+	if (pid > 0) {
+		int64 check = renguin_signal_target_check((team_id)pid, (int)signal);
+		if (check != 0)
+			return check == 1 ? 0 : check;
+	} else if (renguin_confined(renguin_current_confinement())) {
+		// review fix round 2: kill(-1) too reaches the Linux teams only
+		team_id group = pid == -1 ? -1 : pid == 0
+			? thread_get_current_thread()->team->group_id : -pid;
+		return kill_group_confined(group, haikuSignal, (int)signal);
 	}
 
 	// As in libroot's kill(): 0 means our own process group, which Haiku's
@@ -721,6 +802,8 @@ renguin_sys_kill(int64 pid, int64 signal)
 int64
 renguin_sys_tgkill(int64 tgid, int64 tid, int64 signal)
 {
+	tgid = (int32)tgid;
+	tid = (int32)tid;
 	if (tid <= 0 || (tgid <= 0 && tgid != -1))
 		return -LX_EINVAL;
 
@@ -732,6 +815,32 @@ renguin_sys_tgkill(int64 tgid, int64 tid, int64 signal)
 	}
 
 	log_signal_send(tgid == -1 ? "tkill" : "tgkill", tid, signal);
+
+	// R4: both IDs are numbers of the caller's PID namespace
+	if (renguin_pidns_active()) {
+		int32 hostThread = renguin_pid_host((int32)tid);
+		if (hostThread < 0)
+			return -LX_ESRCH;
+		if (tgid != -1) {
+			int32 hostTeam = renguin_pid_host((int32)tgid);
+			if (hostTeam < 0)
+				return -LX_ESRCH;
+			tgid = hostTeam;
+		}
+		tid = hostThread;
+	}
+	{
+		// R4 review: pid 1's protection, and a confined team may not
+		// signal a native one (finding 10)
+		Thread* target = Thread::Get((thread_id)tid);
+		if (target == NULL)
+			return -LX_ESRCH;
+		team_id targetTeam = target->team->id;
+		target->ReleaseReference();
+		int64 check = renguin_signal_target_check(targetTeam, (int)signal);
+		if (check != 0)
+			return check == 1 ? 0 : check;
+	}
 
 	// tgkill checks that the thread is in the given thread group; tkill
 	// (tgid == -1) does not.

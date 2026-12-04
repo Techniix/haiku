@@ -188,7 +188,11 @@ renguin_sys_timer_create(uint64 clockId, uint64 eventPointer,
 			event.sigev_notify = SIGEV_SIGNAL;
 			event.sigev_signo = haikuSignal;
 			if (linuxEvent.sigev_notify == LX_SIGEV_THREAD_ID) {
-				thread = linuxEvent.un.tid;
+				// R4 review: the TID is a number of the caller's PID
+				// namespace (glibc's SIGEV_THREAD helper thread)
+				thread = renguin_pid_host(linuxEvent.un.tid);
+				if (thread < 0)
+					return -LX_EINVAL;
 				Thread* target = Thread::Get(thread);
 				if (target == NULL)
 					return -LX_EINVAL;

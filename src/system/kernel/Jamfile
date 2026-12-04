@@ -64,6 +64,7 @@ KernelMergeObject kernel_core.o :
 	event_queue.cpp
 	eventfd.cpp
 	inotify.cpp
+	pidfd.cpp
 	signalfd.cpp
 	timerfd.cpp
 

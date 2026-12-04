@@ -761,7 +761,7 @@ renguin_sys_unshare(uint64 flags)
 	if ((flags & LX_CLONE_NEWNS) != 0)
 		flags |= LX_CLONE_FS;
 	if ((flags & (LX_CLONE_NEWUTS | LX_CLONE_NEWIPC
-			| LX_CLONE_NEWNET | LX_CLONE_NEWPID | LX_CLONE_NEWCGROUP
+			| LX_CLONE_NEWNET | LX_CLONE_NEWCGROUP
 			| LX_CLONE_NEWTIME | LX_CLONE_SYSVSEM)) != 0) {
 		return -LX_EINVAL;
 	}
@@ -772,23 +772,39 @@ renguin_sys_unshare(uint64 flags)
 	if (data == NULL)
 		return -LX_EINVAL;
 	Thread* thread = thread_get_current_thread();
-	{
+	// R4: CLONE_NEWPID implies nothing (Linux's check_unshare_flags()), so
+	// a thread of a multi-threaded team may use it alone
+	if ((flags & ~(uint64)LX_CLONE_NEWPID) != 0) {
 		MutexLocker locker(data->lock);
 		if (!renguin_team_single_threaded_locked(thread->team, data))
 			return -LX_EINVAL;
 	}
-	if ((flags & (LX_CLONE_NEWUSER | LX_CLONE_NEWNS)) == 0)
+	if ((flags & (LX_CLONE_NEWUSER | LX_CLONE_NEWNS | LX_CLONE_NEWPID))
+			== 0) {
 		return 0;
+	}
+	// R4: a second CLONE_NEWPID before the first namespace's pid 1 exists
+	// is EINVAL (copy_pid_ns()), checked first so that a refused call
+	// changes nothing
+	if ((flags & LX_CLONE_NEWPID) != 0 && !renguin_pidns_children_own())
+		return -LX_EINVAL;
 
 	// R3a: CLONE_NEWNS needs CAP_SYS_ADMIN in the caller's user namespace;
 	// with CLONE_NEWUSER that is the new one, whose creator has it (Linux's
 	// unshare_userns() comes first, unshare_nsproxy_namespaces() checks
 	// with the new credentials). Without it, the check comes first, so a
-	// refused call changes nothing.
+	// refused call changes nothing. R4: the same for CLONE_NEWPID.
 	if ((flags & LX_CLONE_NEWUSER) == 0) {
 		if (!renguin_userns_capable(LX_CAP_SYS_ADMIN, data->userns))
 			return -LX_EPERM;
-		return renguin_mntns_unshare(false);
+		if ((flags & LX_CLONE_NEWNS) != 0) {
+			int64 result = renguin_mntns_unshare(false);
+			if (result != 0)
+				return result;
+		}
+		if ((flags & LX_CLONE_NEWPID) != 0)
+			return renguin_pidns_unshare();
+		return 0;
 	}
 
 	ns_creds c;
@@ -806,8 +822,13 @@ renguin_sys_unshare(uint64 flags)
 	renguin_userns_put(ns);
 	if (status != B_OK)
 		return -LX_ENOMEM;
-	if ((flags & LX_CLONE_NEWNS) != 0)
-		return renguin_mntns_unshare(true);
+	if ((flags & LX_CLONE_NEWNS) != 0) {
+		int64 result = renguin_mntns_unshare(true);
+		if (result != 0)
+			return result;
+	}
+	if ((flags & LX_CLONE_NEWPID) != 0)
+		return renguin_pidns_unshare();
 	return 0;
 }
 
@@ -820,7 +841,8 @@ enum handle_kind {
 	HANDLE_GID_MAP,
 	HANDLE_SETGROUPS,
 	HANDLE_NS_USER,
-	HANDLE_NS_MNT		// R3a: /proc/<pid>/ns/mnt
+	HANDLE_NS_MNT,		// R3a: /proc/<pid>/ns/mnt
+	HANDLE_NS_PID		// R4: /proc/<pid>/ns/pid and pid_for_children
 };
 
 /*!	What Linux keeps with an open map, setgroups or ns/user file: the
@@ -838,6 +860,8 @@ struct renguin_userns_handle {
 	ns_creds		opener;		// with a reference to its namespace
 	renguin_mntns*	mntns;		// R3a: HANDLE_NS_MNT's, with a reference
 								// (NULL: the first table)
+	renguin_pidns*	pidns;		// R4: HANDLE_NS_PID's, with a reference
+								// (NULL: the first namespace)
 };
 
 typedef renguin_userns_handle proc_handle;
@@ -856,6 +880,7 @@ new_handle(uint8 kind, renguin_userns* ns, const ns_creds& opener)
 	handle->opener = opener;
 	handle->opener.ns = renguin_userns_acquire(opener.ns);
 	handle->mntns = NULL;
+	handle->pidns = NULL;
 	return handle;
 }
 
@@ -866,6 +891,7 @@ renguin_userns_handle_free(proc_handle* handle)
 	renguin_userns_put(handle->ns);
 	put_creds(&handle->opener);
 	renguin_mntns_put(handle->mntns);
+	renguin_pidns_put(handle->pidns);
 	free(handle);
 }
 
@@ -934,6 +960,9 @@ renguin_userns_proc_open(team_id pid, const char* name, uint64 flags,
 		kind = HANDLE_NS_USER;
 	else if (strcmp(name, "ns/mnt") == 0)
 		kind = HANDLE_NS_MNT;
+	else if (strcmp(name, "ns/pid") == 0
+		|| strcmp(name, "ns/pid_for_children") == 0)
+		kind = HANDLE_NS_PID;
 	else
 		return -LX_ENOENT;
 	if ((flags & LX_O_DIRECTORY) != 0)
@@ -962,6 +991,39 @@ renguin_userns_proc_open(team_id pid, const char* name, uint64 flags,
 		char link[48];
 		snprintf(link, sizeof(link), "mnt:[%u]",
 			renguin_mntns_inode(handle->mntns));
+		int64 result = renguin_proc_content_fd("", 0, LX_O_RDONLY,
+			closeOnExec, &st, link, NULL, handle);
+		if (result < 0)
+			renguin_userns_handle_free(handle);
+		return result;
+	}
+
+	if (kind == HANDLE_NS_PID) {
+		// R4: an nsfs file of the team's PID namespace, or the one its
+		// children are made in, for setns()
+		if (access != LX_O_RDONLY)
+			return -LX_EACCES;
+		if (!renguin_may_read_team(pid))
+			return -LX_EACCES;
+		bool forChildren = strcmp(name, "ns/pid_for_children") == 0;
+		ns_creds opener;
+		current_creds(&opener);
+		proc_handle* handle = new_handle(kind, NULL, opener);
+		put_creds(&opener);
+		if (handle == NULL)
+			return -LX_ENOMEM;
+		bool missing;
+		handle->pidns = renguin_pidns_acquire_of(pid, forChildren, &missing);
+		if (missing) {
+			renguin_userns_handle_free(handle);
+			return -LX_ENOENT;
+		}
+		struct stat st;
+		ns_stat(NULL, &st);
+		st.st_ino = renguin_pidns_inode(handle->pidns);
+		char link[48];
+		snprintf(link, sizeof(link), "pid:[%u]",
+			renguin_pidns_inode(handle->pidns));
 		int64 result = renguin_proc_content_fd("", 0, LX_O_RDONLY,
 			closeOnExec, &st, link, NULL, handle);
 		if (result < 0)
@@ -1039,6 +1101,17 @@ renguin_userns_proc_open(team_id pid, const char* name, uint64 flags,
 bool
 renguin_userns_proc_stat(team_id pid, const char* kind, struct stat* st)
 {
+	if (strcmp(kind, "pid") == 0 || strcmp(kind, "pid_for_children") == 0) {
+		bool missing;
+		renguin_pidns* pidns = renguin_pidns_acquire_of(pid,
+			strcmp(kind, "pid_for_children") == 0, &missing);
+		if (missing)
+			return false;
+		ns_stat(NULL, st);
+		st->st_ino = renguin_pidns_inode(pidns);
+		renguin_pidns_put(pidns);
+		return true;
+	}
 	if (strcmp(kind, "mnt") == 0) {
 		renguin_mntns* mntns = renguin_mntns_acquire_of(pid);
 		ns_stat(NULL, st);
@@ -1059,6 +1132,17 @@ renguin_userns_ns_link(team_id pid, const char* kind, char* target,
 {
 	if (!renguin_may_read_team(pid))
 		return -LX_EACCES;
+	if (strcmp(kind, "pid") == 0 || strcmp(kind, "pid_for_children") == 0) {
+		// Linux shows both as "pid:[inode]"
+		bool missing;
+		renguin_pidns* pidns = renguin_pidns_acquire_of(pid,
+			strcmp(kind, "pid_for_children") == 0, &missing);
+		if (missing)
+			return -LX_ENOENT;
+		snprintf(target, size, "pid:[%u]", renguin_pidns_inode(pidns));
+		renguin_pidns_put(pidns);
+		return 0;
+	}
 	if (strcmp(kind, "mnt") == 0) {
 		renguin_mntns* mntns = renguin_mntns_acquire_of(pid);
 		snprintf(target, size, "mnt:[%u]", renguin_mntns_inode(mntns));
@@ -1442,6 +1526,39 @@ renguin_sys_setns(int fd, int type)
 		put_fd(descriptor);
 		int64 result = setns_mnt(target, type);
 		renguin_mntns_put(target);
+		return result;
+	}
+	if (handle->kind == HANDLE_NS_PID) {
+		// R4: pidns_install(): CAP_SYS_ADMIN over the namespace's owner and
+		// in the caller's own user namespace; then the caller's
+		// pid_for_children becomes it (renguin_pidns_join() checks that it
+		// is the caller's namespace or one below)
+		renguin_pidns* target = renguin_pidns_acquire(handle->pidns);
+		put_fd(descriptor);
+		renguin_team* data = renguin_current_team();
+		Thread* thread = thread_get_current_thread();
+		int64 result = 0;
+		if (type != 0 && type != LX_CLONE_NEWPID)
+			result = -LX_EINVAL;
+		else if (data == NULL)
+			result = -LX_EINVAL;
+		else {
+			// R4 review, finding 1: from a single-threaded team only, as
+			// for a user namespace (a deviation: Linux allows it), so that
+			// no other thread forks while pid_for_children changes
+			MutexLocker locker(data->lock);
+			if (!renguin_team_single_threaded_locked(thread->team, data))
+				result = -LX_EINVAL;
+		}
+		if (result != 0) {
+			// refused above
+		} else if (!renguin_userns_capable(LX_CAP_SYS_ADMIN,
+				renguin_pidns_owner(target))
+			|| !renguin_userns_capable(LX_CAP_SYS_ADMIN, data->userns)) {
+			result = -LX_EPERM;
+		} else
+			result = renguin_pidns_join(target);
+		renguin_pidns_put(target);
 		return result;
 	}
 	if (handle->kind != HANDLE_NS_USER) {

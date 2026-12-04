@@ -1,0 +1,1419 @@
+/*
+ * Copyright 2026, Renga contributors.
+ * Distributed under the terms of the MIT License.
+ *
+ * The namespace kinds of R4 (batch 17; docs/design/renguin-security-model.md
+ * section 4.4): one part per check, setns() through /proc/<pid>/ns/<kind>. Static
+ * glibc program, as libc-userns (R2) and libc-mountns (R3). One line per
+ * part, then "ok"; each part runs in fork()ed children inside a user
+ * namespace of their own (unshare(CLONE_NEWUSER), the caller mapped to 0).
+ * The expectations were written from the Linux 6.1 sources
+ * (kernel/pid_namespace.c: create_pid_namespace(), zap_pid_ns_processes(),
+ * pidns_install(); kernel/pid.c; kernel/signal.c: kill_something_info(),
+ * sig_task_ignored(); kernel/fork.c: copy_process(), copy_pid_ns via
+ * kernel/nsproxy.c) and checked by running this program natively on a
+ * Linux host as an unprivileged user ("libc-ns --host"). "--only <part>"
+ * runs one part.
+ *
+ * PID namespaces (PR A of R4):
+ *  pid_unshare    unshare(CLONE_NEWPID): the caller keeps its pid; its
+ *                 ns/pid_for_children is ENOENT until the namespace has its
+ *                 pid 1, then differs from ns/pid ("pid:[inode]", the
+ *                 inode stat() gives); its first child is pid 1 there
+ *                 (getpid, gettid 1, getppid 0), whose ns/pid is the
+ *                 caller's pid_for_children; that child's child is pid 2
+ *                 (getppid 1); wait*() inside names it 2 (waitpid's result,
+ *                 waitid's si_pid, SIGCHLD's si_pid); the caller waits for
+ *                 its child by its own number; a second unshare(CLONE_NEWPID)
+ *                 is EINVAL
+ *  pid_isolation  inside: a pid from outside does not exist (kill, getpgid,
+ *                 sched_getaffinity, pidfd_open ESRCH; waitpid ECHILD);
+ *                 kill(-1) reaches the namespace's other teams but neither
+ *                 pid 1 nor any team outside
+ *  pid_init       pid 1 inside drops SIGTERM and SIGKILL sent from inside
+ *                 (no handler), gets SIGUSR1 it handles; SIGKILL from
+ *                 outside ends it
+ *  pid_zap        when pid 1 exits, the namespace's other teams end
+ *                 (SIGKILL); a later fork() into it is ENOMEM
+ *  pid_proc       a proc mounted inside lists the namespace's teams only, by
+ *                 their numbers: self is "1", <pid>/status Pid and PPid,
+ *                 <pid>/stat's ppid, task/ with a second thread
+ *  pid_tid        threads inside have the namespace's numbers: gettid() of a
+ *                 second thread, tgkill() to it, its task/ entry
+ *  pid_setns      setns() through /proc/<pid>/ns/pid by a team outside: with
+ *                 the user namespace first, CLONE_NEWNS is EINVAL,
+ *                 CLONE_NEWPID changes only pid_for_children; its next child
+ *                 is the namespace's next number (getppid 0); a namespace
+ *                 above the caller's is EINVAL
+ *  pid_clone      clone() and clone3() with CLONE_NEWPID: the child is pid 1;
+ *                 with CLONE_THREAD EINVAL
+ *  pid_errors     unshare(CLONE_NEWPID) without CAP_SYS_ADMIN EPERM
+ *
+ * Regressions of the PR A review (R4 review fix round):
+ *  fix_threads    unshare(CLONE_NEWPID) while another thread forks in a
+ *                 loop (no crash, the forks keep working); setns(CLONE_NEWPID)
+ *                 from a multi-threaded team EINVAL (Renguin only: a
+ *                 deviation, Linux allows it)
+ *  fix_sigign     a parent that ignores SIGCHLD forks more children inside
+ *                 than a namespace has numbers (4096 on Renguin): their
+ *                 numbers come back, no fork fails
+ *  fix_sigqueue   rt_sigqueueinfo() and rt_tgsigqueueinfo() of SIGKILL to
+ *                 pid 1 from inside, with a negative si_code: dropped
+ *  fix_timer      a SIGEV_THREAD timer inside (glibc's SIGEV_THREAD_ID to its
+ *                 helper thread, by the namespace's number) fires
+ *  fix_ids        F_GETLK's l_pid, shmctl IPC_STAT's cpid and lpid are the
+ *                 namespace's numbers
+ *  native_signal  (Renguin only) a confined team (no_new_privs) signalling a
+ *                 native team: kill(), tgkill(), rt_sigqueueinfo() EPERM
+ *
+ * Regressions of the second review of PR A (review fix round 2):
+ *  thread_storm   threads made inside a PID namespace until creation fails:
+ *                 every one has a TID of the namespace (never 0, all
+ *                 different), and the failure is EAGAIN. Renguin's cap
+ *                 (32768 numbers) is above Haiku's thread limit, so the
+ *                 storm ends at that limit
+ *  kill_all       (Renguin only) kill(-1) of a confined team in the first
+ *                 PID namespace reaches the other Linux teams (a sibling
+ *                 that counts SIGUSR2) and no native team (the run goes on)
+ *  depth          nested PID namespaces until the limit: how many, and the
+ *                 errno (Linux: 32 below the first, ENOSPC; a host that
+ *                 runs the test inside PID namespaces of its own, as WSL2
+ *                 does, shows fewer)
+ */
+
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/shm.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef CLONE_NEWPID
+#define CLONE_NEWPID 0x20000000
+#endif
+#ifndef SYS_clone3
+#define SYS_clone3 435
+#endif
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+
+struct clone_args_ {
+	uint64_t flags, pidfd, child_tid, parent_tid, exit_signal, stack,
+		stack_size, tls, set_tid, set_tid_size, cgroup;
+};
+
+static int sHost;
+static const char* sOnly;
+static const char* sPart;
+static int sPartFailures;
+static int sFailures;
+static int sChildFailures;
+static char sBase[4096];
+
+
+// #pragma mark - helpers
+
+
+static long
+call(long result)
+{
+	return result == -1 ? -errno : result;
+}
+
+
+static void
+cexpect(long result, long want, const char* what)
+{
+	if (result != want) {
+		printf("FAIL %s: %s gave %ld, want %ld\n", sPart, what, result, want);
+		fflush(stdout);
+		sChildFailures++;
+	}
+}
+
+
+static void
+cexpect_true(int condition, const char* what)
+{
+	if (!condition) {
+		printf("FAIL %s: %s\n", sPart, what);
+		fflush(stdout);
+		sChildFailures++;
+	}
+}
+
+
+//! Waits for \a pid at most 90 s; -1 if it did not end
+static int
+wait_status(pid_t pid)
+{
+	int status;
+	for (int i = 0; i < 9000; i++) {
+		pid_t result = waitpid(pid, &status, WNOHANG);
+		if (result == pid)
+			return status;
+		if (result < 0)
+			return -1;
+		usleep(10000);
+	}
+	kill(pid, SIGKILL);
+	waitpid(pid, &status, 0);
+	return -1;
+}
+
+
+//! Runs \a function in a fork()ed child; its failures count for the part
+static void
+run_part(const char* part, void (*function)(void))
+{
+	if (sOnly != NULL && strcmp(sOnly, part) != 0)
+		return;
+	sPart = part;
+	sPartFailures = 0;
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		function();
+		fflush(stdout);
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	int status = pid < 0 ? -1 : wait_status(pid);
+	if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		if (status == -1 || !WIFEXITED(status))
+			printf("FAIL %s: child status %#x\n", sPart, status);
+		sPartFailures++;
+	}
+	if (sPartFailures == 0)
+		printf("%s\n", sPart);
+	else
+		printf("FAIL %s\n", sPart);
+	fflush(stdout);
+	sFailures += sPartFailures;
+}
+
+
+//! A child that runs \a function and exits with its failures
+static pid_t
+spawn(void (*function)(void* cookie), void* cookie)
+{
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		function(cookie);
+		fflush(stdout);
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	return pid;
+}
+
+
+static void
+expect_child(pid_t pid, const char* what)
+{
+	int status = pid < 0 ? -1 : wait_status(pid);
+	if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		printf("FAIL %s: %s: status %#x\n", sPart, what, status);
+		fflush(stdout);
+		sChildFailures++;
+	}
+}
+
+
+static int
+write_proc(const char* path, const char* text)
+{
+	int fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	ssize_t length = strlen(text);
+	int result = write(fd, text, length) == length ? 0 : -errno;
+	close(fd);
+	return result;
+}
+
+
+//! unshare(CLONE_NEWUSER | \a extra), the caller's IDs mapped to 0
+static int
+enter_user_namespace(int extra)
+{
+	uid_t uid = getuid();
+	gid_t gid = getgid();
+	if (unshare(CLONE_NEWUSER | extra) != 0)
+		return -errno;
+	char map[64];
+	snprintf(map, sizeof(map), "0 %u 1", (unsigned)uid);
+	int result = write_proc("/proc/self/uid_map", map);
+	if (result != 0)
+		return result;
+	result = write_proc("/proc/self/setgroups", "deny");
+	if (result != 0 && result != -EPERM)
+		return result;
+	snprintf(map, sizeof(map), "0 %u 1", (unsigned)gid);
+	return write_proc("/proc/self/gid_map", map);
+}
+
+
+/*!	Whether the namespaces were made; a part goes no further without them
+	(kill(-1) outside a PID namespace would reach every team of the user).
+*/
+static int
+entered(int result)
+{
+	cexpect(result, 0, "unshare() and the maps");
+	return result == 0;
+}
+
+
+//! The inode of /proc/<who>/ns/<kind>, or -errno
+static long
+ns_inode(const char* who, const char* kind)
+{
+	char path[128];
+	snprintf(path, sizeof(path), "/proc/%s/ns/%s", who, kind);
+	struct stat st;
+	if (stat(path, &st) != 0)
+		return -errno;
+	char link[64];
+	ssize_t length = readlink(path, link, sizeof(link) - 1);
+	if (length < 0)
+		return -errno;
+	link[length] = '\0';
+	char want[64];
+	snprintf(want, sizeof(want), "pid:[%lu]", (unsigned long)st.st_ino);
+	if (strcmp(link, want) != 0) {
+		printf("FAIL %s: %s is \"%s\", stat says %lu\n", sPart, path, link,
+			(unsigned long)st.st_ino);
+		sChildFailures++;
+	}
+	return (long)st.st_ino;
+}
+
+
+//! The value of a "Key:\t<number>" line of a /proc status file, or -errno
+static long
+status_field(const char* path, const char* key)
+{
+	FILE* file = fopen(path, "re");
+	if (file == NULL)
+		return -errno;
+	char line[256];
+	long value = -1000;
+	size_t length = strlen(key);
+	while (fgets(line, sizeof(line), file) != NULL) {
+		if (strncmp(line, key, length) == 0 && line[length] == ':') {
+			value = strtol(line + length + 1, NULL, 10);
+			break;
+		}
+	}
+	fclose(file);
+	return value;
+}
+
+
+static void
+sleep_ms(int ms)
+{
+	struct timespec time = { ms / 1000, (ms % 1000) * 1000000L };
+	nanosleep(&time, NULL);
+}
+
+
+static volatile sig_atomic_t sSignals;
+static volatile pid_t sSignalSender;
+static volatile pid_t sSignalTid;
+
+
+static void
+count_signal(int signal, siginfo_t* info, void* context)
+{
+	sSignals++;
+	sSignalSender = info->si_pid;
+	sSignalTid = (pid_t)syscall(SYS_gettid);
+}
+
+
+static void
+handle(int signal)
+{
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = count_signal;
+	action.sa_flags = SA_SIGINFO | SA_RESTART;
+	sigaction(signal, &action, NULL);
+}
+
+
+// #pragma mark - pid_unshare
+
+
+static void
+grandchild_exit_7(void* cookie)
+{
+	cexpect(getpid(), 2, "getpid() of the second team");
+	cexpect(getppid(), 1, "its getppid()");
+	_exit(7);
+}
+
+
+static int sPipe[2];
+
+
+static void
+first_child(void* cookie)
+{
+	long childrenInode = 0;
+	if (read(sPipe[0], &childrenInode, sizeof(childrenInode))
+			!= sizeof(childrenInode)) {
+		sChildFailures++;
+	}
+	cexpect(getpid(), 1, "getpid() of the first child");
+	cexpect(syscall(SYS_gettid), 1, "its gettid()");
+	cexpect(getppid(), 0, "its getppid()");
+	cexpect(ns_inode("self", "pid"), childrenInode,
+		"its ns/pid (the parent's pid_for_children)");
+	cexpect(ns_inode("self", "pid_for_children"), childrenInode,
+		"its pid_for_children");
+
+	pid_t pid = spawn(grandchild_exit_7, NULL);
+	cexpect(pid, 2, "fork() inside");
+	siginfo_t info;
+	memset(&info, 0, sizeof(info));
+	cexpect(call(waitid(P_PID, 2, &info, WEXITED | WNOWAIT)), 0,
+		"waitid(P_PID, 2, WNOWAIT)");
+	cexpect(info.si_pid, 2, "its si_pid");
+	cexpect(info.si_status, 7, "its si_status");
+	int status;
+	cexpect(waitpid(2, &status, 0), 2, "waitpid(2)");
+	cexpect(WIFEXITED(status) && WEXITSTATUS(status) == 7, 1, "its status");
+	cexpect(call(waitpid(2, &status, WNOHANG)), -ECHILD,
+		"waitpid(2) once it has been waited for");
+}
+
+
+static void
+part_pid_unshare(void)
+{
+	if (!entered(enter_user_namespace(0)))
+		return;
+	pid_t self = getpid();
+	long before = ns_inode("self", "pid");
+	cexpect(call(unshare(CLONE_NEWPID)), 0, "unshare(CLONE_NEWPID)");
+	cexpect(getpid(), self, "getpid() after unshare()");
+	cexpect(ns_inode("self", "pid"), before, "ns/pid after unshare()");
+	// pidns_for_children_get(): no link until the namespace has its pid 1
+	cexpect(ns_inode("self", "pid_for_children"), -ENOENT,
+		"pid_for_children before the first child");
+	if (pipe(sPipe) != 0)
+		sChildFailures++;
+	pid_t pid = spawn(first_child, NULL);
+	cexpect_true(pid > 1, "fork() gives the child's outer pid");
+	long children = ns_inode("self", "pid_for_children");
+	cexpect_true(children > 0 && children != before,
+		"pid_for_children is a new namespace");
+	if (write(sPipe[1], &children, sizeof(children)) != sizeof(children))
+		sChildFailures++;
+	cexpect(call(unshare(CLONE_NEWPID)), -EINVAL,
+		"a second unshare(CLONE_NEWPID)");
+	expect_child(pid, "the first child, waited for by its outer pid");
+}
+
+
+// #pragma mark - pid_isolation
+
+
+static void
+sibling_waits_for_signal(void* cookie)
+{
+	handle(SIGUSR2);
+	char byte = 'r';
+	if (write(sPipe[1], &byte, 1) != 1)
+		sChildFailures++;
+	for (int i = 0; i < 500 && sSignals == 0; i++)
+		sleep_ms(10);
+	cexpect(sSignals, 1, "SIGUSR2 from kill(-1) inside");
+	cexpect(sSignalSender, 3, "its si_pid");
+}
+
+
+static void
+kills_everyone(void* cookie)
+{
+	cexpect(call(kill(-1, SIGUSR2)), 0, "kill(-1, SIGUSR2)");
+}
+
+
+static void
+inside_isolation(void* cookie)
+{
+	pid_t outside = (pid_t)(intptr_t)cookie;
+	cexpect(call(kill(outside, 0)), -ESRCH, "kill() of a pid outside");
+	cexpect(call(getpgid(outside)), -ESRCH, "getpgid() of a pid outside");
+	cpu_set_t set;
+	cexpect(call(sched_getaffinity(outside, sizeof(set), &set)), -ESRCH,
+		"sched_getaffinity() of a pid outside");
+	cexpect(call(syscall(SYS_pidfd_open, outside, 0)), -ESRCH,
+		"pidfd_open() of a pid outside");
+	int status;
+	cexpect(call(waitpid(outside, &status, WNOHANG)), -ECHILD,
+		"waitpid() of a pid outside");
+
+	// kill(-1) from pid 3 reaches pid 2, not pid 1 (no handler: it would
+	// be ignored anyway; it has one here), and nothing outside
+	handle(SIGUSR2);
+	if (pipe(sPipe) != 0)
+		sChildFailures++;
+	pid_t sibling = spawn(sibling_waits_for_signal, NULL);
+	char byte;
+	if (read(sPipe[0], &byte, 1) != 1)
+		sChildFailures++;
+	pid_t killer = spawn(kills_everyone, NULL);
+	cexpect(killer, 3, "the third team");
+	expect_child(killer, "kill(-1)");
+	expect_child(sibling, "the team kill(-1) reached");
+	sleep_ms(100);
+	cexpect(sSignals, 0, "kill(-1) inside reached pid 1");
+}
+
+
+static void
+part_pid_isolation(void)
+{
+	handle(SIGUSR2);
+	if (!entered(enter_user_namespace(CLONE_NEWPID)))
+		return;
+	pid_t pid = spawn(inside_isolation, (void*)(intptr_t)getpid());
+	expect_child(pid, "the checks inside");
+	sleep_ms(100);
+	cexpect(sSignals, 0, "kill(-1) inside reached a team outside");
+}
+
+
+// #pragma mark - pid_init
+
+
+static void
+signals_pid_1(void* cookie)
+{
+	cexpect(call(kill(1, SIGTERM)), 0, "kill(1, SIGTERM) inside");
+	cexpect(call(kill(1, SIGKILL)), 0, "kill(1, SIGKILL) inside");
+	cexpect(call(kill(1, SIGUSR1)), 0, "kill(1, SIGUSR1) inside");
+}
+
+
+static void
+init_signals(void* cookie)
+{
+	handle(SIGUSR1);
+	pid_t pid = spawn(signals_pid_1, NULL);
+	expect_child(pid, "the sender");
+	for (int i = 0; i < 300 && sSignals == 0; i++)
+		sleep_ms(10);
+	// still here after SIGTERM and SIGKILL
+	cexpect(sSignals, 1, "SIGUSR1, which pid 1 handles");
+	cexpect(sSignalSender, 2, "its si_pid");
+}
+
+
+static void
+init_waits(void* cookie)
+{
+	for (;;)
+		pause();
+}
+
+
+static void
+part_pid_init(void)
+{
+	// SIGKILL from outside, in a namespace of its own
+	pid_t pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		if (!entered(enter_user_namespace(CLONE_NEWPID)))
+			_exit(1);
+		pid_t init = spawn(init_waits, NULL);
+		sleep_ms(100);
+		cexpect(call(kill(init, SIGKILL)), 0, "SIGKILL from outside");
+		int status = wait_status(init);
+		cexpect(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, 1,
+			"pid 1 ended by SIGKILL from outside");
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	expect_child(pid, "SIGKILL from outside");
+
+	if (!entered(enter_user_namespace(CLONE_NEWPID)))
+		return;
+	pid = spawn(init_signals, NULL);
+	expect_child(pid, "pid 1 after the signals");
+}
+
+
+// #pragma mark - pid_zap
+
+
+static void
+sleeps_holding_pipe(void* cookie)
+{
+	close(sPipe[0]);
+	for (;;)
+		pause();
+}
+
+
+static void
+init_leaves_child(void* cookie)
+{
+	pid_t pid = spawn(sleeps_holding_pipe, NULL);
+	cexpect(pid, 2, "the second team");
+	close(sPipe[1]);
+	sleep_ms(100);
+	_exit(sChildFailures > 0 ? 1 : 0);
+}
+
+
+static void
+part_pid_zap(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWPID)))
+		return;
+	if (pipe(sPipe) != 0)
+		sChildFailures++;
+	pid_t pid = spawn(init_leaves_child, NULL);
+	close(sPipe[1]);
+	expect_child(pid, "pid 1");
+	// the second team ends with pid 1: its end of the pipe closes
+	int flags = fcntl(sPipe[0], F_GETFL);
+	fcntl(sPipe[0], F_SETFL, flags | O_NONBLOCK);
+	long result = -EAGAIN;
+	for (int i = 0; i < 500 && result == -EAGAIN; i++) {
+		char byte;
+		result = call(read(sPipe[0], &byte, 1));
+		if (result == -EAGAIN)
+			sleep_ms(10);
+	}
+	cexpect(result, 0, "the second team's end of the pipe (EOF)");
+	cexpect(call(fork()), -ENOMEM, "fork() into a namespace without pid 1");
+}
+
+
+// #pragma mark - pid_proc
+
+
+static void*
+thread_sleeps(void* cookie)
+{
+	*(pid_t*)cookie = (pid_t)syscall(SYS_gettid);
+	for (;;)
+		pause();
+	return NULL;
+}
+
+
+static void
+proc_second(void* cookie)
+{
+	close(sPipe[0]);
+	char byte = 'r';
+	if (write(sPipe[1], &byte, 1) != 1)
+		sChildFailures++;
+	for (;;)
+		pause();
+}
+
+
+static void
+proc_inside(void* cookie)
+{
+	char proc[4200];
+	snprintf(proc, sizeof(proc), "%s/proc", sBase);
+	cexpect(call(mount("none", "/", NULL, MS_REC | MS_PRIVATE, NULL)), 0,
+		"making the mounts private");
+	cexpect(call(mount("proc", proc, "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+		NULL)), 0, "mount(proc)");
+
+	if (pipe(sPipe) != 0)
+		sChildFailures++;
+	pid_t second = spawn(proc_second, NULL);
+	char byte;
+	if (read(sPipe[0], &byte, 1) != 1)
+		sChildFailures++;
+	cexpect(second, 2, "the second team");
+	pid_t tid = 0;
+	pthread_t thread;
+	pthread_create(&thread, NULL, thread_sleeps, &tid);
+	for (int i = 0; i < 100 && tid == 0; i++)
+		sleep_ms(10);
+
+	char path[4300], link[64];
+	snprintf(path, sizeof(path), "%s/self", proc);
+	ssize_t length = readlink(path, link, sizeof(link) - 1);
+	link[length > 0 ? length : 0] = '\0';
+	cexpect_true(strcmp(link, "1") == 0, "proc/self is \"1\"");
+
+	int count = 0, large = 0;
+	DIR* dir = opendir(proc);
+	if (dir != NULL) {
+		struct dirent* entry;
+		while ((entry = readdir(dir)) != NULL) {
+			char* end;
+			long pid = strtol(entry->d_name, &end, 10);
+			if (*end != '\0' || end == entry->d_name)
+				continue;
+			count++;
+			if (pid > 2)
+				large++;
+		}
+		closedir(dir);
+	}
+	cexpect(count, 2, "pid directories in the listing");
+	cexpect(large, 0, "pid directories of teams outside");
+
+	snprintf(path, sizeof(path), "%s/1/status", proc);
+	cexpect(status_field(path, "Pid"), 1, "1/status Pid");
+	cexpect(status_field(path, "PPid"), 0, "1/status PPid");
+	snprintf(path, sizeof(path), "%s/2/status", proc);
+	cexpect(status_field(path, "PPid"), 1, "2/status PPid");
+	snprintf(path, sizeof(path), "%s/2/stat", proc);
+	FILE* file = fopen(path, "re");
+	int statPid = -1, statParent = -1;
+	if (file != NULL) {
+		if (fscanf(file, "%d %*s %*c %d", &statPid, &statParent) != 2)
+			statPid = -2;
+		fclose(file);
+	}
+	cexpect(statPid, 2, "2/stat pid");
+	cexpect(statParent, 1, "2/stat ppid");
+
+	snprintf(path, sizeof(path), "%s/self/task", proc);
+	count = 0;
+	int sawThread = 0, sawMain = 0;
+	dir = opendir(path);
+	if (dir != NULL) {
+		struct dirent* entry;
+		while ((entry = readdir(dir)) != NULL) {
+			if (entry->d_name[0] == '.')
+				continue;
+			count++;
+			long id = strtol(entry->d_name, NULL, 10);
+			sawMain |= id == 1;
+			sawThread |= id == tid;
+		}
+		closedir(dir);
+	}
+	cexpect(count, 2, "self/task entries");
+	cexpect(sawMain && sawThread, 1, "self/task names 1 and the thread");
+	snprintf(path, sizeof(path), "%s/%d", proc, (int)(intptr_t)cookie);
+	struct stat st;
+	cexpect(call(stat(path, &st)), -ENOENT, "a pid outside in proc");
+	kill(second, SIGKILL);
+	waitpid(second, NULL, 0);
+	_exit(sChildFailures > 0 ? 1 : 0);
+}
+
+
+static void
+part_pid_proc(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWPID | CLONE_NEWNS)))
+		return;
+	pid_t outside = getpid();
+	pid_t pid = spawn(proc_inside, (void*)(intptr_t)outside);
+	expect_child(pid, "the checks inside");
+}
+
+
+// #pragma mark - pid_tid
+
+
+static void*
+thread_waits_for_signal(void* cookie)
+{
+	*(pid_t*)cookie = (pid_t)syscall(SYS_gettid);
+	for (int i = 0; i < 500 && sSignals == 0; i++)
+		sleep_ms(10);
+	return NULL;
+}
+
+
+static void
+tid_inside(void* cookie)
+{
+	handle(SIGUSR1);
+	pid_t tid = 0;
+	pthread_t thread;
+	pthread_create(&thread, NULL, thread_waits_for_signal, &tid);
+	for (int i = 0; i < 100 && tid == 0; i++)
+		sleep_ms(10);
+	cexpect_true(tid > 1 && tid < 100, "the thread's gettid() is small");
+	cexpect(call(syscall(SYS_tgkill, 1, tid, SIGUSR1)), 0,
+		"tgkill(1, tid, SIGUSR1)");
+	pthread_join(thread, NULL);
+	cexpect(sSignalTid, tid, "the thread that ran the handler");
+	cexpect(call(syscall(SYS_tgkill, 1, 4000000, SIGUSR1)), -ESRCH,
+		"tgkill() of a tid that does not exist inside");
+}
+
+
+static void
+part_pid_tid(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWPID)))
+		return;
+	pid_t pid = spawn(tid_inside, NULL);
+	expect_child(pid, "the checks inside");
+}
+
+
+// #pragma mark - pid_setns
+
+
+static int sGo[2], sBack[2];
+
+
+static void
+setns_init(void* cookie)
+{
+	// waits until told to go on, then checks setns() of a namespace above
+	char byte;
+	if (read(sGo[0], &byte, 1) != 1)
+		sChildFailures++;
+	int above = open("/proc/self/ns/pid", O_RDONLY | O_CLOEXEC);
+	cexpect_true(above >= 0, "open(ns/pid) inside");
+	cexpect(call(unshare(CLONE_NEWPID)), 0, "a namespace below");
+	pid_t pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		cexpect(getpid(), 1, "pid 1 of the namespace below");
+		cexpect(call(setns(above, CLONE_NEWPID)), -EINVAL,
+			"setns() of the namespace above");
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	expect_child(pid, "the namespace below");
+}
+
+
+static void
+part_pid_setns(void)
+{
+	if (pipe(sGo) != 0 || pipe(sBack) != 0)
+		sChildFailures++;
+	// Q: outside, joins later
+	pid_t outsider = fork();
+	if (outsider == 0) {
+		// only the read end: if the namespaces cannot be made (an old
+		// Renguin), the writer's exit ends the wait
+		close(sBack[1]);
+		close(sGo[0]);
+		close(sGo[1]);
+		sChildFailures = 0;
+		pid_t init;
+		if (read(sBack[0], &init, sizeof(init)) != sizeof(init))
+			_exit(1);
+		char path[64];
+		snprintf(path, sizeof(path), "/proc/%d/ns/user", (int)init);
+		int userFD = open(path, O_RDONLY | O_CLOEXEC);
+		snprintf(path, sizeof(path), "/proc/%d/ns/pid", (int)init);
+		int pidFD = open(path, O_RDONLY | O_CLOEXEC);
+		cexpect_true(userFD >= 0 && pidFD >= 0, "open(ns/user, ns/pid)");
+		long own = ns_inode("self", "pid");
+		char initName[16];
+		snprintf(initName, sizeof(initName), "%d", (int)init);
+		long target = ns_inode(initName, "pid");
+		cexpect(call(setns(pidFD, CLONE_NEWPID)), -EPERM,
+			"setns() without the capability");
+		cexpect(call(setns(userFD, CLONE_NEWUSER)), 0, "setns(ns/user)");
+		cexpect(call(setns(pidFD, CLONE_NEWNS)), -EINVAL,
+			"setns(ns/pid, CLONE_NEWNS)");
+		cexpect(call(setns(pidFD, CLONE_NEWPID)), 0,
+			"setns(ns/pid, CLONE_NEWPID)");
+		cexpect(ns_inode("self", "pid"), own, "ns/pid after setns()");
+		cexpect(ns_inode("self", "pid_for_children"), target,
+			"pid_for_children after setns()");
+		pid_t child = fork();
+		if (child == 0) {
+			sChildFailures = 0;
+			cexpect(getpid(), 2, "the next number of the namespace");
+			cexpect(getppid(), 0, "getppid() of a parent outside");
+			_exit(sChildFailures > 0 ? 1 : 0);
+		}
+		expect_child(child, "the child made in the namespace");
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+
+	close(sBack[0]);
+	if (!entered(enter_user_namespace(CLONE_NEWPID))) {
+		close(sBack[1]);
+		expect_child(outsider, "the team that joins");
+		return;
+	}
+	pid_t init = spawn(setns_init, NULL);
+	if (write(sBack[1], &init, sizeof(init)) != sizeof(init))
+		sChildFailures++;
+	expect_child(outsider, "the team that joins");
+	char byte = 'g';
+	if (write(sGo[1], &byte, 1) != 1)
+		sChildFailures++;
+	expect_child(init, "pid 1");
+}
+
+
+// #pragma mark - pid_clone
+
+
+static void
+part_pid_clone(void)
+{
+	if (!entered(enter_user_namespace(0)))
+		return;
+	fflush(stdout);
+	long pid = syscall(SYS_clone, CLONE_NEWPID | SIGCHLD, 0, 0, 0, 0);
+	if (pid == 0)
+		_exit(getpid() == 1 && getppid() == 0 ? 0 : 1);
+	cexpect_true(pid > 1, "clone(CLONE_NEWPID)");
+	expect_child((pid_t)pid, "the clone()d pid 1");
+
+	struct clone_args_ args;
+	memset(&args, 0, sizeof(args));
+	args.flags = CLONE_NEWPID;
+	args.exit_signal = SIGCHLD;
+	pid = syscall(SYS_clone3, &args, sizeof(args));
+	if (pid == 0)
+		_exit(getpid() == 1 ? 0 : 1);
+	cexpect_true(pid > 1, "clone3(CLONE_NEWPID)");
+	expect_child((pid_t)pid, "the clone3()d pid 1");
+
+	memset(&args, 0, sizeof(args));
+	args.flags = CLONE_NEWPID | CLONE_THREAD | CLONE_SIGHAND | CLONE_VM;
+	cexpect(call(syscall(SYS_clone3, &args, sizeof(args))), -EINVAL,
+		"clone3(CLONE_NEWPID | CLONE_THREAD)");
+}
+
+
+// #pragma mark - review fix round (PR A)
+
+
+static volatile int sStopForking;
+
+
+static void*
+fork_loop(void* cookie)
+{
+	int* forks = (int*)cookie;
+	while (!sStopForking && *forks < 400) {
+		pid_t pid = fork();
+		if (pid == 0)
+			_exit(0);
+		if (pid > 0) {
+			waitpid(pid, NULL, 0);
+			(*forks)++;
+		}
+	}
+	return NULL;
+}
+
+
+static void
+init_sleeps(void* cookie)
+{
+	for (;;)
+		pause();
+}
+
+
+static void
+part_fix_threads(void)
+{
+	if (pipe(sPipe) != 0)
+		sChildFailures++;
+	if (!entered(enter_user_namespace(0)))
+		return;
+	pid_t holder = fork();
+	if (holder == 0) {
+		close(sPipe[0]);
+		if (unshare(CLONE_NEWPID) != 0)
+			_exit(1);
+		pid_t init = spawn(init_sleeps, NULL);
+		if (write(sPipe[1], &init, sizeof(init)) != sizeof(init))
+			_exit(1);
+		int status;
+		waitpid(init, &status, 0);
+		_exit(0);
+	}
+	pid_t init = -1;
+	if (read(sPipe[0], &init, sizeof(init)) != sizeof(init))
+		sChildFailures++;
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/ns/pid", (int)init);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	cexpect_true(fd >= 0, "open(ns/pid)");
+
+	int forks = 0;
+	pthread_t thread;
+	pthread_create(&thread, NULL, fork_loop, &forks);
+	cexpect(call(unshare(CLONE_NEWPID)), 0,
+		"unshare(CLONE_NEWPID) while another thread forks");
+	if (!sHost) {
+		// Renguin only: Linux allows it (Renguin's deviation, as for user
+		// namespaces: the team's pid_for_children changes under its other
+		// threads' forks)
+		cexpect(call(setns(fd, CLONE_NEWPID)), -EINVAL,
+			"setns(CLONE_NEWPID) from a multi-threaded team");
+	}
+	sleep_ms(200);
+	sStopForking = 1;
+	pthread_join(thread, NULL);
+	cexpect_true(forks > 0, "the forks went on");
+	close(fd);
+	kill(init, SIGKILL);
+	expect_child(holder, "the namespace's holder");
+}
+
+
+static void
+sigign_inside(void* cookie)
+{
+	signal(SIGCHLD, SIG_IGN);
+	int failures = 0;
+	long error = 0;
+	for (int i = 0; i < 4200; i++) {
+		pid_t pid = fork();
+		if (pid == 0)
+			_exit(0);
+		if (pid < 0) {
+			failures++;
+			error = -errno;
+			break;
+		}
+		// let it end; with SIGCHLD ignored nobody waits
+		if ((i & 63) == 63)
+			sleep_ms(5);
+	}
+	cexpect(failures, 0, "forks that failed");
+	if (failures > 0)
+		printf("FAIL %s: the error was %ld\n", sPart, error);
+}
+
+
+static void
+part_fix_sigign(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWPID)))
+		return;
+	pid_t pid = spawn(sigign_inside, NULL);
+	int status = -1;
+	// many forks: up to two minutes
+	for (int i = 0; i < 12000; i++) {
+		if (waitpid(pid, &status, WNOHANG) == pid)
+			break;
+		sleep_ms(10);
+	}
+	cexpect(WIFEXITED(status) && WEXITSTATUS(status) == 0, 1,
+		"the forks inside");
+}
+
+
+static void
+sigqueue_pid_1(void* cookie)
+{
+	siginfo_t info;
+	memset(&info, 0, sizeof(info));
+	info.si_signo = SIGKILL;
+	info.si_code = SI_QUEUE;
+	info.si_pid = getpid();
+	info.si_uid = getuid();
+	cexpect(call(syscall(SYS_rt_sigqueueinfo, 1, SIGKILL, &info)), 0,
+		"rt_sigqueueinfo(1, SIGKILL)");
+	cexpect(call(syscall(SYS_rt_tgsigqueueinfo, 1, 1, SIGKILL, &info)), 0,
+		"rt_tgsigqueueinfo(1, 1, SIGKILL)");
+}
+
+
+static void
+init_survives(void* cookie)
+{
+	pid_t pid = spawn(sigqueue_pid_1, NULL);
+	expect_child(pid, "the sender");
+	sleep_ms(100);
+	// still here
+}
+
+
+static void
+part_fix_sigqueue(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWPID)))
+		return;
+	pid_t pid = spawn(init_survives, NULL);
+	expect_child(pid, "pid 1 after rt_sigqueueinfo(SIGKILL)");
+}
+
+
+static volatile int sTimerFired;
+
+
+static void
+timer_function(union sigval value)
+{
+	sTimerFired = 1;
+}
+
+
+static void
+timer_inside(void* cookie)
+{
+	struct sigevent event;
+	memset(&event, 0, sizeof(event));
+	event.sigev_notify = SIGEV_THREAD;
+	event.sigev_notify_function = timer_function;
+	timer_t timer;
+	cexpect(call(timer_create(CLOCK_MONOTONIC, &event, &timer)), 0,
+		"timer_create(SIGEV_THREAD)");
+	struct itimerspec spec;
+	memset(&spec, 0, sizeof(spec));
+	spec.it_value.tv_nsec = 20 * 1000000;
+	cexpect(call(timer_settime(timer, 0, &spec, NULL)), 0, "timer_settime()");
+	for (int i = 0; i < 200 && !sTimerFired; i++)
+		sleep_ms(10);
+	cexpect(sTimerFired, 1, "the timer fired");
+}
+
+
+static void
+part_fix_timer(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWPID)))
+		return;
+	pid_t pid = spawn(timer_inside, NULL);
+	expect_child(pid, "the checks inside");
+}
+
+
+static void
+lock_holder(void* cookie)
+{
+	int fd = *(int*)cookie;
+	struct flock lock;
+	memset(&lock, 0, sizeof(lock));
+	lock.l_type = F_WRLCK;
+	lock.l_whence = SEEK_SET;
+	lock.l_len = 1;
+	if (fcntl(fd, F_SETLK, &lock) != 0)
+		_exit(2);
+	char byte = 'r';
+	if (write(sPipe[1], &byte, 1) != 1)
+		_exit(3);
+	pause();
+}
+
+
+static void
+ids_inside(void* cookie)
+{
+	char path[4200];
+	snprintf(path, sizeof(path), "%s/lockfile", sBase);
+	int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (pipe(sPipe) != 0)
+		sChildFailures++;
+	pid_t holder = spawn(lock_holder, &fd);
+	char byte;
+	if (read(sPipe[0], &byte, 1) != 1)
+		sChildFailures++;
+	struct flock lock;
+	memset(&lock, 0, sizeof(lock));
+	lock.l_type = F_WRLCK;
+	lock.l_whence = SEEK_SET;
+	lock.l_len = 1;
+	cexpect(call(fcntl(fd, F_GETLK, &lock)), 0, "F_GETLK");
+	cexpect(lock.l_pid, holder, "its l_pid");
+	kill(holder, SIGKILL);
+	waitpid(holder, NULL, 0);
+	close(fd);
+	unlink(path);
+
+	int id = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+	void* address = shmat(id, NULL, 0);
+	struct shmid_ds stat;
+	memset(&stat, 0, sizeof(stat));
+	cexpect(call(shmctl(id, IPC_STAT, &stat)), 0, "IPC_STAT");
+	cexpect(stat.shm_cpid, getpid(), "shm_cpid");
+	cexpect(stat.shm_lpid, getpid(), "shm_lpid");
+	shmdt(address);
+	shmctl(id, IPC_RMID, NULL);
+}
+
+
+static void
+part_fix_ids(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWPID)))
+		return;
+	pid_t pid = spawn(ids_inside, NULL);
+	expect_child(pid, "the checks inside");
+}
+
+
+static pid_t sNativeParent;
+
+
+static void
+part_native_signal(void)
+{
+	if (sHost)
+		return;
+	// renguin_test runs this program under the native timeout
+	cexpect(call(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)), 0, "no_new_privs");
+	cexpect(call(kill(sNativeParent, 0)), -EPERM, "kill() of a native team");
+	cexpect(call(syscall(SYS_tgkill, sNativeParent, sNativeParent, 0)),
+		-EPERM, "tgkill() of a native team");
+	siginfo_t info;
+	memset(&info, 0, sizeof(info));
+	info.si_signo = SIGCONT;
+	info.si_code = SI_QUEUE;
+	info.si_pid = getpid();
+	info.si_uid = getuid();
+	cexpect(call(syscall(SYS_rt_sigqueueinfo, sNativeParent, SIGCONT, &info)),
+		-EPERM, "rt_sigqueueinfo() of a native team");
+}
+
+
+// #pragma mark - review fix round 2 (PR A)
+
+
+static volatile int sStormStop;
+
+
+static void*
+storm_thread(void* cookie)
+{
+	*(pid_t*)cookie = (pid_t)syscall(SYS_gettid);
+	while (!sStormStop)
+		sleep_ms(20);
+	return NULL;
+}
+
+
+static void
+storm_inside(void* cookie)
+{
+	enum { kMax = 3000 };
+	static pthread_t threads[kMax];
+	static pid_t tids[kMax];
+	int count = 0;
+	int error = 0;
+	pthread_attr_t attributes;
+	pthread_attr_init(&attributes);
+	pthread_attr_setstacksize(&attributes, 64 * 1024);
+	for (; count < kMax; count++) {
+		tids[count] = -1;
+		int result = pthread_create(&threads[count], &attributes,
+			storm_thread, &tids[count]);
+		if (result != 0) {
+			error = result;
+			break;
+		}
+	}
+	// wait until every thread has written its TID
+	for (int i = 0; i < count; i++) {
+		for (int j = 0; j < 500 && tids[i] == -1; j++)
+			sleep_ms(2);
+	}
+	int zero = 0, duplicates = 0;
+	for (int i = 0; i < count; i++) {
+		if (tids[i] <= 0)
+			zero++;
+		for (int j = 0; j < i && duplicates == 0; j++) {
+			if (tids[j] == tids[i])
+				duplicates++;
+		}
+	}
+	sStormStop = 1;
+	for (int i = 0; i < count; i++)
+		pthread_join(threads[i], NULL);
+	cexpect(zero, 0, "threads with a TID of 0 or none");
+	cexpect(duplicates, 0, "TIDs given twice");
+	cexpect_true(count > 10, "threads made");
+	if (count < kMax)
+		cexpect(error, EAGAIN, "the creation that failed");
+}
+
+
+static void
+part_thread_storm(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWPID)))
+		return;
+	pid_t pid = spawn(storm_inside, NULL);
+	expect_child(pid, "the threads inside");
+}
+
+
+static volatile sig_atomic_t sUsr2;
+
+
+static void
+count_usr2(int signal)
+{
+	sUsr2++;
+}
+
+
+static void
+sibling_counts_usr2(void* cookie)
+{
+	signal(SIGUSR2, count_usr2);
+	char byte = 'r';
+	if (write(sPipe[1], &byte, 1) != 1)
+		_exit(3);
+	for (int i = 0; i < 300 && sUsr2 == 0; i++)
+		sleep_ms(10);
+	_exit(sUsr2 > 0 ? 0 : 1);
+}
+
+
+static void
+part_kill_all(void)
+{
+	if (sHost)
+		return;
+	// the main test process counts SIGUSR2 too (main()); the native
+	// timeout renguin_test runs this under must not get it
+	signal(SIGUSR2, count_usr2);
+	if (pipe(sPipe) != 0)
+		sChildFailures++;
+	pid_t sibling = spawn(sibling_counts_usr2, NULL);
+	char byte;
+	if (read(sPipe[0], &byte, 1) != 1)
+		sChildFailures++;
+	cexpect(call(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)), 0, "no_new_privs");
+	cexpect(call(kill(-1, SIGUSR2)), 0, "kill(-1, SIGUSR2) of a confined team");
+	expect_child(sibling, "the Linux sibling got SIGUSR2");
+	cexpect(sUsr2, 0, "the caller itself got it");
+	cexpect(call(kill(sNativeParent, 0)), -EPERM,
+		"the native parent is still there (kill(0) EPERM, not ESRCH)");
+}
+
+
+// #pragma mark - pid_errors, depth
+
+
+static void
+part_pid_errors(void)
+{
+	cexpect(call(unshare(CLONE_NEWPID)), -EPERM,
+		"unshare(CLONE_NEWPID) without CAP_SYS_ADMIN");
+}
+
+
+//! Nested namespaces, one fork per level; prints its own line
+static void
+depth(void)
+{
+	if (sOnly != NULL && strcmp(sOnly, "depth") != 0)
+		return;
+	fflush(stdout);
+	int report[2];
+	if (pipe(report) != 0)
+		return;
+	pid_t pid = fork();
+	if (pid == 0) {
+		if (enter_user_namespace(0) != 0)
+			_exit(1);
+		int levels = 0;
+		long error = 0;
+		for (;;) {
+			error = call(unshare(CLONE_NEWPID));
+			if (error != 0)
+				break;
+			levels++;
+			pid_t child = fork();
+			if (child < 0) {
+				error = -errno;
+				break;
+			}
+			if (child > 0) {
+				int status;
+				waitpid(child, &status, 0);
+				_exit(0);
+			}
+		}
+		int out[2] = { levels, (int)-error };
+		if (write(report[1], out, sizeof(out)) != sizeof(out))
+			_exit(1);
+		_exit(0);
+	}
+	close(report[1]);
+	int in[2] = { -1, -1 };
+	if (read(report[0], in, sizeof(in)) != sizeof(in))
+		in[0] = -1;
+	wait_status(pid);
+	close(report[0]);
+	printf("depth %d %s\n", in[0], in[1] == ENOSPC ? "ENOSPC"
+		: in[1] == EUSERS ? "EUSERS" : strerror(in[1]));
+	fflush(stdout);
+}
+
+
+int
+main(int argc, char** argv)
+{
+	setvbuf(stdout, NULL, _IONBF, 0);
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--host") == 0)
+			sHost = 1;
+		else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc)
+			sOnly = argv[++i];
+	}
+	char base[64];
+	snprintf(base, sizeof(base), "/tmp/libc-ns.XXXXXX");
+	if (mkdtemp(base) == NULL || realpath(base, sBase) == NULL)
+		return 2;
+	char proc[4200];
+	snprintf(proc, sizeof(proc), "%s/proc", sBase);
+	mkdir(proc, 0755);
+	signal(SIGPIPE, SIG_IGN);
+	sNativeParent = getppid();
+	// kill_all's kill(-1) reaches this process too (a Linux team)
+	signal(SIGUSR2, count_usr2);
+
+	run_part("pid_unshare", part_pid_unshare);
+	run_part("pid_isolation", part_pid_isolation);
+	run_part("pid_init", part_pid_init);
+	run_part("pid_zap", part_pid_zap);
+	run_part("pid_proc", part_pid_proc);
+	run_part("pid_tid", part_pid_tid);
+	run_part("pid_setns", part_pid_setns);
+	run_part("pid_clone", part_pid_clone);
+	run_part("pid_errors", part_pid_errors);
+	run_part("fix_threads", part_fix_threads);
+	run_part("fix_sigign", part_fix_sigign);
+	run_part("fix_sigqueue", part_fix_sigqueue);
+	run_part("fix_timer", part_fix_timer);
+	run_part("fix_ids", part_fix_ids);
+	run_part("native_signal", part_native_signal);
+	run_part("thread_storm", part_thread_storm);
+	run_part("kill_all", part_kill_all);
+	depth();
+
+	rmdir(proc);
+	rmdir(sBase);
+	if (sFailures == 0)
+		printf("ok\n");
+	return sFailures == 0 ? 0 : 1;
+}

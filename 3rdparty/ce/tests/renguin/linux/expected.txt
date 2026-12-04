@@ -39,4 +39,6 @@ libc-seccomp||0|nnp_args\nnnp_sticky\nnnp_thread\nnnp_fork\nnnp_exec\nnative_pla
 libc-userns||0|unshare\nerrors\ndepth 33 ENOSPC\nmaps_unpriv\nmaps_priv\nmaps_root\nmaps_errors\nopener\nids\nids_cross\ncaps\ncaps_exec\nsetid\nnslink\nsetns\nclone\nsetuid_file\nhandle_race\nsnapshot_names\nhandles_many\nat_secure\nipc_ids\nproc_budget\nok
 libc-mountns||0|unshare\nbind\nrdonly\nroutes\nhaiku\nrace\nlocked\nmountinfo\nforkexec\nmemfd\nprocdir\nstartmount\nbeneath\nproclinks\nbusy\nlimits\nok
 libc-mountns2||0|tmpfs\nproc\ndevpts\nmqueue\npivot\npivotlocked\nchroot\nrevealing\nbwrap\npredesc\nnoexec\nmove\ntmpfsmeta\npivotsibling\nproclinkscope\nnoexecrace\nok
+libc-ns||0|pid_unshare\npid_isolation\npid_init\npid_zap\npid_proc\npid_tid\npid_setns\npid_clone\npid_errors\nfix_threads\nfix_sigign\nfix_sigqueue\nfix_timer\nfix_ids\nnative_signal\nthread_storm\nkill_all\ndepth 32 ENOSPC\nok
+libc-pidfd||0|open\npoll\nwaitid\nsignal\nsiginfo\ngetfd\nclone\nerrors\nzombie\nclone_exit\nok
 libc-ia32||0|compat\nint80_exit fault\nint80_write fault\nint80_mkdir fault\nint80_haiku_exit fault\nint80_32 fault\nsysenter_64 fault\nsysenter_32 fault\nsyscall32_exit fault\nsyscall32_write fault\nsyscall32_mkdir fault\nsyscall32_haiku_exit fault\nhandler32\nsigreturn_cs\nno_side_effects\nok

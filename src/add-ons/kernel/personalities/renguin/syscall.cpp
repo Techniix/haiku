@@ -289,7 +289,10 @@ enum {
 	LINUX_statx				= 332,
 	LINUX_rseq				= 334,
 	LINUX_waitid			= 247,
+	LINUX_pidfd_send_signal	= 424,
+	LINUX_pidfd_open		= 434,
 	LINUX_clone3			= 435,
+	LINUX_pidfd_getfd		= 438,
 	LINUX_close_range		= 436,
 	LINUX_openat2			= 437,
 	LINUX_faccessat2		= 439,
@@ -623,6 +626,58 @@ trace_call(uint64 number, uint64 a1, uint64 a2, uint64 a3, int64 result,
 	trace_emit(line);
 }
 
+/*!	R4: the pid arguments of the calls that name another process, read as
+	numbers of the caller's PID namespace (0 and negative values keep their
+	meaning: the caller, or a group). kill(), tgkill(), wait*(), waitid()
+	and clone() translate their own (process.cpp, exec.cpp).
+*/
+static int64
+translate_pid_arguments(int number, uint64* a1, uint64* a2)
+{
+	uint64* first = NULL;
+	uint64* second = NULL;
+	switch (number) {
+		case LINUX_getpgid:
+		case LINUX_getsid:
+		case LINUX_get_robust_list:
+		case LINUX_sched_getaffinity:
+		case LINUX_sched_setaffinity:
+		case LINUX_sched_getscheduler:
+		case LINUX_sched_setscheduler:
+		case LINUX_sched_getparam:
+		case LINUX_sched_setparam:
+		case LINUX_sched_rr_get_interval:
+		case LINUX_prlimit64:
+		case LINUX_rt_sigqueueinfo:
+			first = a1;
+			break;
+		case LINUX_setpgid:
+		case LINUX_rt_tgsigqueueinfo:
+			first = a1;
+			second = a2;
+			break;
+		case LINUX_getpriority:
+		case LINUX_setpriority:
+			// PRIO_PROCESS and PRIO_PGRP name a pid; PRIO_USER a uid
+			if ((int32)*a1 == 0 || (int32)*a1 == 1)
+				first = a2;
+			break;
+		default:
+			return 0;
+	}
+	uint64* arguments[2] = { first, second };
+	for (int i = 0; i < 2; i++) {
+		if (arguments[i] == NULL || (int32)*arguments[i] <= 0)
+			continue;
+		int32 host = renguin_pid_host((int32)*arguments[i]);
+		if (host < 0)
+			return -LX_ESRCH;
+		*arguments[i] = (uint64)(uint32)host;
+	}
+	return 0;
+}
+
+
 void
 renguin_syscall(struct iframe* frame)
 {
@@ -684,7 +739,17 @@ renguin_syscall(struct iframe* frame)
 
 	trace_call((uint32)number, a1, a2, a3, 0, true);
 
-	switch (number) {
+	// R4: inside a PID namespace, the pids these calls take are the
+	// namespace's numbers (security model section 4.4); one with no host
+	// team is ESRCH before the handler runs. The seccomp filters above saw
+	// the numbers as given, as Linux's do.
+	const bool pidNamespace = renguin_pidns_active();
+	int64 pidError = pidNamespace ? translate_pid_arguments(number, &a1, &a2)
+		: 0;
+
+	if (pidError != 0)
+		result = pidError;
+	else switch (number) {
 		// --- I/O (file.cpp) ---
 		case LINUX_read:
 			result = renguin_sys_read((int)a1, a2, a3);
@@ -1473,7 +1538,7 @@ renguin_syscall(struct iframe* frame)
 			result = renguin_sys_wait4((int64)a1, a2, a3, a4);
 			break;
 		case LINUX_waitid:
-			result = renguin_sys_waitid((int)a1, (int64)a2, a3, a4, a5);
+			result = renguin_sys_waitid((int)a1, (int64)(int32)a2, a3, a4, a5);
 			break;
 		case LINUX_close_range:
 			result = renguin_sys_close_range((uint32)a1, (uint32)a2, a3);
@@ -1508,6 +1573,17 @@ renguin_syscall(struct iframe* frame)
 		case LINUX_futex:
 			result = renguin_sys_futex(a1, a2, a3, a4, a5, a6);
 			break;
+		// R4: process descriptors (pidns.cpp, the kernel's pidfd object)
+		case LINUX_pidfd_open:
+			result = renguin_sys_pidfd_open((int64)(int32)a1, a2);
+			break;
+		case LINUX_pidfd_send_signal:
+			result = renguin_sys_pidfd_send_signal((int)a1, (int64)(int32)a2,
+				a3, a4);
+			break;
+		case LINUX_pidfd_getfd:
+			result = renguin_sys_pidfd_getfd((int)a1, (int)a2, a3);
+			break;
 		case LINUX_set_robust_list:
 			result = renguin_sys_set_robust_list(a1, a2);
 			break;
@@ -1537,6 +1613,13 @@ renguin_syscall(struct iframe* frame)
 			log_unimplemented((uint32)number);
 			result = -LX_ENOSYS;
 			break;
+	}
+
+	// R4: process group and session IDs come back as the namespace's
+	// numbers (0 for a group whose leader it cannot see)
+	if (pidNamespace && result > 0 && (number == LINUX_getpgrp
+			|| number == LINUX_getpgid || number == LINUX_getsid)) {
+		result = renguin_pid_view((int32)result);
 	}
 
 	// Calls Linux restarts with ERESTARTSYS when a signal interrupts them

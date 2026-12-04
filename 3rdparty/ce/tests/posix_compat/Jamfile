@@ -41,6 +41,13 @@ Application eventfd_test :
 	: libgnu.so
 ;
 
+# Process descriptors (Renga, F-69): pidfd_open() and the rest are in
+# libroot; epoll (libgnu) waits on one.
+Application pidfd_test :
+	pidfd_test.cpp
+	: libgnu.so
+;
+
 Application memfd_test :
 	memfd_test.cpp
 	: libgnu.so network
@@ -164,7 +171,7 @@ LINKFLAGS on execinfo_test += -Wl,-z,separate-code
 	-Wl,-Ttext-segment=0x10000000 ;
 
 if $(CE_HARNESS) {
-	AddFilesToHaikuImage system non-packaged bin ce-tests : affinity_test epoll_test execinfo_test proc_test eventfd_test getdents_test inotify_test libc_ext_test memfd_test seqpacket_test
+	AddFilesToHaikuImage system non-packaged bin ce-tests : affinity_test epoll_test execinfo_test proc_test eventfd_test getdents_test inotify_test libc_ext_test memfd_test pidfd_test seqpacket_test
 		mqueue_test quic_udp_test shm_test signalfd_test socket_ext_test tcp_close_test tcp_info_test tcp_keepalive_test thread_atexit_test thread_stack_test thread_tls_test timerfd_test ucontext_test user_locks_test vm_semantics_test ;
 	AddFilesToHaikuImage system non-packaged lib : libthread_tls_needed.so
 		libthread_tls_early.so libthread_tls_late.so libthread_tls_gone.so

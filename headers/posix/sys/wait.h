@@ -39,6 +39,12 @@ typedef enum {
 	P_ALL,		/* wait for any children, ignore ID */
 	P_PID,		/* wait for the child whose process ID matches */
 	P_PGID		/* wait for any child whose process group ID matches */
+#if !defined(_POSIX_C_SOURCE) || defined(_DEFAULT_SOURCE) \
+	|| defined(_GNU_SOURCE)
+	,
+	P_PIDFD		/* Renga (as Linux): the child a process descriptor refers
+				   to (<sys/pidfd.h>) */
+#endif
 } idtype_t;
 
 

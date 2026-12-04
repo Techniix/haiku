@@ -453,10 +453,13 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 	Thread* thread = thread_get_current_thread();
 	team_id self = thread->team->id;
 
-	// Resolve self and thread-self.
+	// Resolve self and thread-self. R4: as the caller's PID namespace
+	// numbers them; a number in the path is one of its numbers too.
 	char selfText[16], tidText[16];
-	snprintf(selfText, sizeof(selfText), "%" B_PRId32, self);
-	snprintf(tidText, sizeof(tidText), "%" B_PRId32, thread->id);
+	snprintf(selfText, sizeof(selfText), "%" B_PRId32,
+		renguin_pid_view(self));
+	snprintf(tidText, sizeof(tidText), "%" B_PRId32,
+		renguin_self_tid(thread));
 	char* expanded[10];
 	int expandedCount = 0;
 	for (int i = 0; i < count; i++) {
@@ -552,7 +555,10 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 	}
 
 	int32 pid;
-	if (!parse_id(first, &pid) || pid <= 0 || !team_exists(pid))
+	if (!parse_id(first, &pid) || pid <= 0)
+		return false;
+	pid = renguin_pid_host(pid);
+	if (pid <= 0 || !team_exists(pid))
 		return false;
 	node->pid = pid;
 
@@ -621,11 +627,13 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 		return true;
 	}
 
-	// R2: the user namespace's link; R3a: the mount namespace's; the other
-	// kinds come with R4
+	// R2: the user namespace's link; R3a: the mount namespace's; R4: the
+	// PID namespace's and pid_for_children
 	if (strcmp(second, "ns") == 0 && expandedCount == 3) {
 		if (strcmp(expanded[2], "user") != 0
-			&& strcmp(expanded[2], "mnt") != 0) {
+			&& strcmp(expanded[2], "mnt") != 0
+			&& strcmp(expanded[2], "pid") != 0
+			&& strcmp(expanded[2], "pid_for_children") != 0) {
 			return false;
 		}
 		node->type = PROC_LINK;
@@ -636,8 +644,10 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 
 	if (strcmp(second, "task") == 0) {
 		int32 tid;
-		if (!parse_id(expanded[2], &tid) || tid <= 0
-			|| !thread_in_team(pid, tid))
+		if (!parse_id(expanded[2], &tid) || tid <= 0)
+			return false;
+		tid = renguin_pid_host(tid);
+		if (tid <= 0 || !thread_in_team(pid, tid))
 			return false;
 		node->tid = tid;
 		if (expandedCount == 3) {
@@ -791,11 +801,12 @@ link_target(const proc_node& node, char* target, size_t size)
 	Thread* thread = thread_get_current_thread();
 	switch (node.kind) {
 		case KIND_LINK_SELF:
-			snprintf(target, size, "%" B_PRId32, thread->team->id);
+			snprintf(target, size, "%" B_PRId32,
+				renguin_pid_view(thread->team->id));
 			return 0;
 		case KIND_LINK_THREAD_SELF:
 			snprintf(target, size, "%" B_PRId32 "/task/%" B_PRId32,
-				thread->team->id, thread->id);
+				renguin_pid_view(thread->team->id), renguin_self_tid(thread));
 			return 0;
 		case KIND_LINK_MOUNTS:
 			strlcpy(target, "self/mounts", size);
@@ -1291,8 +1302,10 @@ generate_pid_stat(proc_buffer& out, team_id pid, thread_id tid)
 		B_PRIu64 " 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0"
 		" 0 0 0 0 %" B_PRIuADDR " %" B_PRIuADDR " %" B_PRIuADDR " %" B_PRIuADDR
 		" 0\n",
-		tid > 0 ? tid : pid, comm, state, info.parent, info.group_id,
-		info.session_id, usage.user_time / 10000, usage.kernel_time / 10000,
+		renguin_pid_view(tid > 0 ? tid : pid), comm, state,
+		renguin_pid_view(info.parent), renguin_pid_view(info.group_id),
+		renguin_pid_view(info.session_id), usage.user_time / 10000,
+		usage.kernel_time / 10000,
 		children.user_time / 10000, children.kernel_time / 10000,
 		info.thread_count, start / 10000, virtualSize,
 		resident / B_PAGE_SIZE, argStart, argEnd, envStart, envEnd);
@@ -1336,8 +1349,9 @@ generate_pid_status(proc_buffer& out, team_id pid, thread_id tid)
 		"SigPnd:\t0000000000000000\n"
 		"ShdPnd:\t0000000000000000\n",
 		comm, self ? renguin_current_umask() : 022,
-		self ? "R (running)" : "S (sleeping)", pid, tid > 0 ? tid : pid,
-		info.parent, (unsigned)renguin_linux_id(info.real_uid),
+		self ? "R (running)" : "S (sleeping)", renguin_pid_view(pid),
+		renguin_pid_view(tid > 0 ? tid : pid), renguin_pid_view(info.parent),
+		(unsigned)renguin_linux_id(info.real_uid),
 		(unsigned)renguin_linux_id(info.uid),
 		(unsigned)renguin_linux_id(info.uid),
 		(unsigned)renguin_linux_id(info.uid),
@@ -1721,6 +1735,16 @@ struct entry_list {
 };
 
 
+//! R4: renguin_pidns_list()'s callback for the /proc listing
+static void
+add_pid_entry(int32 host, int32 local, void* cookie)
+{
+	char number[16];
+	snprintf(number, sizeof(number), "%" B_PRId32, local);
+	((entry_list*)cookie)->Add(number, LX_DT_DIR);
+}
+
+
 static void
 list_directory(const proc_node& node, entry_list& list)
 {
@@ -1737,6 +1761,9 @@ list_directory(const proc_node& node, entry_list& list)
 			list.Add("thread-self", LX_DT_LNK);
 			list.Add("mounts", LX_DT_LNK);
 			list.Add("sys", LX_DT_DIR);
+			// R4: inside a PID namespace, only its teams, by its numbers
+			if (renguin_pidns_list(&add_pid_entry, &list))
+				break;
 			int32 cookie = 0;
 			team_info info;
 			while (get_next_team_info(&cookie, &info) == B_OK) {
@@ -1783,6 +1810,8 @@ list_directory(const proc_node& node, entry_list& list)
 			break;
 		case KIND_PID_NS_DIR:
 			list.Add("mnt", LX_DT_LNK);
+			list.Add("pid", LX_DT_LNK);
+			list.Add("pid_for_children", LX_DT_LNK);
 			list.Add("user", LX_DT_LNK);
 			break;
 		case KIND_PID_FD_DIR:
@@ -1801,7 +1830,10 @@ list_directory(const proc_node& node, entry_list& list)
 			int32 cookie = 0;
 			thread_info info;
 			while (get_next_thread_info(node.pid, &cookie, &info) == B_OK) {
-				snprintf(number, sizeof(number), "%" B_PRId32, info.thread);
+				int32 tid = renguin_pid_view(info.thread);
+				if (tid <= 0)
+					continue;
+				snprintf(number, sizeof(number), "%" B_PRId32, tid);
 				list.Add(number, LX_DT_DIR);
 			}
 			break;
@@ -2652,7 +2684,8 @@ renguin_proc_stat(const char* procPath, bool followLeaf, struct stat* st)
 			// R2: the namespace's nsfs inode (the number in the link)
 			if (!renguin_may_read_team(node.pid))
 				return -LX_EACCES;
-			renguin_userns_proc_stat(node.pid, node.name, st);
+			if (!renguin_userns_proc_stat(node.pid, node.name, st))
+				return -LX_ENOENT;
 			return 0;
 		}
 	}
@@ -2776,8 +2809,14 @@ renguin_proc_open(const char* procPath, uint64 flags)
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
 		if (node.kind == KIND_PID_NS) {
-			return renguin_userns_proc_open(node.pid,
-				strcmp(node.name, "mnt") == 0 ? "ns/mnt" : "ns", flags, NULL,
+			const char* name = "ns";
+			if (strcmp(node.name, "mnt") == 0)
+				name = "ns/mnt";
+			else if (strcmp(node.name, "pid") == 0)
+				name = "ns/pid";
+			else if (strcmp(node.name, "pid_for_children") == 0)
+				name = "ns/pid_for_children";
+			return renguin_userns_proc_open(node.pid, name, flags, NULL,
 				NULL);
 		}
 		return -LX_ENOENT;
