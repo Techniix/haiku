@@ -19,6 +19,25 @@
 	                           "Renga Depot"
 	  renga_depot.screenshots  the window (screen-renga_depot)
 
+	M-4 PR 5 (docs/design/renga-package-boundary.md, sections 3 and 4):
+	the "Renga" source label (above), and the boundary question with a
+	scripted install ('Trdb', harness images only: the hook answers the
+	question and confirms the result window itself, recording what they
+	said). Fixtures: cetestdrenga-1-100 (Renga, provides
+	lib:libcetestdrenga) installed from its file; the repository
+	CETestDepot (HaikuPorts' identifier prefix) offers cetestdshadow-1-1
+	(foreign, provides the same lib:).
+
+	  renga_depot.boundary_question  installing cetestdshadow asks first
+	                           (it would shadow the Renga package); the
+	                           question names both; "Cancel" installs
+	                           nothing
+	  renga_depot.boundary_replace   "Install anyway": the result window
+	                           marks the line "replaces a Renga package",
+	                           the package is installed, and Depot reports
+	                           the restore point ("Before replacing Renga
+	                           packages, ...")
+
 	Uses HaikuDepot's harness hook ('Trdp', harness images only).
 	Output format: see 3rdparty/ce/README.md.
 */
@@ -46,7 +65,14 @@
 static const char* kSignature = "application/x-vnd.Haiku-HaikuDepot";
 static const uint32 kMsgRengaHarnessReport = 'Trdp';
 	// src/apps/haikudepot/HaikuDepotConstants.h
+static const uint32 kMsgRengaHarnessInstall = 'Trdb';
 static int sFailures = 0;
+
+static const char* kWork = "/tmp/ce-renga-depot";
+static const char* kRepoConfig
+	= "/boot/system/settings/package-repositories/CETestDepot";
+static const char* kRepoCache
+	= "/boot/system/cache/package-repositories/CETestDepot";
 
 
 static void
@@ -88,6 +114,178 @@ has(const BMessage& message, const char* field, const char* wanted)
 }
 
 
+static int
+shell(const BString& command, BString* _output = NULL)
+{
+	BString full = command;
+	full << " 2>&1";
+	FILE* pipe = popen(full.String(), "r");
+	if (pipe == NULL)
+		return -1;
+	char buffer[1024];
+	size_t length;
+	BString output;
+	while ((length = fread(buffer, 1, sizeof(buffer), pipe)) > 0)
+		output.Append(buffer, length);
+	int status = pclose(pipe);
+	if (_output != NULL)
+		*_output = output;
+	return status;
+}
+
+
+static bool
+make_package(const char* name, const char* vendor, const char* provides,
+	BString& error)
+{
+	BString content;
+	content << kWork << "/content-" << name;
+	BString info;
+	info << "name\t\t\t" << name << "\n"
+		"version\t\t\t1-" << (strcmp(vendor, "Techniix") == 0 ? "100" : "1")
+		<< "\narchitecture\tany\n"
+		"summary\t\t\t\"Renga harness test package\"\n"
+		"description\t\t\"Only used by the renga_depot test.\"\n"
+		"packager\t\t\"Renga harness <harness@renga.invalid>\"\n"
+		"vendor\t\t\t\"" << vendor << "\"\n"
+		"copyrights\t\t\"2026 Renga contributors\"\n"
+		"licenses\t\t\"MIT\"\n"
+		"provides {\n\t" << name << " = 1\n" << provides << "\n}\n";
+	BString output;
+	if (shell(BString("mkdir -p ") << content << " " << kWork << "/repo",
+			&output) != 0) {
+		error = output;
+		return false;
+	}
+	BFile file(BString(content).Append("/.PackageInfo").String(),
+		B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+	file.Write(info.String(), info.Length());
+	BString target;
+	target << kWork << (strcmp(vendor, "Techniix") == 0 ? "/" : "/repo/")
+		<< name << "-1-" << (strcmp(vendor, "Techniix") == 0 ? "100" : "1")
+		<< "-any.hpkg";
+	if (shell(BString("package create -q -C ") << content << " " << target,
+			&output) != 0) {
+		error = output;
+		return false;
+	}
+	return true;
+}
+
+
+//! The Renga test package installed, and CETestDepot configured.
+static bool
+setup_boundary(BString& error)
+{
+	shell(BString("rm -rf ") << kWork);
+	if (!make_package("cetestdrenga", "Techniix",
+			"\trenga_package = 1\n\tlib:libcetestdrenga = 1", error)
+		|| !make_package("cetestdshadow", "Haiku Project",
+			"\tlib:libcetestdrenga = 1", error)) {
+		return false;
+	}
+	BString output;
+	BString command;
+	command << "cd " << kWork << "/repo && printf 'name CETestDepot\\n"
+		"vendor \"Haiku Project\"\\nsummary \"renga_depot test\"\\n"
+		"priority 1\\nbaseurl file://" << kWork << "/repo\\nidentifier "
+		"tag:haikuports.org,2013:repositories/haikuports/ce-depot/x86_64\\n"
+		"architecture x86_64\\n' > repo.info"
+		" && package_repo create -q repo.info cetestdshadow-1-1-any.hpkg"
+		" && sha256sum repo | cut -d' ' -f1 > repo.sha256"
+		" && cp repo " << kRepoCache
+		<< " && printf 'cfgversion=2\\nbaseurl=file://" << kWork << "/repo"
+		"\\nidentifier=tag:haikuports.org,2013:repositories/haikuports/"
+		"ce-depot/x86_64\\nurl=tag:haikuports.org,2013:repositories/"
+		"haikuports/ce-depot/x86_64\\npriority=3\\n' > " << kRepoConfig
+		<< " && pkgman install -y -R " << kWork
+		<< "/cetestdrenga-1-100-any.hpkg";
+	if (shell(command, &output) != 0) {
+		error = output;
+		return false;
+	}
+	return true;
+}
+
+
+static void
+clean_up_boundary()
+{
+	shell("pkgman uninstall -y cetestdshadow; pkgman uninstall -y "
+		"cetestdrenga");
+	shell(BString("rm -rf ") << kWork << " " << kRepoConfig << " "
+		<< kRepoCache);
+}
+
+
+/*!	Asks Depot (hook 'Trdb') to install \a name as its Install button
+	does, with the boundary question answered \a answer ("cancel" or
+	"replace"), and waits until Depot reports the outcome (up to two
+	minutes): the reply of 'Trdp' then has "boundary_done".
+*/
+static BMessage
+scripted_install(const char* name, const char* answer)
+{
+	BMessage request(kMsgRengaHarnessInstall);
+	request.AddString("name", name);
+	request.AddString("answer", answer);
+	BMessage reply;
+	BMessenger(kSignature).SendMessage(&request, &reply, 2000000, 2000000);
+	for (int i = 0; i < 120; i++) {
+		snooze(1000000);
+		BMessage report(kMsgRengaHarnessReport);
+		reply.MakeEmpty();
+		if (BMessenger(kSignature).SendMessage(&report, &reply, 1000000,
+				2000000) == B_OK && reply.GetBool("boundary_done", false)) {
+			return reply;
+		}
+		if (i % 10 == 9) {
+			printf("CE-INFO renga_depot: waiting for the install of %s "
+				"(%s)\n", name, answer);
+			fflush(stdout);
+		}
+	}
+	return reply;
+}
+
+
+static void
+test_boundary()
+{
+	bool installed = access("/boot/system/packages/"
+		"cetestdrenga-1-100-any.hpkg", F_OK) == 0;
+
+	BMessage reply = scripted_install("cetestdshadow", "cancel");
+	BString question = reply.GetString("boundary_question", "");
+	bool shadowActive = access("/boot/system/packages/"
+		"cetestdshadow-1-1-any.hpkg", F_OK) == 0;
+	report("boundary_question", installed && question.FindFirst(
+			"cetestdshadow") >= 0 && question.FindFirst("cetestdrenga") >= 0
+			&& !shadowActive,
+		"Renga package %s; question \"%s\"; %s", installed ? "installed"
+			: "missing", question.String(),
+		shadowActive ? "installed anyway" : "nothing installed");
+
+	reply = scripted_install("cetestdshadow", "replace");
+	shadowActive = access("/boot/system/packages/"
+		"cetestdshadow-1-1-any.hpkg", F_OK) == 0;
+	BString lines;
+	const char* line;
+	for (int32 i = 0; reply.FindString("boundary_result_line", i, &line)
+			== B_OK; i++) {
+		lines << line << " | ";
+	}
+	BString restorePoint = reply.GetString("boundary_restore_point", "");
+	report("boundary_replace", shadowActive
+			&& lines.FindFirst("replaces a Renga package") >= 0
+			&& restorePoint.FindFirst("Before replacing Renga packages, ")
+				>= 0,
+		"%s; result window: %s; restore point: \"%s\"",
+		shadowActive ? "installed" : "not installed", lines.String(),
+		restorePoint.String());
+}
+
+
 int
 main()
 {
@@ -121,6 +319,13 @@ main()
 			settings.Flatten(&file);
 		}
 	}
+
+	// M-4 PR 5: the boundary fixtures, before Depot reads the repositories
+	BString setupError;
+	bool fixtures = setup_boundary(setupError);
+	report("boundary_setup", fixtures, "%s", fixtures
+		? "cetestdrenga-1-100 installed, CETestDepot configured"
+		: setupError.String());
 
 	bool wasRunning = be_roster->IsRunning(kSignature);
 	team_id team = -1;
@@ -162,7 +367,7 @@ main()
 	BString sources = joined(reply, "source");
 	report("source", has(reply, "column", "Source")
 			&& !has(reply, "column", "Repository")
-			&& sources == "Haiku | HaikuPorts | RengaPorts | my-repo",
+			&& sources == "Haiku | HaikuPorts | Renga | my-repo",
 		"columns: %s; labels for Haiku, haikuports_x86_64, RengaPorts, "
 		"my-repo: %s", joined(reply, "column").String(), sources.String());
 
@@ -179,6 +384,9 @@ main()
 	snooze(1500000);
 	report("screenshots", reply.HasString("title"), "screen-renga_depot");
 
+	if (fixtures)
+		test_boundary();
+
 	if (!wasRunning && team >= 0) {
 		BMessenger(kSignature).SendMessage(B_QUIT_REQUESTED);
 		for (int i = 0; i < 40 && be_roster->IsRunning(kSignature); i++)
@@ -186,6 +394,8 @@ main()
 		if (be_roster->IsRunning(kSignature))
 			kill_team(team);
 	}
+
+	clean_up_boundary();
 
 	printf("CE-SUITE %s DONE failures=%d\n", SUITE, sFailures);
 	fflush(stdout);
