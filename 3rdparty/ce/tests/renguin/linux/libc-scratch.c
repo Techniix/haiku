@@ -742,21 +742,35 @@ area_review_cases(uintptr_t start, uintptr_t end)
 	signal(SIGSEGV, SIG_DFL);
 	cexpect(faulted, 1, "a write to the area from the team ends with SIGSEGV");
 
-	// a fork()ed child has no scratch area before its first use
+	// a fork()ed child has no scratch area before its first use (fork()
+	// gives it none of its parent's). fix/scratch-fork-race: the child is
+	// made with the raw clone() system call, not glibc's fork(), whose
+	// child side makes system calls of its own before it returns
+	// (set_robust_list() and rt_sigprocmask(); the second takes scratch
+	// space, so the child had made its own area by the time the parent
+	// looked whenever it ran first: on --smp 2, runs 20261204-151913 and
+	// -160946). 50 rounds, so that the race the check depends on is met.
 	volatile int* shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
 		MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	shared[0] = 0;
-	pid_t pid = fork();
-	if (pid == 0) {
-		// no system call until the parent has looked
-		while (shared[0] == 0)
-			;
-		_exit(0);
+	int withArea = 0;
+	for (int round = 0; round < 50; round++) {
+		shared[0] = 0;
+		pid_t pid = (pid_t)syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+		if (pid == 0) {
+			// no system call until the parent has looked
+			while (shared[0] == 0)
+				;
+			syscall(SYS_exit_group, 0);
+		}
+		if (pid < 0)
+			break;
+		if (has_area_at(pid, 0, 1) != 0)
+			withArea++;
+		shared[0] = 1;
+		wait_status(pid);
 	}
-	cexpect(has_area_at(pid, 0, 1), 0,
-		"scratch areas in the fork()ed child before its first call");
-	shared[0] = 1;
-	wait_status(pid);
+	cexpect(withArea, 0,
+		"fork()ed children with scratch areas before their first call, of 50");
 
 	// madvise() must not drop its pages
 	cexpect(call(madvise((void*)start, end - start, MADV_DONTNEED)) < 0, 1,
@@ -766,7 +780,7 @@ area_review_cases(uintptr_t start, uintptr_t end)
 	int pipeFds[2];
 	if (pipe(pipeFds) != 0)
 		return;
-	pid = fork();
+	pid_t pid = fork();
 	if (pid == 0) {
 		char cwd[256];
 		if (getcwd(cwd, sizeof(cwd)) == NULL)
