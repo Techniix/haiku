@@ -2150,6 +2150,59 @@ except BaseException as error:
 expect("stall: a firmware-phase stall fails harness.firmware_stall, a boot "
 	"stall does not", outcome[0], str(outcome[1]))
 
+# run.json records the tree a run was built from (infra/harness-hygiene):
+# the commit, the branch ("detached" without one) and whether tracked files
+# had changes, so that history checks need not guess from timestamps.
+def tree_case(name, prepare, want):
+	repo = tempfile.mkdtemp()
+	try:
+		git = lambda *a: subprocess.check_output(("git", "-C", repo) + a,
+			text=True, stderr=subprocess.STDOUT).strip()
+		git("init", "-q", "-b", "work")
+		git("config", "user.email", "selftest@example.invalid")
+		git("config", "user.name", "selftest")
+		with open(os.path.join(repo, "file"), "w") as handle:
+			handle.write("one\n")
+		git("add", "file")
+		git("commit", "-q", "-m", "one")
+		prepare(repo, git)
+		state = ce_test.git_tree_state(repo)
+		head = git("rev-parse", "HEAD")
+		outcome = (state.get("commit") == head
+			and all(state.get(key) == value for key, value in want.items()),
+			state)
+	except BaseException as error:
+		outcome = (False, "raised %s: %s" % (type(error).__name__, error))
+	finally:
+		shutil.rmtree(repo, ignore_errors=True)
+	expect("tree: " + name, outcome[0], str(outcome[1]))
+
+
+def write_file(repo, text):
+	with open(os.path.join(repo, "file"), "w") as handle:
+		handle.write(text)
+
+
+tree_case("a clean branch", lambda repo, git: None,
+	{"branch": "work", "dirty": False})
+tree_case("a changed tracked file is dirty",
+	lambda repo, git: write_file(repo, "two\n"),
+	{"branch": "work", "dirty": True})
+tree_case("an untracked file alone is not (build output, logs)",
+	lambda repo, git: open(os.path.join(repo, "new"), "w").close(),
+	{"branch": "work", "dirty": False})
+tree_case("a detached HEAD", lambda repo, git: git("checkout", "-q",
+	"--detach"), {"branch": "detached", "dirty": False})
+try:
+	outcome = ce_test.git_tree_state(tempfile.gettempdir())
+	outcome = (outcome == {"commit": None, "branch": None, "dirty": None},
+		outcome)
+except BaseException as error:
+	outcome = (False, "raised %s: %s" % (type(error).__name__, error))
+expect("tree: outside a repository, every field null", outcome[0],
+	str(outcome[1]))
+
+
 # Temporary directories (infra/harness-hygiene): the checks above make
 # about a hundred with tempfile.mkdtemp(), holding fake audio.wav,
 # serial.log and images; they used to stay in /tmp after every run (some
