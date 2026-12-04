@@ -184,6 +184,21 @@ format_checks()
 	report("label_restore_point", ok && strcmp(label,
 		"Before the update of 20 November 2026, 15:30") == 0, "\"%s\"",
 		label);
+	// M-4 PR 4: a state saved before Renga packages were replaced (the
+	// boot loader, Control Panel and the Boot menu preferences all use
+	// this function)
+	ok = format_state_label("state_2026-11-20_14:05:33",
+		"replaced 2026-11-20_15:30:12\nchanges 2\n"
+		"reason renga-replacement 1\n", label, sizeof(label));
+	report("label_renga_replacement", ok && strcmp(label,
+		"Before replacing Renga packages, 20 November 2026, 15:30") == 0,
+		"\"%s\"", label);
+	ok = format_state_label("state_2026-11-20_14:05:33",
+		"replaced 2026-11-20_15:30:12\nchanges 2\nreason renga-replacements"
+		"\n", label, sizeof(label));
+	report("label_other_reason", ok && strcmp(label,
+		"Before the update of 20 November 2026, 15:30") == 0, "\"%s\"",
+		label);
 	ok = format_state_label("state_2026-11-20_14:05:33", NULL, label,
 		sizeof(label));
 	report("label_no_note", ok

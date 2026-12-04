@@ -1493,13 +1493,27 @@ class BootMenuDriver(threading.Thread):
 	def _run_restore_pick(self):
 		"""--restore-points, boot E: the one-shot choice shows the menu
 		(no countdown); open "System restore points" (the second entry),
-		pick the second point (the restore point after "Latest state"),
-		back in the main menu continue booting."""
-		if self._wait_for(r'boot menu: restore point "', 0,
-				timeout=180)[0] is None:
+		pick the restore point marked "last working" (the one the recovery
+		boot started and confirmed; restore_point_test's later states, such
+		as M-4's "Before replacing Renga packages", are newer and listed
+		before it), or the second point (the one after "Latest state") if
+		none is marked, back in the main menu continue booting."""
+		first, _ = self._wait_for(r'boot menu: restore point "', 0,
+			timeout=180)
+		if first is None:
 			return self._press("b")
 		time.sleep(2)
-		for key in ("home", "down", "ret", "home", "down", "ret", "b"):
+		with self.condition:
+			labels = [match.group(1) for match in (
+				re.search(r'boot menu: restore point "([^"]*)"', text)
+				for _, text in self.lines[first:]) if match]
+		marked = [i for i, label in enumerate(labels)
+			if label.endswith(" - last working")]
+		position = marked[0] if marked else 1
+		self.notes.append("restore points listed: %d, picking entry %d"
+			% (len(labels), position))
+		for key in ("home", "down", "ret", "home") + ("down",) * position \
+				+ ("ret", "b"):
 			self._press(key)
 			time.sleep(0.5)
 
@@ -2169,6 +2183,12 @@ def check_restore_point_boots(args, results_dir, report):
 	checks.append({"name": "restore_points.listed_by_date",
 		"pass": any(re.match(r"Before the update of \d+ \w+ \d{4}, "
 			r"\d\d:\d\d - last working$", label) for label in listed),
+		"detail": "; ".join(listed) or "none listed"})
+	# M-4 PR 4: the state saved before restore_point_test replaced its
+	# Renga test package with a foreign one (pkgman --allow-non-renga)
+	checks.append({"name": "restore_points.listed_renga_replacement",
+		"pass": any(re.match(r"Before replacing Renga packages, \d+ \w+ "
+			r"\d{4}, \d\d:\d\d$", label) for label in listed),
 		"detail": "; ".join(listed) or "none listed"})
 
 	picked = texts["picked"]

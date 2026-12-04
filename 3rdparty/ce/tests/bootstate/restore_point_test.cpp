@@ -13,7 +13,12 @@
 	   start was confirmed, the update left a restore point (a new
 	   state_<date> directory with package_daemon's restore point note),
 	   the boot state's last working state now names that directory, and
-	   the package is active.
+	   the package is active. Then (M-4 PR 4) a Renga-marked test package
+	   is installed and replaced by a foreign one with "pkgman
+	   --allow-non-renga": that state's note has the reason line, so its
+	   label is "Before replacing Renga packages, <date>"
+	   (restore_points.renga_replacement_note here, and
+	   restore_points.listed_renga_replacement in the boot menu of D).
 	   (The harness then starts the disk twice and stops each start right
 	   after the boot loader counted it: two failed starts.)
 	D  (started by the recovery menu's countdown) Checked: the boot loader
@@ -184,6 +189,84 @@ make_package(std::string& file, std::string& error)
 }
 
 
+/*!	The Renga-marked test package ce_restore_renga-1-100 or, with
+	\a foreign, a HaikuPorts-like ce_restore_renga-2-1, in kWork/rr.
+*/
+static bool
+make_boundary_package(bool foreign, std::string& file, std::string& error)
+{
+	std::string output;
+	std::string content = std::string(kWork) + "/rr/"
+		+ (foreign ? "foreign" : "renga");
+	if (run("mkdir -p " + content, output) != 0) {
+		error = "mkdir: " + output;
+		return false;
+	}
+	const char* version = foreign ? "2-1" : "1-100";
+	std::string info = std::string("name\t\t\tce_restore_renga\n")
+		+ "version\t\t\t" + version + "\n"
+		"architecture\tany\n"
+		"summary\t\t\t\"Renga harness test package\"\n"
+		"description\t\t\"Only used by the restore point test.\"\n"
+		+ (foreign
+			? "packager\t\t\"A porter <porter@renga.invalid>\"\n"
+				"vendor\t\t\t\"Haiku Project\"\n"
+			: "packager\t\t\"Renga harness <harness@renga.invalid>\"\n"
+				"vendor\t\t\t\"Techniix\"\n")
+		+ "copyrights\t\t\"2026 Renga contributors\"\n"
+		"licenses\t\t\"MIT\"\n"
+		"provides {\n\tce_restore_renga = " + (foreign ? "2" : "1") + "\n"
+		+ (foreign ? "" : "\trenga_package = 1\n") + "}\n"
+		"requires {\n}\n";
+	write_text((content + "/.PackageInfo").c_str(), info);
+	file = std::string(kWork) + "/rr/ce_restore_renga-" + version
+		+ "-any.hpkg";
+	if (run("package create -q -C " + content + " " + file, output) != 0) {
+		error = "package create: " + output;
+		return false;
+	}
+	return true;
+}
+
+
+/*!	M-4 PR 4: a restore point made before a Renga package is replaced by
+	a foreign one (an override), labelled "Before replacing Renga packages,
+	<date>"; the recovery boot's menu lists it
+	(restore_points.listed_renga_replacement).
+*/
+static void
+make_renga_replacement_point()
+{
+	std::string renga, foreign, error, output;
+	bool made = make_boundary_package(false, renga, error)
+		&& make_boundary_package(true, foreign, error);
+	int installed = made ? run("pkgman install -y " + renga, output) : -1;
+	std::vector<std::string> before = states();
+	int replaced = installed == 0 ? run("pkgman install -y "
+		"--allow-non-renga=ce_restore_renga " + foreign, output) : -1;
+	std::vector<std::string> after = states();
+	std::string created;
+	for (size_t i = 0; i < after.size(); i++) {
+		if (std::find(before.begin(), before.end(), after[i]) == before.end())
+			created = after[i];
+	}
+	std::string note = created.empty() ? "" : read_text((std::string(
+		kAdministrative) + "/" + created + "/"
+		+ BootState::kRestorePointFile).c_str());
+	char label[160] = "";
+	if (!created.empty()) {
+		BootState::format_state_label(created.c_str(), note.c_str(), label,
+			sizeof(label));
+	}
+	report("renga_replacement_note", replaced == 0
+		&& note.find("\nreason renga-replacement 1\n") != std::string::npos
+		&& strncmp(label, "Before replacing Renga packages, ", 33) == 0,
+		"%s; install %d, override %d; state %s, label \"%s\"",
+		made ? "packages made" : error.c_str(), installed, replaced,
+		created.empty() ? "none" : created.c_str(), label);
+}
+
+
 static void
 phase_update()
 {
@@ -248,6 +331,8 @@ phase_update()
 	run("/bin/bootstate list", output);
 	report("listed", !created.empty() && output.find(created + "\t"
 		+ label) != std::string::npos, "%s", output.c_str());
+
+	make_renga_replacement_point();
 
 	write_text(kPhaseFile, "updated " + created + "\n");
 	sync();
