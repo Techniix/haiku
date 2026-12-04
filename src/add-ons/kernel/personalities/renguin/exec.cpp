@@ -198,7 +198,7 @@ renguin_team_forked(Team* parent, Team* child)
 		// it since the R4 review; its reserved numbers go with it)
 		if (renguin_simplens_forked(child->id, data, parentData,
 				request != NULL ? request->simplens : NULL) != B_OK) {
-			renguin_pidns_team_gone(child->id, true);
+			renguin_pidns_team_gone(child->id, true, true);
 			renguin_mntns_team_gone(child->id);
 			renguin_userns_team_gone(child->id);
 			renguin_confinement_put(&data->initial_confinement);

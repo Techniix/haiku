@@ -2350,8 +2350,11 @@ err6:
 
 	// Renga (R4 review): watchers that were installed while the team was in
 	// the team table (start_watching_team()) hold references of their own
-	// to their data; run and free them, as team_delete_team() does
+	// to their data; run and free them, as team_delete_team() does, with
+	// the team locked (review fix round 2): a stop_watching_team() that
+	// found the team before it left the table must not free one twice
 	{
+		TeamLocker teamLocker(team);
 		struct team_watcher* watcher;
 		while ((watcher = (struct team_watcher*)list_remove_head_item(
 				&team->watcher_list)) != NULL) {

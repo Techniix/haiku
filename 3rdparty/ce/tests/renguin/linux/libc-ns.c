@@ -66,6 +66,16 @@
  *  native_signal  (Renguin only) a confined team (no_new_privs) signalling a
  *                 native team: kill(), tgkill(), rt_sigqueueinfo() EPERM
  *
+ * Regressions of the second review of PR A (review fix round 2):
+ *  thread_storm   threads made inside a PID namespace until creation fails:
+ *                 every one has a TID of the namespace (never 0, all
+ *                 different), and the failure is EAGAIN. Renguin's cap
+ *                 (32768 numbers) is above Haiku's thread limit, so the
+ *                 storm ends at that limit
+ *  kill_all       (Renguin only) kill(-1) of a confined team in the first
+ *                 PID namespace reaches the other Linux teams (a sibling
+ *                 that counts SIGUSR2) and no native team (the run goes on)
+ *
  * The other kinds (PR B of R4); each part also has a team outside join the
  * namespace with setns() through /proc/<pid>/ns/<kind> (after joining the
  * user namespace that owns it):
@@ -1218,6 +1228,123 @@ part_native_signal(void)
 }
 
 
+// #pragma mark - review fix round 2 (PR A)
+
+
+static volatile int sStormStop;
+
+
+static void*
+storm_thread(void* cookie)
+{
+	*(pid_t*)cookie = (pid_t)syscall(SYS_gettid);
+	while (!sStormStop)
+		sleep_ms(20);
+	return NULL;
+}
+
+
+static void
+storm_inside(void* cookie)
+{
+	enum { kMax = 3000 };
+	static pthread_t threads[kMax];
+	static pid_t tids[kMax];
+	int count = 0;
+	int error = 0;
+	pthread_attr_t attributes;
+	pthread_attr_init(&attributes);
+	pthread_attr_setstacksize(&attributes, 64 * 1024);
+	for (; count < kMax; count++) {
+		tids[count] = -1;
+		int result = pthread_create(&threads[count], &attributes,
+			storm_thread, &tids[count]);
+		if (result != 0) {
+			error = result;
+			break;
+		}
+	}
+	// wait until every thread has written its TID
+	for (int i = 0; i < count; i++) {
+		for (int j = 0; j < 500 && tids[i] == -1; j++)
+			sleep_ms(2);
+	}
+	int zero = 0, duplicates = 0;
+	for (int i = 0; i < count; i++) {
+		if (tids[i] <= 0)
+			zero++;
+		for (int j = 0; j < i && duplicates == 0; j++) {
+			if (tids[j] == tids[i])
+				duplicates++;
+		}
+	}
+	sStormStop = 1;
+	for (int i = 0; i < count; i++)
+		pthread_join(threads[i], NULL);
+	cexpect(zero, 0, "threads with a TID of 0 or none");
+	cexpect(duplicates, 0, "TIDs given twice");
+	cexpect_true(count > 10, "threads made");
+	if (count < kMax)
+		cexpect(error, EAGAIN, "the creation that failed");
+}
+
+
+static void
+part_thread_storm(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWPID)))
+		return;
+	pid_t pid = spawn(storm_inside, NULL);
+	expect_child(pid, "the threads inside");
+}
+
+
+static volatile sig_atomic_t sUsr2;
+
+
+static void
+count_usr2(int signal)
+{
+	sUsr2++;
+}
+
+
+static void
+sibling_counts_usr2(void* cookie)
+{
+	signal(SIGUSR2, count_usr2);
+	char byte = 'r';
+	if (write(sPipe[1], &byte, 1) != 1)
+		_exit(3);
+	for (int i = 0; i < 300 && sUsr2 == 0; i++)
+		sleep_ms(10);
+	_exit(sUsr2 > 0 ? 0 : 1);
+}
+
+
+static void
+part_kill_all(void)
+{
+	if (sHost)
+		return;
+	// the main test process counts SIGUSR2 too (main()); the native
+	// timeout renguin_test runs this under must not get it
+	signal(SIGUSR2, count_usr2);
+	if (pipe(sPipe) != 0)
+		sChildFailures++;
+	pid_t sibling = spawn(sibling_counts_usr2, NULL);
+	char byte;
+	if (read(sPipe[0], &byte, 1) != 1)
+		sChildFailures++;
+	cexpect(call(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)), 0, "no_new_privs");
+	cexpect(call(kill(-1, SIGUSR2)), 0, "kill(-1, SIGUSR2) of a confined team");
+	expect_child(sibling, "the Linux sibling got SIGUSR2");
+	cexpect(sUsr2, 0, "the caller itself got it");
+	cexpect(call(kill(sNativeParent, 0)), -EPERM,
+		"the native parent is still there (kill(0) EPERM, not ESRCH)");
+}
+
+
 // #pragma mark - the other kinds (PR B)
 
 
@@ -1709,6 +1836,8 @@ main(int argc, char** argv)
 	mkdir(proc, 0755);
 	signal(SIGPIPE, SIG_IGN);
 	sNativeParent = getppid();
+	// kill_all's kill(-1) reaches this process too (a Linux team)
+	signal(SIGUSR2, count_usr2);
 
 	run_part("pid_unshare", part_pid_unshare);
 	run_part("pid_isolation", part_pid_isolation);
@@ -1725,6 +1854,8 @@ main(int argc, char** argv)
 	run_part("fix_timer", part_fix_timer);
 	run_part("fix_ids", part_fix_ids);
 	run_part("native_signal", part_native_signal);
+	run_part("thread_storm", part_thread_storm);
+	run_part("kill_all", part_kill_all);
 	run_part("uts", part_uts);
 	run_part("ipc", part_ipc);
 	remove_outer_ipc();

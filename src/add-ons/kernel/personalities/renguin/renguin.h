@@ -829,13 +829,17 @@ struct renguin_pid_reservation {
 	int32					levels;
 	bool					is_init;
 	struct pidns_member*	member;
+	struct team_record*		records[2];	// review fix round 2: spares for
+										// the child's and parent's records
 };
 void		renguin_pidns_forked(Team* parent, Team* child,
 				struct renguin_team* childData,
 				struct renguin_pid_reservation* reservation);
 	// takes what renguin_pidns_fork_check() set aside; never fails
 void		renguin_pidns_release(struct renguin_pid_reservation* reservation);
-void		renguin_pidns_started(team_id team);
+status_t	renguin_pidns_thread_created(team_id team, thread_id thread);
+	// review fix round 2: a new thread's numbers; B_WOULD_BLOCK when a
+	// level is full
 bool		renguin_pidns_children_own();
 int64		renguin_signal_target_check(team_id target, int linuxSignal);
 	// R4 review: 0 send, 1 drop quietly (pid 1), or a negative errno
@@ -844,7 +848,8 @@ int64		renguin_pidns_fork_check(struct renguin_pidns* newNS,
 				struct renguin_pid_reservation* reservation);
 	// before a fork: ENOMEM into a namespace whose pid 1 has exited
 void		renguin_pidns_child_started(team_id child);
-void		renguin_pidns_team_gone(team_id team, bool dying);
+void		renguin_pidns_team_gone(team_id team, bool dying,
+				bool neverStarted);
 void		renguin_pidns_thread_gone(thread_id thread);
 void		renguin_pidns_reaped(team_id team);
 void		renguin_pidns_entered(struct renguin_team* data, team_id team);

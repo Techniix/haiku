@@ -311,6 +311,14 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 		return renguin_encode(status);
 	}
 	BReference<Thread> threadReference(thread, true);
+	// R4 review fix round 2: the thread's numbers in its team's PID
+	// namespaces, now; a full namespace is EAGAIN, as Linux's alloc_pid()
+	status = renguin_pidns_thread_created(team->id, thread->id);
+	if (status != B_OK) {
+		free(forkArgs);
+		free_thread_data(teamData, data);
+		return status == B_WOULD_BLOCK ? -LX_EAGAIN : -LX_ENOMEM;
+	}
 	{
 		// R1c: the thread's ID, which Thread::Create() chose, from now on
 		// (TSYNC names a thread it cannot set by it)
@@ -359,6 +367,7 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 
 	thread_id id = thread_create_thread(attributes, false);
 	if (id < 0) {
+		renguin_pidns_thread_gone(thread->id);
 		thread->personality_data = NULL;
 		free(forkArgs);
 		free_thread_data(teamData, data);
@@ -373,7 +382,9 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 		renguin_copy_out(childTid, &tid, sizeof(tid));
 
 	resume_thread(id);
-	return id;
+	// review fix round 2: clone() returns the TID as the caller's namespace
+	// numbers it (it returned the host's before)
+	return tid;
 }
 
 
@@ -508,10 +519,6 @@ renguin_thread_entering_userspace(Thread* thread, bool forked)
 	renguin_team* teamData = (renguin_team*)thread->team->personality_data;
 	if (teamData == NULL || !forked)
 		return;
-
-	// R4 review: the team has started (renguin_pidns_team_gone() reaps one
-	// that never did)
-	renguin_pidns_started(thread->team->id);
 
 	// The FS base was copied by fork_team(); the GS base is ours to copy.
 	// It is loaded on the way to userland (x86_set_tls_context()).

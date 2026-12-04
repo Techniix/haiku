@@ -705,19 +705,28 @@ log_signal_send(const char* call, int64 target, int64 signal)
 
 /*!	R4 review, finding 10: kill(0) and kill(-pgrp) of a confined team in
 	the first PID namespace: the group's Linux teams get the signal, its
-	native teams do not (EPERM if there were only those).
+	native teams do not (EPERM if there were only those). Review fix round
+	2: \a group -1 is kill(-1): every Linux team but the caller.
 */
 static int64
 kill_group_confined(team_id group, int haikuSignal, int linuxSignal)
 {
 	bool sent = false, refused = false;
+	team_id self = thread_get_current_thread()->team->id;
 	int32 cookie = 0;
 	team_info info;
 	while (get_next_team_info(&cookie, &info) == B_OK) {
+		if (info.team == self && group == -1)
+			continue;
 		Team* team = Team::Get(info.team);
 		if (team == NULL)
 			continue;
-		bool member = team->group_id == group;
+		pid_t teamGroup;
+		{
+			TeamLocker teamLocker(team);
+			teamGroup = team->group_id;
+		}
+		bool member = group == -1 || teamGroup == group;
 		bool linux = renguin_is_linux_team(team);
 		team->ReleaseReference();
 		if (!member)
@@ -772,8 +781,9 @@ renguin_sys_kill(int64 pid, int64 signal)
 		int64 check = renguin_signal_target_check((team_id)pid, (int)signal);
 		if (check != 0)
 			return check == 1 ? 0 : check;
-	} else if (pid != -1 && renguin_confined(renguin_current_confinement())) {
-		team_id group = pid == 0
+	} else if (renguin_confined(renguin_current_confinement())) {
+		// review fix round 2: kill(-1) too reaches the Linux teams only
+		team_id group = pid == -1 ? -1 : pid == 0
 			? thread_get_current_thread()->team->group_id : -pid;
 		return kill_group_confined(group, haikuSignal, (int)signal);
 	}

@@ -67,21 +67,38 @@ static const int32 kMaxLevel = 32;				// MAX_PID_NS_LEVEL
 static const int32 kMaxNamespaces = 16384;		// as user namespaces
 static const int32 kMaxNamespacesPerOwner = 1024;
 static const int32 kPidMax = 4194304;			// PID_MAX_LIMIT
-static const int32 kMaxEntries = 4096;
-	// numbers per namespace, threads included (R4 review: Linux's limit is
-	// pid_max for all namespaces together; Renguin's tables are lists)
+static const int32 kMaxEntries = 32768;
+	// numbers per namespace, threads included (review fix round 2: back to
+	// Linux's pid_max default; the tables are hashed)
+static const int32 kHashSize = 512;			// buckets per namespace and key
+static const int32 kRecordHashSize = 512;	// team records and members
 static const team_id kInitReserved = -2;	// pid 1's fork is under way
 static const uint32 kInitInode = 0xeffffffc;	// PROC_PID_INIT_INO
 static const uint32 kFirstInode = 0xe0000000;	// below the mount
 static const uint32 kLastInode = 0xe7ffffff;	// namespaces' range
 
 
+struct team_record;
+
 /*!	One number in one namespace. A team's entry (\a is_team) lives from its
-	fork until it has been waited for; a thread's from the first time the
-	namespace names it until it exits.
+	fork until it has been waited for; a thread's from its creation until it
+	exits (review fix round 2: numbered when made, so that a full table is
+	the creation's EAGAIN, never a TID of 0).
+
+	Review fix round 2: each namespace hashes its entries by host ID and by
+	number; every entry is also on its team's record (team_record: the
+	team's own entries at every level and its threads'), and a team's entry
+	on its parent's record's children, so that a thread's exit, a team's
+	death and a wait cost nothing in the size of the tables.
 */
 struct pid_entry {
-	pid_entry*	next;
+	pid_entry*	host_next;	// the namespace's host hash
+	pid_entry*	local_next;	// the namespace's number hash
+	pid_entry*	record_next;	// team_record::entries
+	pid_entry*	record_previous;
+	pid_entry*	child_next;		// the parent's team_record::children
+	pid_entry*	child_previous;
+	struct renguin_pidns* ns;
 	int32		host;		// Haiku's team or thread ID
 	int32		local;		// the number in this namespace
 	team_id		team;		// the team \a host is, or belongs to
@@ -90,8 +107,14 @@ struct pid_entry {
 	bool		dead;		// teams: exited, not waited for yet
 	bool		reserved;	// R4 review: a fork's number, its team not made
 							// yet (renguin_pidns_fork_check())
-	bool		started;	// teams: their main thread ran (a fork that
-							// failed after the hook never starts one)
+	bool		linked;		// on the host hash and the records
+};
+
+struct team_record {
+	team_record*	hash_next;
+	team_id			team;
+	pid_entry*		entries;	// the team's own and its threads'
+	pid_entry*		children;	// its children's team entries
 };
 
 
@@ -107,7 +130,8 @@ struct renguin_pidns {
 	bool			init_watched;
 	int32			next_local;
 	int32			count;
-	pid_entry*		entries;
+	pid_entry*		host_table[kHashSize];
+	pid_entry*		local_table[kHashSize];
 	renguin_pidns*	live_next;	// sLive
 	renguin_pidns*	live_previous;
 };
@@ -120,7 +144,7 @@ struct renguin_pidns {
 	holds a reference to both.
 */
 struct pidns_member {
-	pidns_member*	next;
+	pidns_member*	next;		// sMembers' bucket
 	team_id			team;
 	renguin_pidns*	ns;
 	renguin_pidns*	children;
@@ -133,7 +157,8 @@ static mutex sLock = MUTEX_INITIALIZER("renguin pidns");
 static int32 sNamespaceCount = 0;		// read without the lock: 0 means
 										// no translation anywhere
 static renguin_pidns* sLive = NULL;
-static pidns_member* sMembers = NULL;
+static pidns_member* sMembers[kRecordHashSize];		// by team ID
+static team_record* sRecords[kRecordHashSize];		// by team ID
 static uint32 sNextInode = kFirstInode;
 static bool sInodesWrapped = false;
 
@@ -209,6 +234,9 @@ charge_locked(renguin_userns* owner, int32 delta)
 }
 
 
+static void remove_entry_locked(pid_entry* entry);
+
+
 static uint32
 next_inode_locked()
 {
@@ -270,10 +298,12 @@ renguin_pidns_put(renguin_pidns* ns)
 				ns->live_next->live_previous = ns->live_previous;
 			charge_locked(owner, -1);
 		}
-		while (ns->entries != NULL) {
-			pid_entry* entry = ns->entries;
-			ns->entries = entry->next;
-			free(entry);
+		{
+			MutexLocker locker(sLock);
+			for (int32 i = 0; i < kHashSize; i++) {
+				while (ns->local_table[i] != NULL)
+					remove_entry_locked(ns->local_table[i]);
+			}
 		}
 		free(ns);
 		renguin_userns_put(owner);
@@ -322,10 +352,65 @@ create_ns(renguin_pidns* parent, renguin_userns* owner, renguin_pidns** _ns)
 // #pragma mark - tables
 
 
+static inline uint32
+bucket_of(int32 key, int32 size)
+{
+	return ((uint32)key * 2654435761u) % (uint32)size;
+}
+
+
+/*!	\a team's record; with \a create a new one, taken from \a spare when
+	given (renguin_pidns_fork_check() sets records aside so that the fork
+	hook does not allocate).
+*/
+static team_record*
+record_of(team_id team, bool create, team_record** spare = NULL)
+{
+	team_record** link = &sRecords[bucket_of(team, kRecordHashSize)];
+	for (team_record* record = *link; record != NULL;
+			record = record->hash_next) {
+		if (record->team == team)
+			return record;
+	}
+	if (!create)
+		return NULL;
+	team_record* record;
+	if (spare != NULL && *spare != NULL) {
+		record = *spare;
+		*spare = NULL;
+		memset(record, 0, sizeof(*record));
+	} else
+		record = (team_record*)calloc(1, sizeof(team_record));
+	if (record == NULL)
+		return NULL;
+	record->team = team;
+	record->hash_next = *link;
+	*link = record;
+	return record;
+}
+
+
+static void
+record_drop_if_empty(team_record* record)
+{
+	if (record == NULL || record->entries != NULL || record->children != NULL)
+		return;
+	for (team_record** link = &sRecords[bucket_of(record->team,
+			kRecordHashSize)]; *link != NULL; link = &(*link)->hash_next) {
+		if (*link == record) {
+			*link = record->hash_next;
+			free(record);
+			return;
+		}
+	}
+}
+
+
 static pid_entry*
 find_host_locked(renguin_pidns* ns, int32 host)
 {
-	for (pid_entry* entry = ns->entries; entry != NULL; entry = entry->next) {
+	for (pid_entry* entry = ns->host_table[bucket_of(host, kHashSize)];
+			entry != NULL; entry = entry->host_next) {
 		if (entry->host == host)
 			return entry;
 	}
@@ -336,7 +421,8 @@ find_host_locked(renguin_pidns* ns, int32 host)
 static pid_entry*
 find_local_locked(renguin_pidns* ns, int32 local)
 {
-	for (pid_entry* entry = ns->entries; entry != NULL; entry = entry->next) {
+	for (pid_entry* entry = ns->local_table[bucket_of(local, kHashSize)];
+			entry != NULL; entry = entry->local_next) {
 		if (entry->local == local)
 			return entry;
 	}
@@ -344,14 +430,111 @@ find_local_locked(renguin_pidns* ns, int32 local)
 }
 
 
-//! Linux's alloc_pid() for one level: the next free number, cyclic.
+static void
+unlink_child(pid_entry* entry)
+{
+	team_record* parent = entry->parent > 0
+		? record_of(entry->parent, false) : NULL;
+	if (parent == NULL)
+		return;
+	if (entry->child_previous != NULL)
+		entry->child_previous->child_next = entry->child_next;
+	else if (parent->children == entry)
+		parent->children = entry->child_next;
+	else
+		return;		// not on the list
+	if (entry->child_next != NULL)
+		entry->child_next->child_previous = entry->child_previous;
+	entry->child_next = entry->child_previous = NULL;
+	record_drop_if_empty(parent);
+}
+
+
+/*!	Puts a numbered entry (its host, team and parent set) on the host hash,
+	its team's record and its parent's children. false: no memory for a
+	record (the entry stays unlinked).
+*/
+static bool
+link_entry_locked(pid_entry* entry, team_record** spares = NULL)
+{
+	team_record* record = record_of(entry->team, true,
+		spares != NULL ? &spares[0] : NULL);
+	team_record* parent = entry->is_team && entry->parent > 0
+		? record_of(entry->parent, true, spares != NULL ? &spares[1] : NULL)
+		: NULL;
+	if (record == NULL || (entry->is_team && entry->parent > 0
+			&& parent == NULL)) {
+		record_drop_if_empty(record);
+		return false;
+	}
+	renguin_pidns* ns = entry->ns;
+	pid_entry** bucket = &ns->host_table[bucket_of(entry->host, kHashSize)];
+	entry->host_next = *bucket;
+	*bucket = entry;
+	entry->record_previous = NULL;
+	entry->record_next = record->entries;
+	if (record->entries != NULL)
+		record->entries->record_previous = entry;
+	record->entries = entry;
+	if (parent != NULL) {
+		entry->child_previous = NULL;
+		entry->child_next = parent->children;
+		if (parent->children != NULL)
+			parent->children->child_previous = entry;
+		parent->children = entry;
+	}
+	entry->linked = true;
+	return true;
+}
+
+
+//! Takes an entry off every list and frees it
+static void
+remove_entry_locked(pid_entry* entry)
+{
+	renguin_pidns* ns = entry->ns;
+	for (pid_entry** link = &ns->local_table[bucket_of(entry->local,
+			kHashSize)]; *link != NULL; link = &(*link)->local_next) {
+		if (*link == entry) {
+			*link = entry->local_next;
+			break;
+		}
+	}
+	if (entry->linked) {
+		for (pid_entry** link = &ns->host_table[bucket_of(entry->host,
+				kHashSize)]; *link != NULL; link = &(*link)->host_next) {
+			if (*link == entry) {
+				*link = entry->host_next;
+				break;
+			}
+		}
+		team_record* record = record_of(entry->team, false);
+		if (entry->record_previous != NULL)
+			entry->record_previous->record_next = entry->record_next;
+		else if (record != NULL)
+			record->entries = entry->record_next;
+		if (entry->record_next != NULL)
+			entry->record_next->record_previous = entry->record_previous;
+		if (entry->is_team && entry->parent > 0)
+			unlink_child(entry);
+		record_drop_if_empty(record);
+	}
+	ns->count--;
+	free(entry);
+}
+
+
+/*!	Linux's alloc_pid() for one level: the next free number, cyclic. The
+	entry is on the number hash; with \a host > 0 also linked
+	(link_entry_locked()). NULL when the level is full or out of memory.
+*/
 static pid_entry*
 add_entry_locked(renguin_pidns* ns, int32 host, team_id team, team_id parent,
 	bool isTeam)
 {
 	if (ns->count >= kMaxEntries)
 		return NULL;
-	pid_entry* entry = (pid_entry*)malloc(sizeof(pid_entry));
+	pid_entry* entry = (pid_entry*)calloc(1, sizeof(pid_entry));
 	if (entry == NULL)
 		return NULL;
 	int32 local;
@@ -359,56 +542,29 @@ add_entry_locked(renguin_pidns* ns, int32 host, team_id team, team_id parent,
 		local = ns->next_local;
 		ns->next_local = local >= kPidMax - 1 ? 2 : local + 1;
 	} while (find_local_locked(ns, local) != NULL);
+	entry->ns = ns;
 	entry->host = host;
 	entry->local = local;
 	entry->team = team;
 	entry->parent = parent;
 	entry->is_team = isTeam;
-	entry->dead = false;
-	entry->reserved = false;
-	entry->started = false;
-	entry->next = ns->entries;
-	ns->entries = entry;
+	pid_entry** bucket = &ns->local_table[bucket_of(local, kHashSize)];
+	entry->local_next = *bucket;
+	*bucket = entry;
 	ns->count++;
+	if (host > 0 && !link_entry_locked(entry)) {
+		remove_entry_locked(entry);
+		return NULL;
+	}
 	return entry;
 }
 
 
-static void
-remove_entries_locked(renguin_pidns* ns, bool (*match)(pid_entry*, int32),
-	int32 value)
-{
-	for (pid_entry** link = &ns->entries; *link != NULL;) {
-		pid_entry* entry = *link;
-		if (match(entry, value)) {
-			*link = entry->next;
-			ns->count--;
-			free(entry);
-		} else
-			link = &entry->next;
-	}
-}
-
-
-static bool
-match_host(pid_entry* entry, int32 host)
-{
-	return entry->host == host;
-}
-
-
-static bool
-match_thread_of(pid_entry* entry, int32 team)
-{
-	return !entry->is_team && entry->team == team;
-}
-
-
-static bool
-match_dead_host(pid_entry* entry, int32 host)
-{
-	return entry->is_team && entry->dead && entry->host == host;
-}
+//! Every entry of \a ns, for the few calls that list or kill them all
+#define FOR_EACH_ENTRY(ns, entry) \
+	for (int32 bucket_ = 0; bucket_ < kHashSize; bucket_++) \
+		for (pid_entry* entry = (ns)->local_table[bucket_]; entry != NULL; \
+				entry = entry->local_next)
 
 
 // #pragma mark - membership
@@ -417,8 +573,8 @@ match_dead_host(pid_entry* entry, int32 host)
 static pidns_member*
 member_locked(team_id team)
 {
-	for (pidns_member* member = sMembers; member != NULL;
-			member = member->next) {
+	for (pidns_member* member = sMembers[bucket_of(team, kRecordHashSize)];
+			member != NULL; member = member->next) {
 		if (member->team == team)
 			return member;
 	}
@@ -444,8 +600,8 @@ set_member(team_id team, renguin_pidns* ns, renguin_pidns* children)
 	pidns_member* old = NULL;
 	{
 		MutexLocker locker(sLock);
-		for (pidns_member** link = &sMembers; *link != NULL;
-				link = &(*link)->next) {
+		for (pidns_member** link = &sMembers[bucket_of(team,
+				kRecordHashSize)]; *link != NULL; link = &(*link)->next) {
 			if ((*link)->team == team) {
 				old = *link;
 				*link = old->next;
@@ -453,8 +609,8 @@ set_member(team_id team, renguin_pidns* ns, renguin_pidns* children)
 			}
 		}
 		if (fresh != NULL) {
-			fresh->next = sMembers;
-			sMembers = fresh;
+			fresh->next = sMembers[bucket_of(team, kRecordHashSize)];
+			sMembers[bucket_of(team, kRecordHashSize)] = fresh;
 		}
 	}
 	if (old != NULL) {
@@ -491,8 +647,8 @@ swap_children(renguin_team* data, team_id team, renguin_pidns* expected,
 			member->team = team;
 			member->ns = acquire(data->pidns);
 			member->children = NULL;
-			member->next = sMembers;
-			sMembers = member;
+			member->next = sMembers[bucket_of(team, kRecordHashSize)];
+			sMembers[bucket_of(team, kRecordHashSize)] = member;
 		}
 		old = member->children;
 		member->children = acquire(children);
@@ -579,9 +735,10 @@ view_locked(renguin_pidns* ns, int32 host)
 		return host;
 	pid_entry* entry = find_host_locked(ns, host);
 	if (entry != NULL)
-		return entry->local;
-	// A thread: numbered the first time the namespace names it, if its
-	// team is in the namespace.
+		return entry->reserved ? 0 : entry->local;
+	// A thread that has no number: since review fix round 2 threads are
+	// numbered when made (renguin_pidns_thread_created()); one made before
+	// its team was in the namespace is numbered now, if there is room.
 	Thread* thread = Thread::Get(host);
 	if (thread == NULL)
 		return 0;
@@ -729,7 +886,12 @@ renguin_pidns_unshare()
 void
 renguin_pidns_release(renguin_pid_reservation* reservation)
 {
-	if (reservation == NULL || reservation->ns == NULL)
+	if (reservation == NULL)
+		return;
+	free(reservation->records[0]);
+	free(reservation->records[1]);
+	reservation->records[0] = reservation->records[1] = NULL;
+	if (reservation->ns == NULL)
 		return;
 	{
 		MutexLocker locker(sLock);
@@ -739,15 +901,7 @@ renguin_pidns_release(renguin_pid_reservation* reservation)
 			pid_entry* entry = reservation->entries[i];
 			if (entry == NULL)
 				continue;
-			for (pid_entry** link = &level->entries; *link != NULL;
-					link = &(*link)->next) {
-				if (*link == entry) {
-					*link = entry->next;
-					level->count--;
-					free(entry);
-					break;
-				}
-			}
+			remove_entry_locked(entry);
 			reservation->entries[i] = NULL;
 		}
 		// Linux's PIDNS_ADDING stays: the next fork may be pid 1 again
@@ -786,13 +940,26 @@ renguin_pidns_fork_check(renguin_pidns* newNS,
 		return -LX_EINTR;
 
 	pidns_member* member = (pidns_member*)malloc(sizeof(pidns_member));
-	if (member == NULL)
+	team_record* records[2] = {
+		(team_record*)malloc(sizeof(team_record)),
+		(team_record*)malloc(sizeof(team_record))
+	};
+	if (member == NULL || records[0] == NULL || records[1] == NULL) {
+		free(member);
+		free(records[0]);
+		free(records[1]);
 		return -LX_ENOMEM;
+	}
+	reservation->records[0] = records[0];
+	reservation->records[1] = records[1];
 	MutexLocker locker(sLock);
 	renguin_pidns* ns = newNS != NULL ? newNS : data->pidns_children;
 	if (ns == NULL) {
 		locker.Unlock();
 		free(member);
+		free(records[0]);
+		free(records[1]);
+		memset(reservation, 0, sizeof(*reservation));
 		return 0;
 	}
 	int32 levels = 0;
@@ -800,11 +967,17 @@ renguin_pidns_fork_check(renguin_pidns* newNS,
 		if (level->init_gone) {
 			locker.Unlock();
 			free(member);
+			free(records[0]);
+			free(records[1]);
+			memset(reservation, 0, sizeof(*reservation));
 			return -LX_ENOMEM;
 		}
 		if (level->count >= kMaxEntries) {
 			locker.Unlock();
 			free(member);
+			free(records[0]);
+			free(records[1]);
+			memset(reservation, 0, sizeof(*reservation));
 			return -LX_EAGAIN;
 		}
 		levels++;
@@ -812,6 +985,13 @@ renguin_pidns_fork_check(renguin_pidns* newNS,
 	reservation->ns = acquire(ns);
 	reservation->member = member;
 	reservation->levels = levels;
+	if (ns->init == -1 && !ns->init_gone) {
+		ns->init = kInitReserved;
+		reservation->is_init = true;
+		// pid 1 is numbered 1, whatever was handed out before
+		if (find_local_locked(ns, 1) == NULL)
+			ns->next_local = 1;
+	}
 	int32 i = 0;
 	for (renguin_pidns* level = ns; level != NULL; level = level->parent) {
 		pid_entry* entry = add_entry_locked(level, 0, 0, -1, true);
@@ -822,15 +1002,6 @@ renguin_pidns_fork_check(renguin_pidns* newNS,
 		}
 		entry->reserved = true;
 		reservation->entries[i++] = entry;
-	}
-	if (ns->init == -1 && !ns->init_gone) {
-		ns->init = kInitReserved;
-		reservation->is_init = true;
-		// pid 1 is numbered 1, whatever was handed out before
-		if (reservation->entries[0]->local != 1
-			&& find_local_locked(ns, 1) == NULL) {
-			reservation->entries[0]->local = 1;
-		}
 	}
 	return 0;
 }
@@ -858,6 +1029,11 @@ renguin_pidns_forked(Team* parent, Team* child, renguin_team* childData,
 		entry->team = child->id;
 		entry->parent = parent->id;
 		entry->reserved = false;
+		if (!link_entry_locked(entry, reservation->records)) {
+			// no memory for a team record: the number goes (the child is
+			// then not found in this namespace; never seen in practice)
+			remove_entry_locked(entry);
+		}
 		reservation->entries[i] = NULL;
 	}
 	if (reservation->is_init)
@@ -867,8 +1043,8 @@ renguin_pidns_forked(Team* parent, Team* child, renguin_team* childData,
 	member->team = child->id;
 	member->ns = acquire(ns);
 	member->children = acquire(ns);
-	member->next = sMembers;
-	sMembers = member;
+	member->next = sMembers[bucket_of(child->id, kRecordHashSize)];
+	sMembers[bucket_of(child->id, kRecordHashSize)] = member;
 	childData->pidns = ns;
 	childData->pidns_children = ns;
 	pid_entry* own = find_host_locked(ns, child->id);
@@ -891,19 +1067,6 @@ init_gone_hook(team_id team, void* data)
 }
 
 
-//! The child's main thread first runs: its team has started
-void
-renguin_pidns_started(team_id team)
-{
-	if (atomic_get(&sNamespaceCount) == 0)
-		return;
-	MutexLocker locker(sLock);
-	for (renguin_pidns* ns = sLive; ns != NULL; ns = ns->live_next) {
-		pid_entry* entry = find_host_locked(ns, team);
-		if (entry != NULL && entry->is_team)
-			entry->started = true;
-	}
-}
 
 
 /*!	After a successful fork, in the parent: if the child is a namespace's
@@ -958,8 +1121,7 @@ zap_namespace(renguin_pidns* ns)
 		ns->init_gone = true;
 		teams = (team_id*)malloc(sizeof(team_id) * (ns->count + 1));
 		if (teams != NULL) {
-			for (pid_entry* entry = ns->entries; entry != NULL;
-					entry = entry->next) {
+			FOR_EACH_ENTRY(ns, entry) {
 				if (entry->is_team && !entry->dead && !entry->reserved
 					&& entry->host != ns->init) {
 					teams[count++] = entry->host;
@@ -982,7 +1144,14 @@ zap_namespace(renguin_pidns* ns)
 /*!	Whether a parent will wait for its dead child through Renguin (R4
 	review, finding 2): not when it is gone, native (its wait never comes
 	here), or ignores SIGCHLD (SIG_IGN or SA_NOCLDWAIT: Haiku reaps the
-	child itself). Called without sLock.
+	child itself).
+
+	Lock order (review fix round 2): it locks the parent's team and nothing
+	else. Its only caller, renguin_pidns_team_gone(), runs from the dying
+	team's ~Team (foreign_personality_team_released()), where no team lock
+	and not sLock are held, and calls it between its two sLock sections, so
+	no other team's lock (nor sLock) is ever held while the parent's is
+	taken.
 */
 static bool
 parent_will_wait(team_id parentID)
@@ -1002,17 +1171,8 @@ parent_will_wait(team_id parentID)
 }
 
 
-/*!	A team leaves the personality (renguin_team_released()): when it is
-	dying, its number stays (as a dead entry) while its parent will wait for
-	it, and goes now otherwise (finding 2); a team that never started (its
-	fork failed after the hook) is reaped at once, and if it was to be pid
-	1, its namespace is left as if that fork had not happened (Linux's
-	PIDNS_ADDING; finding 4). Its threads' numbers go; its children's
-	become nobody's to wait for. A namespace whose started pid 1 this was
-	is zapped.
-*/
 void
-renguin_pidns_team_gone(team_id team, bool dying)
+renguin_pidns_team_gone(team_id team, bool dying, bool neverStarted)
 {
 	if (atomic_get(&sNamespaceCount) == 0) {
 		set_member(team, NULL, NULL);
@@ -1021,54 +1181,68 @@ renguin_pidns_team_gone(team_id team, bool dying)
 	renguin_pidns* zap = NULL;
 	if (dying) {
 		team_id parent = -1;
-		bool started = false;
 		{
 			MutexLocker locker(sLock);
-			for (renguin_pidns* ns = sLive; ns != NULL; ns = ns->live_next) {
-				pid_entry* entry = find_host_locked(ns, team);
-				if (entry != NULL && entry->is_team && !entry->reserved) {
+			team_record* record = record_of(team, false);
+			for (pid_entry* entry = record != NULL ? record->entries : NULL;
+					entry != NULL; entry = entry->record_next) {
+				if (entry->is_team && entry->host == team) {
 					parent = entry->parent;
-					started |= entry->started;
+					break;
 				}
 			}
 		}
-		bool waited = started && parent_will_wait(parent);
+		// no lock held here (parent_will_wait() locks the parent)
+		bool waited = !neverStarted && parent_will_wait(parent);
 
 		MutexLocker locker(sLock);
-		for (renguin_pidns* ns = sLive; ns != NULL; ns = ns->live_next) {
-			remove_entries_locked(ns, &match_thread_of, team);
-			for (pid_entry** link = &ns->entries; *link != NULL;) {
-				pid_entry* entry = *link;
-				bool remove = false;
-				if (entry->reserved) {
-					// another fork's number
-				} else if (entry->is_team && entry->host == team) {
+		team_record* record = record_of(team, false);
+		if (record != NULL) {
+			// the team's own numbers, and its threads' (review fix round 2:
+			// from its record, not a walk of every table)
+			pid_entry* entry = record->entries;
+			while (entry != NULL) {
+				pid_entry* next = entry->record_next;
+				bool last = next == NULL && record->children == NULL;
+				if (entry->is_team && entry->host == team) {
 					if (waited)
 						entry->dead = true;
-					else
-						remove = true;
-				} else if (entry->is_team && entry->parent == team) {
-					// Haiku drops a dead parent's zombies and re-parents
-					// its live children to the kernel team
-					if (entry->dead)
-						remove = true;
-					else
-						entry->parent = -1;
+					else {
+						remove_entry_locked(entry);
+						if (last)
+							break;
+					}
+				} else {
+					remove_entry_locked(entry);
+					if (last)
+						break;
 				}
-				if (remove) {
-					*link = entry->next;
-					ns->count--;
-					free(entry);
-				} else
-					link = &entry->next;
+				entry = next;
 			}
-			if (ns->init == team) {
-				if (!started) {
-					ns->init = -1;
-					ns->next_local = 1;
-				} else if (!ns->init_gone && zap == NULL)
-					zap = acquire(ns);
+			// its children: Haiku drops a dead parent's zombies and
+			// re-parents its live children to the kernel team
+			record = record_of(team, false);
+			while (record != NULL && record->children != NULL) {
+				pid_entry* child = record->children;
+				if (child->dead) {
+					remove_entry_locked(child);
+				} else {
+					unlink_child(child);
+					child->parent = -1;
+				}
+				record = record_of(team, false);
 			}
+		}
+		for (renguin_pidns* ns = sLive; ns != NULL; ns = ns->live_next) {
+			if (ns->init != team)
+				continue;
+			if (neverStarted) {
+				// its fork failed after the hook: the namespace is ready
+				// for a pid 1 again (Linux's PIDNS_ADDING)
+				ns->init = -1;
+				ns->next_local = 1;
+			} else if (!ns->init_gone && zap == NULL)
+				zap = acquire(ns);
 		}
 	}
 	if (zap != NULL) {
@@ -1088,20 +1262,65 @@ renguin_pidns_thread_gone(thread_id thread)
 	for (renguin_pidns* ns = sLive; ns != NULL; ns = ns->live_next) {
 		pid_entry* entry = find_host_locked(ns, thread);
 		if (entry != NULL && !entry->is_team)
-			remove_entries_locked(ns, &match_host, thread);
+			remove_entry_locked(entry);
 	}
 }
 
 
-//! A wait*() through Renguin returned \a team: its numbers go.
 void
 renguin_pidns_reaped(team_id team)
 {
 	if (atomic_get(&sNamespaceCount) == 0 || team <= 0)
 		return;
 	MutexLocker locker(sLock);
-	for (renguin_pidns* ns = sLive; ns != NULL; ns = ns->live_next)
-		remove_entries_locked(ns, &match_dead_host, team);
+	team_record* record = record_of(team, false);
+	if (record == NULL)
+		return;
+	for (pid_entry* entry = record->entries; entry != NULL;) {
+		pid_entry* next = entry->record_next;
+		if (entry->is_team && entry->dead && entry->host == team) {
+			// the record goes with its last entry: look it up again
+			bool last = next == NULL;
+			remove_entry_locked(entry);
+			if (last || record_of(team, false) == NULL)
+				break;
+		}
+		entry = next;
+	}
+}
+
+
+/*!	Review fix round 2: a new thread of \a team gets its number in the
+	team's namespace and every one above when it is made; a full level is
+	EAGAIN (the thread is not made), never a TID of 0.
+*/
+status_t
+renguin_pidns_thread_created(team_id team, thread_id thread)
+{
+	if (atomic_get(&sNamespaceCount) == 0)
+		return B_OK;
+	MutexLocker locker(sLock);
+	pidns_member* member = member_locked(team);
+	if (member == NULL || member->ns == NULL)
+		return B_OK;
+	for (renguin_pidns* level = member->ns; level != NULL;
+			level = level->parent) {
+		if (level->count >= kMaxEntries)
+			return B_WOULD_BLOCK;
+	}
+	for (renguin_pidns* level = member->ns; level != NULL;
+			level = level->parent) {
+		if (add_entry_locked(level, thread, team, -1, false) == NULL) {
+			for (renguin_pidns* undo = member->ns; undo != level;
+					undo = undo->parent) {
+				pid_entry* entry = find_host_locked(undo, thread);
+				if (entry != NULL)
+					remove_entry_locked(entry);
+			}
+			return B_NO_MEMORY;
+		}
+	}
+	return B_OK;
 }
 
 
@@ -1187,8 +1406,7 @@ renguin_pidns_kill_many(int32 pid, int haikuSignal, int linuxSignal)
 		teams = (team_id*)malloc(sizeof(team_id) * (ns->count + 1));
 		if (teams == NULL)
 			return -LX_ENOMEM;
-		for (pid_entry* entry = ns->entries; entry != NULL;
-				entry = entry->next) {
+		FOR_EACH_ENTRY(ns, entry) {
 			if (!entry->is_team || entry->dead || entry->reserved)
 				continue;
 			if (pid == -1 && (entry->host == self->id
@@ -1333,8 +1551,7 @@ renguin_pidns_list(void (*callback)(int32 host, int32 local, void* cookie),
 		pairs = (int32*)malloc(sizeof(int32) * 2 * (ns->count + 1));
 		if (pairs == NULL)
 			return true;
-		for (pid_entry* entry = ns->entries; entry != NULL;
-				entry = entry->next) {
+		FOR_EACH_ENTRY(ns, entry) {
 			if (!entry->is_team || entry->dead || entry->reserved)
 				continue;
 			pairs[count * 2] = entry->host;
