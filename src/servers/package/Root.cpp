@@ -454,24 +454,56 @@ Root::_ProcessNodeMonitorEvents(Volume* volume)
 	// For the system root do the full dependency analysis.
 
 	PRINT("Root::_ProcessNodeMonitorEvents(): running package manager...\n");
-	try {
-		PackageManager packageManager(this, volume);
-		packageManager.HandleUserChanges();
-	} catch (BNothingToDoException&) {
-		PRINT("Root::_ProcessNodeMonitorEvents(): -> nothing to do\n");
-	} catch (std::bad_alloc&) {
-		_ShowError(
-			"Insufficient memory while trying to apply package changes.");
-	} catch (BFatalErrorException& exception) {
-		if (exception.Error() == B_OK) {
-			_ShowError(exception.Message());
-		} else {
-			_ShowError(BString().SetToFormat("%s: %s",
-				exception.Message().String(), strerror(exception.Error())));
+
+	// Renga (M-4, docs/design/renga-package-boundary.md, section 2): a
+	// package dropped into the packages directory that would replace or
+	// shadow a Renga package is refused like any other client's change,
+	// with the same question as Renga Depot. "Replace anyway" reruns the
+	// change with the override, which sends the confirmation pairs that
+	// _CheckPackageBoundary() checks. A refused package file stays in the
+	// directory, not activated, and the activation file is written if it
+	// is missing, so that it is not activated at the next boot either.
+	BStringList rengaOverride;
+	for (int32 attempt = 0; attempt < 2; attempt++) {
+		try {
+			PackageManager packageManager(this, volume);
+			if (!rengaOverride.IsEmpty())
+				packageManager.SetRengaBoundaryOverride(rengaOverride);
+			packageManager.HandleUserChanges();
+		} catch (BPackageBoundaryException& exception) {
+			if (attempt == 0 && !exception.OverrideNames().IsEmpty()) {
+				if (_AskRengaReplacement(exception.Message())) {
+					rengaOverride = exception.OverrideNames();
+					continue;
+				}
+			} else
+				_ShowError(exception.Message());
+			INFORM("Root::_ProcessNodeMonitorEvents(): Renga packages kept: "
+				"%s\n", exception.Message().String());
+			volume->KeepPendingPackagesInactive();
+		} catch (BNothingToDoException&) {
+			PRINT("Root::_ProcessNodeMonitorEvents(): -> nothing to do\n");
+		} catch (std::bad_alloc&) {
+			_ShowError(
+				"Insufficient memory while trying to apply package changes.");
+		} catch (BFatalErrorException& exception) {
+			if (exception.Error() == B_OK) {
+				_ShowError(exception.Message());
+			} else {
+				_ShowError(BString().SetToFormat("%s: %s",
+					exception.Message().String(), strerror(exception.Error())));
+			}
+			// TODO: Print exception.Details()?
+			if (exception.HasCommitTransactionFailed()
+				&& exception.CommitTransactionResult().Error()
+					== B_TRANSACTION_RENGA_PACKAGE_REPLACEMENT_REFUSED) {
+				// the daemon's own backstop refused it
+				volume->KeepPendingPackagesInactive();
+			}
+		} catch (BAbortedByUserException&) {
+			PRINT("Root::_ProcessNodeMonitorEvents(): -> aborted by user\n");
 		}
-		// TODO: Print exception.Details()?
-	} catch (BAbortedByUserException&) {
-		PRINT("Root::_ProcessNodeMonitorEvents(): -> aborted by user\n");
+		break;
 	}
 
 	volume->ClearPackageActivationChanges();
@@ -535,4 +567,28 @@ Root::_ShowError(const char* errorMessage)
 	}
 
 	ERROR("Root::_ShowError(): %s\n", errorMessage);
+}
+
+
+/*static*/ bool
+Root::_AskRengaReplacement(const char* message)
+{
+	BServer* server = dynamic_cast<BServer*>(be_app);
+	if (server == NULL || server->InitGUIContext() != B_OK) {
+		ERROR("Root::_AskRengaReplacement(): no GUI, refusing: %s\n",
+			message);
+		return false;
+	}
+
+	BString text(message);
+	text << "\n\nThe new package file stays in the packages folder, but it "
+		"is not activated.\n\nReplace these Renga packages anyway? A restore "
+		"point is made first.";
+	BAlert* alert = new(std::nothrow) BAlert("Renga packages", text.String(),
+		"Replace anyway", "Cancel", NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+	if (alert == NULL)
+		return false;
+	alert->SetShortcut(1, B_ESCAPE);
+		// the last button, Cancel, is the default
+	return alert->Go() == 0;
 }

@@ -783,6 +783,76 @@ Volume::ClearPackageActivationChanges()
 }
 
 
+/*!	Renga (M-4, docs/design/renga-package-boundary.md, section 2): a package
+	file the boundary refused stays in the packages directory, inactive.
+	Without an activation file (a system that has had no transaction since
+	its installation) packagefs would load every file in the directory at
+	the next boot, the refused one included. This writes the activation
+	file in that case: the packages active now, without those whose files
+	are gone (a missing file would make packagefs fall back to the whole
+	directory). Written to a temporary file first and then renamed, so a
+	partial file is never read at boot.
+*/
+void
+Volume::KeepPendingPackagesInactive()
+{
+	if (fLatestState != fActiveState)
+		return;
+			// an old state is booted; its activation file decides
+
+	BDirectory adminDirectory;
+	status_t error = _OpenPackagesSubDirectory(
+		RelativePath(kAdminDirectoryName), true, adminDirectory);
+	if (error != B_OK) {
+		ERROR("Volume::KeepPendingPackagesInactive(): failed to open the "
+			"admin directory: %s\n", strerror(error));
+		return;
+	}
+	if (BEntry(&adminDirectory, kActivationFileName).Exists())
+		return;
+
+	BString content;
+	for (PackageFileNameHashTable::Iterator it
+			= fLatestState->ByFileNameIterator(); it.HasNext();) {
+		Package* package = it.Next();
+		if (!package->IsActive()
+			|| fPackagesToBeDeactivated.find(package)
+				!= fPackagesToBeDeactivated.end()) {
+			continue;
+		}
+		content << package->FileName() << '\n';
+	}
+	if (content.IsEmpty())
+		return;
+
+	BFile file;
+	error = file.SetTo(&adminDirectory, kTemporaryActivationFileName,
+		B_READ_WRITE | B_CREATE_FILE | B_ERASE_FILE);
+	if (error == B_OK) {
+		ssize_t written = file.Write(content.String(), content.Length());
+		if (written < 0)
+			error = written;
+		else if (written != content.Length())
+			error = B_IO_ERROR;
+		else
+			error = file.Sync();
+	}
+	file.Unset();
+
+	BEntry entry(&adminDirectory, kTemporaryActivationFileName);
+	if (error == B_OK)
+		error = entry.Rename(kActivationFileName, false);
+	if (error != B_OK) {
+		entry.Remove();
+		ERROR("Volume::KeepPendingPackagesInactive(): failed to write the "
+			"activation file: %s\n", strerror(error));
+		return;
+	}
+	INFORM("Volume::KeepPendingPackagesInactive(): wrote the activation "
+		"file, so the refused package files stay inactive\n");
+}
+
+
 status_t
 Volume::CreateTransaction(BPackageInstallationLocation location,
 	BActivationTransaction& _transaction, BDirectory& _transactionDirectory)

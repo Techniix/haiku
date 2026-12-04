@@ -13,6 +13,7 @@
 #include <string>
 
 #include <Directory.h>
+#include <StringList.h>
 
 #include "FSTransaction.h"
 #include "FSUtils.h"
@@ -60,6 +61,13 @@ public:
 			bool				IsActiveVolumeState() const
 									{ return fVolumeStateIsActive; }
 
+			const BStringList&	RengaReplacementPairs() const
+									{ return fRengaReplacementPairs; }
+									// Renga (M-4): the pairs of every
+									// crossing of the transaction, also
+									// with the switch off (the restore
+									// point's label, PR 4)
+
 private:
 			typedef BObjectList<Package> PackageList;
 			typedef FSUtils::RelativePath RelativePath;
@@ -70,6 +78,8 @@ private:
 			void				_GetPackagesToDeactivate(
 									const BActivationTransaction& transaction);
 			void				_ReadPackagesToActivate(
+									const BActivationTransaction& transaction);
+			void				_CheckPackageBoundary(
 									const BActivationTransaction& transaction);
 			void				_ApplyChanges();
 			void				_CreateOldStateDirectory();
@@ -183,6 +193,7 @@ private:
 			FSTransaction		fFSTransaction;
 			BCommitTransactionResult& fResult;
 			Package*			fCurrentPackage;
+			BStringList			fRengaReplacementPairs;
 };
 
 

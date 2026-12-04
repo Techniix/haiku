@@ -25,7 +25,8 @@ BActivationTransaction::BActivationTransaction()
 	fTransactionDirectoryName(),
 	fPackagesToActivate(),
 	fPackagesToDeactivate(),
-	fFirstBootProcessing(false)
+	fFirstBootProcessing(false),
+	fConfirmedReplacements()
 {
 }
 
@@ -38,7 +39,8 @@ BActivationTransaction::BActivationTransaction(BMessage* archive,
 	fTransactionDirectoryName(),
 	fPackagesToActivate(),
 	fPackagesToDeactivate(),
-	fFirstBootProcessing(false)
+	fFirstBootProcessing(false),
+	fConfirmedReplacements()
 {
 	status_t error;
 	int32 location;
@@ -54,7 +56,11 @@ BActivationTransaction::BActivationTransaction(BMessage* archive,
 		&& (error = _ExtractStringList(archive, "activate",
 			fPackagesToActivate)) == B_OK
 		&& (error = _ExtractStringList(archive, "deactivate",
-			fPackagesToDeactivate)) == B_OK) {
+			fPackagesToDeactivate)) == B_OK
+		// Renga: optional, an old client sends no confirmations
+		&& (error = _ExtractStringList(archive,
+			B_ACTIVATION_TRANSACTION_CONFIRMED_REPLACEMENTS_FIELD,
+			fConfirmedReplacements)) == B_OK) {
 		if (location >= 0
 			&& location <= B_PACKAGE_INSTALLATION_LOCATION_ENUM_COUNT) {
 			fLocation = (BPackageInstallationLocation)location;
@@ -99,6 +105,7 @@ BActivationTransaction::SetTo(BPackageInstallationLocation location,
 	fPackagesToActivate.MakeEmpty();
 	fPackagesToDeactivate.MakeEmpty();
 	fFirstBootProcessing = false;
+	fConfirmedReplacements.MakeEmpty();
 
 	return B_OK;
 }
@@ -205,6 +212,32 @@ BActivationTransaction::SetFirstBootProcessing(bool processingIsOn)
 }
 
 
+const BStringList&
+BActivationTransaction::ConfirmedReplacements() const
+{
+	return fConfirmedReplacements;
+}
+
+
+bool
+BActivationTransaction::SetConfirmedReplacements(const BStringList& pairs)
+{
+	fConfirmedReplacements = pairs;
+	return fConfirmedReplacements.CountStrings() == pairs.CountStrings();
+}
+
+
+bool
+BActivationTransaction::AddConfirmedReplacement(const BString& pair)
+{
+	if (pair.IsEmpty())
+		return false;
+	if (fConfirmedReplacements.HasString(pair))
+		return true;
+	return fConfirmedReplacements.Add(pair);
+}
+
+
 status_t
 BActivationTransaction::Archive(BMessage* archive, bool deep) const
 {
@@ -223,6 +256,16 @@ BActivationTransaction::Archive(BMessage* archive, bool deep) const
 		|| (error = archive->AddBool("first boot processing",
 			fFirstBootProcessing)) != B_OK) {
 		return error;
+	}
+
+	// Renga: only when there are any, so the archive of a transaction
+	// without confirmations is the one old clients send
+	if (!fConfirmedReplacements.IsEmpty()) {
+		error = archive->AddStrings(
+			B_ACTIVATION_TRANSACTION_CONFIRMED_REPLACEMENTS_FIELD,
+			fConfirmedReplacements);
+		if (error != B_OK)
+			return error;
 	}
 
 	return B_OK;

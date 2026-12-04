@@ -55,6 +55,18 @@ public:
 			bool				FirstBootProcessing() const;
 			void				SetFirstBootProcessing(bool processingIsOn);
 
+			// Renga package boundary (M-4, docs/design/
+			// renga-package-boundary.md, section 3): the replacements of
+			// Renga packages the user confirmed, one exact pair each,
+			// "<renga file> -> <foreign file>" or "system:<name> ->
+			// <foreign file>". package_daemon refuses any crossing whose
+			// pair is missing. An archive without the field (an old client)
+			// means an empty list.
+			const BStringList&	ConfirmedReplacements() const;
+			bool				SetConfirmedReplacements(
+									const BStringList& pairs);
+			bool				AddConfirmedReplacement(const BString& pair);
+
 	virtual	status_t			Archive(BMessage* archive,
 									bool deep = true) const;
 	static	BArchivable*		Instantiate(BMessage* archive);
@@ -70,7 +82,13 @@ private:
 			BStringList			fPackagesToActivate;
 			BStringList			fPackagesToDeactivate;
 			bool				fFirstBootProcessing;
+			BStringList			fConfirmedReplacements;
 };
+
+// The archive field of the confirmed replacements (a string per pair).
+#define B_ACTIVATION_TRANSACTION_CONFIRMED_REPLACEMENTS_FIELD \
+	"renga confirmed replacements"
+
 
 
 }	// namespace BPrivate

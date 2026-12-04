@@ -889,6 +889,25 @@ retryDownload:
 			throw std::bad_alloc();
 		}
 	}
+
+	// Renga (M-4 PR 3): the replacements the override confirmed in this
+	// location, exactly the pairs of the plan the user saw. package_daemon
+	// refuses any crossing whose pair is missing (section 2, layer 2).
+	if (fRengaBoundary != NULL && fRengaBoundary->guardEnabled) {
+		int32 location = boundary_location(
+			installationRepository.Location());
+		for (int32 i = 0; const RengaCrossing* crossing
+				= fRengaBoundary->crossings.ItemAt(i); i++) {
+			if (!crossing->allowed
+				|| boundary_location(crossing->location) != location) {
+				continue;
+			}
+			if (!transaction->ActivationTransaction().AddConfirmedReplacement(
+					crossing->confirmationPair)) {
+				throw std::bad_alloc();
+			}
+		}
+	}
 }
 
 

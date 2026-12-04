@@ -125,6 +125,11 @@ public:
 			bool				HasPendingPackageActivationChanges() const;
 			void				ProcessPendingPackageActivationChanges();
 			void				ClearPackageActivationChanges();
+			void				KeepPendingPackagesInactive();
+									// Renga (M-4): writes the activation
+									// file if it is missing, so a refused
+									// package file is not activated at
+									// the next boot
 			const PackageSet&	PackagesToBeActivated() const
 									{ return fPackagesToBeActivated; }
 			const PackageSet&	PackagesToBeDeactivated() const
