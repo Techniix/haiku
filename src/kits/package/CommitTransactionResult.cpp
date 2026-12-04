@@ -495,6 +495,13 @@ BCommitTransactionResult::FullErrorMessage() const
 			messageTemplate = "Failed to change the package activation in"
 				" packagefs: %error%";
 			break;
+		case B_TRANSACTION_RENGA_PACKAGE_REPLACEMENT_REFUSED:
+			messageTemplate = "Refused to replace or shadow the Renga"
+				" package \"%package%\" with %string1% without a"
+				" confirmation (%string2% unconfirmed replacement(s) in this"
+				" transaction). Nothing was changed. pkgman confirms a"
+				" replacement with --allow-non-renga=<name>.";
+			break;
 	}
 
 	BString message(messageTemplate);

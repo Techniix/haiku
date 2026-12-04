@@ -42,6 +42,14 @@ enum BTransactionError {
 	B_TRANSACTION_FAILED_TO_ADD_USER,
 	B_TRANSACTION_FAILED_TO_ADD_USER_TO_GROUP,
 	B_TRANSACTION_FAILED_TO_CHANGE_PACKAGE_ACTIVATION,
+
+	// Renga: package_daemon refused a transaction that would replace or
+	// shadow a Renga package with a package from another source, without
+	// the exact confirmation pair (docs/design/renga-package-boundary.md,
+	// sections 2 and 3). Error package: the Renga package; string 1: the
+	// foreign package and its origin; string 2: the number of unconfirmed
+	// replacements. The explicit value keeps it apart from upstream's.
+	B_TRANSACTION_RENGA_PACKAGE_REPLACEMENT_REFUSED = 1000,
 };
 
 

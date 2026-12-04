@@ -184,6 +184,15 @@ public:
 									const BString& foreignFile);
 	static	bool				IsConfirmed(const BStringList& confirmations,
 									const Crossing& crossing);
+	static	int32				CountUnconfirmed(
+									const BStringList& confirmations,
+									const CrossingList& crossings,
+									const Crossing** _firstUnconfirmed
+										= NULL);
+									// package_daemon's backstop (section 2,
+									// layer 2): the crossings whose exact
+									// pair is not in confirmations, and
+									// the first of them
 };
 
 

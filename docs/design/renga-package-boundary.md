@@ -193,6 +193,36 @@ parts.
 - **`pkgman full-sync -R`** (`BPackageManager::FullSync(bool refresh)`), so the harness can run a
   full-sync on its test repositories only.
 
+**Decided in PR 3 (package_daemon's backstop):**
+- **The confirmations** travel in `BActivationTransaction` as the string field `renga confirmed
+  replacements`. It is archived only when there are pairs, so a transaction without confirmations
+  archives exactly as an old client's; a missing field reads as an empty list.
+  `BPackageManager::_PreparePackageChanges()` adds, per transaction, the pairs of the crossings the
+  override allowed in that transaction's location (switch on), the same pairs pkgman prints as
+  `confirmed replacement:`.
+- **R in the daemon** is the set `BPackageManager` uses: the packages active in the transaction's
+  volume, and for home also the system volume's (the root's job thread serializes all commits, so
+  that state is stable). A plan pkgman accepted without an override therefore has no crossing in
+  the daemon either. `RengaBoundary::CountUnconfirmed()` does the pair matching (unit checks
+  `unit.daemon.*`).
+- **The error.** `B_TRANSACTION_RENGA_PACKAGE_REPLACEMENT_REFUSED = 1000`. Error package: the first
+  unconfirmed crossing's Renga file, or the listed system name for rule 5; `String1`: the foreign
+  file and its origin (`Origin()` for an installed package, since the daemon knows no repository);
+  `String2`: the number of unconfirmed crossings. `FullErrorMessage()` gives the text every client
+  prints (pkgman: `*** failed to commit transaction: Refused to replace …`).
+- **The switch off.** The daemon still computes the crossings and keeps their pairs
+  (`CommitTransactionHandler::RengaReplacementPairs()`) for PR 4's restore-point label.
+- **First-boot processing is skipped safely.** In that mode `_ApplyChanges()` moves no file and
+  changes no activation (it only runs `_PrepareFirstBootPackages()`), and `_ReadPackagesToActivate()`
+  accepts only packages already in the volume's state. A client that sets the flag gains nothing.
+- **The drop-in path.** The daemon's `Root` catches `BPackageBoundaryException` and asks with the
+  crossing list, "Replace anyway" and Cancel (the default). "Replace anyway" reruns the change with
+  the override, so the confirmations go with the commit. A refused file stays in `packages/`,
+  inactive. A system without an activation file (no transaction since installation) would load it
+  at the next boot, because packagefs then loads the whole directory, so `Volume::
+  KeepPendingPackagesInactive()` writes the activation file in that case (temporary file, then
+  rename). Not harness-covered (a modal window, section 7).
+
 These are not crossings:
 - a removal with nothing foreign activated (`pkgman uninstall`);
 - Renga replacing Renga;
@@ -485,7 +515,7 @@ touches the image's own packages.
 | `override.replaces` (M-4 check 2) | `pkgman install -y --allow-non-renga=cetestrenga …`: 2-1 active; one confirmation pair is sent | Unknown option, exit 1. That fails, but only trivially ("where practical") |
 | `override.names_only` | `pkgman update -y -R --allow-non-renga=cetestfree cetestrenga cetestfree`: cetestrenga is still kept | Unknown option (trivial) |
 | `override.restore_point` | After the override, the newest state directory's note has `reason renga-replacement 1` after activation; `renga-replaced` holds the pair; the directory holds `cetestrenga-1-100-any.hpkg`; `restore_point_label` gives "Before replacing Renga packages, …" | No reason line: fails |
-| `daemon.backstop` | A small in-guest client commits a raw `BActivationTransaction` through `BDaemonClient` (deactivate 1-100, activate 2-1). Checked three ways: with no confirmation, and with a pair naming another file, it is refused with the new error and the package set is unchanged; with the exact pair it passes. | Accepted: fails |
+| `daemon.backstop` | A small in-guest client commits a raw `BActivationTransaction` through `BDaemonClient` (deactivate 1-100, activate 2-1). Checked three ways: with no confirmation, and with a pair naming another file, it is refused with the new error and the package set is unchanged; with the exact pair it passes. As implemented in PR 3 (`package_daemon_backstop_test`): also an old client's hand-made message, a reversed pair and a shadow from home (refused), the error's fields, and foreign back to Renga, an unrelated foreign package and `guard off` (accepted). | Accepted: fails |
 | `uninstall.allowed`, `renga_to_renga.allowed`, `foreign_to_renga.allowed` | Plans of a plain removal, a 1-100 → 1-101 update, and a HaikuPorts → Renga update are not refused | Pass on both (they guard against over-blocking) |
 | `switch.off` | With `guard off`, `update.renga_kept`'s plan takes 2-1 and prints the warning; the file is removed afterwards | No warning: fails |
 | `origin.labels` | Plan lines carry `[Renga -> HaikuPorts]` | Fails |

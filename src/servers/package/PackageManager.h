@@ -44,6 +44,14 @@ public:
 
 			void				HandleUserChanges();
 
+			void				SetRengaReplacementAnswer(
+									const BStringList& overrideNames,
+									const BStringList& shownPairs);
+									// Renga (M-4): the rerun after
+									// "Replace anyway": the override, no
+									// repository refresh, and the plan may
+									// confirm only pairs the user was shown
+
 private:
 	// InstallationInterface
 	virtual	void				InitInstalledRepository(
@@ -106,6 +114,8 @@ private:
 			SolverPackageSet	fPackagesAddedByUser;
 			SolverPackageSet	fPackagesRemovedByUser;
 			ProblemWindow*		fProblemWindow;
+			bool				fRengaRerun;
+			BStringList			fRengaShownPairs;
 };
 
 

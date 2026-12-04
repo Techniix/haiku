@@ -82,6 +82,10 @@ private:
 			status_t			_JobRunner();
 
 	static	void				_ShowError(const char* errorMessage);
+	static	bool				_AskRengaReplacement(
+									const char* message);
+									// Renga (M-4): true for "Replace
+									// anyway"; Cancel is the default
 
 private:
 	mutable	BLocker				fLock;

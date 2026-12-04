@@ -22,6 +22,7 @@
 #include <NotOwningEntryRef.h>
 #include <package/CommitTransactionResult.h>
 #include <package/DaemonDefs.h>
+#include <package/manager/RengaBoundary.h>
 #include <RemoveEngine.h>
 #include <boot_state_file.h>
 
@@ -31,6 +32,7 @@
 #include "DebugSupport.h"
 #include "Exception.h"
 #include "PackageFileManager.h"
+#include "Root.h"
 #include "VolumeState.h"
 
 
@@ -135,7 +137,8 @@ CommitTransactionHandler::CommitTransactionHandler(Volume* volume,
 	fAddedUsers(),
 	fFSTransaction(),
 	fResult(result),
-	fCurrentPackage(NULL)
+	fCurrentPackage(NULL),
+	fRengaReplacementPairs()
 {
 }
 
@@ -196,6 +199,17 @@ CommitTransactionHandler::HandleRequest(BMessage* request)
 		throw Exception(B_TRANSACTION_BAD_REQUEST);
 	}
 
+	// Renga (M-4): only the daemon builds first-boot transactions
+	// (Volume::InitPackages() posts them to itself). In that mode packages
+	// are set up (users, groups, writable files, post-install scripts)
+	// without any activation change and without the boundary check, so a
+	// client may not ask for it.
+	if (transaction.FirstBootProcessing() && request->IsSourceRemote()) {
+		WARN("Bad package activation request: first boot processing "
+			"requested by a client\n");
+		throw Exception(B_TRANSACTION_BAD_REQUEST);
+	}
+
 	HandleRequest(transaction);
 }
 
@@ -222,6 +236,11 @@ CommitTransactionHandler::HandleRequest(
 			" deactivate\n");
 		throw Exception(B_TRANSACTION_BAD_REQUEST);
 	}
+
+	// Renga (M-4): no package from another source replaces or shadows a
+	// Renga package without the exact confirmation; nothing has been
+	// changed on disk yet
+	_CheckPackageBoundary(transaction);
 
 	_ApplyChanges();
 
@@ -410,6 +429,160 @@ CommitTransactionHandler::_ReadPackagesToActivate(
 			throw Exception(B_TRANSACTION_NO_MEMORY);
 		}
 	}
+}
+
+
+/*!	The Renga package boundary's backstop (M-4, docs/design/
+	renga-package-boundary.md, section 2, layer 2): the rules of
+	RengaBoundary::FindCrossings() on the packages this transaction
+	deactivates and activates, against the packages active before it in its
+	location (and, for home, in the system location too, since home is
+	searched first: a home package can shadow a system one). This is the set
+	BPackageManager uses for its own check, so a plan it accepted without an
+	override has no crossing here either.
+
+	Every crossing's exact pair, "<renga file> -> <foreign file>" or
+	"system:<name> -> <foreign file>", must be in the transaction's
+	confirmations; otherwise the transaction is refused with
+	B_TRANSACTION_RENGA_PACKAGE_REPLACEMENT_REFUSED. With the switch off
+	nothing is refused, but the crossings are still kept (the restore
+	point's label).
+
+	Skipped for first-boot processing: that transaction is built by the
+	daemon itself from the packages already active in the image
+	(Volume::InitPackages()). In that mode _ApplyChanges() moves no file
+	and changes no activation (it only sets up the packages), and
+	_ReadPackagesToActivate() accepts only packages already in the volume's
+	state. HandleRequest(BMessage*) refuses the flag from a client (a remote
+	message), so only the daemon's own transaction uses it. Not
+	called for the no-transaction path of non-system roots
+	(HandleRequest()): files a user moved by hand on another volume.
+*/
+void
+CommitTransactionHandler::_CheckPackageBoundary(
+	const BActivationTransaction& transaction)
+{
+	using BPackageKit::BPrivate::RengaBoundary;
+
+	fRengaReplacementPairs.MakeEmpty();
+	if (fFirstBootProcessing || fPackagesToActivate.IsEmpty())
+		return;
+			// a removal alone crosses nothing
+
+	int32 location
+		= fVolume->Location() == B_PACKAGE_INSTALLATION_LOCATION_HOME
+			? RengaBoundary::LOCATION_HOME : RengaBoundary::LOCATION_SYSTEM;
+
+	RengaBoundary::PackageList active(64);
+	RengaBoundary::PackageList deactivated(10);
+	RengaBoundary::PackageList activated(10);
+
+	// active before the transaction: this volume's state ...
+	for (PackageFileNameHashTable::Iterator it
+			= fVolumeState->ByFileNameIterator(); it.HasNext();) {
+		Package* package = it.Next();
+		if (!package->IsActive())
+			continue;
+		if (!active.AddItem(
+				new RengaBoundary::Package(&package->Info(), location))) {
+			throw Exception(B_TRANSACTION_NO_MEMORY);
+		}
+	}
+
+	// ... and for home the system volume's too (the daemon's job thread
+	// serializes all changes of one root, so its state is stable here)
+	if (location == RengaBoundary::LOCATION_HOME
+		&& fVolume->GetRoot() != NULL) {
+		Volume* systemVolume = fVolume->GetRoot()->GetVolume(
+			B_PACKAGE_INSTALLATION_LOCATION_SYSTEM);
+		if (systemVolume != NULL && systemVolume != fVolume) {
+			for (PackageFileNameHashTable::Iterator it
+					= systemVolume->PackagesByFileNameIterator();
+					it.HasNext();) {
+				Package* package = it.Next();
+				if (!package->IsActive())
+					continue;
+				if (!active.AddItem(new RengaBoundary::Package(
+						&package->Info(), RengaBoundary::LOCATION_SYSTEM))) {
+					throw Exception(B_TRANSACTION_NO_MEMORY);
+				}
+			}
+		}
+	}
+
+	for (PackageSet::const_iterator it = fPackagesToDeactivate.begin();
+			it != fPackagesToDeactivate.end(); ++it) {
+		if (!deactivated.AddItem(
+				new RengaBoundary::Package(&(*it)->Info(), location))) {
+			throw Exception(B_TRANSACTION_NO_MEMORY);
+		}
+	}
+	for (int32 i = 0; Package* package = fPackagesToActivate.ItemAt(i); i++) {
+		if (!activated.AddItem(
+				new RengaBoundary::Package(&package->Info(), location))) {
+			throw Exception(B_TRANSACTION_NO_MEMORY);
+		}
+	}
+
+	BStringList systemNames;
+	if (RengaBoundary::ReadSystemPackageNames(systemNames) != B_OK)
+		systemNames.MakeEmpty();
+
+	RengaBoundary::CrossingList crossings(5);
+	status_t error = RengaBoundary::FindCrossings(active, deactivated,
+		activated, &systemNames, crossings);
+	if (error != B_OK) {
+		ERROR("CommitTransactionHandler::_CheckPackageBoundary(): failed to "
+			"compute the crossings: %s\n", strerror(error));
+		throw Exception(error == B_NO_MEMORY
+			? B_TRANSACTION_NO_MEMORY : B_TRANSACTION_INTERNAL_ERROR);
+	}
+	if (crossings.IsEmpty())
+		return;
+
+	for (int32 i = 0; const RengaBoundary::Crossing* crossing
+			= crossings.ItemAt(i); i++) {
+		BString pair = RengaBoundary::ConfirmationPair(*crossing);
+		if (!fRengaReplacementPairs.HasString(pair)
+			&& !fRengaReplacementPairs.Add(pair)) {
+			throw Exception(B_TRANSACTION_NO_MEMORY);
+		}
+	}
+
+	const BStringList& confirmations = transaction.ConfirmedReplacements();
+	const RengaBoundary::Crossing* refused = NULL;
+	int32 unconfirmed = RengaBoundary::CountUnconfirmed(confirmations,
+		crossings, &refused);
+
+	if (!RengaBoundary::IsGuardEnabled()) {
+		INFORM("Renga package boundary switched off: accepting %" B_PRId32
+			" replacement(s) of Renga packages (%" B_PRId32 " unconfirmed)\n",
+			crossings.CountItems(), unconfirmed);
+		return;
+	}
+	if (unconfirmed == 0) {
+		INFORM("Renga package boundary: %" B_PRId32 " confirmed "
+			"replacement(s) of Renga packages\n", crossings.CountItems());
+		return;
+	}
+
+	const BPackageInfo& foreign = *refused->foreign->info;
+	BString rengaName = refused->renga != NULL
+		? refused->renga->info->CanonicalFileName() : foreign.Name();
+	BString foreignText = foreign.CanonicalFileName();
+	foreignText << " (" << RengaBoundary::Origin(foreign, BString()) << ")";
+	BString count;
+	count << unconfirmed;
+
+	WARN("Renga package boundary: refusing the transaction: %s -> %s, %"
+		B_PRId32 " unconfirmed replacement(s)\n", rengaName.String(),
+		foreignText.String(), unconfirmed);
+
+	Exception exception(B_TRANSACTION_RENGA_PACKAGE_REPLACEMENT_REFUSED);
+	exception.SetPackageName(rengaName)
+		.SetString1(foreignText)
+		.SetString2(count);
+	throw exception;
 }
 
 

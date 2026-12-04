@@ -10,7 +10,10 @@
 	for the identity rule (the marker and the transition rule), Origin(),
 	the crossing rules 1 to 4 with their exceptions and the allowed cases,
 	the image's list of system package names, the switch's settings and
-	the confirmation pairs.
+	the confirmation pairs. For package_daemon's backstop (PR 3): the pair
+	matching it applies to a transaction's crossings
+	(RengaBoundary::CountUnconfirmed()) and the confirmations' archive in
+	BActivationTransaction, an old client's archive without them included.
 
 	Two checks look at the image itself:
 		marker.coverage     every package in /boot/system/packages built from
@@ -35,14 +38,17 @@
 #include <Directory.h>
 #include <Entry.h>
 #include <FindDirectory.h>
+#include <Message.h>
 #include <Path.h>
 #include <String.h>
 #include <StringList.h>
+#include <package/ActivationTransaction.h>
 #include <package/PackageInfo.h>
 #include <package/manager/RengaBoundary.h>
 
 
 using BPackageKit::BPackageInfo;
+using BPackageKit::BPrivate::BActivationTransaction;
 using BPackageKit::BPrivate::RengaBoundary;
 
 
@@ -607,6 +613,145 @@ test_pairs()
 }
 
 
+/*!	package_daemon's backstop (PR 3): CountUnconfirmed() on the crossings
+	FindCrossings() gives for a transaction, against its confirmations.
+*/
+static void
+test_daemon_pairs()
+{
+	PackageList active(4), deactivated(4), activated(4);
+
+	// deactivate 1-100, activate the HaikuPorts 2-1: one crossing
+	fill(active, sRenga, kSystem, END);
+	fill(deactivated, sRenga, kSystem, END);
+	fill(activated, sPortsRenga, kSystem, END);
+	CrossingList crossings(4);
+	status_t error = RengaBoundary::FindCrossings(active, deactivated,
+		activated, NULL, crossings);
+	BString renga = sRenga->CanonicalFileName();
+	BString ports = sPortsRenga->CanonicalFileName();
+	BString exact = RengaBoundary::ConfirmationPair(renga, ports);
+
+	struct {
+		const char*	name;
+		const char*	pair;
+		int32		unconfirmed;
+	} cases[] = {
+		{ "unit.daemon.no_confirmation", NULL, 1 },
+		{ "unit.daemon.wrong_pair",
+			"cetestrenga-1-100-any.hpkg -> cetestshadow-1-1-any.hpkg", 1 },
+		{ "unit.daemon.reversed_pair",
+			"cetestrenga-2-1-any.hpkg -> cetestrenga-1-100-any.hpkg", 1 },
+		{ "unit.daemon.renga_name_only", "cetestrenga", 1 },
+		{ "unit.daemon.extra_space",
+			"cetestrenga-1-100-any.hpkg  -> cetestrenga-2-1-any.hpkg", 1 },
+		{ "unit.daemon.exact_pair", exact.String(), 0 },
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		BStringList confirmations;
+		if (cases[i].pair != NULL)
+			confirmations.Add(cases[i].pair);
+		const RengaBoundary::Crossing* first = NULL;
+		int32 unconfirmed = RengaBoundary::CountUnconfirmed(confirmations,
+			crossings, &first);
+		bool pass = error == B_OK && crossings.CountItems() == 1
+			&& unconfirmed == cases[i].unconfirmed
+			&& (unconfirmed == 0 ? first == NULL
+				: first == crossings.ItemAt(0));
+		report(cases[i].name, pass, "confirmation \"%s\": %" B_PRId32
+			" unconfirmed, want %" B_PRId32 " (%s)",
+			cases[i].pair != NULL ? cases[i].pair : "", unconfirmed,
+			cases[i].unconfirmed, describe(crossings).String());
+	}
+
+	// two crossings, only the first confirmed: the second is the refused one
+	RengaBoundary::Package rengaPackage(sRenga);
+	RengaBoundary::Package portsPackage(sPortsRenga);
+	RengaBoundary::Package shadowPackage(sShadow, kHome);
+	CrossingList two(2);
+	two.AddItem(new RengaBoundary::Crossing(&rengaPackage, &portsPackage,
+		RengaBoundary::RULE_SAME_NAME));
+	two.AddItem(new RengaBoundary::Crossing(&rengaPackage, &shadowPackage,
+		RengaBoundary::RULE_SHADOW));
+	BStringList partial;
+	partial.Add(exact);
+	const RengaBoundary::Crossing* first = NULL;
+	int32 unconfirmed = RengaBoundary::CountUnconfirmed(partial, two, &first);
+	report("unit.daemon.partial", unconfirmed == 1 && first == two.ItemAt(1),
+		"one of two pairs confirmed: %" B_PRId32 " unconfirmed, the refused "
+		"one is %s", unconfirmed, first == two.ItemAt(1) ? "the shadow"
+			: "wrong");
+
+	// home: a foreign package in home shadows a Renga package of the
+	// system location (the daemon adds the system's packages to R)
+	fill(active, sRenga, kSystem, END);
+	deactivated.MakeEmpty();
+	fill(activated, sPortsRenga, kHome, END);
+	CrossingList home(2);
+	error = RengaBoundary::FindCrossings(active, deactivated, activated, NULL,
+		home);
+	BStringList homeConfirmations;
+	homeConfirmations.Add(exact);
+	bool homePass = error == B_OK && home.CountItems() == 1
+		&& home.ItemAt(0)->rule == RengaBoundary::RULE_SHADOW
+		&& RengaBoundary::CountUnconfirmed(BStringList(), home) == 1
+		&& RengaBoundary::CountUnconfirmed(homeConfirmations, home) == 0;
+	report("unit.daemon.home_shadow", homePass, "%s; the exact pair "
+		"confirms it", describe(home).String());
+}
+
+
+/*!	The confirmations travel in BActivationTransaction's archive; an
+	archive without the field (an old client) means none.
+*/
+static void
+test_transaction_archive()
+{
+	const char* field = B_ACTIVATION_TRANSACTION_CONFIRMED_REPLACEMENTS_FIELD;
+	BString pair = RengaBoundary::ConfirmationPair(
+		sRenga->CanonicalFileName(), sPortsRenga->CanonicalFileName());
+
+	BActivationTransaction transaction;
+	transaction.SetTo(BPackageKit::B_PACKAGE_INSTALLATION_LOCATION_SYSTEM, 7,
+		"transaction-1");
+	transaction.AddPackageToActivate(sPortsRenga->CanonicalFileName());
+	transaction.AddPackageToDeactivate(sRenga->CanonicalFileName());
+	bool added = transaction.AddConfirmedReplacement(pair)
+		&& transaction.AddConfirmedReplacement(pair)
+		&& !transaction.AddConfirmedReplacement("");
+	BMessage archive;
+	status_t error = transaction.Archive(&archive);
+	status_t readError = B_ERROR;
+	BActivationTransaction back(&archive, &readError);
+	bool pass = added && error == B_OK && readError == B_OK
+		&& back.ConfirmedReplacements().CountStrings() == 1
+		&& back.ConfirmedReplacements().StringAt(0) == pair
+		&& back.PackagesToActivate().CountStrings() == 1;
+	report("unit.transaction.archive", pass, "archive %s, read %s, %" B_PRId32
+		" pair(s)", strerror(error), strerror(readError),
+		back.ConfirmedReplacements().CountStrings());
+
+	// an old client: the same archive without the field
+	BMessage old(archive);
+	old.RemoveName(field);
+	readError = B_ERROR;
+	BActivationTransaction oldBack(&old, &readError);
+	BActivationTransaction none;
+	none.SetTo(BPackageKit::B_PACKAGE_INSTALLATION_LOCATION_SYSTEM, 7,
+		"transaction-1");
+	none.AddPackageToActivate(sPortsRenga->CanonicalFileName());
+	BMessage noneArchive;
+	none.Archive(&noneArchive);
+	bool oldPass = readError == B_OK && oldBack.InitCheck() == B_OK
+		&& oldBack.ConfirmedReplacements().IsEmpty()
+		&& !noneArchive.HasString(field);
+	report("unit.transaction.old_client", oldPass, "no field: read %s, %"
+		B_PRId32 " pair(s); none to send adds no field: %s",
+		strerror(readError), oldBack.ConfirmedReplacements().CountStrings(),
+		noneArchive.HasString(field) ? "no" : "yes");
+}
+
+
 static void
 test_image()
 {
@@ -692,6 +837,8 @@ main()
 	test_system_names();
 	test_settings();
 	test_pairs();
+	test_daemon_pairs();
+	test_transaction_archive();
 	test_image();
 
 	printf("CE-SUITE %s DONE failures=%d\n", SUITE, sFailures);

@@ -718,6 +718,24 @@ RengaBoundary::IsConfirmed(const BStringList& confirmations,
 }
 
 
+/*static*/ int32
+RengaBoundary::CountUnconfirmed(const BStringList& confirmations,
+	const CrossingList& crossings, const Crossing** _firstUnconfirmed)
+{
+	int32 count = 0;
+	if (_firstUnconfirmed != NULL)
+		*_firstUnconfirmed = NULL;
+	for (int32 i = 0; const Crossing* crossing = crossings.ItemAt(i); i++) {
+		if (IsConfirmed(confirmations, *crossing))
+			continue;
+		if (count == 0 && _firstUnconfirmed != NULL)
+			*_firstUnconfirmed = crossing;
+		count++;
+	}
+	return count;
+}
+
+
 }	// namespace BPrivate
 
 }	// namespace BPackageKit
