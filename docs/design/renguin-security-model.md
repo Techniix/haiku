@@ -890,17 +890,23 @@ off).
   /proc or /sys directory by its path. A directory's descriptor is named by its namespace path, and
   a generated directory's through the most specific generated mount over it (**deviation:** through
   the newest of those, not necessarily the one it was opened through).
-- **Files.** A file has no `..` to name it or find its mount by. Inside a namespace an `O_PATH`
-  `open()` of a file keeps, for its descriptor while it is open, the namespace path and the mount
-  the walk resolved (at most 256 descriptors at a time, the oldest dropped). The descriptor's link
-  reads that path, and a bind through it uses that mount; a descriptor not opened so is named
-  `(unreachable)` and its mount is the newest on its device. A bind never takes fewer restrictions
-  than its source as it was reached (read-only, nosuid, nodev, noexec), so that guess cannot widen
-  access.
+- **Files.** A file has no `..` to name it or find its mount by. Inside a namespace, `open()` of a
+  file keeps, with its open file description (freed with it; shared by `dup()`, `fork()` and
+  `SCM_RIGHTS` as the description is), the mount the walk resolved, and for `O_PATH` the namespace
+  path. The descriptor's link reads that path, and a bind through it uses that mount. A descriptor
+  with no such record (opened before the namespace, or its mount gone) cannot be bound through:
+  `EINVAL`, as Linux's `check_mnt()`. A bind never takes fewer restrictions than its source as it
+  was reached, and a restrictive flag the source has beyond its mount's is locked in the new mount
+  (PR #108 review: before, a guessed mount could drop `MNT_LOCK_*`). **Deviation:** the recorded
+  path is the name at the open; a rename afterwards is not followed (the mount and the vnode stay
+  right).
 - **O_PATH.** Inside a namespace, `O_PATH` of a device, FIFO or socket is a descriptor that does not
-  open it (Haiku's new path-only descriptor, `vfs_open_vnode_path()`: stat only), as on Linux:
-  opening `/dev/tty` with no controlling terminal is `EPERM`, a FIFO's open blocks. A regular file's
-  `O_PATH` stays a read-only open (**deviation:** programs can read through it; Linux says `EBADF`).
+  open it (Haiku's path-only descriptor, `vfs_open_vnode_path()`), as on Linux: opening `/dev/tty`
+  with no controlling terminal is `EPERM`, a FIFO's open blocks. Only `stat` works on it; `read`,
+  `write`, `ioctl`, `fcntl(F_SETFL)` and `fsync` are `EBADF`, and no file system hook ever sees it
+  (PR #108 review: `F_SETFL` reached `devfs_set_flags()` with no cookie, a kernel crash). A regular
+  file's `O_PATH` stays a read-only open (**deviation:** programs can read through it; Linux says
+  `EBADF`).
 - **Mount paths.** On a tmpfs (whose volume root's own path is `/`), a directory at the mount's root
   was named `<mount>/`, so names made relative to it got a double slash, which `pivot_root()` kept
   (`//newroot`); fixed.
@@ -1085,7 +1091,11 @@ Linux programs (native programs are not filtered: below).
   `connect()` succeeds; Renguin refuses both at once, which only tells the caller earlier. Two
   namespaces cannot bind the same port (one stack: `EADDRINUSE`), nor a namespace a port the host
   uses. When the table is full a new port is not entered, so the namespace's own peers cannot reach
-  it (fails closed, a syslog line). Native programs are not filtered.
+  it (fails closed, a syslog line); a namespace has at most 128 entries of the 512, and a namespace
+  that ends takes its entries with it, so that one later given its inode number finds none. An
+  entry is (namespace, address family, protocol, port): Haiku's stack keeps a port space per family
+  (PR #108 review: without the family, binding `[::1]:P` inside opened the host's `127.0.0.1:P`).
+  Native programs are not filtered.
 - **bubblewrap's loopback (R5).** Inside a network namespace, netlink `RTM_NEWADDR` of loopback's
   own address (127.0.0.1/8, ::1/128) and `RTM_NEWLINK` that only brings `lo` up are acknowledged:
   that is what `lo` already is. Any other change stays `EPERM`. A netlink socket's port ID is the

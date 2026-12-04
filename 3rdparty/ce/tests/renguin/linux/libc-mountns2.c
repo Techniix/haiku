@@ -77,6 +77,17 @@
  *              /sys/devices from the old root (each found through the fd
  *              link and mountinfo, as bwrapreal), then after the pivot each
  *              is a directory that can be read
+ *  opath       (PR #108 review) an O_PATH descriptor of a device
+ *              (/dev/null) and of a FIFO inside a namespace: fstat()
+ *              works; fcntl(F_SETFL), read(), ioctl() and fsync() are
+ *              EBADF (on PR #108, F_SETFL reached the driver with no
+ *              cookie: a kernel crash)
+ *  bindlock    (PR #108 review) a file of a read-only, locked bind, bound
+ *              through /proc/self/fd/<n> of an O_RDONLY descriptor onto a
+ *              file of a newer read-write mount of the same volume: the
+ *              bind is refused (EINVAL: its mount unknown) or keeps the
+ *              lock (a read-write remount is EPERM); the file is not
+ *              writable either way
  *  predesc     descriptors opened before unshare(): after pivot_root() and
  *              the old root's detach they still read, write and walk down
  *              (Linux's semantics; "..": Renguin-only, stays); one opened
@@ -1430,14 +1441,14 @@ bwrap_bind(const char* source, const char* destination, const char* want)
 
 	static char below[256][512];
 	int belowCount = 0;
-	snprintf(what, sizeof(what), "%s in mountinfo", resolved);
+	snprintf(what, sizeof(what), "%.500s in mountinfo", resolved);
 	cexpect(bwrap_mountinfo(resolved, below, 256, &belowCount), 1, what);
-	snprintf(what, sizeof(what), "%s read-only", resolved);
+	snprintf(what, sizeof(what), "%.500s read-only", resolved);
 	cexpect(remount_keep(resolved, MS_RDONLY | MS_NOSUID), 0, what);
 	for (int i = 0; i < belowCount; i++) {
 		long result = remount_keep(below[i], MS_RDONLY | MS_NOSUID);
 		if (result != 0 && result != -EACCES) {
-			snprintf(what, sizeof(what), "%s (below) read-only", below[i]);
+			snprintf(what, sizeof(what), "%.500s (below) read-only", below[i]);
 			cexpect(result, 0, what);
 		}
 	}
@@ -1570,6 +1581,84 @@ bwrapsys_inside(void)
 		if (dir != NULL)
 			closedir(dir);
 	}
+}
+
+
+// #pragma mark - opath
+
+
+static void
+opath_checks(const char* path, const char* what)
+{
+	char text[160];
+	int fd = open(path, O_PATH | O_CLOEXEC);
+	snprintf(text, sizeof(text), "open(O_PATH) of %s", what);
+	cexpect(fd >= 0 ? 0 : -errno, 0, text);
+	if (fd < 0)
+		return;
+	struct stat st;
+	snprintf(text, sizeof(text), "fstat() of the O_PATH %s", what);
+	cexpect(call(fstat(fd, &st)), 0, text);
+	snprintf(text, sizeof(text), "fcntl(F_SETFL) of the O_PATH %s", what);
+	cexpect(call(fcntl(fd, F_SETFL, O_NONBLOCK)), -EBADF, text);
+	char byte;
+	snprintf(text, sizeof(text), "read() of the O_PATH %s", what);
+	cexpect(call(read(fd, &byte, 1)), -EBADF, text);
+	int count = 0;
+	snprintf(text, sizeof(text), "ioctl(FIONREAD) of the O_PATH %s", what);
+	cexpect(call(ioctl(fd, FIONREAD, &count)), -EBADF, text);
+	snprintf(text, sizeof(text), "fsync() of the O_PATH %s", what);
+	cexpect(call(fsync(fd)), -EBADF, text);
+	close(fd);
+}
+
+
+static void
+opath_inside(void)
+{
+	cexpect(enter_namespace(), 0, "unshare user and mount");
+	opath_checks("/dev/null", "/dev/null");
+	unlink(P("fifo"));
+	cexpect(call(mkfifo(P("fifo"), 0600)), 0, "mkfifo");
+	opath_checks(P("fifo"), "FIFO");
+	unlink(P("fifo"));
+}
+
+
+// #pragma mark - bindlock
+
+
+static void
+bindlock_inside(void)
+{
+	cexpect(enter_namespace(), 0, "unshare user and mount (outer)");
+	cexpect(call(mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)), 0,
+		"private /");
+	cexpect(bind_mount(P("ro"), P("ro"), 0), 0, "bind ro");
+	cexpect(remount_keep(P("ro"), MS_RDONLY), 0, "ro read-only");
+	cexpect(bind_mount(P("mnt3"), P("mnt3"), 0), 0, "bind mnt3 (rw)");
+	// a less privileged namespace: every mount copied is locked
+	cexpect(enter_namespace(), 0, "unshare user and mount (inner)");
+	cexpect(write_file(P("mnt3/target"), ""), 0, "a target file");
+	int fd = open(P("ro/f"), O_RDONLY | O_CLOEXEC);
+	cexpect(fd >= 0 ? 0 : -errno, 0, "open the read-only file");
+	char link[64];
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+	long bound = bind_mount(link, P("mnt3/target"), 0);
+	if (bound == 0) {
+		cexpect(remount_keep(P("mnt3/target"), 0), -EPERM,
+			"a read-write remount of the bind (the lock kept)");
+	} else {
+		cexpect(bound, -EINVAL, "the bind (refused only as EINVAL)");
+	}
+	int writable = open(P("mnt3/target"), O_WRONLY | O_CLOEXEC);
+	cexpect(writable >= 0 ? 0 : -1, -1, "the target opened for writing");
+	if (writable >= 0)
+		close(writable);
+	if (bound == 0)
+		umount2(P("mnt3/target"), MNT_DETACH);
+	unlink(P("mnt3/target"));
+	close(fd);
 }
 
 
@@ -2083,6 +2172,10 @@ main(int argc, char** argv)
 
 	if (wanted("bwrapsys"))
 		run_part("bwrapsys", bwrapsys_inside);
+	if (wanted("opath"))
+		run_part("opath", opath_inside);
+	if (wanted("bindlock"))
+		run_part("bindlock", bindlock_inside);
 	if (wanted("predesc"))
 		run_part("predesc", predesc_inside);
 	if (wanted("noexec"))

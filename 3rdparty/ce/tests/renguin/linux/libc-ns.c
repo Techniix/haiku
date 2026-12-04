@@ -137,7 +137,9 @@
  *                 own work (connect, write, read; sendto, recv); outside,
  *                 its ports give ECONNREFUSED, and so does its abstract name
  *                 with the namespace's tag spelled out (UDP and the tag:
- *                 Renguin only)
+ *                 Renguin only); PR #108 review: a port number bound in
+ *                 the other address family inside does not open the
+ *                 host's (IPv4 and IPv6 each way)
  *  net_bwrap      (R5) bubblewrap's loopback setup in new user, network and
  *                 PID namespaces, by the first process: RTM_NEWADDR
  *                 127.0.0.1/8 and RTM_NEWLINK up on lo are acknowledged
@@ -2129,6 +2131,7 @@ part_abstract(void)
 
 
 static struct sockaddr_in sInsideTcp, sInsideUdp;
+static struct sockaddr_in6 sHostTcp6;	// net_loopback: the host's [::1]
 static char sInsideAbstract[80];
 static size_t sInsideAbstractLength;
 
@@ -2219,6 +2222,24 @@ part_net_loopback(void)
 	struct sockaddr_in hostTcp, hostUdp;
 	int hostTcpFd = loopback_socket(SOCK_STREAM, &hostTcp);
 	int hostUdpFd = loopback_socket(SOCK_DGRAM, &hostUdp);
+	// and a TCP service on the host's [::1] (IPv6 only)
+	int hostTcp6Fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	{
+		int only = 1;
+		setsockopt(hostTcp6Fd, IPPROTO_IPV6, IPV6_V6ONLY, &only,
+			sizeof(only));
+		memset(&sHostTcp6, 0, sizeof(sHostTcp6));
+		sHostTcp6.sin6_family = AF_INET6;
+		sHostTcp6.sin6_addr = in6addr_loopback;
+		socklen_t length = sizeof(sHostTcp6);
+		if (bind(hostTcp6Fd, (struct sockaddr*)&sHostTcp6, sizeof(sHostTcp6))
+				!= 0
+			|| listen(hostTcp6Fd, 4) != 0
+			|| getsockname(hostTcp6Fd, (struct sockaddr*)&sHostTcp6, &length)
+				!= 0) {
+			sChildFailures++;
+		}
+	}
 
 	if (pipe(sGo) != 0 || pipe(sBack) != 0)
 		sChildFailures++;
@@ -2241,6 +2262,39 @@ part_net_loopback(void)
 	// the host's services are not the namespace's
 	cexpect(try_connect(SOCK_STREAM, &hostTcp), -ECONNREFUSED,
 		"connect() to a TCP port bound outside");
+	// PR #108 review, HIGH 1: binding the same port number in the other
+	// family (another port space) does not make the host's the
+	// namespace's: [::1]:P bound inside, the host's 127.0.0.1:P stays
+	// refused; and the other way round
+	{
+		int six = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		struct sockaddr_in6 in6;
+		memset(&in6, 0, sizeof(in6));
+		in6.sin6_family = AF_INET6;
+		in6.sin6_addr = in6addr_loopback;
+		in6.sin6_port = hostTcp.sin_port;
+		cexpect(call(bind(six, (struct sockaddr*)&in6, sizeof(in6))), 0,
+			"bind() of [::1] with the host's IPv4 port number");
+		cexpect(try_connect(SOCK_STREAM, &hostTcp), -ECONNREFUSED,
+			"connect() to the host's 127.0.0.1 port after binding it on "
+			"[::1] inside");
+		close(six);
+		int four = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		struct sockaddr_in in4;
+		memset(&in4, 0, sizeof(in4));
+		in4.sin_family = AF_INET;
+		in4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		in4.sin_port = sHostTcp6.sin6_port;
+		cexpect(call(bind(four, (struct sockaddr*)&in4, sizeof(in4))), 0,
+			"bind() of 127.0.0.1 with the host's IPv6 port number");
+		int fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		cexpect(call(connect(fd, (struct sockaddr*)&sHostTcp6,
+			sizeof(sHostTcp6))), -ECONNREFUSED,
+			"connect() to the host's [::1] port after binding it on "
+			"127.0.0.1 inside");
+		close(fd);
+		close(four);
+	}
 	if (!sHost) {
 		cexpect(try_sendto(&hostUdp), -ECONNREFUSED,
 			"sendto() to a UDP port bound outside");
@@ -2305,6 +2359,7 @@ part_net_loopback(void)
 	close(receiver);
 	close(hostTcpFd);
 	close(hostUdpFd);
+	close(hostTcp6Fd);
 }
 
 

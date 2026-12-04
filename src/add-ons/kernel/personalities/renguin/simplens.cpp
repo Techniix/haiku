@@ -459,6 +459,11 @@ renguin_simplens_put(renguin_simplens* ns)
 	}
 	if (ns->kind == RENGUIN_NS_IPC)
 		start_ipc_teardown(ns);
+	if (ns->kind == RENGUIN_NS_NET) {
+		// PR #108 review: its loopback ports go with it (a later namespace
+		// given the same inode number must not find them)
+		renguin_netns_ports_purge(ns->inode);
+	}
 	renguin_userns_put(ns->owner);
 	free(ns);
 }

@@ -134,6 +134,9 @@ status_t	vfs_native_proc_open(const char* path, int openMode,
 /* Renga (batch 17, R3a): vnode-level calls for Renguin's mount namespaces */
 int			vfs_open_vnode_any(struct vnode* vnode, int openMode, bool kernel);
 int			vfs_open_vnode_path(struct vnode* vnode, int openMode, bool kernel);
+status_t	vfs_get_vnode_from_path_fd(int fd, bool kernel,
+				struct vnode** _vnode);
+				// Renga (PR #108 review): a path descriptor's vnode too
 				// Renga (R5): Linux's O_PATH (a descriptor that does not open)
 status_t	vfs_read_symlink_vnode(struct vnode* vnode, char* buffer,
 				size_t* _bufferSize);

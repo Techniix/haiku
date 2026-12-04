@@ -84,7 +84,9 @@
  *  maxns        (R5) bubblewrap's --disable-userns: root of a user namespace
  *               writes 1 to /proc/sys/user/max_user_namespaces (read back
  *               as 1); one namespace below it may be made, one more below
- *               that is ENOSPC (the limit counts at every level up)
+ *               that is ENOSPC (the limit counts at every level up), also
+ *               after root of that one raised its own limit; a write
+ *               without CAP_SYS_RESOURCE is EACCES
  */
 
 #define _GNU_SOURCE
@@ -2081,8 +2083,31 @@ child_maxns(void* argument)
 	read_file("/proc/sys/user/max_user_namespaces", text, sizeof(text));
 	cexpect_text(text, "1\n", "max_user_namespaces read back");
 	cexpect(do_unshare(CLONE_NEWUSER), 0, "one namespace below");
+	// PR #108 review: root of the namespace below raises its own limit;
+	// the one above still counts
+	cexpect(map_self(0, 0, 0), 0, "root of the namespace below");
+	cexpect(write_file("/proc/sys/user/max_user_namespaces", "100"), 3,
+		"its own limit raised to 100");
 	cexpect(do_unshare(CLONE_NEWUSER), -ENOSPC,
 		"one more below that (the limit of 1 above)");
+	return sChildFailures > 0 ? 1 : 0;
+}
+
+
+//! PR #108 review: without CAP_SYS_RESOURCE over its namespace, no write
+static int
+child_maxns_unprivileged(void* argument)
+{
+	uid_t uid = getuid();
+	gid_t gid = getgid();
+	cexpect(do_unshare(CLONE_NEWUSER), 0, "a user namespace");
+	cexpect(map_self(uid != 0 ? uid : 1000, uid, gid), 0,
+		"not root in it");
+	// the namespace's creator keeps every capability in it until it drops
+	// them (or execs as a non-root user)
+	cexpect(set_caps(0, 0, 0), 0, "every capability dropped");
+	cexpect(write_file("/proc/sys/user/max_user_namespaces", "5"), -EACCES,
+		"a write without CAP_SYS_RESOURCE");
 	return sChildFailures > 0 ? 1 : 0;
 }
 
@@ -2230,6 +2255,8 @@ main(int argc, char** argv)
 
 	begin_part("maxns");
 	expect_exit(in_child(child_maxns, NULL), 0, "the checks");
+	expect_exit(in_child(child_maxns_unprivileged, NULL), 0,
+		"the unprivileged writer");
 	end_part();
 
 	if (sFailures == 0)

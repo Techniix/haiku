@@ -101,6 +101,7 @@
 #include <team.h>
 #include <thread.h>
 #include <util/AutoLock.h>
+#include <util/atomic.h>
 #include <vfs.h>
 
 
@@ -2725,25 +2726,17 @@ proc_object(ns_table* table, const char* procPath, struct vnode** _vnode,
 	else if (status == B_OK) {
 		// R5: a file through /proc/self/fd/<n> (bubblewrap's binds of
 		// /dev/null and the like): a file has no ".." to find its mount
-		// by; the mount its O_PATH open() resolved through
-		// (renguin_ns_note_fd_path()), or else the newest mount on its
-		// device (**deviation**: a descriptor not opened so does not
-		// remember its mount). Its flags come from the descriptor (exact),
-		// and bind_mount() keeps the source's restrictive flags whatever
-		// the mount's are.
+		// by; the mount its open() resolved through, kept with the open
+		// file description (renguin_ns_note_fd_path()). Its flags come
+		// from the descriptor (exact), and bind_mount() keeps, and locks,
+		// any restrictive flag the source has beyond its mount's.
 		int fd = renguin_proc_fd_of(procPath);
 		int32 recorded = fd >= 0 ? ns_fd_mount(fd) : -1;
 		if (recorded >= 0)
 			index = find_mount(table, recorded);
-		dev_t device;
-		ino_t node;
-		node_ref_of(object, &device, &node);
-		for (int32 i = table->count - 1; i >= 0 && index < 0; i--) {
-			if (table->mounts[i].root != NULL
-				&& table->mounts[i].root_device == device) {
-				index = i;
-			}
-		}
+		// PR #108 review, finding 3: no record (opened before the
+		// namespace, or the mount is gone): no mount, and a bind through it
+		// is EINVAL (Linux's check_mnt()); no guess
 	}
 	if (!exact) {
 		flags |= index >= 0 ? public_flags(table->mounts[index].flags)
@@ -3085,95 +3078,45 @@ renguin_install_kernel_fd(int kernelFD, bool closeOnExec)
 }
 
 
-// #pragma mark - R5: the paths of descriptors of files
+// #pragma mark - R5: the mounts and paths of descriptors of files
 
 
-/*!	R5: a descriptor of a file (not a directory) cannot be named from its
-	vnode (a file has no ".." to walk up by), but bubblewrap names each
-	place it binds by readlink() of /proc/self/fd/<n> and mounts through
-	those links. The namespace path an O_PATH open() resolved is kept for
-	the descriptor, while it is open (a reference, as the netlink table
-	keeps; open_count > 0), at most kMaxFdPaths of them (the oldest goes).
+/*!	R5, PR #108 review: what a namespace's open() of a file (not a
+	directory) resolved, kept with its open file description
+	(file_descriptor::personality_record; freed with the descriptor, shared
+	by dup(), fork() and SCM_RIGHTS as the description is): the mount, for
+	a bind through /proc/self/fd/<n> (a file has no ".." to find it by),
+	and, for an O_PATH open, the namespace path its link reads
+	(bubblewrap names each bind's destination so). **Deviation:** the path
+	is the one at the open; a rename afterwards is not followed (names
+	only: the mount and the vnode stay right).
 */
-struct fd_path_entry {
-	file_descriptor*	descriptor;
-	char*				path;
-	int32				mount_id;	// the mount the open() resolved through
+struct fd_record {
+	int32	mount_id;		// the mount the open resolved through
+	char	path[1];		// "" when not kept
 };
-
-static const int kMaxFdPaths = 256;
-static fd_path_entry sFdPaths[kMaxFdPaths];
-static mutex sFdPathLock = MUTEX_INITIALIZER("renguin fd paths");
-static int32 sFdPathNext = 0;		// the slot to take when all are used
-
-
-static void
-fd_path_clear(fd_path_entry& entry)
-{
-	put_fd(entry.descriptor);
-	free(entry.path);
-	entry.descriptor = NULL;
-	entry.path = NULL;
-}
 
 
 void
 renguin_ns_note_fd_path(int fd, const char* path, int32 mountID)
 {
-	if (path == NULL || path[0] != '/')
+	size_t length = path != NULL && path[0] == '/' ? strlen(path) : 0;
+	fd_record* record = (fd_record*)malloc(sizeof(fd_record) + length);
+	if (record == NULL)
 		return;
-	char* copy = strdup(path);
-	if (copy == NULL)
-		return;
+	record->mount_id = mountID;
+	memcpy(record->path, path != NULL ? path : "", length);
+	record->path[length] = '\0';
 	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
 	if (descriptor == NULL) {
-		free(copy);
+		free(record);
 		return;
 	}
-	MutexLocker locker(sFdPathLock);
-	fd_path_entry* slot = NULL;
-	for (int i = 0; i < kMaxFdPaths; i++) {
-		fd_path_entry& entry = sFdPaths[i];
-		if (entry.descriptor != NULL
-			&& atomic_get(&entry.descriptor->open_count) <= 0) {
-			fd_path_clear(entry);
-		}
-		if (entry.descriptor == descriptor) {
-			fd_path_clear(entry);
-			slot = &entry;
-		} else if (entry.descriptor == NULL && slot == NULL)
-			slot = &entry;
-	}
-	if (slot == NULL) {
-		slot = &sFdPaths[sFdPathNext];
-		sFdPathNext = (sFdPathNext + 1) % kMaxFdPaths;
-		fd_path_clear(*slot);
-	}
-	slot->descriptor = descriptor;
-	slot->path = copy;
-	slot->mount_id = mountID;
-}
-
-
-//! The mount the O_PATH open() of \a fd resolved through (-1: unknown)
-static int32
-ns_fd_mount(int fd)
-{
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
-	if (descriptor == NULL)
-		return -1;
-	int32 mountID = -1;
-	{
-		MutexLocker locker(sFdPathLock);
-		for (int i = 0; i < kMaxFdPaths; i++) {
-			if (sFdPaths[i].descriptor == descriptor) {
-				mountID = sFdPaths[i].mount_id;
-				break;
-			}
-		}
+	if (atomic_pointer_test_and_set(&descriptor->personality_record,
+			(void*)record, (void*)NULL) != NULL) {
+		free(record);		// noted already (another thread's dup)
 	}
 	put_fd(descriptor);
-	return mountID;
 }
 
 
@@ -3183,19 +3126,28 @@ renguin_ns_fd_path(int fd, char* buffer, size_t size)
 	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
 	if (descriptor == NULL)
 		return false;
-	bool found = false;
-	{
-		MutexLocker locker(sFdPathLock);
-		for (int i = 0; i < kMaxFdPaths && !found; i++) {
-			if (sFdPaths[i].descriptor == descriptor
-				&& sFdPaths[i].path != NULL) {
-				strlcpy(buffer, sFdPaths[i].path, size);
-				found = true;
-			}
-		}
-	}
+	const fd_record* record = (const fd_record*)atomic_pointer_get(
+		&descriptor->personality_record);
+	bool found = record != NULL && record->path[0] != '\0';
+	if (found)
+		strlcpy(buffer, record->path, size);
 	put_fd(descriptor);
 	return found;
+}
+
+
+//! The mount the namespace's open() of \a fd resolved through (-1: none)
+static int32
+ns_fd_mount(int fd)
+{
+	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	if (descriptor == NULL)
+		return -1;
+	const fd_record* record = (const fd_record*)atomic_pointer_get(
+		&descriptor->personality_record);
+	int32 mountID = record != NULL ? record->mount_id : -1;
+	put_fd(descriptor);
+	return mountID;
 }
 
 
@@ -3574,8 +3526,11 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 			if (kernelFD < 0)
 				return renguin_encode(kernelFD);
 			int fd = renguin_install_kernel_fd(kernelFD, closeOnExec);
-			if (fd >= 0)
+			if (fd >= 0) {
 				renguin_mark_fd(fd, found.dir_flags);
+				// PR #108 review: a new file's mount is its directory's
+				renguin_ns_note_fd_path(fd, NULL, found.dir_mount_id);
+			}
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
 
@@ -3625,8 +3580,11 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 		if (fd < 0)
 			return renguin_encode(fd);
 		renguin_mark_fd(fd, found.flags);
-		if (pathOnly && !S_ISDIR(st.st_mode))
-			renguin_ns_note_fd_path(fd, found.path, found.mount_id);	// R5
+		// R5, PR #108 review: every file's mount, and an O_PATH one's path
+		if (!S_ISDIR(st.st_mode)) {
+			renguin_ns_note_fd_path(fd, pathOnly ? found.path : NULL,
+				found.mount_id);
+		}
 		if (found.devpts != NULL && !pathOnly) {
 			// R3b: a pty of this devpts instance (its ptmx)
 			int64 number = renguin_devpts_register(found.devpts, fd);
@@ -4119,10 +4077,23 @@ bind_mount(renguin_mntns* ns, uint64 userSource, const renguin_ns_path& target,
 	memset(&mount, 0, sizeof(mount));
 	mount.id = new_mount_id();
 	mount.flags = from.flags & ~MNT_LOCKED;
-	// R5: never less restricted than the source as it was reached (a file
-	// through /proc/self/fd/<n> names its mount by device only)
-	mount.flags |= source.flags & (RENGUIN_MNT_RDONLY | RENGUIN_MNT_NOSUID
-		| RENGUIN_MNT_NODEV | RENGUIN_MNT_NOEXEC);
+	// R5: never less restricted than the source as it was reached; PR #108
+	// review: a flag the source has beyond its mount's is locked as well,
+	// so that a remount cannot clear it
+	{
+		const uint32 added = source.flags & ~mount.flags
+			& (RENGUIN_MNT_RDONLY | RENGUIN_MNT_NOSUID | RENGUIN_MNT_NODEV
+				| RENGUIN_MNT_NOEXEC);
+		mount.flags |= added;
+		if ((added & RENGUIN_MNT_RDONLY) != 0)
+			mount.flags |= MNT_LOCK_RDONLY;
+		if ((added & RENGUIN_MNT_NOSUID) != 0)
+			mount.flags |= MNT_LOCK_NOSUID;
+		if ((added & RENGUIN_MNT_NODEV) != 0)
+			mount.flags |= MNT_LOCK_NODEV;
+		if ((added & RENGUIN_MNT_NOEXEC) != 0)
+			mount.flags |= MNT_LOCK_NOEXEC;
+	}
 	fresh->count++;
 	if (source.in_proc) {
 		mount.type = MOUNT_PROC;

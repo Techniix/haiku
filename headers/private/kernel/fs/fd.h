@@ -67,6 +67,11 @@ struct file_descriptor {
 	void	*epoll_items;
 		// Renga: epoll registrations watching this open file description
 		// (struct EpollItem list, see kernel/events/epoll.cpp)
+	void	*personality_record;
+		// Renga (PR #108 review): a foreign personality's note about this
+		// open file description (Renguin: the mount and namespace path its
+		// open resolved), malloc()ed, set once (atomically, from NULL) and
+		// free()d with the descriptor in put_fd()
 };
 
 

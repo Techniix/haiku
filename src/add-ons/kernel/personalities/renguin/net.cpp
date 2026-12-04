@@ -2447,11 +2447,15 @@ renguin_sys_socketpair(int64 family, uint64 type, int64 protocol, uint64 fds)
 struct NetnsPort {
 	file_descriptor*	user;
 	uint32				namespaceInode;		// renguin_netns_inode()
+	int32				family;				// AF_INET or AF_INET6 (PR #108
+											// review: separate port spaces)
 	int32				type;				// SOCK_STREAM or SOCK_DGRAM
 	uint16				port;				// network order
 };
 
 static const int kMaxNetnsPorts = 512;
+static const int kMaxNetnsPortsPerNamespace = 128;
+	// PR #108 review: no namespace takes the whole table
 static NetnsPort sNetnsPorts[kMaxNetnsPorts];
 static mutex sNetnsPortLock = MUTEX_INITIALIZER("renguin netns ports");
 static int32 sNetnsPortCount = 0;
@@ -2519,11 +2523,15 @@ netns_port_register(int fd)
 	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
 	if (descriptor == NULL)
 		return;
+	const uint32 namespaceInode = renguin_netns_inode();
 	MutexLocker locker(sNetnsPortLock);
 	netns_ports_collect_locked();
 	NetnsPort* free = NULL;
+	int32 ours = 0;
 	for (int i = 0; i < kMaxNetnsPorts; i++) {
 		NetnsPort& entry = sNetnsPorts[i];
+		if (entry.user != NULL && entry.namespaceInode == namespaceInode)
+			ours++;
 		if (entry.user == descriptor) {
 			// bound already (a second bind fails; nothing changes)
 			put_fd(descriptor);
@@ -2532,20 +2540,41 @@ netns_port_register(int fd)
 		if (entry.user == NULL && free == NULL)
 			free = &entry;
 	}
-	if (free == NULL) {
+	if (free == NULL || ours >= kMaxNetnsPortsPerNamespace) {
 		put_fd(descriptor);
 		static int32 sLogged = 0;
 		if (atomic_add(&sLogged, 1) == 0) {
 			dprintf("renguin: the table of network namespace ports is "
-				"full (%d); a port is not entered\n", kMaxNetnsPorts);
+				"full (%d, %d per namespace); a port is not entered\n",
+				kMaxNetnsPorts, kMaxNetnsPortsPerNamespace);
 		}
 		return;
 	}
 	free->user = descriptor;
-	free->namespaceInode = renguin_netns_inode();
+	free->namespaceInode = namespaceInode;
+	free->family = local.ss_family;
 	free->type = type;
 	free->port = port_of(local);
 	atomic_add(&sNetnsPortCount, 1);
+}
+
+
+/*!	PR #108 review: a network namespace that ends takes its ports with it
+	(simplens.cpp), so that a namespace later given its inode number finds
+	none of them.
+*/
+void
+renguin_netns_ports_purge(uint32 namespaceInode)
+{
+	MutexLocker locker(sNetnsPortLock);
+	for (int i = 0; i < kMaxNetnsPorts; i++) {
+		NetnsPort& entry = sNetnsPorts[i];
+		if (entry.user != NULL && entry.namespaceInode == namespaceInode) {
+			put_fd(entry.user);
+			entry.user = NULL;
+			atomic_add(&sNetnsPortCount, -1);
+		}
+	}
 }
 
 
@@ -2573,8 +2602,12 @@ netns_loopback_check(int fd, const sockaddr_storage& destination)
 		netns_ports_collect_locked();
 		for (int i = 0; i < kMaxNetnsPorts; i++) {
 			const NetnsPort& entry = sNetnsPorts[i];
-			if (entry.user == NULL || entry.port != port || entry.type != type)
+			// PR #108 review, HIGH 1: Haiku's stack keeps a port space per
+			// family (prepare_mapped() made a v4-mapped destination AF_INET)
+			if (entry.user == NULL || entry.port != port || entry.type != type
+				|| entry.family != destination.ss_family) {
 				continue;
+			}
 			aNamespaces = true;
 			if (inNamespace && entry.namespaceInode == namespaceInode)
 				ours = true;

@@ -2757,7 +2757,7 @@ renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode,
 		if (proc_dir_for_fd(node.fd, generated, sizeof(generated)))
 			return B_BAD_TYPE;
 		struct vnode* vnode;
-		if (vfs_get_vnode_from_fd(node.fd, false, &vnode) != B_OK)
+		if (vfs_get_vnode_from_path_fd(node.fd, false, &vnode) != B_OK)
 			return B_BAD_TYPE;
 		*_vnode = vnode;
 		// the flags of the mount it was opened through, when the
