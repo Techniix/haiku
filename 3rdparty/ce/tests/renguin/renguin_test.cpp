@@ -119,6 +119,10 @@
 	                           renguin.conf) in a window on Renga's
 	                           compositor, its renderer runs the page
 	                           and it is still running after 90 s
+	  chrome.sandbox_*         (batch 17, R6) Chromium's sandbox, both
+	                           layers: chrome://sandbox, a renderer's
+	                           forbidden call gets SIGSYS
+	                           (run_chromium_sandbox())
 	  chrome.usable_*          (batch 16) Chromium usable in a window:
 	                           zygote, renderer and GPU processes, the
 	                           page's script, the window size, video,
@@ -658,8 +662,8 @@ run_debian_checks()
 
 
 /*!	Alpine's Chromium (the optional Chromium layer of the Linux root,
-	root/build-chromium-root.sh): headless, without Chromium's sandbox
-	(Renguin has no user namespaces or seccomp yet), without the GPU.
+	root/build-chromium-root.sh): headless, without the GPU; with
+	Chromium's sandbox since batch 17 (R6), but for --single-process.
 */
 //! run(), with a line every 30 s while it runs, so the harness does not
 //! take a long quiet Chromium run for a hang (90 s without serial output).
@@ -697,7 +701,7 @@ run_chromium_dump(const char* name, const char* extraFlags,
 	// sandbox needs (--no-sandbox) and what a test asks for.
 	std::string command = "rm -rf /tmp/rg-chrome; cd /tmp && "
 		"{ timeout 150 /bin/linux /bin/sh -c '/usr/lib/chromium/chromium "
-		"--headless --no-sandbox "
+		"--headless "
 		"--disable-dev-shm-usage --no-first-run "
 		"--user-data-dir=/tmp/rg-chrome --enable-logging=stderr "
 		+ std::string(extraFlags) + " --dump-dom "
@@ -1092,6 +1096,106 @@ run_chromium_usable()
 }
 
 
+/*!	Batch 17 (R6): Chromium's own sandbox, both layers, as Linux shows it
+	(linux/chrome-sandbox-probe.c, whose expectations were taken from the
+	same Chromium on a Linux host):
+	  chrome.sandbox_layers  chrome://sandbox (read over the DevTools pipe;
+	                         headless --dump-dom cannot load chrome:// pages)
+	                         reports the namespace layer with PID and
+	                         network namespaces, seccomp-bpf with TSYNC, and
+	                         "You are adequately sandboxed."
+	  chrome.sandbox_sigsys  a renderer's forbidden call (reboot(), 169,
+	                         made by its main thread through ptrace: the
+	                         call's number changed at a syscall-enter-stop)
+	                         is trapped by the renderer's seccomp-bpf policy:
+	                         SIGSYS with si_code SYS_SECCOMP, si_syscall 169,
+	                         si_arch AUDIT_ARCH_X86_64, and Chromium's own
+	                         handler ends the renderer ("seccomp-bpf failure
+	                         in syscall")
+	  chrome.sandbox_page    the page rendered in a sandboxed renderer
+*/
+static void
+run_chromium_sandbox()
+{
+	std::string command = std::string("rm -rf /tmp/rg-chrome-sb; cd /tmp && "
+		"timeout 240 /bin/linux /bin/sh -c '") + kWork
+		+ "/chrome-sandbox-probe /usr/lib/chromium/chromium /tmp/rg-chrome-sb "
+		"169 file:///opt/renguin-data/chrome/index.html --disable-gpu "
+		"--disable-dev-shm-usage --enable-logging=stderr' "
+		"2> /tmp/rg-chrome-sb.err; echo probe-status $?";
+	bigtime_t started = system_time();
+	std::string output = run_with_heartbeat(command);
+	bigtime_t took = system_time() - started;
+	std::string errors = run(std::string(kRoot) + "/bin/busybox grep -a -o "
+		"'seccomp-bpf failure in syscall nr=0x[0-9a-f]*' /tmp/rg-chrome-sb.err");
+
+	std::string sandbox;
+	size_t start = 0;
+	while (start < output.size()) {
+		size_t end = output.find('\n', start);
+		if (end == std::string::npos)
+			end = output.size();
+		std::string line = output.substr(start, end - start);
+		if (line.compare(0, 8, "SANDBOX ") == 0)
+			sandbox += line.substr(8) + "; ";
+		start = end + 1;
+	}
+	bool layers = sandbox.find("Layer 1 Sandbox\tNamespace") != std::string::npos
+		&& sandbox.find("PID namespaces\tYes") != std::string::npos
+		&& sandbox.find("Network namespaces\tYes") != std::string::npos
+		&& sandbox.find("Seccomp-BPF sandbox\tYes") != std::string::npos
+		&& sandbox.find("Seccomp-BPF sandbox supports TSYNC\tYes")
+			!= std::string::npos
+		&& sandbox.find("You are adequately sandboxed.") != std::string::npos;
+	report("chrome.sandbox_layers", layers, "%.1f s, chrome://sandbox [%s]",
+		took / 1000000.0, one_line(sandbox).c_str());
+
+	bool sigsys = output.find("RESULT sigsys code 1 syscall 169 arch "
+			"0xc000003e") != std::string::npos
+		&& output.find("RESULT renderer_end gone") != std::string::npos
+		&& errors.find("seccomp-bpf failure in syscall nr=0xa9")
+			!= std::string::npos;
+	std::string results;
+	start = 0;
+	while (start < output.size()) {
+		size_t end = output.find('\n', start);
+		if (end == std::string::npos)
+			end = output.size();
+		std::string line = output.substr(start, end - start);
+		if (line.compare(0, 7, "RESULT ") == 0
+			|| line.compare(0, 5, "INFO ") == 0
+			|| line.compare(0, 13, "probe-status ") == 0) {
+			results += line + "; ";
+		}
+		start = end + 1;
+	}
+	report("chrome.sandbox_sigsys", sigsys, "%s handler: [%s]",
+		results.c_str(), one_line(errors).c_str());
+	report("chrome.sandbox_page", output.find("RESULT page renguin-chromium-ok "
+			"123 number 42") != std::string::npos, "%s", results.c_str());
+	if (!layers || !sigsys) {
+		std::string log = run(std::string(kRoot) + "/bin/busybox sh -c \"grep "
+			"-a -E 'FATAL|ERROR|Check failed|Received signal|CRASHING' "
+			"/tmp/rg-chrome-sb.err | grep -v -E 'dbus|udev|angle_platform|"
+			"egl_util|gl_display' | cut -c 1-300 | head -n 25\"");
+		start = 0;
+		while (start < log.size()) {
+			size_t end = log.find('\n', start);
+			if (end == std::string::npos)
+				end = log.size();
+			if (end > start) {
+				printf("CE-INFO renguin chrome.sandbox: %s\n",
+					log.substr(start, end - start).c_str());
+			}
+			start = end + 1;
+		}
+		fflush(stdout);
+	}
+	kill_chromium_teams();
+	run("rm -rf /tmp/rg-chrome-sb /tmp/rg-chrome-sb.err");
+}
+
+
 static void
 run_chromium_check()
 {
@@ -1104,8 +1208,10 @@ run_chromium_check()
 	}
 	// Everything in the browser process (renderer, network and GPU
 	// threads): works under Renguin.
-	run_chromium_dump("chrome.dump_dom", "--single-process --disable-gpu",
-		false);
+	// (batch 17, R6: the single process has no zygote, so no sandbox:
+	// --no-sandbox here only; every other check runs sandboxed)
+	run_chromium_dump("chrome.dump_dom",
+		"--single-process --no-sandbox --disable-gpu", false);
 	// Chromium's normal process model (browser, renderer and utility
 	// processes over Mojo). Batch 3: worked in 3 of 5 runs; the failing
 	// runs' children "terminated after 15 seconds with no connection".
@@ -1126,6 +1232,7 @@ run_chromium_check()
 	}
 	report("chrome.dump_dom_multi", works == kRuns, "%d of %d runs",
 		works, kRuns);
+	run_chromium_sandbox();
 	run_chromium_window("chrome.window_multi", 90);
 	// batch 16: the compositor run_chromium_window() started is still up
 	run_chromium_usable();
