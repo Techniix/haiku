@@ -478,6 +478,25 @@ the daemon's own user-change handling.**
   "Remove…" button with a confirmation, which runs `bootstate remove [--home] <state>`, and the N
   control. `bootstate remove` refuses anything that is not a state name, a missing state, and the
   running or last working system state. `bootstate list --home` lists the home states.
+- **PR #95 review.**
+  - The preflight allows every Renga package the candidate crosses, looking again until the
+    candidate is no longer hidden.
+  - A rerun keeps the preflight's names and confirms the shown pairs plus those allowed before.
+  - A dependency of the allowed package that would replace another Renga package is hidden by
+    `Init()`, so it ends in a solver problem, not in the question.
+  - The model loader never lets a foreign build overwrite a Renga entry's source.
+  - `bootstate remove` refuses:
+    - without a readable boot state file, unless `--force`;
+    - at or after the active state;
+    - the running or last working state.
+  - The clean-up never removes the running or last working state.
+  - Settings writes use a unique temporary file and re-read the other key.
+  - Control Panel runs `bootstate` without a shell and debounces the N control (500 ms).
+- **For PR 6 (from the PR #95 review):**
+  - the preflight confirming by version or pair instead of by name;
+  - the preflight off the window thread;
+  - the badge's names refreshed when the model reloads;
+  - tests for the "plan changed" refusal and SoftwareUpdater's kept list.
 - **Harness hook:** Depot's `'Trdb'`, on harness images only, answers the question, confirms the
   result window without showing it, and records the question, the lines and the restore point for
   `renga_depot_test`. The dialogs' text and buttons are therefore not harness-tested as windows.
