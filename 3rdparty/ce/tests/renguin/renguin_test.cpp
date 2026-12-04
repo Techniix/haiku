@@ -847,7 +847,7 @@ run_chromium_window(const char* name, int seconds)
 	// Chromium's own error lines and the processes' last words, always:
 	// this is the check that says why a windowed Chromium stops
 	std::string errors = run(std::string(kRoot) + "/bin/busybox sh -c \"grep "
-		"-E 'FATAL|ERROR|Check failed|Received signal|linux-status|"
+		"-E 'FATAL|ERROR|Check failed|Received signal|CRASHING|linux-status|"
 		"error_code|exit_code|1002|zygote|Zygote|[Nn]etwork.service|"
 		"utility' /tmp/rg-chrome-win.err "
 		"| grep -v -E 'dbus|udev|angle_platform|egl_util|gl_display' "

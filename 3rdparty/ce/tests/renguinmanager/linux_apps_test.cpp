@@ -520,7 +520,10 @@ main()
 	// launcher (batch 16: --disable-gpu and the Wayland platform, no
 	// --no-zygote or --in-process-gpu). Batch 17 (R6): no --no-sandbox and
 	// no note by default (Chromium's sandbox is on); the switch
-	// "chromium_no_sandbox" puts --no-sandbox back, with the note once
+	// "chromium_no_sandbox" puts --no-sandbox back, with the note once.
+	// Without a render node --disable-gpu comes with --disable-gpu-sandbox
+	// (the software GPU process's policy traps musl's pwritev2(), on Linux
+	// too; linux.cpp)
 	const char* chromiumDir
 		= "/boot/system/non-packaged/compat/linux/usr/lib/chromium";
 	bool madeDir = mkdir(chromiumDir, 0755) == 0;
@@ -569,7 +572,8 @@ main()
 	bool flags = sandboxed.find("--ozone-platform=wayland") != std::string::npos
 		&& sandboxed.find("--no-sandbox") == std::string::npos
 		&& sandboxed.find("Renguin: Chromium runs") == std::string::npos
-		&& (sandboxed.find("--disable-gpu") != std::string::npos) == !renderNode
+		&& (sandboxed.find("--disable-gpu --disable-gpu-sandbox")
+			!= std::string::npos) == !renderNode
 		&& sandboxed.find("--no-zygote") == std::string::npos
 		&& sandboxed.find("--in-process-gpu") == std::string::npos;
 	bool noSandbox = first.find("--no-sandbox --ozone-platform=wayland")

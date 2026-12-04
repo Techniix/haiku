@@ -163,6 +163,16 @@ done
 # one GPU process start per "in process gpu-process" line: more is a
 # restart; and none may have died
 gpu=$(grep -c 'in process gpu-process' "$log")
+# (batch 17, R6: without a render node the GPU process runs without its
+# seccomp policy, --disable-gpu-sandbox, and logs no such line: then the
+# browser's children whose command line names the GPU process)
+if [ "$gpu" -eq 0 ]; then
+	for child in $(children "$browser"); do
+		case $(tr '\0' ' ' < "/proc/$child/cmdline" 2>/dev/null) in
+		*gpu-process*) gpu=$((gpu + 1)) ;;
+		esac
+	done
+fi
 gpu_failures=$(grep -c -E 'GPU process exited unexpectedly|GPU process launch failed|GPU process has crashed|GPU process isn.t usable' "$log")
 echo "RESULT processes zygote=$zygotes renderer=$renderers gpu=$gpu utility=$((others - (gpu > 0 ? 1 : 0))) gpu_failures=$gpu_failures"
 echo "$processes" | head -n 16 | sed 's/^/INFO process (pid ppid): /'
@@ -177,7 +187,7 @@ http=$(wc -c < "$downloads/renguin-download.bin" 2>/dev/null)
 echo "RESULT download_http file=${http:-none} want=$payload"
 echo "RESULT partial $(ls "$downloads"/*.crdownload 2>/dev/null | wc -l)"
 quit_browser "$browser" first
-grep -E 'FATAL|Check failed|Received signal|exited unexpectedly|launch failed|crashed' "$log" \
+grep -E 'FATAL|Check failed|Received signal|CRASHING|exited unexpectedly|launch failed|crashed' "$log" \
 	| cut -c 1-240 | head -n 10 | sed 's/^/INFO /'
 kill "$server" 2>/dev/null
 wait "$server" 2>/dev/null
@@ -196,7 +206,7 @@ echo "INFO second browser: waited $seconds s"
 echo "RESULT file_video $(console renguin-file-video-ok)"
 echo "RESULT file_media_error $(console renguin-media-error)"
 quit_browser "$browser" second
-grep -E 'FATAL|Check failed|Received signal|exited unexpectedly|launch failed|crashed' "$log" \
+grep -E 'FATAL|Check failed|Received signal|CRASHING|exited unexpectedly|launch failed|crashed' "$log" \
 	| cut -c 1-240 | head -n 10 | sed 's/^/INFO /'
 
 rm -rf "$profile" "$log" /tmp/rg-use-response /tmp/rg-chrome-use.ready \

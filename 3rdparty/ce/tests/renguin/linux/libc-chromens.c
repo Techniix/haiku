@@ -18,6 +18,11 @@
  *            moved to offset 5: "pos:\t5", flags with O_RDWR and O_APPEND
  *            (and O_CLOEXEC from the descriptor), and the directory lists
  *            the descriptor
+ *  shm       Chromium's shared memory (base::PlatformSharedMemoryRegion::
+ *            Create()): a sealed memfd (CreateAnonymousRegion()); /dev/shm
+ *            a directory of mode 1777; a temporary file in /dev/shm and
+ *            /tmp sized by AllocateFileRegion() (ftruncate(), then
+ *            fallocate() over it)
  *  zygote    the browser's clone(CLONE_NEWUSER | CLONE_NEWPID |
  *            CLONE_NEWNET): the child writes "deny" to /proc/self/setgroups
  *            and "0 <uid> 1" to its uid_map and gid_map (Chromium's
@@ -179,6 +184,79 @@ part_fdinfo()
 }
 
 
+//! AllocateFileRegion(file, 0, size) as Chromium's base does it: the
+//! length set first, then fallocate() over it. "" or what failed.
+static void
+allocate_region(int fd, const char* what, char* problem, size_t size)
+{
+	struct stat st;
+	if (ftruncate(fd, 65536) != 0)
+		snprintf(problem, size, "%s ftruncate: %s", what, strerror(errno));
+	else if (fallocate(fd, 0, 0, 65536) != 0)
+		snprintf(problem, size, "%s fallocate: %s", what, strerror(errno));
+	else if (fstat(fd, &st) != 0 || st.st_size != 65536)
+		snprintf(problem, size, "%s size %lld", what, (long long)st.st_size);
+}
+
+
+static void
+part_shm()
+{
+	char problem[256] = "";
+	// CreateAnonymousRegion(): MFD_NOEXEC_SEAL first (EINVAL on kernels
+	// before 6.3, then without it), ftruncate(), the seals
+	int fd = syscall(SYS_memfd_create, "chromium-shmem",
+		1 /* MFD_CLOEXEC */ | 2 /* MFD_ALLOW_SEALING */
+		| 8 /* MFD_NOEXEC_SEAL */);
+	if (fd < 0 && errno == EINVAL) {
+		fd = syscall(SYS_memfd_create, "chromium-shmem",
+			1 /* MFD_CLOEXEC */ | 2 /* MFD_ALLOW_SEALING */);
+	}
+	struct stat st;
+	if (fd < 0)
+		snprintf(problem, sizeof(problem), "memfd_create: %s", strerror(errno));
+	else if (ftruncate(fd, 65536) != 0)
+		snprintf(problem, sizeof(problem), "memfd ftruncate: %s",
+			strerror(errno));
+	else if (fcntl(fd, 1033 /* F_ADD_SEALS */, 0x2 | 0x4 | 0x1
+			/* F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL */) != 0) {
+		snprintf(problem, sizeof(problem), "memfd seals: %s", strerror(errno));
+	} else if (fstat(fd, &st) != 0 || st.st_size != 65536)
+		snprintf(problem, sizeof(problem), "memfd size %lld",
+			(long long)st.st_size);
+	if (fd >= 0)
+		close(fd);
+	// /dev/shm as on Linux: a directory, mode 1777 (Chromium's GPU process
+	// may make its files only there)
+	struct stat shm;
+	if (problem[0] == '\0' && (stat("/dev/shm", &shm) != 0
+			|| !S_ISDIR(shm.st_mode) || (shm.st_mode & 07777) != 01777)) {
+		snprintf(problem, sizeof(problem), "/dev/shm: %s, mode %o",
+			strerror(errno), (unsigned)shm.st_mode);
+	}
+	// the temporary file in /dev/shm (and /tmp), then AllocateFileRegion()
+	const char* dirs[] = { "/dev/shm", "/tmp" };
+	for (int i = 0; i < 2 && problem[0] == '\0'; i++) {
+		char path[64];
+		snprintf(path, sizeof(path), "%s/rg-chromens-%d", dirs[i],
+			(int)getpid());
+		fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		if (fd < 0) {
+			snprintf(problem, sizeof(problem), "%s open: %s", dirs[i],
+				strerror(errno));
+			break;
+		}
+		unlink(path);
+		allocate_region(fd, dirs[i], problem, sizeof(problem));
+		close(fd);
+	}
+	if (problem[0] != '\0')
+		printf("shm: %s\n", problem);
+	else
+		printf("shm\n");
+}
+
+
 static bool
 write_file(const char* path, const char* text)
 {
@@ -289,6 +367,7 @@ main(int argc, char** argv)
 		return inner();
 	part_share();
 	part_fdinfo();
+	part_shm();
 	part_zygote("/proc/self/exe");
 	printf("ok\n");
 	return 0;

@@ -242,13 +242,15 @@ print_lines(const char* prefix, const char* text)
 	how many (at most \a count).
 */
 static int
-renderer_pids(pid_t* pids, int count)
+process_pids(const char* type, pid_t* pids, int count)
 {
 	char* reply = call(NULL, "SystemInfo.getProcessInfo", 30, "{}");
+	char key[64];
+	snprintf(key, sizeof(key), "\"type\":\"%s\"", type);
 	int found = 0;
 	const char* at = reply;
 	while (at != NULL && found < count
-		&& (at = strstr(at, "\"type\":\"renderer\"")) != NULL) {
+		&& (at = strstr(at, key)) != NULL) {
 		// the object's "id" is in the same object, before or after
 		const char* open = at;
 		while (open > reply && *open != '{')
@@ -257,10 +259,84 @@ renderer_pids(pid_t* pids, int count)
 		const char* id = strstr(open, "\"id\":");
 		if (id != NULL && (close == NULL || id < close))
 			pids[found++] = atoi(id + 5);
-		at += 17;
+		at += strlen(key);
 	}
 	free(reply);
 	return found;
+}
+
+
+static int
+renderer_pids(pid_t* pids, int count)
+{
+	return process_pids("renderer", pids, count);
+}
+
+
+/*!	Makes the process \a pid's next system call (of the thread \a pid) the
+	call \a nr with the arguments -1, 0, 0, 4096 (a descriptor that does not
+	exist), and returns what it returned (-errno): which calls a process's
+	seccomp-bpf policy lets through (EBADF), turns into an error (EPERM) or
+	traps (then "sigsys"). The program sees that result for the call it
+	made; with a bad descriptor nothing else happens.
+*/
+static long
+policy_probe(const char* session, pid_t pid, long nr)
+{
+	if (ptrace(PTRACE_SEIZE, pid, 0, (void*)PTRACE_O_TRACESYSGOOD) != 0)
+		return -100000 - errno;
+	ptrace(PTRACE_INTERRUPT, pid, 0, 0);
+	bool changed = false;
+	long result = -200000;
+	double deadline = now() + 60;
+	double nextNudge = 0;
+	int status;
+	while (now() < deadline) {
+		if (!changed && now() >= nextNudge && session != NULL) {
+			send_message(session, "Runtime.evaluate",
+				"{\"expression\":\"document.body.style.color = "
+				"(Date.now() % 2) ? 'red' : 'blue'\"}");
+			nextNudge = now() + 1;
+		}
+		pid_t waited = waitpid(pid, &status, __WALL | WNOHANG);
+		if (waited == 0) {
+			usleep(20000);
+			continue;
+		}
+		if (waited < 0 || !WIFSTOPPED(status))
+			return -300000;
+		int signal = WSTOPSIG(status);
+		int deliver = 0;
+		if ((status >> 16) != 0) {
+			// the interrupt's stop
+		} else if (signal == (SIGTRAP | 0x80)) {
+			struct __ptrace_syscall_info info;
+			memset(&info, 0, sizeof(info));
+			ptrace(PTRACE_GET_SYSCALL_INFO, pid, (void*)sizeof(info), &info);
+			struct user_regs_struct regs;
+			ptrace(PTRACE_GETREGS, pid, 0, &regs);
+			if (!changed && info.op == PTRACE_SYSCALL_INFO_ENTRY) {
+				regs.orig_rax = nr;
+				regs.rdi = (unsigned long)-1;
+				regs.rsi = 0;
+				regs.rdx = 0;
+				regs.r10 = 4096;
+				ptrace(PTRACE_SETREGS, pid, 0, &regs);
+				changed = true;
+			} else if (changed && info.op == PTRACE_SYSCALL_INFO_EXIT) {
+				result = (long)regs.rax;
+				break;
+			}
+		} else if (signal == SIGSYS && changed) {
+			result = -400000;		// trapped
+			deliver = 0;			// not delivered: the call is dropped
+			break;
+		} else
+			deliver = signal;
+		ptrace(PTRACE_SYSCALL, pid, 0, (void*)(long)deliver);
+	}
+	ptrace(PTRACE_DETACH, pid, 0, 0);
+	return result;
 }
 
 
@@ -404,7 +480,10 @@ main(int argc, char** argv)
 		char* args[64];
 		int count = 0;
 		args[count++] = (char*)chromium;
-		args[count++] = "--headless";
+		// (RG_PROBE_WINDOW: in a window, as a user starts it, for the
+		// diagnostics of 2b)
+		if (getenv("RG_PROBE_WINDOW") == NULL)
+			args[count++] = "--headless";
 		args[count++] = "--remote-debugging-pipe";
 		args[count++] = "--no-first-run";
 		args[count++] = userDataDir;
@@ -469,6 +548,31 @@ main(int argc, char** argv)
 		fflush(stdout);
 		if (renderer > 0 && pageSession != NULL)
 			renderer_forbidden_call(pageSession, renderer, nr);
+	}
+
+	// 2b. (diagnostics) which calls a process type's policy allows:
+	// RG_PROBE_POLICY="<type>:<nr>[,<type>:<nr>...]", e.g. "GPU:285"
+	const char* policy = getenv("RG_PROBE_POLICY");
+	if (policy != NULL) {
+		char* list = strdup(policy);
+		char* save = NULL;
+		char* session = open_page("file:///opt/renguin-data/chrome/index.html",
+			NULL);
+		for (char* item = strtok_r(list, ",", &save); item != NULL;
+				item = strtok_r(NULL, ",", &save)) {
+			char* colon = strchr(item, ':');
+			if (colon == NULL)
+				continue;
+			*colon = '\0';
+			pid_t pids[8];
+			int count = process_pids(item, pids, 8);
+			long result = count > 0
+				? policy_probe(session, pids[0], strtol(colon + 1, NULL, 0))
+				: -500000;
+			printf("RESULT policy %s %s %ld\n", item, colon + 1, result);
+			fflush(stdout);
+		}
+		free(list);
 	}
 
 	// 3. the browser ends as a session ending would end it
