@@ -16,9 +16,10 @@
 #include <StringFormat.h>
 
 #include <StringForSize.h>
-#include <boot_state.h>
+#include <boot_state_file.h>
 
 #include <package/PackagesDirectoryDefs.h>
+#include <package/manager/RengaBoundary.h>
 
 
 namespace BPackageKit {
@@ -123,8 +124,10 @@ CleanUpAdminDirectoryJob::Execute()
 /*!	Renga (M-4, docs/design/renga-package-boundary.md, section 3): whether
 	the old state \a name was saved before Renga packages were replaced by
 	packages from another source: it holds package_daemon's renga-replaced
-	file, or its restore point note has the reason line. The automatic clean-up never
-	removes such a state; only the user does, explicitly.
+	file, or its restore point note has the reason line. The automatic
+	clean-up keeps the newest RengaBoundary::KeepRestorePoints() of them
+	(PR 5, "keep at most N", default 3) whatever their age; the user
+	removes others by hand (Control Panel, "bootstate remove").
 */
 static bool
 is_renga_replacement_state(const BDirectory& administrative,
@@ -154,7 +157,18 @@ CleanUpAdminDirectoryJob::_GetOldStateDirectories(BStringList& directories)
 	if (administrative.InitCheck() != B_OK)
 		return administrative.InitCheck();
 
-	BStringList states, transactions;
+	// Renga (PR #95 review): on the system location the state the boot
+	// loader started and the last working one (the recovery menu starts
+	// it) are never removed, labelled or not
+	BootState::Record bootRecord;
+	bool haveBootRecord = false;
+	if (fLocationInfo.Location() == B_PACKAGE_INSTALLATION_LOCATION_SYSTEM) {
+		char bootStatePath[B_PATH_NAME_LENGTH];
+		BootState::file_path(bootStatePath, sizeof(bootStatePath));
+		haveBootRecord = BootState::read_file(bootStatePath, bootRecord) >= 0;
+	}
+
+	BStringList states, transactions, rengaStates;
 	BEntry entry;
 	int32 skippedStates = 0;
 	while (administrative.GetNextEntry(&entry) == B_OK) {
@@ -173,9 +187,19 @@ CleanUpAdminDirectoryJob::_GetOldStateDirectories(BStringList& directories)
 
 			list = &transactions;
 		} else if (name.StartsWith("state_")) {
+			if (haveBootRecord && (name == bootRecord.booting
+					|| (bootRecord.lastGoodValid
+						&& name == bootRecord.lastGood))) {
+				continue;
+			}
 			if (is_renga_replacement_state(administrative, name)) {
 				// Renga (M-4): kept apart, not counted as one of the
-				// states to keep
+				// states to keep; the newest KeepRestorePoints() of them
+				// stay (PR 5), whatever their age
+				if (fLocationInfo.ActiveStateName().IsEmpty()
+					|| name < fLocationInfo.ActiveStateName()) {
+					rengaStates.Add(BPath(&administrative, name).Path());
+				}
 				continue;
 			}
 			if (mtime >= fCleanupBefore) {
@@ -201,6 +225,12 @@ CleanUpAdminDirectoryJob::_GetOldStateDirectories(BStringList& directories)
 		states.Remove(states.CountStrings() - 1);
 		skippedStates++;
 	}
+
+	// Renga (M-4 PR 5): the labelled states beyond the newest N
+	rengaStates.Sort();
+	int32 keepRenga = RengaBoundary::KeepRestorePoints();
+	for (int32 i = 0; i < rengaStates.CountStrings() - keepRenga; i++)
+		states.Add(rengaStates.StringAt(i));
 
 	directories.MakeEmpty();
 	directories.Add(states);

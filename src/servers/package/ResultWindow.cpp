@@ -14,6 +14,7 @@
 #include <StringView.h>
 #include <package/solver/SolverPackage.h>
 #include <package/solver/SolverRepository.h>
+#include <package/manager/PackageManager.h>
 
 #include <AutoDeleter.h>
 #include <AutoLocker.h>
@@ -41,7 +42,8 @@ ResultWindow::ResultWindow()
 	fAccepted(false),
 	fContainerView(NULL),
 	fCancelButton(NULL),
-	fApplyButton(NULL)
+	fApplyButton(NULL),
+	fRengaMarks(NULL)
 {
 	fDoneSemaphore = create_sem(0, "package changes");
 	if (fDoneSemaphore < 0)
@@ -208,11 +210,31 @@ ResultWindow::_AddPackages(BGroupLayout* packagesGroup,
 					"repository %s\n", "Don't change '%s' variables"),
 				package->Info().FileName().String(),
 				package->Repository()->Name().String());
+			// Renga (M-4 PR 5): the mark of a replacement
+			const BPackageKit::BManager::BPrivate::BPackageManager
+				::RengaCrossing* crossing = fRengaMarks != NULL
+					? fRengaMarks->RengaCrossingFor(package) : NULL;
+			if (crossing != NULL) {
+				text.RemoveLast("\n");
+				BString mark;
+				mark.SetToFormat(B_TRANSLATE_COMMENT(" [%s -> %s] \xE2\x9A\xA0 "
+						"replaces a Renga package: %s\n",
+						"Don't change '%s' variables: the origins, then the "
+						"Renga package"),
+					crossing->rengaOrigin.String(),
+					crossing->foreignOrigin.String(),
+					crossing->rengaName.String());
+				text << mark;
+			}
 		} else {
 			text.SetToFormat(B_TRANSLATE_COMMENT("uninstall package %s\n",
 					"Don't change '%s' variable"),
 				package->VersionedName().String());
 		}
+
+		BString line(text);
+		line.RemoveLast("\n");
+		fLines.Add(line);
 
 		BStringView* packageView = new BStringView(NULL, text);
 		packagesGroup->AddView(packageView);

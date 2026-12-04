@@ -32,6 +32,8 @@
 
 #include <OS.h>
 
+#include <string>
+
 #include <boot_state_file.h>
 
 
@@ -318,6 +320,116 @@ live_checks()
 }
 
 
+#ifndef DESKTOP_PHASE
+/*!	M-4 PR 5 (PR #94 review, finding 2): "bootstate remove [--home]
+	<state>", which Control Panel's "Boot and recovery" page runs after
+	its confirmation. A made-up old state, older than any real one, in
+	system and in home: listed (home with "bootstate list --home"),
+	removed; the running state, "latest", a missing state and a path are
+	refused.
+*/
+static void
+remove_checks()
+{
+	static const char* kName = "state_2001-01-01_00:00:00";
+	const char* places[] = { "/boot/system/packages/administrative",
+		"/boot/home/config/packages/administrative" };
+	char output[4096];
+	char command[512];
+	bool made = true;
+	for (int i = 0; i < 2; i++) {
+		snprintf(command, sizeof(command), "mkdir -p '%s/%s' && printf "
+			"'replaced 2001-01-01_00:00:01\\nchanges 1\\nreason "
+			"renga-replacement 1\\n' > '%s/%s/restore-point' 2>&1",
+			places[i], kName, places[i], kName);
+		made &= run(command, output, sizeof(output)) == 0;
+	}
+
+	int listed = run("/bin/bootstate list --home 2>&1", output,
+		sizeof(output));
+	bool homeListed = listed == 0 && strncmp(output, "latest\t", 7) != 0
+		&& strstr(output, kName) != NULL
+		&& strstr(output, "Before replacing Renga packages, 1 January 2001")
+			!= NULL;
+	report("list_home", made && homeListed, "%.*s", 200, output);
+
+	snprintf(command, sizeof(command), "/bin/bootstate remove %s 2>&1",
+		kName);
+	int status = run(command, output, sizeof(output));
+	snprintf(command, sizeof(command), "/bin/bootstate remove --home %s 2>&1",
+		kName);
+	int homeStatus = run(command, output, sizeof(output));
+	struct stat st;
+	char path[B_PATH_NAME_LENGTH];
+	snprintf(path, sizeof(path), "%s/%s", places[0], kName);
+	bool systemGone = stat(path, &st) != 0;
+	snprintf(path, sizeof(path), "%s/%s", places[1], kName);
+	bool homeGone = stat(path, &st) != 0;
+	report("remove_state", made && status == 0 && homeStatus == 0
+			&& systemGone && homeGone,
+		"system: exit %d, %s; home: exit %d, %s", status,
+		systemGone ? "removed" : "still there", homeStatus,
+		homeGone ? "removed" : "still there");
+
+	// refused: the latest state, the running or last working one, a
+	// missing state, anything that is not a state name
+	BootState::Record record;
+	BootState::file_path(path, sizeof(path));
+	BootState::read_file(path, record);
+	const char* refused[] = { "latest", "state_1999-01-01_00:00:00",
+		"../packages", "state_x/../../packages",
+		record.booting[0] != '\0' ? record.booting : NULL,
+		record.lastGoodValid && record.lastGood[0] != '\0'
+			? record.lastGood : NULL };
+	std::string accepted;
+	for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+		if (refused[i] == NULL)
+			continue;
+		snprintf(command, sizeof(command), "/bin/bootstate remove '%s' 2>&1",
+			refused[i]);
+		if (run(command, output, sizeof(output)) == 0)
+			accepted += std::string(refused[i]) + " ";
+	}
+	report("remove_refused", accepted.empty(), "%s", accepted.empty()
+		? "latest, missing, paths and the running state refused"
+		: accepted.c_str());
+
+	// PR #95 review, finding 2: without a readable boot state file the
+	// running and last working states are unknown, so a system state is
+	// not removed (unless --force)
+	snprintf(command, sizeof(command), "mkdir -p '%s/%s'", places[0], kName);
+	run(command, output, sizeof(output));
+	char statePath[B_PATH_NAME_LENGTH];
+	BootState::file_path(statePath, sizeof(statePath));
+	char awayPath[B_PATH_NAME_LENGTH + 8];
+	snprintf(awayPath, sizeof(awayPath), "%s.away", statePath);
+	bool moved = rename(statePath, awayPath) == 0;
+	snprintf(command, sizeof(command), "/bin/bootstate remove %s 2>&1",
+		kName);
+	int unknownStatus = run(command, output, sizeof(output));
+	snprintf(path, sizeof(path), "%s/%s", places[0], kName);
+	bool kept = stat(path, &st) == 0;
+	snprintf(command, sizeof(command), "/bin/bootstate remove --force %s "
+		"2>&1", kName);
+	int forcedStatus = run(command, output, sizeof(output));
+	bool forcedGone = stat(path, &st) != 0;
+	if (moved)
+		rename(awayPath, statePath);
+	report("remove_needs_state_file", moved && unknownStatus != 0 && kept
+			&& forcedStatus == 0 && forcedGone,
+		"state file moved away %s; remove: exit %d, %s; --force: exit %d, "
+		"%s", moved ? "yes" : "no", unknownStatus, kept ? "kept" : "removed",
+		forcedStatus, forcedGone ? "removed" : "kept");
+
+	for (int i = 0; i < 2; i++) {
+		snprintf(command, sizeof(command), "rm -rf '%s/%s'", places[i],
+			kName);
+		run(command, output, sizeof(output));
+	}
+}
+#endif
+
+
 int
 main()
 {
@@ -325,5 +437,8 @@ main()
 	format_checks();
 #endif
 	live_checks();
+#ifndef DESKTOP_PHASE
+	remove_checks();
+#endif
 	return sFailures == 0 ? 0 : 1;
 }

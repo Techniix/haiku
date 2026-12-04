@@ -38,7 +38,7 @@ Application ControlPanel :
 	RenguinView.cpp
 	WindowsPage.cpp
 	: liblinuxkpi_manage.a
-		libcolumnlistview.a be media bnetapi network localestub
+		libcolumnlistview.a be media bnetapi network package localestub
 		[ TargetLibstdc++ ] [ TargetLibsupc++ ]
 	: ControlPanel.rdef ControlPanelIcon.rdef
 ;

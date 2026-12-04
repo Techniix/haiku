@@ -1,6 +1,15 @@
 # The Renga package boundary: no accidental swap of Renga packages
 
-**Status:** design note for batch 17, before any code is written.
+**Status: complete** (M-4 PR 6, 2026-12-04).
+- **Merged:**
+  - PRs 1-5: #81, #91, #93, #94, #95;
+  - PR 6: the deferred items, SoftwareUpdater and drop-in tests, docs.
+- **Open: the build-VM HaikuPorter check (section 7, "Real HaikuPorter").** It is not run. The build
+  VM still boots an image from before M-4 (Renga c86a9e6e, hrev60381+519), whose pkgman has no
+  boundary. Running the check means preparing the VM with a current renga-raw image
+  (`renga-buildvm prepare`), which replaces its system disk, and that is the maintainer's
+  decision.
+- Originally a design note for batch 17, written before any code.
 
 - **Sources:** maintainer direction M-4 (2026-11-29); decision A-7 (system packages are updated only by
   a new image; the Renga repository carries no system packages); M-3 and PR #75, merged at ea91c7b501 (package-integrity
@@ -444,6 +453,85 @@ the daemon's own user-change handling.**
 - **M-6:** nothing is imported. The restore point is Haiku's own old-state directory, with the note
   Renga's boot loader batch A added.
 
+**Decided in PR 5 (Renga Depot, SoftwareUpdater, the switch, restore point upkeep):**
+- **Depot's preflight** (`MainWindow::_QuickPreflightForPkgInstall` → `_RengaBoundaryPreflight`)
+  runs a `PackageManager` `Init()` without refreshing. If libpackage hid a candidate with the name
+  being installed, it asks ("Install anyway", Cancel default) and lists the hidden candidates. The
+  answer allows exactly those Renga names for that one install (`RengaBoundaryChoices`).
+- **Depot's model** (`LocalPkgDataLoadProcess`) overrides the boundary for every Renga name. That
+  manager only reads, so Depot lists the candidates libpackage would hide, with a badge, instead of
+  leaving them out.
+- **Depot's install** (`InstallPackageProcess`) creates a new `PackageManager` for every attempt, so
+  `Init()` reads the switch for each transaction. A refused plan (`BPackageBoundaryException`) is
+  asked about once ("Replace anyway", Cancel default). The rerun gets the override and the shown
+  pairs, and its `ConfirmChanges` refuses any pair that was not shown, as the daemon's drop-in path
+  does.
+- **The result window** (shared `ResultWindow`, Depot and the daemon) marks each crossing:
+  ` [<origin> -> <origin>] ⚠ replaces a Renga package: <name>`. A plan with crossings is always
+  shown, with every package, also when the user chose all of it.
+- **The restore point line** (moved from PR 4): `RengaBoundary::DescribeRestorePoint()` gives the
+  label or the home path; pkgman prints it, and Depot shows it in an alert after the commit.
+- **Labels:** the Source column says "Renga" for the Renga repository. A candidate from another
+  source whose name is an installed Renga package or a listed system package gets the badge
+  "⚠ replaces Renga's". The name is the only test there, since Depot's model has no provides, so a
+  shadow under another name is caught by the preflight, not by the badge.
+- **SoftwareUpdater** lists hidden candidates under "Renga packages kept", with both versions
+  (`ReportHiddenForeignCandidates()`).
+- **The switch's GUI:** a checkbox in Repositories and in Depot's Settings window, plus a Control
+  Panel index entry under "software". Turning it off asks first. Both write through
+  `RengaBoundary::WriteSettings()`: a temporary file, then a rename, which keeps the other key.
+- **Restore point upkeep (PR #94 review, finding 2).** The settings file gets
+  `keep_restore_points <N>` (default 3, 0 to 99). `CleanUpAdminDirectoryJob` keeps the newest N
+  labelled states, whatever their age, and removes older ones. Control Panel's "Boot and recovery"
+  lists the system and home states; home ones are prefixed "Your own packages:". It has a
+  "Remove…" button with a confirmation, which runs `bootstate remove [--home] <state>`, and the N
+  control. `bootstate remove` refuses anything that is not a state name, a missing state, and the
+  running or last working system state. `bootstate list --home` lists the home states.
+- **PR #95 review.**
+  - The preflight allows every Renga package the candidate crosses, looking again until the
+    candidate is no longer hidden.
+  - A rerun keeps the preflight's names and confirms the shown pairs plus those allowed before.
+  - A dependency of the allowed package that would replace another Renga package is hidden by
+    `Init()`, so it ends in a solver problem, not in the question.
+  - The model loader never lets a foreign build overwrite a Renga entry's source.
+  - `bootstate remove` refuses:
+    - without a readable boot state file, unless `--force`;
+    - at or after the active state;
+    - the running or last working state.
+  - The clean-up never removes the running or last working state.
+  - Settings writes use a unique temporary file and re-read the other key.
+  - Control Panel runs `bootstate` without a shell and debounces the N control (500 ms).
+- **Done in PR 6 (from the PR #95 review):**
+  - the preflight confirming by version or pair instead of by name;
+  - the preflight off the window thread;
+  - the badge's names refreshed when the model reloads;
+  - tests for the "plan changed" refusal and SoftwareUpdater's kept list.
+- **Decided in PR 6:**
+  - The preflight runs in the install process's thread
+    (`InstallPackageProcess::_RengaPreflight()`), after the repository refresh, not in the window
+    thread.
+  - "Install anyway" allows the exact pairs it showed (`<renga file> -> <this build's file>`), and
+    `ConfirmChanges` refuses a plan that would confirm any other pair, for example after the
+    repository changed between the question and the install (`renga_depot.plan_changed`).
+  - The badge's names come from each model load (`RengaBoundaryChoices::SetModelRengaNames()`).
+  - SoftwareUpdater needs no network when every configured repository is local (`file://`). Its
+    `-v` output lists the kept Renga packages as its window does (`softwareupdater.renga_kept`).
+  - package_daemon's drop-in question takes a harness answer file on harness images, so
+    `KeepPendingPackagesInactive()` is tested (`daemon.dropin.kept_inactive`).
+- **PR #97 review.**
+  - Once names are allowed, only the shown pairs are confirmed, even when no pair could be built. The
+    Renga file of a pair comes from the installed packages, else from the roster, so it covers a
+    Renga package outside the target location.
+  - A failed preflight leaves the repository refresh to the install.
+  - System-name pairs use the foreign package's name, as `ConfirmationPair()` does.
+  - The drop-in answer file can only refuse.
+  - `test_dropin` restores what it moved at the start of the next run.
+- **Follow-up (after M-4):** the badge lookup keeps the names in a list, and every row checks it under
+  a lock; a set or a per-load cache would be cheaper with large repositories.
+- **Harness hook:** Depot's `'Trdb'`, on harness images only, answers the question, confirms the
+  result window without showing it, and records the question, the lines and the restore point for
+  `renga_depot_test`. The dialogs' text and buttons are therefore not harness-tested as windows.
+
 ## 4. Origin labels
 
 **Decision: four labels, Renga / Haiku / HaikuPorts / other (`<vendor>`), plus "Renga (unmarked)" during the transition, all from one function,
@@ -588,7 +676,7 @@ touches the image's own packages.
 | 2. Solver check and pkgman | Hiding in `Init` (R from system and home); crossings and shadows in `_AnalyzeResult`; `BPackageBoundaryException` (a `BFatalErrorException`); hidden-candidate reports; the override; pkgman's flag, origin suffixes and messages; PR #75's protected rule changed to `IsRengaPackage` | None of the harness core. Correction (PR 1): the harness discovers test programs from the `3rdparty/ce/tests` Jamfiles (`installed_tests()`). `ce-test.py:264` is the compile-only list, so the suite needs no `ce-test.py` change. | `update.*`, `full_sync.*`, `install.*`, `shadow.*`, `override.replaces`, `override.names_only`, `haikuporter.*`, `origin.labels`, the allowed cases |
 | 3. Daemon backstop | `_CheckPackageBoundary`; `BActivationTransaction` confirmation pairs; the new `BTransactionError` value; the dialog on the daemon's user-change path | `headers/os/package/` → Architect-Approved | `daemon.backstop` |
 | 4. Restore point | The note before the move; the reason line kept by `_RecordRestorePoint`; `renga-replaced`; the label; cleanup keeps the newest override point; pkgman and Depot show the label | None, but `boot_state.h` is in the boot loader: Opus review and one quick boot run | `override.restore_point`; the `bootstate` suite |
-| 5. Renga Depot and the switch | Preflight dialog, badges, the "Renga" label, `ResultWindow` marks; the checkbox in Repositories and in Depot's Settings window; the Control Panel settings index; HVIF not affected (no new program) | None | `switch.off`; `renga_depot_test`; `controlpanel`; `largefont` |
+| 5. Renga Depot and the switch | Preflight dialog, badges, the "Renga" label, `ResultWindow` marks; the checkbox in Repositories and in Depot's Settings window; the Control Panel settings index; HVIF not affected (no new program). As implemented: also Depot's restore point line, SoftwareUpdater's kept list, keep-N and "Remove" for labelled restore points (PR #94 review) | None | `switch.off`; `renga_depot_test`; `controlpanel`; `largefont`; `cleanup.keep_n_restore_points`; `bootstate.remove_*` |
 | 6. Close | The four-way sweep; the build VM HaikuPorter run; `3rdparty/ce/README.md` (suite), `PORTING.md` (marker for partner ports), `docs/claude/build-and-release.md` (M-3 section); roadmap status line | Roadmap decision entry, if the legacy rule's removal is decided | Sweep |
 
 - `src/kits/package/` and `src/servers/package/` are not in `tools/renga/protected-paths`. They are

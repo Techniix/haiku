@@ -469,6 +469,126 @@ expect_refused(const char* name, BPackageInstallationLocation location,
 }
 
 
+static std::string
+read_text(const std::string& path)
+{
+	std::string text;
+	FILE* file = fopen(path.c_str(), "r");
+	if (file == NULL)
+		return text;
+	char buffer[4096];
+	size_t length;
+	while ((length = fread(buffer, 1, sizeof(buffer), file)) > 0)
+		text.append(buffer, length);
+	fclose(file);
+	return text;
+}
+
+
+static const char* kDropinAnswerFile
+	= "/boot/system/non-packaged/data/ce-harness/renga-dropin-answer";
+static const char* kDropinSaved = "/tmp/ce-pkg-daemon-backstop-dropin";
+	// outside kWorkDir, which clean_up() removes
+
+
+/*!	Puts back what test_dropin() moved aside: the activation file and the
+	image's repository configurations; also at the start of a run, after a
+	run that ended in the middle (PR #97 review).
+*/
+static void
+restore_dropin()
+{
+	std::string activation = std::string(kSystemAdmin)
+		+ "/activated-packages";
+	std::string saved = std::string(kDropinSaved) + "/activated-packages";
+	if (exists(saved))
+		run("mv " + saved + " " + activation);
+	run(std::string("mv ") + kDropinSaved + "/repositories/* "
+		"/boot/system/settings/package-repositories/ 2>/dev/null; true");
+	run(std::string("rm -rf ") + kDropinSaved);
+	unlink(kDropinAnswerFile);
+}
+
+
+/*!	daemon.dropin.kept_inactive (M-4 PR 6): the foreign cetestdrenga-2-1
+	copied into /boot/system/packages while the Renga 1-100 is active, on
+	a system without an activation file (as after an installation), with
+	the drop-in question answered "Cancel" (the harness answer file, read
+	by package_daemon only on harness images). Volume::
+	KeepPendingPackagesInactive() must write the activation file: it lists
+	1-100 and not 2-1, so the refused file is not activated at the next
+	boot either; the file itself stays in the directory. The image's
+	repositories are moved aside meanwhile (the drop-in path refreshes
+	them), and the activation file is put back afterwards.
+*/
+static void
+test_dropin()
+{
+	const char* kAnswerFile = kDropinAnswerFile;
+	static const char* kConfigs = "/boot/system/settings/package-repositories";
+	std::string activation = std::string(kSystemAdmin)
+		+ "/activated-packages";
+	std::string saved = std::string(kDropinSaved) + "/activated-packages";
+	std::string savedConfigs = std::string(kDropinSaved) + "/repositories";
+	std::string dropped = std::string(kSystemPackages) + "/" + kForeign;
+	run(std::string("mkdir -p ") + kDropinSaved);
+
+	restore_renga();
+	bool ready = renga_kept()
+		&& write_file(kAnswerFile, "cancel\n")
+		&& run("mkdir -p " + savedConfigs + " && mv " + kConfigs + "/* "
+			+ savedConfigs + "/ 2>/dev/null; true") == 0
+		&& run("mv " + activation + " " + saved) == 0;
+
+	bool written = false;
+	if (ready && run(std::string("cp ") + kWorkDir + "/" + kForeign + " "
+			+ kSystemPackages + "/") == 0) {
+		for (int i = 0; i < 60 && !written; i++) {
+			sleep(1);
+			written = exists(activation);
+		}
+	}
+	std::string text = read_text(activation);
+	bool lists = text.find(kRenga) != std::string::npos
+		&& text.find(kForeign) == std::string::npos;
+	bool stays = exists(dropped);
+	report("daemon.dropin.kept_inactive", ready && written && lists && stays,
+		"%s; activation file %s, %s; %s in the packages directory",
+		ready ? "1-100 active, activation file moved away, answer Cancel"
+			: "not prepared",
+		written ? "written" : "not written",
+		lists ? "lists 1-100 and not 2-1" : "wrong contents",
+		stays ? "2-1 stays" : "2-1 is gone");
+
+	// daemon.dropin.answer_file_never_replaces (PR #97 review): the answer
+	// file can only refuse; "replace" in it is refused as well
+	unlink(dropped.c_str());
+	sleep(2);
+	bool replaceReady = write_file(kAnswerFile, "replace\n")
+		&& run("rm -f " + activation) == 0;
+	bool replaceWritten = false;
+	if (replaceReady && run(std::string("cp ") + kWorkDir + "/" + kForeign
+			+ " " + kSystemPackages + "/") == 0) {
+		for (int i = 0; i < 60 && !replaceWritten; i++) {
+			sleep(1);
+			replaceWritten = exists(activation);
+		}
+	}
+	text = read_text(activation);
+	bool refused = text.find(kRenga) != std::string::npos
+		&& text.find(kForeign) == std::string::npos && !active(kForeign, kHomePackages);
+	report("daemon.dropin.answer_file_never_replaces", replaceReady
+			&& replaceWritten && refused,
+		"answer file \"replace\": activation file %s, %s",
+		replaceWritten ? "written" : "not written",
+		refused ? "2-1 not activated" : "2-1 activated");
+
+	unlink(dropped.c_str());
+	sleep(2);
+	restore_dropin();
+}
+
+
 static void
 test_backstop()
 {
@@ -593,6 +713,8 @@ test_backstop()
 			"cetestdscript-1-1 not installed: %s",
 			detail.empty() ? describe(result).c_str() : detail.c_str());
 	}
+
+	test_dropin();
 }
 
 
@@ -602,6 +724,8 @@ main()
 	printf("CE-SUITE %s START\n", SUITE);
 	fflush(stdout);
 
+	restore_dropin();
+		// a run that ended in the middle of test_dropin()
 	clean_up();
 	test_backstop();
 	clean_up();

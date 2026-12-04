@@ -57,6 +57,12 @@ public:
 									PackageInfoRef package,
 									bool install);
 
+			// Renga (M-4 PR 5): the rerun after the boundary question
+			// confirms only the pairs it showed; a plan that would confirm
+			// any other pair is refused (BPackageBoundaryException).
+			void				SetRengaShownPairs(
+									const BStringList& pairs);
+
 	virtual	status_t			RefreshRepository(
 									const BRepositoryConfig& repoConfig);
 	virtual	status_t			DownloadPackage(const BString& fileURL,
@@ -105,7 +111,7 @@ private:
 			bool				_AddResults(
 									BPackageManager::InstalledRepository&
 										repository,
-									ResultWindow* window);
+									ResultWindow* window, bool showAll);
 			void				_NotifyChangesConfirmed();
 
 			BPackageKit::BSolverPackage*
@@ -124,6 +130,9 @@ private:
 
 			PackageProgressListenerList
 								fPackageProgressListeners;
+
+			BStringList			fRengaShownPairs;
+			bool				fRengaShownPairsSet;
 };
 
 #endif // PACKAGE_MANAGER_H

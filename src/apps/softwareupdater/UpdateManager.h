@@ -14,6 +14,8 @@
 
 #include <package/DaemonClient.h>
 #include <package/manager/PackageManager.h>
+#include <Message.h>
+#include <ObjectList.h>
 
 #include "constants.h"
 #include "SoftwareUpdaterWindow.h"
@@ -67,6 +69,10 @@ private:
 									const BPackageKit::BCommitTransactionResult& result);
 	virtual	void				ProgressApplyingChangesDone(
 									InstalledRepository& repository);
+	virtual	void				ReportHiddenForeignCandidates(
+									const HiddenForeignCandidateList&
+										candidates);
+									// Renga (M-4 PR 5)
 
 private:
 			void				_PrintResult(InstalledRepository&
@@ -97,6 +103,7 @@ private:
 			int32					fPackageDownloadsTotal;
 			int32					fPackageDownloadsCount;
 			bool					fVerbose;
+			BObjectList<BMessage, true>	fRengaKept;
 };
 
 

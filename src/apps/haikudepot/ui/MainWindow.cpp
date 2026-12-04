@@ -35,6 +35,8 @@
 #include <StringList.h>
 #include <StringView.h>
 #include <TabView.h>
+#include <package/manager/Exceptions.h>
+#include <package/solver/SolverPackage.h>
 
 #include "AppUtils.h"
 #include "AutoLocker.h"
@@ -53,6 +55,7 @@
 #include "ProcessCoordinatorFactory.h"
 #include "RatePackageWindow.h"
 #include "RatingUtils.h"
+#include "RengaBoundaryChoices.h"
 #include "ScreenshotWindow.h"
 #include "ServerHelper.h"
 #include "SettingsWindow.h"
@@ -1618,6 +1621,7 @@ MainWindow::_QuickPreflightForPkgInstall(const BString& packageName)
 		return false;
 	}
 
+
 	// The package may already be downloaded and stored in a different package kit transaction on
 	// disk as a file. However if this is the case, the data is copied again so there's no need to
 	// look to see if it is cached already.
@@ -1682,11 +1686,38 @@ MainWindow::_QuickPreflightForPkgInstall(const BString& packageName)
 }
 
 
+/*!	Renga (M-4 PR 5), harness images only: the Source column's text for the
+	package \a name ("" if it is not in the model).
+*/
+BString
+MainWindow::HarnessPackageSource(const BString& name)
+{
+	PackageInfoRef package = fModel.PackageForName(name);
+	return package.IsSet() ? renga_package_source_label(package) : BString();
+}
+
+
+bool
+MainWindow::HarnessInstall(const BString& name, const BString& answer)
+{
+	// not before the package is in the model (the repositories are read in
+	// the background after the window appears); the caller asks again
+	if (!fModel.PackageForName(name).IsSet())
+		return false;
+	RengaBoundaryChoices::SetHarnessAnswer(answer);
+	BMessage message = InstallPackageAction(name, name).Message();
+	PostMessage(&message);
+	return true;
+}
+
+
 void
 MainWindow::_HandlePkgInstallMessageReceived(const BMessage* message)
 {
 	const InstallPackageAction action(message);
 
+	// Renga (M-4 PR 6): the boundary question is asked by the install
+	// process, in its own thread (InstallPackageProcess::_RengaPreflight())
 	if (_QuickPreflightForPkgInstall(action.PackageName())) {
 		ProcessCoordinator* coordinator
 			= ProcessCoordinatorFactory::CreateInstallPackageActionCoordinator(&fModel, action);

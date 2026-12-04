@@ -20,6 +20,7 @@
 #include <ObjectList.h>
 #include <String.h>
 #include <StringList.h>
+#include <package/PackageDefs.h>
 
 
 namespace BPackageKit {
@@ -170,6 +171,34 @@ public:
 	// (NULL), unreadable or anything but "off" means on.
 	static	bool				ParseGuardSetting(const char* text);
 	static	bool				IsGuardEnabled();
+
+	// PR 5: "keep_restore_points <n>" in the same file, how many restore
+	// points made before replacing Renga packages the automatic clean-up
+	// keeps (the newest; older ones are removed). Missing or not a number
+	// from 0 to kMaxKeepRestorePoints means kDefaultKeepRestorePoints.
+	static	const int32			kDefaultKeepRestorePoints = 3;
+	static	const int32			kMaxKeepRestorePoints = 99;
+	static	int32				ParseKeepRestorePoints(const char* text);
+	static	int32				KeepRestorePoints();
+	// Writes both keys (a unique temporary file beside it, synced, then
+	// renamed over it).
+	static	status_t			WriteSettings(bool guardEnabled,
+									int32 keepRestorePoints);
+	// Change one key: the file is read again just before it is written, so
+	// the other key stays as it is (the Repositories preference and Renga
+	// Depot write the switch, Control Panel the number).
+	static	status_t			WriteGuardSetting(bool guardEnabled);
+	static	status_t			WriteKeepRestorePoints(
+									int32 keepRestorePoints);
+
+	// PR 4/5: whether the old state stateName of location was saved before
+	// Renga packages were replaced (its note's reason line), with its label
+	// ("Before replacing Renga packages, <date>") and its directory's path:
+	// what pkgman prints and Renga Depot shows after such a transaction.
+	static	bool				DescribeRestorePoint(
+									BPackageInstallationLocation location,
+									const BString& stateName,
+									BString& _label, BString& _statePath);
 
 	// Confirmations (section 2, layer 2): "<renga file> -> <foreign file>",
 	// and "system:<name> -> <foreign file>" for RULE_LISTED_SYSTEM_NAME.

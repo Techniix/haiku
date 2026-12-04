@@ -20,10 +20,12 @@
 #include <StringFormat.h>
 #include <Window.h>
 
+#include "HaikuDepotConstants.h"
 #include "LocaleUtils.h"
 #include "Logger.h"
 #include "PackageUtils.h"
 #include "RatingUtils.h"
+#include "RengaBoundaryChoices.h"
 #include "SharedIcons.h"
 
 
@@ -900,8 +902,44 @@ renga_source_label(const BString& depotName)
 	if (lower.StartsWith("haikuports"))
 		return "HaikuPorts";
 	if (lower.StartsWith("rengaports") || lower == "renga")
-		return "RengaPorts";
+		return "Renga";
 	return depotName;
+}
+
+
+bool
+renga_replaces_renga_package(const BString& packageName,
+	const BString& depotName)
+{
+	BString source = renga_source_label(depotName);
+	if (source == "Renga" || depotName.IsEmpty())
+		return false;
+	return RengaBoundaryChoices::IsModelRengaName(packageName);
+}
+
+
+BString
+renga_package_source_label(const PackageInfoRef& package)
+{
+	BString depotName = PackageUtils::DepotName(package);
+	BString label = renga_source_label(depotName);
+	PackageState state = PackageUtils::State(package);
+	bool installed = state == ACTIVATED || state == INSTALLED;
+	if (installed && RengaBoundaryChoices::IsModelRengaName(package->Name())
+		&& (depotName.IsEmpty() || depotName == REPOSITORY_NAME_SYSTEM
+			|| depotName == REPOSITORY_NAME_INSTALLED)) {
+		// an installed Renga package from no Renga repository (the image,
+		// a file)
+		return "Renga";
+	}
+	if (!installed && renga_replaces_renga_package(package->Name(),
+			depotName)) {
+		// the badge of a foreign candidate
+		label << " " << B_TRANSLATE_COMMENT("\xE2\x9A\xA0 replaces Renga's",
+			"badge in the Source column: installing this package would "
+			"replace one of Renga's packages");
+	}
+	return label;
 }
 
 
@@ -912,14 +950,13 @@ PackageRow::UpdateRepository()
 		return;
 
 	BStringField* existingDepotNameField = static_cast<BStringField*>(GetField(kRepositoryColumn));
-	BString depotName = PackageUtils::DepotName(fPackage);
+	BString label = renga_package_source_label(fPackage);
 
 	if (existingDepotNameField != NULL
-		&& existingDepotNameField->String() == renga_source_label(depotName))
+		&& existingDepotNameField->String() == label)
 		return;
 
-	SetField(new BStringField(renga_source_label(depotName)),
-		kRepositoryColumn);
+	SetField(new BStringField(label), kRepositoryColumn);
 }
 
 

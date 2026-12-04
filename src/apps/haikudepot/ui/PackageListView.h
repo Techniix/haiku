@@ -21,9 +21,24 @@ class WorkStatusView;
 
 
 /*!	Renga (batch 12): the "Source" column's label for a repository: Haiku,
-	HaikuPorts, RengaPorts, else the repository's own name.
+	HaikuPorts, Renga (M-4 PR 5: the Renga repository, as
+	RengaBoundary::Origin() names it), else the repository's own name.
 */
 BString renga_source_label(const BString& depotName);
+
+/*!	Renga (M-4 PR 5): whether installing \a packageName from \a depotName
+	would replace one of Renga's packages: a source other than Renga's
+	offers a package with the name of an installed Renga package or of one
+	of the image's system packages. The Source column then carries a badge.
+*/
+bool renga_replaces_renga_package(const BString& packageName,
+	const BString& depotName);
+
+/*!	Renga (M-4 PR 5): the Source column's text for \a package: "Renga" for
+	an installed Renga package, the badge for a foreign candidate, else
+	renga_source_label() of its repository.
+*/
+BString renga_package_source_label(const PackageInfoRef& package);
 
 
 class PackageListView : public BColumnListView {

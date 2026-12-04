@@ -6,11 +6,13 @@
 
 #include "SettingsWindow.h"
 
+#include <Alert.h>
 #include <Button.h>
 #include <Catalog.h>
 #include <CheckBox.h>
 #include <LayoutBuilder.h>
 #include <SeparatorView.h>
+#include <package/manager/RengaBoundary.h>
 
 #include "Logger.h"
 #include "Model.h"
@@ -46,6 +48,7 @@ SettingsWindow::SettingsWindow(BWindow* parent, Model* model)
 			.SetInsets(B_USE_WINDOW_SPACING, B_USE_WINDOW_SPACING,
 				B_USE_WINDOW_SPACING, B_USE_DEFAULT_SPACING)
 			.Add(fCanShareAnonymousUsageDataCheckBox)
+			.Add(fRengaGuardCheckBox)
 		.End()
 		.Add(new BSeparatorView(B_HORIZONTAL))
 			// rule off
@@ -73,6 +76,12 @@ SettingsWindow::_InitUiControls()
 		"share anonymous usage data",
 		B_TRANSLATE("Share anonymous usage data with HaikuDepotServer"), NULL);
 
+	// Renga (M-4 PR 5, docs/design/renga-package-boundary.md, section 5):
+	// the same switch as in the Repositories preference
+	fRengaGuardCheckBox = new BCheckBox("rengaGuard",
+		B_TRANSLATE("Protect Renga's packages from replacement by other "
+			"sources"), NULL);
+
 	fApplyButton = new BButton("apply", B_TRANSLATE("Apply"),
 		new BMessage(MSG_APPLY));
 	fCancelButton = new BButton("cancel", B_TRANSLATE("Cancel"),
@@ -85,6 +94,8 @@ SettingsWindow::_UpdateUiFromModel()
 {
 	fCanShareAnonymousUsageDataCheckBox->SetValue(
 		fModel->CanShareAnonymousUsageData() ? 1 : 0);
+	fRengaGuardCheckBox->SetValue(
+		BPackageKit::BPrivate::RengaBoundary::IsGuardEnabled() ? 1 : 0);
 }
 
 
@@ -93,6 +104,29 @@ SettingsWindow::_UpdateModelFromUi()
 {
 	fModel->SetCanShareAnonymousUsageData(
 		0 != fCanShareAnonymousUsageDataCheckBox->Value());
+
+	// Renga (M-4 PR 5): turning the switch off asks first (Cancel is the
+	// default); read again for every transaction, so no restart is needed
+	using BPackageKit::BPrivate::RengaBoundary;
+	bool enabled = fRengaGuardCheckBox->Value() != 0;
+	if (enabled == RengaBoundary::IsGuardEnabled())
+		return;
+	if (!enabled) {
+		BAlert* alert = new BAlert(B_TRANSLATE("Protect Renga's packages"),
+			B_TRANSLATE("Updates may then replace Renga's packages with "
+				"Haiku's or HaikuPorts' builds. A restore point is still "
+				"made before each such replacement."),
+			B_TRANSLATE("Turn off"), B_TRANSLATE("Cancel"), NULL,
+			B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		alert->SetShortcut(1, B_ESCAPE);
+		if (alert->Go() != 0)
+			return;
+	}
+	status_t error = RengaBoundary::WriteGuardSetting(enabled);
+	if (error != B_OK) {
+		HDERROR("unable to write the renga package boundary switch: %s",
+			strerror(error));
+	}
 }
 
 
