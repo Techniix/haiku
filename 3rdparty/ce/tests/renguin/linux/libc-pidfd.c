@@ -29,6 +29,10 @@
  *            CLONE_PARENT_SETTID (clone()) EINVAL. (CLONE_THREAD with
  *            CLONE_PIDFD is EINVAL on 6.1 and Renguin, allowed since 6.9:
  *            not checked here.)
+ *  zombie    (review fix) pidfd_open() of a child that has exited and is not
+ *            waited for: a descriptor, readable, waitid(P_PIDFD) reaps it
+ *  clone_exit (review fix) clone3(CLONE_PIDFD) of children that exit at
+ *            once: always a descriptor, readable
  *  errors    pidfd_open() of -1, of a pid that does not exist, of a thread
  *            that leads no group, with unknown flags; a descriptor that is
  *            no pidfd EBADF
@@ -476,6 +480,65 @@ part_errors(void)
 }
 
 
+// Regressions of the PR A review (R4 review fix round)
+
+
+static void
+part_zombie(void)
+{
+	begin("zombie");
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0)
+		_exit(9);
+	// a zombie: exited, not waited for
+	siginfo_t info;
+	memset(&info, 0, sizeof(info));
+	expect(call(waitid(P_PID, pid, &info, WEXITED | WNOWAIT)), 0,
+		"waitid(WNOWAIT)");
+	int fd = pidfd_open_(pid, 0);
+	expect(fd >= 0, 1, "pidfd_open() of a zombie");
+	expect(readable(fd), 1, "readable");
+	memset(&info, 0, sizeof(info));
+	expect(call(waitid(LX_P_PIDFD, fd, &info, WEXITED)), 0,
+		"waitid(P_PIDFD) of it");
+	expect(info.si_status, 9, "its status");
+	close(fd);
+	end();
+}
+
+
+static void
+part_clone_exit(void)
+{
+	begin("clone_exit");
+	int bad = 0;
+	for (int i = 0; i < 40; i++) {
+		int pidfd = -1;
+		struct clone_args_ args;
+		memset(&args, 0, sizeof(args));
+		args.flags = LX_CLONE_PIDFD;
+		args.pidfd = (uint64_t)(uintptr_t)&pidfd;
+		args.exit_signal = SIGCHLD;
+		fflush(stdout);
+		long pid = syscall(LX_SYS_clone3, &args, sizeof(args));
+		if (pid == 0)
+			_exit(0);
+		struct pollfd pfd = { pidfd, POLLIN, 0 };
+		long polled;
+		do {
+			polled = call(poll(&pfd, 1, 10000));
+		} while (polled == -EINTR);
+		if (pid <= 0 || pidfd < 0 || polled != 1)
+			bad++;
+		waitpid((pid_t)pid, NULL, 0);
+		close(pidfd);
+	}
+	expect(bad, 0, "children that exit at once, with CLONE_PIDFD");
+	end();
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -488,6 +551,8 @@ main(int argc, char** argv)
 	part_getfd();
 	part_clone();
 	part_errors();
+	part_zombie();
+	part_clone_exit();
 	if (sFailures == 0)
 		printf("ok\n");
 	return sFailures == 0 ? 0 : 1;

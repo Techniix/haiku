@@ -285,6 +285,22 @@ main()
 	close(ready[0]);
 	close(ready[1]);
 
+	// (review fix) a child that has exited and is not waited for: a
+	// descriptor, readable, and waitid(P_PIDFD) reaps it, as on Linux
+	pid = fork();
+	if (pid == 0)
+		_exit(9);
+	memset(&info, 0, sizeof(info));
+	waitid(P_PID, pid, &info, WEXITED | WNOWAIT);
+	fd = pidfd_open(pid, 0);
+	bool zombieReadable = fd >= 0 && readable(fd);
+	memset(&info, 0, sizeof(info));
+	result = fd >= 0 ? waitid(kPidFD, fd, &info, WEXITED) : -1;
+	report("open_zombie", zombieReadable && result == 0 && info.si_pid == pid
+		&& info.si_status == 9, "fd %d result %d status %d", fd, result,
+		info.si_status);
+	close(fd);
+
 	// errors
 	errno = 0;
 	report("open_einval", pidfd_open(-1, 0) < 0 && errno == EINVAL, "%s",
