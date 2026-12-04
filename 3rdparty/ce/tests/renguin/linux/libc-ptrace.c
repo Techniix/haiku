@@ -75,6 +75,8 @@
  *  forkpoke    POKETEXT into a tracee that forked: its child keeps the
  *              original text
  *  exitkill_many  PTRACE_O_EXITKILL kills all of 24 tracees
+ *  exitkill_stopped  and all of 40 in a ptrace-stop, the tracer ending at
+ *              once (follow-up of PR #103)
  *  filters     a filtered tracer may not attach to an unfiltered child
  *              (Renga's rule; Linux allows it)
  *  traceme_suid (as root) a set-uid program's TRACEME is refused to a
@@ -1898,6 +1900,82 @@ part_exitkill_many(void)
 }
 
 
+/*!	exitkill_stopped (follow-up of PR #103): a tracer that ends with 40
+	EXITKILL tracees in a ptrace-stop ends at once, and every tracee dies
+	(the tracer's end handles them in rounds of 32; a stopped one must not
+	be queued again each round)
+*/
+static void
+part_exitkill_stopped(void)
+{
+	begin("exitkill_stopped");
+	enum { kTracees = 40 };
+	int pids[2], alive[2], counts[2];
+	pipe(pids);
+	pipe(alive);
+	pipe(counts);
+	fflush(stdout);
+	pid_t tracer = fork();
+	if (tracer == 0) {
+		close(pids[0]);
+		close(alive[0]);
+		pid_t children[kTracees];
+		for (int i = 0; i < kTracees; i++) {
+			fflush(stdout);
+			children[i] = fork();
+			if (children[i] == 0) {
+				pid_t self = getpid();
+				write(pids[1], &self, sizeof(self));
+				for (;;)
+					pause();
+			}
+		}
+		close(alive[1]);
+		long stopped = 0;
+		for (int i = 0; i < kTracees; i++) {
+			if (ptl(PT_SEIZE, children[i], 0, O_EXITKILL) != 0
+				|| ptl(PT_INTERRUPT, children[i], 0, 0) != 0) {
+				continue;
+			}
+			int status = next_stop(children[i]);
+			if (WIFSTOPPED(status) && (status >> 16) == EV_STOP)
+				stopped++;
+		}
+		write(counts[1], &stopped, sizeof(stopped));
+		_exit(0);
+	}
+	close(pids[1]);
+	close(alive[1]);
+	long stopped = 0;
+	read(counts[0], &stopped, sizeof(stopped));
+	expect(stopped, kTracees, "tracees in a ptrace-stop");
+	int status = 0;
+	pid_t ended = 0;
+	for (int i = 0; i < 100 && ended == 0; i++) {
+		ended = wait_for(tracer, &status, WNOHANG);
+		if (ended == 0)
+			sleep_ms(100);
+	}
+	expect(ended, tracer, "the tracer ended within 10 s");
+	struct pollfd pfd = { alive[0], POLLIN, 0 };
+	int gone = 0;
+	for (int i = 0; i < 100 && !gone; i++) {
+		char byte;
+		if (poll(&pfd, 1, 100) > 0 && read(alive[0], &byte, 1) == 0)
+			gone = 1;
+	}
+	expect(gone, 1, "every tracee killed");
+	pid_t child;
+	while (read(pids[0], &child, sizeof(child)) == sizeof(child))
+		kill(child, SIGKILL);
+	close(pids[0]);
+	close(alive[0]);
+	close(counts[0]);
+	close(counts[1]);
+	end();
+}
+
+
 /*!	filters: a tracer under a seccomp filter may not attach to a team with
 	fewer filters (Renga's rule, security model 5.1; Linux has none)
 */
@@ -2138,6 +2216,7 @@ main(int argc, char** argv)
 		part_memexec("memexec_native", "/boot/system/bin/sleep", true);
 	part_forkpoke();
 	part_exitkill_many();
+	part_exitkill_stopped();
 	part_filters();
 
 	// as root: on Renga a Linux program is a normal user unless started
