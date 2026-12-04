@@ -177,10 +177,10 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		return -LX_EBADF;
 	// R3a: a file opened through a noexec mount is not mapped executable
 	// (Linux's do_mmap(): path_noexec() gives EPERM)
-	if (!anonymous && (prot & LX_PROT_EXEC) != 0
-		&& (renguin_fd_mount_flags((int)fd) & RENGUIN_MNT_NOEXEC) != 0) {
+	const bool noexec = !anonymous
+		&& (renguin_fd_mount_flags((int)fd) & RENGUIN_MNT_NOEXEC) != 0;
+	if (noexec && (prot & LX_PROT_EXEC) != 0)
 		return -LX_EPERM;
-	}
 
 	// Address placement.
 	bool fixed = (flags & LX_MAP_FIXED) != 0;
@@ -270,6 +270,10 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		if (noReplace)
 			return -LX_EEXIST;
 		return renguin_encode(area);
+	}
+	if (noexec) {
+		// R3b: nor later, by mprotect() (EACCES, Linux's VM_MAYEXEC)
+		vm_area_deny_execute(team, area);
 	}
 
 	return (int64)(addr_t)address;

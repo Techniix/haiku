@@ -643,6 +643,8 @@ bool		renguin_may_read_team(team_id pid);
 #define RENGUIN_NS_EMPTY		0x0008	// an empty path is the start itself
 #define RENGUIN_NS_NO_PROC		0x0010	// a /proc result is ENOENT
 #define RENGUIN_NS_PATH			0x0020	// compute the result's path
+#define RENGUIN_NS_MOUNTPOINT	0x0040	// R3b: onto the newest mount on the
+										// result, also for "." and a start
 #define RENGUIN_NS_NO_XDEV		0x0100	// openat2() RESOLVE_NO_XDEV
 #define RENGUIN_NS_NO_MAGICLINKS 0x0200	// RESOLVE_NO_MAGICLINKS
 #define RENGUIN_NS_NO_SYMLINKS	0x0400	// RESOLVE_NO_SYMLINKS
@@ -654,6 +656,13 @@ bool		renguin_may_read_team(team_id pid);
 #define RENGUIN_MNT_NOSUID		0x0002
 #define RENGUIN_MNT_NODEV		0x0004
 #define RENGUIN_MNT_NOEXEC		0x0008
+// R3b, in a walk's result only: a devpts or mqueue mount, whose names
+// cannot be made, removed or changed (EPERM; RENGUIN_MNT_RDONLY is set with
+// it, so that every write route refuses); and whether the flags are known
+// (a descriptor or working directory with no record of its mount came from
+// the first table: its flags are the first table's, section 4.3)
+#define RENGUIN_MNT_NOCREATE	0x0010
+#define RENGUIN_MNT_KNOWN		0x8000
 
 /*!	R3a: what renguin_ns_lookup() found. \c vnode is the object (NULL when
 	the last component is missing, with RENGUIN_NS_CREATE or
@@ -675,6 +684,8 @@ struct renguin_ns_path {
 									// point in this namespace
 	bool			leaf_special;	// RENGUIN_NS_PARENT: "/", "." or ".."
 	bool			in_proc;		// a /proc file: proc_path names it
+	struct renguin_fs_instance* devpts;	// R3b: the devpts instance whose
+									// ptmx vnode is (a reference)
 	char			proc_path[96];	// RENGUIN_PROC_PATH_MAX
 	char*			path;			// RENGUIN_NS_PATH: the namespace path
 };
@@ -683,12 +694,15 @@ struct renguin_ns_path {
 #define RENGUIN_FD_MNT_NOEXEC	0x02000000
 #define RENGUIN_FD_MNT_NOSUID	0x04000000
 #define RENGUIN_FD_MNT_NODEV	0x00800000
+#define RENGUIN_FD_MNT_KNOWN	0x10000000
+	// R3b: the descriptor was opened through a namespace's walk, so the
+	// bits above are its mount's (otherwise it came from the first table)
 	// R3a: kept in a descriptor's open_mode by renguin_ns_open(): the
 	// flags of the mount the file was opened through, so that they follow
 	// the open file description (dup, fork, SCM_RIGHTS) as Linux's
 	// f_path.mnt does. Haiku keeps open_mode's other bits as they are.
 #define RENGUIN_FD_MNT_MASK		(RENGUIN_FD_MNT_RDONLY | RENGUIN_FD_MNT_NOEXEC \
-	| RENGUIN_FD_MNT_NOSUID | RENGUIN_FD_MNT_NODEV)
+	| RENGUIN_FD_MNT_NOSUID | RENGUIN_FD_MNT_NODEV | RENGUIN_FD_MNT_KNOWN)
 
 void		renguin_mntns_init();
 bool		renguin_ns_active();
@@ -786,6 +800,47 @@ status_t	renguin_socket_node(const char* path, bool create, mode_t mode,
 	// foreign_personality_module_info hooks
 int			renguin_install_kernel_fd(int kernelFD, bool closeOnExec);
 	// moves a kernel descriptor into the calling team's table
+int64		renguin_sys_pivot_root(uint64 newRoot, uint64 putOld);
+	// R3b: pivot_root() inside a mount namespace
+int64		renguin_ns_chroot(uint64 userPath);
+	// R3b: chroot() inside a mount namespace (the team's root position)
+bool		renguin_ns_chrooted();
+	// R3b: Linux's current_chrooted() inside a namespace
+int64		renguin_ns_rofs_error(uint32 flags);
+	// R3b: -EPERM for RENGUIN_MNT_NOCREATE, -EROFS otherwise
+
+// mountfs.cpp (R3b): the file systems a mount namespace mounts
+#define RENGUIN_FS_TMPFS		1
+#define RENGUIN_FS_DEVPTS		2
+#define RENGUIN_FS_MQUEUE		3
+struct renguin_fs_instance;
+void		renguin_fs_instances_init();
+void		renguin_fs_instances_uninit();
+status_t	renguin_fs_instance_new(int32 kind, off_t size, mode_t mode,
+				struct renguin_fs_instance** _instance);
+	// a new volume no path reaches; \a size and \a mode for tmpfs (0: the
+	// defaults)
+struct renguin_fs_instance* renguin_fs_instance_acquire(
+				struct renguin_fs_instance* instance);
+void		renguin_fs_instance_put(struct renguin_fs_instance* instance);
+	// the last reference unmounts the volume (later, while it is busy)
+struct vnode* renguin_fs_instance_root(struct renguin_fs_instance* instance);
+int32		renguin_fs_instance_kind(struct renguin_fs_instance* instance);
+int32		renguin_fs_kind_of_device(dev_t device);
+	// RENGUIN_FS_* of a live instance's volume, -1 for any other
+int64		renguin_fs_parse_options(int32 kind, const char* data,
+				off_t* _size, mode_t* _mode);
+	// Linux's options of a new mount: 0 or -EINVAL
+status_t	renguin_devpts_lookup(struct renguin_fs_instance* instance,
+				const char* name, struct vnode** _vnode, bool* _isPtmx);
+	// "ptmx" or a pty number of the instance: Haiku's device vnode
+int64		renguin_devpts_register(struct renguin_fs_instance* instance,
+				int fd);
+	// the master \a fd, just opened through the instance's ptmx: its number
+bool		renguin_devpts_number(int32 haikuIndex, uint32* _number);
+	// TIOCGPTN: the number a devpts instance gave Haiku's pty
+status_t	renguin_tty_index(int fd, int32* _index);
+	// tty.cpp: Haiku's pty index of a pty descriptor
 
 // syscall.cpp
 void		renguin_syscall(struct iframe* frame);

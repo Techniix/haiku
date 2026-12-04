@@ -921,7 +921,7 @@ renguin_sys_chdir(uint64 path)
 			return renguin_encode(fd);
 		// security review of R3a: the mount it was entered through goes
 		// with it, as Linux's fs->pwd.mnt
-		status = renguin_ns_set_cwd(fd, found.flags);
+		status = renguin_ns_set_cwd(fd, found.flags | RENGUIN_MNT_KNOWN);
 		_user_close(fd);
 		return renguin_encode(status);
 	}
@@ -976,7 +976,7 @@ renguin_sys_mkdirat(int dirfd, uint64 path, uint64 mode)
 		if (found.dir == NULL)
 			return -LX_ENOENT;
 		if ((found.dir_flags & RENGUIN_MNT_RDONLY) != 0)
-			return -LX_EROFS;
+			return renguin_ns_rofs_error(found.dir_flags);
 		int kernelDir = renguin_ns_dir_fd(&found);
 		if (kernelDir < 0)
 			return renguin_encode(kernelDir);
@@ -1020,7 +1020,7 @@ renguin_sys_unlinkat(int dirfd, uint64 path, uint64 flags)
 		if (found.leaf_special || found.dir == NULL)
 			return (flags & LX_AT_REMOVEDIR) != 0 ? -LX_EBUSY : -LX_EISDIR;
 		if ((found.dir_flags & RENGUIN_MNT_RDONLY) != 0)
-			return -LX_EROFS;
+			return renguin_ns_rofs_error(found.dir_flags);
 		if (found.leaf_mounted)
 			return -LX_EBUSY;
 		if (found.vnode == NULL)
@@ -1077,7 +1077,7 @@ renguin_sys_renameat(int olddirfd, uint64 oldpath, int newdirfd,
 		if (from.dir_mount_id != to.dir_mount_id)
 			return -LX_EXDEV;
 		if ((from.dir_flags & RENGUIN_MNT_RDONLY) != 0)
-			return -LX_EROFS;
+			return renguin_ns_rofs_error(from.dir_flags);
 		if (from.vnode == NULL && !from.leaf_mounted)
 			return -LX_ENOENT;
 		if (from.leaf_mounted || to.leaf_mounted)

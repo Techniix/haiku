@@ -237,6 +237,14 @@ haiku_ioctl_struct(int fd, uint32 command, void* data, size_t size,
 }
 
 
+status_t
+renguin_tty_index(int fd, int32* _index)
+{
+	return haiku_ioctl_struct(fd, B_IOCTL_GET_TTY_INDEX, _index,
+		sizeof(int32), true);
+}
+
+
 static int64
 tty_status(status_t status)
 {
@@ -355,6 +363,8 @@ renguin_sys_ioctl(int fd, uint64 cmd, uint64 arg)
 			if (status != B_OK)
 				return tty_status(status);
 			uint32 number = (uint32)index;
+			// R3b: a pty a devpts instance numbered has that number
+			renguin_devpts_number(index, &number);
 			if (renguin_copy_out(arg, &number, sizeof(number)) != B_OK)
 				return -LX_EFAULT;
 			return 0;
