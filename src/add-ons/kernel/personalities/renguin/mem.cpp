@@ -521,6 +521,13 @@ renguin_sys_madvise(uint64 addr, uint64 length, uint64 advice)
 	size_t size = PAGE_ALIGN((size_t)length);
 	if (size < length || !is_user_range((addr_t)addr, size))
 		return -LX_ENOMEM;
+	// PR #101: the kernel-only window (the scratch areas, usermem.cpp) is
+	// not the program's: EINVAL, as Linux for a range it may not advise
+	const Team* team = thread_get_current_thread()->team;
+	if (team->kernel_only_base != 0 && (addr_t)addr < team->kernel_only_end
+		&& (addr_t)addr + size > team->kernel_only_base) {
+		return -LX_EINVAL;
+	}
 	if (!range_is_mapped((addr_t)addr, size))
 		return -LX_ENOMEM;
 	if (haikuAdvice == 0)

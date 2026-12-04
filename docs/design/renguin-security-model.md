@@ -1411,16 +1411,40 @@ area of the team that only the kernel may access.
   `munmap()`, `mmap(MAP_FIXED)` over it and `mprotect()`.
 - 128 KiB, `B_NO_LOCK` and overcommitting: only touched pages are committed (one or two for most
   calls).
-- At a randomised address from `0x600000000000` up: above Linux programs' PIE and `brk` region
-  (`0x55...`) and below the top-down `mmap()` region (`0x7f...`). A program's `MAP_FIXED` into a
-  range it mapped itself never meets it; a blind `MAP_FIXED` onto it fails instead of replacing it.
-- It goes with the thread's data (its exit, or the team's). `exec` removes every area of the team.
-  `fork()` copies all areas, so the fork hook removes the child's copies of the parent's threads'
-  areas: the child shares none and keeps none. A thread's area is used only by that thread's own
-  system calls, so it cannot be freed while in use: the thread frees it at its exit, after its
-  last call, and no other thread ever uses it.
+- In a slot of the team's kernel-only window (below). A program's `MAP_FIXED` into a range it
+  mapped itself never meets it; a blind `MAP_FIXED` onto it fails instead of replacing it.
+- It goes with the thread's data (its exit, or the team's); at a thread's exit its slot is reserved
+  again for the team's next thread. `exec` removes every area and the window. `fork()` copies all
+  areas, so the fork hook removes every kernel-only area of that name in the child, in one pass:
+  the child shares none and keeps none, and reserves a window of its own when it first needs one.
+  A thread's area is used only by that thread's own system calls, so it cannot be freed while in
+  use: the thread frees it at its exit, after its last call.
 - Native teams that open Renguin's `/proc` (`renguin_native_proc_open()`) keep the old stack
   scratch space: nothing Renguin checks confines them.
+
+**The kernel-only window (PR #101 review).** Supervisor pages stop the program's own stores, but
+not the kernel's: any system call that writes a user buffer (`pread()`, `readlink()`, `recv()`, a
+futex operation) could write into another thread's area, whose address is public in
+`/proc/self/maps`, because `user_memcpy()` checked only `USER_TOP`. So:
+
+- One window per team, reserved once (4 GiB, 32768 slots of 128 KiB), holds every thread's area.
+  `Team::kernel_only_base`/`kernel_only_end` record it (0: none; set end first, then base).
+- `user_memcpy()`, `user_strlcpy()` and `user_memset()` (`vm.cpp`), and the personality's atomic
+  operation on user memory (`foreign_personality_user_atomic_test_and_set()`, used by futexes),
+  refuse any range that touches the window (`B_BAD_ADDRESS`, `EFAULT` for the program), except
+  within the calling thread's permit: `Thread::kernel_only_permit_base`/`_end`, its own area, set
+  when a system call first uses scratch space and cleared by `foreign_personality_syscall()` when
+  the call returns, whichever way, and by `exec`. A team without a window pays one load and a test.
+  `user_strlcpy()` stops a string at the window's edge. The debugger's memory writes go through
+  `user_memcpy()` in a thread of the team and are refused the same way.
+- `madvise(MADV_DONTNEED)` and `MADV_FREE` on a `B_KERNEL_AREA` area are refused for user callers
+  (`vm.cpp`); Renguin answers `EINVAL` for the window.
+- Placement: a randomised address from `0x7a0000000000`, below Haiku's stack region
+  (`0x7f0000000000`). That range is application memory for ASan (high memory), TSan (modules and
+  main stack) and MSan (app-3) on x86_64, outside their shadow and meta ranges.
+- A program that unreserves part of the window (`_kern_unreserve_address_range()`) and maps memory
+  there harms only itself: the kernel refuses to copy into that memory, and a scratch slot it
+  occupies is skipped.
 
 **The audit (origin/ce/main before PR C).** Every `renguin_scratch_put()`/`alloc()` and
 `renguin_user_path()`; all are closed by the area.
@@ -1437,8 +1461,10 @@ area of the team that only the kernel may access.
 | `ipc.cpp` `*_fits()`, `net.cpp` `getsockname`/`getsockopt` read back | kernel output read back | the team's own view | Harmless: the team only fools itself; the kernel checks the real operation |
 | signal masks and actions, `poll()`, `tty` ioctls, timers, wait results, locks, rlimits, receive and copy buffers, `exec`'s argument block (the program is opened by its kept vnode) | — | — | Harmless |
 
-The racing tests are `libc-scratch` `link_race`, `stat_race`, `chroot_race` (two CPUs), with
-`area` (the protections) and `memory` (1000 threads commit far less than 128 MiB).
+The racing tests are `libc-scratch` `link_race`, `stat_race`, `chroot_race` (two CPUs) and
+`kwrite_race` (the same three swaps written by the kernel through `pread()` into the victim's
+area), with `area` (the protections, the fork()ed child, `madvise()`, exec) and `memory` (1000
+threads commit far less than 128 MiB).
 
 ## 7. Refused, deferred or labelled, said plainly
 

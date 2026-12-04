@@ -477,6 +477,8 @@ Team::Team(team_id id, bool kernel)
 
 	personality = NULL;
 	personality_data = NULL;
+	kernel_only_base = 0;	// Renga (PR #101)
+	kernel_only_end = 0;
 
 	clear_team_debug_info(&debug_info, true);
 
@@ -2059,6 +2061,12 @@ exec_team(const char* path, char**& _flatArgs, size_t flatArgsSize,
 
 	delete_team_user_data(team);
 	vm_delete_areas(team->address_space, false);
+	// Renga (PR #101): the kernel-only window went with the areas and their
+	// reservations; the new program has none, and no permit
+	team->kernel_only_base = 0;
+	team->kernel_only_end = 0;
+	currentThread->kernel_only_permit_base = 0;
+	currentThread->kernel_only_permit_end = 0;
 	xsi_sem_undo(team);
 	delete_owned_ports(team);
 	sem_delete_owned_sems(team);

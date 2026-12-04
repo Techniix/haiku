@@ -89,6 +89,8 @@ void vm_free_page_mapping(page_num_t page, vm_page_mapping* mapping, uint32 flag
 
 status_t vm_block_address_range(const char* name, void* address, addr_t size);
 status_t vm_unreserve_address_range(team_id team, void *address, addr_t size);
+bool vm_touches_kernel_only_window(const void* address, size_t size);
+	// Renga (PR #101): see Team::kernel_only_base
 status_t vm_reserve_address_range(team_id team, void **_address,
 			uint32 addressSpec, addr_t size, uint32 flags);
 area_id vm_create_anonymous_area(team_id team, const char* name, addr_t size,

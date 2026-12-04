@@ -236,6 +236,10 @@ struct renguin_team {
 								// (Haiku's fork copies only the FS base)
 	image_id app_image;			// registered B_APP_IMAGE, or -1
 	addr_t	vdso_base;			// the vDSO's address (vdso.cpp), or 0
+	addr_t*	scratch_free_slots;	// PR #101: slots of the kernel-only window
+	int32	scratch_free_count;	// threads gave back (usermem.cpp), and the
+	int32	scratch_free_capacity;	// next slot never used; reset in a
+	int32	scratch_next_slot;	// fork()ed child; under usermem's lock
 	bool	have_linux_root;	// the root (below) existed at exec time
 	dev_t	root_device;		// batch 14: the root's directory, for
 	ino_t	root_node;			// is_root_dirfd() (path.cpp); set with root
@@ -1003,9 +1007,10 @@ uint64		renguin_scratch_alloc(struct renguin_scratch* scratch, size_t size);
 uint64		renguin_scratch_put(struct renguin_scratch* scratch,
 				const void* data, size_t size);
 	// returns 0 if there is no scratch space
-void		renguin_scratch_free(struct renguin_thread* data);
-void		renguin_scratch_forked(Team* child, const addr_t* bases,
-				int32 count);
+void		renguin_scratch_free(struct renguin_team* teamData,
+				struct renguin_thread* data, bool reuse);
+void		renguin_scratch_forked(Team* child, struct renguin_team* childData);
+void		renguin_scratch_team_free(struct renguin_team* teamData);
 extern const char* const kRenguinScratchName;
 
 // path.cpp: Linux root ("emul path") handling.

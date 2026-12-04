@@ -303,6 +303,8 @@ Thread::Thread(const char* name, thread_id threadID, struct cpu_ent* cpu)
 {
 	id = threadID >= 0 ? threadID : allocate_thread_id();
 	visible = false;
+	kernel_only_permit_base = 0;	// Renga (PR #101)
+	kernel_only_permit_end = 0;
 
 	// init locks
 	char lockName[32];
