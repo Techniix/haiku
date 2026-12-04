@@ -151,6 +151,10 @@ renguin_scratch_window_ensure(void)
 		return true;
 	if (renguin_current_team() == NULL)
 		return false;
+	// When the reservation fails (the address space has no 4 GiB range
+	// left), every system call of the team comes back here and tries again
+	// under the global lock: a cost only in that state, in which every
+	// call that needs scratch space fails with EFAULT anyway.
 	MutexLocker locker(sScratchLock);
 	return scratch_window(thread->team) != 0;
 }
@@ -195,7 +199,8 @@ renguin_copy_string_in(char* to, uint64 userFrom, size_t size)
 
 
 /*!	The team's kernel-only window (PR #101), reserved the first time; its
-	base, or 0. sScratchLock must be held.
+	base, or 0. sScratchLock must be held. Called only by
+	renguin_scratch_window_ensure() (PR #102 review, round 2).
 */
 static addr_t
 scratch_window(Team* team)
@@ -245,7 +250,13 @@ scratch_area_top(void)
 		return 0;
 	if (data->scratch_base == 0) {
 		MutexLocker locker(sScratchLock);
-		addr_t window = scratch_window(thread->team);
+		// PR #102 review, round 2: only renguin_scratch_window_ensure()
+		// makes the window, before renguin_syscall() rewrites the
+		// arguments. Made here, mid-call (after an ensure that failed and a
+		// sibling thread freeing address space), it would lie at a
+		// predictable base after the arguments were looked at. No window:
+		// no scratch space, and the call fails with EFAULT.
+		addr_t window = thread->team->kernel_only_base;
 		area_id area = B_NO_MEMORY;
 		void* address = NULL;
 		// a slot the program has taken (_kern_unreserve_address_range()
