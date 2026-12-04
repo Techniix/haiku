@@ -40,3 +40,4 @@ libc-userns||0|unshare\nerrors\ndepth 33 ENOSPC\nmaps_unpriv\nmaps_priv\nmaps_ro
 libc-mountns||0|unshare\nbind\nrdonly\nroutes\nhaiku\nrace\nlocked\nmountinfo\nforkexec\nmemfd\nprocdir\nstartmount\nbeneath\nproclinks\nbusy\nlimits\nok
 libc-mountns2||0|tmpfs\nproc\ndevpts\nmqueue\npivot\npivotlocked\nchroot\nrevealing\nbwrap\npredesc\nnoexec\nmove\ntmpfsmeta\npivotsibling\nproclinkscope\nnoexecrace\nok
 libc-ia32||0|compat\nint80_exit fault\nint80_write fault\nint80_mkdir fault\nint80_haiku_exit fault\nint80_32 fault\nsysenter_64 fault\nsysenter_32 fault\nsyscall32_exit fault\nsyscall32_write fault\nsyscall32_mkdir fault\nsyscall32_haiku_exit fault\nhandler32\nsigreturn_cs\nno_side_effects\nok
+libc-sysfs||0|tree\ncpu\nnet\ninput\nlinks\nuevent\nudevfmt\nremove\nreadonly\nchase\nok
