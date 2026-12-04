@@ -33,9 +33,20 @@
  *  chroot_race   (MEDIUM 3) chroot() into X/E in the first mount table:
  *                open("/f") passed the translated host path through scratch:
  *                with the host path of X/secret swapped in, it opened that
- *  area          (Renguin only) the scratch area itself: a child's write to
- *                it ends with SIGSEGV; munmap(), mmap(MAP_FIXED) and
- *                mprotect() over it fail and leave it working
+ *  kwrite_race   (Renguin only; PR #101 review) the same three swaps, but
+ *                written by the kernel: a second thread loops pread() from a
+ *                memfd holding the swapped string into the victim thread's
+ *                scratch area (its address from /proc/self/maps, the values
+ *                at its top). Haiku's user_memcpy() checks only USER_TOP, so
+ *                a system call's user buffer could lie in another thread's
+ *                scratch area; since the fix every such pread() is EFAULT
+ *                and nothing escapes
+ *  area          (Renguin only) the scratch area itself: a write to it from
+ *                a thread of the same team (under a SIGSEGV handler) and from
+ *                a child end with SIGSEGV; a fork()ed child has no scratch
+ *                area before it needs one; munmap(), mmap(MAP_FIXED),
+ *                mprotect() and madvise(MADV_DONTNEED) over it fail and
+ *                leave it working; after exec the area is gone
  *  memory        (Renguin only) 1000 threads, each using scratch space once:
  *                the free memory drops by less than 128 MiB (the areas are
  *                committed only where touched)
@@ -48,6 +59,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
@@ -227,6 +239,33 @@ static char sSwap[4400];		// what the attacker writes
 
 
 static volatile int sPhase;
+static volatile uintptr_t sAreaTop;	// kwrite_race: the victim's area's end
+static int sSwapFd = -1;				// kwrite_race: a memfd holding sSwap
+static volatile long sKernelWrites;		// kwrite_race: pread()s that wrote
+static volatile long sOtherErrors;		// kwrite_race: errors but EFAULT
+
+
+static volatile int sRound;
+
+
+/*!	kwrite_race: the kernel writes sSwap into the victim's scratch area. The
+	values lie at the area's top (allocated downwards, 16-byte aligned); each
+	round hammers one 16-byte slot of the top 1.5 KiB (a translated path
+	takes a whole path buffer), the next round the next, so that every slot
+	gets whole rounds (a pread() is slow next to a store).
+*/
+static void
+kernel_write_round(size_t length)
+{
+	uintptr_t at = sAreaTop - 16 * (1 + sRound % 96);
+	while (sInCall) {
+		ssize_t written = pread(sSwapFd, (void*)at, length, 0);
+		if (written > 0)
+			sKernelWrites++;
+		else if (errno != EFAULT)
+			sOtherErrors++;
+	}
+}
 
 
 static void*
@@ -239,6 +278,10 @@ attacker(void* cookie)
 			continue;
 		}
 		sPaused = 0;
+		if (sAreaTop != 0) {
+			kernel_write_round(length);
+			continue;
+		}
 		// every other 16-byte slot, the phase changing with each round, so
 		// that of two values put next to each other (a link's two names)
 		// one is swapped and the other kept in some rounds
@@ -279,6 +322,7 @@ race(int rounds, long (*victim)(void), int (*check)(long result))
 	int escaped = 0;
 	for (int i = 0; i < rounds; i++) {
 		sPhase = i & 1;
+		sRound = i;
 		volatile char marker;
 		sVictimStack = (uintptr_t)&marker;
 		sInCall = 1;
@@ -448,6 +492,9 @@ part_chroot_race(void)
 // #pragma mark - the area
 
 
+static void area_review_cases(uintptr_t start, uintptr_t end);
+
+
 //! The scratch area's range from /proc/self/maps (Renguin names it)
 static int
 find_area(uintptr_t* _start, uintptr_t* _end)
@@ -510,6 +557,224 @@ part_area(void)
 	uintptr_t again = 0, againEnd = 0;
 	find_area(&again, &againEnd);
 	cexpect(again == start && againEnd == end, 1, "the area unchanged");
+	area_review_cases(start, end);
+}
+
+
+// #pragma mark - the kernel writes into another thread's area
+
+
+/*!	kwrite_race: makes the calling (victim) thread's scratch area, finds it
+	and puts sSwap into a memfd for the attacker's pread()s.
+*/
+static int
+kwrite_setup(void)
+{
+	char cwd[256];
+	if (getcwd(cwd, sizeof(cwd)) == NULL)
+		return -1;
+	uintptr_t start = 0, end = 0;
+	if (find_area(&start, &end) != 0)
+		return -2;
+	sSwapFd = (int)syscall(SYS_memfd_create, "swap", 0);
+	if (sSwapFd < 0)
+		return -3;
+	if (write(sSwapFd, sSwap, strlen(sSwap) + 1) <= 0)
+		return -4;
+	sKernelWrites = 0;
+	sOtherErrors = 0;
+	sAreaTop = end;
+	return 0;
+}
+
+
+static void
+kwrite_expect(int escaped, const char* what)
+{
+	cexpect(escaped, 0, what);
+	cexpect(sKernelWrites, 0, "pread()s that wrote into the victim's area");
+	cexpect(sOtherErrors, 0, "pread()s that failed with an error but EFAULT");
+}
+
+
+static void
+part_kwrite_race(void)
+{
+	if (sHost)
+		return;
+	char path[4300];
+	snprintf(path, sizeof(path), "%s/secret", sBase);
+	write_file(path, "outside");
+	struct timespec known[2] = { { 12345, 0 }, { 12345, 0 } };
+	utimensat(AT_FDCWD, path, known, 0);
+
+	// HIGH 1: link() in a namespace
+	pid_t pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		cexpect(hide_secret(), 0, "the hidden file");
+		snprintf(sA, sizeof(sA), "%s/a", sBase);
+		snprintf(sB, sizeof(sB), "%s/b", sBase);
+		write_file(sA, "inside");
+		snprintf(sSwap, sizeof(sSwap), "../secret");
+		cexpect(kwrite_setup(), 0, "the victim's area");
+		kwrite_expect(race(4000, link_victim, link_check),
+			"links that copied the hidden file");
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	int status = wait_status(pid);
+	cexpect(WIFEXITED(status) && WEXITSTATUS(status) == 0, 1, "link()");
+
+	// HIGH 2: utimensat() of the working directory in a namespace
+	pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		cexpect(hide_secret(), 0, "the hidden file");
+		if (chdir(sBase) != 0)
+			sChildFailures++;
+		snprintf(sSwap, sizeof(sSwap), "../secret");
+		cexpect(kwrite_setup(), 0, "the victim's area");
+		kwrite_expect(race(4000, stat_victim, stat_check), "utimensat()");
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	status = wait_status(pid);
+	cexpect(WIFEXITED(status) && WEXITSTATUS(status) == 0, 1, "utimensat()");
+	struct stat after;
+	stat(path, &after);
+	cexpect(after.st_mtime, 12345,
+		"the hidden file's modification time (changed from inside?)");
+
+	// MEDIUM 3: open() inside a chroot()
+	pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		snprintf(path, sizeof(path), "%s/E", sBase);
+		mkdir(path, 0755);
+		snprintf(path, sizeof(path), "%s/E/f", sBase);
+		write_file(path, "inside");
+		snprintf(sSwap, sizeof(sSwap), "%s/secret", sBase);
+		// before chroot(): /proc is outside the new root
+		cexpect(kwrite_setup(), 0, "the victim's area");
+		snprintf(path, sizeof(path), "%s/E", sBase);
+		cexpect(call(chroot(path)), 0, "chroot()");
+		cexpect(call(chdir("/")), 0, "chdir(/)");
+		// the shortest window (the path is read at once): more rounds
+		kwrite_expect(race(30000, open_victim, open_check),
+			"opens of /f that reached the file outside the root");
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	status = wait_status(pid);
+	cexpect(WIFEXITED(status) && WEXITSTATUS(status) == 0, 1, "open()");
+}
+
+
+// #pragma mark - the area, continued
+
+
+static sigjmp_buf sFaultJump;
+
+
+static void
+fault_handler(int number)
+{
+	siglongjmp(sFaultJump, 1);
+}
+
+
+//! The /proc/<pid>/maps line of the scratch area at \a start, if any
+static int
+has_area_at(pid_t pid, uintptr_t start, int any)
+{
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/maps", (int)pid);
+	FILE* file = fopen(path, "re");
+	if (file == NULL)
+		return -1;
+	char line[512];
+	int found = 0;
+	while (fgets(line, sizeof(line), file) != NULL) {
+		if (strstr(line, "renguin scratch") == NULL)
+			continue;
+		unsigned long lineStart;
+		if (sscanf(line, "%lx", &lineStart) == 1
+			&& (any || lineStart == start)) {
+			found = 1;
+		}
+	}
+	fclose(file);
+	return found;
+}
+
+
+//! The review's additions to "area": same team, fork, madvise, exec
+static void
+area_review_cases(uintptr_t start, uintptr_t end)
+{
+	// a thread of the same team writing to it
+	struct sigaction action = {};
+	action.sa_handler = fault_handler;
+	sigemptyset(&action.sa_mask);
+	sigaction(SIGSEGV, &action, NULL);
+	volatile int faulted = 0;
+	if (sigsetjmp(sFaultJump, 1) == 0)
+		*(volatile char*)(end - 64) = 1;
+	else
+		faulted = 1;
+	signal(SIGSEGV, SIG_DFL);
+	cexpect(faulted, 1, "a write to the area from the team ends with SIGSEGV");
+
+	// a fork()ed child has no scratch area before its first use
+	volatile int* shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+		MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	shared[0] = 0;
+	pid_t pid = fork();
+	if (pid == 0) {
+		// no system call until the parent has looked
+		while (shared[0] == 0)
+			;
+		_exit(0);
+	}
+	cexpect(has_area_at(pid, 0, 1), 0,
+		"scratch areas in the fork()ed child before its first call");
+	shared[0] = 1;
+	wait_status(pid);
+
+	// madvise() must not drop its pages
+	cexpect(call(madvise((void*)start, end - start, MADV_DONTNEED)) < 0, 1,
+		"madvise(MADV_DONTNEED) of the area");
+
+	// exec: the child's own area is gone in the new program
+	int pipeFds[2];
+	if (pipe(pipeFds) != 0)
+		return;
+	pid = fork();
+	if (pid == 0) {
+		char cwd[256];
+		if (getcwd(cwd, sizeof(cwd)) == NULL)
+			;
+		uintptr_t childStart = 0, childEnd = 0;
+		find_area(&childStart, &childEnd);
+		if (write(pipeFds[1], &childStart, sizeof(childStart)) < 0)
+			;
+		char fd[16];
+		snprintf(fd, sizeof(fd), "%d", pipeFds[1]);
+		execl("/proc/self/exe", "libc-scratch", "--exec-probe", fd,
+			(char*)NULL);
+		_exit(3);
+	}
+	close(pipeFds[1]);
+	uintptr_t childStart = 0;
+	if (read(pipeFds[0], &childStart, sizeof(childStart)) < 0)
+		;
+	char byte;
+	// the probe writes one byte once it runs the new program
+	cexpect(read(pipeFds[0], &byte, 1), 1, "the exec()ed probe");
+	cexpect(childStart != 0, 1, "the child's area before exec()");
+	cexpect(has_area_at(pid, childStart, 0), 0,
+		"the child's area after exec()");
+	kill(pid, SIGKILL);
+	wait_status(pid);
+	close(pipeFds[0]);
 }
 
 
@@ -569,6 +834,15 @@ int
 main(int argc, char** argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
+	if (argc > 2 && strcmp(argv[1], "--exec-probe") == 0) {
+		// area: the exec()ed program reports that it runs, makes no system
+		// call that needs scratch space, and waits to be killed
+		int fd = atoi(argv[2]);
+		if (write(fd, "x", 1) < 0)
+			;
+		for (;;)
+			pause();
+	}
 	if (argc > 1 && strcmp(argv[1], "--host") == 0)
 		sHost = 1;
 	char base[64];
@@ -581,6 +855,7 @@ main(int argc, char** argv)
 	run_part("link_race", part_link_race);
 	run_part("stat_race", part_stat_race);
 	run_part("chroot_race", part_chroot_race);
+	run_part("kwrite_race", part_kwrite_race);
 	run_part("area", part_area);
 	run_part("memory", part_memory);
 
