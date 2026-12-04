@@ -417,11 +417,16 @@ the daemon's own user-change handling.**
   (path and system error set). `Revert()` removes the state directory with both files: it is the
   `FSTransaction` create operation, removed recursively. No package has moved yet.
 - **Fault injection** for the harness: while `administrative/renga-test-fail-restore-point-note`
-  exists, the early note fails. Only transactions that would be labelled look for it.
+  exists, the early note fails, and the error names that file. Only transactions that would be
+  labelled look for it. (No compile-time harness define exists for daemon code; `CE_HARNESS` only
+  selects image contents.)
 - **The rewrite** after activation reads the first 511 bytes of the note and keeps its `reason` line.
-  The note stays about 80 bytes, so the boot loader reads it whole.
+  It writes `restore-point.new`, syncs it and renames it over the note, so a full disk or a power cut
+  leaves the early note in place. The note stays about 80 bytes, so the boot loader reads it whole.
 - **Cleanup (architect brief, 2026-12-03, wider than "the newest" above).** `CleanUpAdminDirectoryJob`
-  never removes a labelled state, and such states do not count toward the states it keeps. Only the
+  never removes a labelled state, and such states do not count toward the states it keeps. A state
+  counts as labelled if its note has the reason line or it holds `renga-replaced` (which survives a
+  lost note). Only the
   user removes one, by deleting its directory. pkgman's `cleanup` and its "can be cleaned up" count,
   and SoftwareUpdater, all use that job. Depot runs no cleanup.
 - **pkgman** prints `[system] Restore point: <label>` and a line naming "Boot and recovery" in
@@ -430,6 +435,9 @@ the daemon's own user-change handling.**
   switch-off case is covered too.
 - **Moved to PR 5:** Depot's result line. Depot cannot override until PR 5's dialog, and its
   `ProgressTransactionCommitted` is still upstream's empty stub.
+- **Hand-dropped packages:** packages moved into the directory by hand and applied without a
+  transaction (`HandleRequest()` without one, non-system roots) get an unlabelled state, as PR 3's
+  check skips that path.
 - **Boot loader:** no source change. `format_state_label` (in `boot_state.h`) gives the label to the
   boot menu, Control Panel's "Boot and recovery", the Boot menu preferences, Deskbar and `bootstate
   list`.

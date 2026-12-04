@@ -794,18 +794,23 @@ CommitTransactionHandler::_WriteRengaRestorePointNote()
 	if (note.IsEmpty() || pairs.Length() < 2)
 		throw Exception(B_TRANSACTION_NO_MEMORY);
 
-	const char* fileName = BootState::kRestorePointFile;
-	status_t error = B_OK;
 	BDirectory adminDirectory;
 	if (_OpenPackagesSubDirectory(RelativePath(kAdminDirectoryName), false,
 			adminDirectory) == B_OK
 		&& BEntry(&adminDirectory, kRengaTestFailNoteFile).Exists()) {
+		// the error names the fault-injection file, so whoever meets it
+		// sees why
 		WARN("Renga package boundary: %s exists, failing the restore point "
 			"note (test)\n", kRengaTestFailNoteFile);
-		error = B_IO_ERROR;
+		throw Exception(B_TRANSACTION_FAILED_TO_ACCESS_ENTRY)
+			.SetPath1(_GetPath(
+				FSUtils::Entry(adminDirectory, kRengaTestFailNoteFile),
+				kRengaTestFailNoteFile))
+			.SetSystemError(B_IO_ERROR);
 	}
-	if (error == B_OK)
-		error = write_note_file(fOldStateDirectory, fileName, note);
+
+	const char* fileName = BootState::kRestorePointFile;
+	status_t error = write_note_file(fOldStateDirectory, fileName, note);
 	if (error == B_OK) {
 		fileName = BootState::kRengaReplacedFile;
 		error = write_note_file(fOldStateDirectory, fileName, pairs);
@@ -863,14 +868,26 @@ CommitTransactionHandler::_RecordRestorePoint()
 		}
 	}
 
+	// Written to a temporary file, synced and renamed over the note, so a
+	// full disk or a power cut leaves the old note (and its reason line)
+	// rather than an empty one.
 	BString note = restore_point_note(
 		(int32)(fAddedPackages.size() + fRemovedPackages.size()), reasonLine);
-	BFile noteFile(&fOldStateDirectory, BootState::kRestorePointFile,
-		B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
-	if (noteFile.InitCheck() != B_OK
-		|| noteFile.Write(note.String(), note.Length()) != note.Length()) {
-		ERROR("Failed to write the restore point note of %s\n",
-			fOldStateDirectoryName.String());
+	BString temporaryName = BootState::kRestorePointFile;
+	temporaryName << ".new";
+	status_t noteError = write_note_file(fOldStateDirectory,
+		temporaryName.String(), note);
+	BEntry temporaryEntry(&fOldStateDirectory, temporaryName.String());
+	if (noteError == B_OK) {
+		noteError = temporaryEntry.InitCheck();
+		if (noteError == B_OK)
+			noteError = temporaryEntry.Rename(BootState::kRestorePointFile,
+				true);
+	}
+	if (noteError != B_OK) {
+		ERROR("Failed to write the restore point note of %s: %s\n",
+			fOldStateDirectoryName.String(), strerror(noteError));
+		temporaryEntry.Remove();
 	}
 
 	if (fVolume->MountType() != PACKAGE_FS_MOUNT_TYPE_SYSTEM)

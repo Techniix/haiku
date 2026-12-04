@@ -122,8 +122,8 @@ CleanUpAdminDirectoryJob::Execute()
 
 /*!	Renga (M-4, docs/design/renga-package-boundary.md, section 3): whether
 	the old state \a name was saved before Renga packages were replaced by
-	packages from another source (its restore point note has the reason
-	line package_daemon writes for that). The automatic clean-up never
+	packages from another source: it holds package_daemon's renga-replaced
+	file, or its restore point note has the reason line. The automatic clean-up never
 	removes such a state; only the user does, explicitly.
 */
 static bool
@@ -131,6 +131,11 @@ is_renga_replacement_state(const BDirectory& administrative,
 	const BString& name)
 {
 	BDirectory state(&administrative, name.String());
+	// package_daemon writes renga-replaced only for such a state, before
+	// anything moves; it marks the state even if the note's reason line was
+	// lost (a rewrite cut short)
+	if (BEntry(&state, BootState::kRengaReplacedFile).Exists())
+		return true;
 	BFile noteFile(&state, BootState::kRestorePointFile, B_READ_ONLY);
 	if (noteFile.InitCheck() != B_OK)
 		return false;
