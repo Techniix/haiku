@@ -565,6 +565,44 @@ static const RootCheck kDebianChecks[] = {
 	{ NULL, NULL, 0, NULL }
 };
 
+/*!	batch 17 (R7): ptrace() through real debuggers, from the Debian root's
+	debug layer (renga-* images): gdb and strace on Renguin.
+	  ladder.gdb     gdb sets a breakpoint in a test program (debian/
+	                 gdb-target.c), runs it to there, steps a line
+	                 (single steps), prints a local (PEEK of the stack),
+	                 backtraces through main, and continues to the end
+	  ladder.strace  strace -f follows a test program (debian/
+	                 strace-target.c): its write(), getppid() and close()
+	                 calls with arguments and results, and its exit status
+*/
+static const RootCheck kDebianDebugChecks[] = {
+	{ "ladder.gdb", DC " /usr/bin/gdb -batch -nx "
+		"-ex 'set startup-with-shell off' "
+		"-ex 'set disable-randomization off' -ex 'break add' -ex run "
+		"-ex next -ex 'print sum' -ex bt -ex continue "
+		"/opt/renguin-tests/gdb-target > /tmp/rg-gdb.txt 2>&1\n"
+		BB " grep -c \"^Breakpoint 1, add (a=2, b=3) at\" /tmp/rg-gdb.txt\n"
+		BB " grep -c \"^\\$1 = 5\" /tmp/rg-gdb.txt\n"
+		BB " grep -c \"^#1 .* main () at\" /tmp/rg-gdb.txt\n"
+		BB " grep -c \"^total 5\" /tmp/rg-gdb.txt\n"
+		BB " grep -c \"exited normally\" /tmp/rg-gdb.txt\n"
+		BB " tail -n 12 /tmp/rg-gdb.txt >&2\n"
+		"rm -f /tmp/rg-gdb.txt", 0, "1\n1\n1\n1\n1" },
+	{ "ladder.strace", DC " /usr/bin/strace -f -qq "
+		"-e trace=write,getppid,close /opt/renguin-tests/strace-target "
+		"> /tmp/rg-strace.out 2> /tmp/rg-strace.txt\n"
+		"echo rc=$?\n"
+		BB " grep -c '^write(1, \"strace-target\\\\n\", 14) *= 14$' "
+		"/tmp/rg-strace.txt\n"
+		BB " grep -c '^getppid() *= [0-9][0-9]*$' /tmp/rg-strace.txt\n"
+		BB " grep -c '^close(-1) *= -1 EBADF' /tmp/rg-strace.txt\n"
+		"cat /tmp/rg-strace.out\n"
+		"cat /tmp/rg-strace.txt >&2\n"
+		"rm -f /tmp/rg-strace.txt /tmp/rg-strace.out", 0,
+		"rc=4\n1\n1\n1\nstrace-target" },
+	{ NULL, NULL, 0, NULL }
+};
+
 static const RootCheck kDebianGlCheck = { "debian.gl_llvmpipe",
 	"LIBGL_ALWAYS_SOFTWARE=1 " DC " /opt/renguin-tests/gl-check", 0,
 	"egl ok\ncontext ok\nllvmpipe ok\nclear ok\ntriangle ok\nok" };
@@ -598,6 +636,22 @@ run_debian_checks()
 	} else {
 		printf("CE-INFO renguin: a minimum image: the Debian root has no gl "
 			"layer (renga-* images only); debian.gl_llvmpipe not checked\n");
+		fflush(stdout);
+	}
+	// batch 17 (R7): gdb and strace, the debug layer
+	if (access((std::string(kDebianRoot) + "/usr/bin/gdb").c_str(), X_OK)
+			== 0) {
+		for (int i = 0; kDebianDebugChecks[i].name != NULL; i++)
+			run_root_check(kDebianDebugChecks[i], index++);
+	} else if (rengaImage) {
+		for (int i = 0; kDebianDebugChecks[i].name != NULL; i++) {
+			report(kDebianDebugChecks[i].name, false, "a Renga image "
+				"without the Debian root's debug layer (no gdb)");
+		}
+	} else {
+		printf("CE-INFO renguin: a minimum image: the Debian root has no "
+			"debug layer (renga-* images only); ladder.gdb and "
+			"ladder.strace not checked\n");
 		fflush(stdout);
 	}
 }

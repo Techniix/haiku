@@ -58,6 +58,15 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
   Appleby, public domain) is written from the algorithm. FreeBSD's netlink (`sys/netlink`) and devd have no
   `NETLINK_KOBJECT_UEVENT` to reuse; the uevent sockets extend Renguin's own netlink sockets. The Linux roots get libudev as packages, not imports: Alpine's libudev-zero (ISC,
   `alpine.pins`) and Debian's libudev1 (systemd, LGPL-2.1+, `debian.pins`), in harness images only.
+- Batch 17 R7 (ptrace, `process_vm_readv`/`writev`; Renguin's `ptrace.cpp`, the kernel's
+  `vm/process_vm.cpp` and `vm_wire_page_etc()`): nothing imported. FreeBSD's Linuxulator
+  `sys/compat/linux/linux_ptrace.c` (BSD-2-Clause, main as of 2026-12-04) is the model for mapping Linux's
+  requests onto a native interface (the request switch, `map_signum()`, the status built from the stop's
+  kind, the regset conversion); its code drives FreeBSD's `kern_ptrace()`, which Haiku does not have, so
+  none was taken. FreeBSD's `proc_rwmem()` (`sys/kern/sys_process.c`) is the model for the page loop.
+  Linux's `kernel/ptrace.c`, `kernel/signal.c`, `mm/process_vm_access.c`, `fs/proc/base.c` and
+  `security/yama/yama_lsm.c` (GPL-2.0) were used for semantics only. gdb and strace reach the Debian root
+  as pinned packages (`debian.pins`, "debug" layer: GPL-3.0+ and LGPL-2.1+), in harness images only.
 - Test-time downloads pinned in `*.pins` files (`3rdparty/ce/tests/renguin/root/alpine.pins`,
   `debian.pins`, `flatpak.pins`, `chromium.pins`, `3rdparty/ce/tests/toolchain/haikuports.pins`) are
   fetched by the harness when a test runs; they are not imported into the tree or shipped in images.

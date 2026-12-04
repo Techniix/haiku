@@ -320,6 +320,9 @@ do_vector_io(int fd, uint64 iov, uint64 count, bool write, off_t position = -1)
 		}
 		if (vec.iov_len == 0)
 			continue;
+		// fix/scratch-window-hardening: no buffer in the kernel-only window
+		if (renguin_in_scratch_window(vec.iov_base, vec.iov_len))
+			return total > 0 ? total : -LX_EFAULT;
 
 		ssize_t done = write
 			? _user_write(fd, position, (const void*)(addr_t)vec.iov_base,

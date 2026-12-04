@@ -76,6 +76,12 @@
  *              /proc directory as the start, and a thread moving the walk's
  *              directory out from under the start: never a file outside
  *              (first table and a namespace)
+ *  lookuprace  in a namespace, a thread renames bn/root/d1 out and back
+ *              for up to 20 s while eight others look up "d1" in bn/root
+ *              (fstatat()) and walk d1/d2/../../../secret with
+ *              RESOLVE_BENEATH: lookups fail only with ENOENT, the walk
+ *              only with EXDEV, EAGAIN or ENOENT (Haiku's entry cache race
+ *              behind beneath's rare "other errors")
  *  proclinks   /proc/<pid>/exe, cwd and root inside a namespace: O_CREAT |
  *              O_EXCL EEXIST, faccessat(AT_SYMLINK_NOFOLLOW) of the link,
  *              exe of a program that exists only in the namespace, also
@@ -1380,6 +1386,100 @@ beneath_inside(void)
 }
 
 
+
+/*!	The race behind beneath's rare "other errors": while one thread renames
+	a directory back and forth, lookups of its name in the directory it
+	leaves and re-enters must fail only with ENOENT (a scoped walk through
+	it only with EXDEV, EAGAIN or ENOENT). Haiku's entry cache updated an
+	existing entry's node and "missing" flag one after the other under a
+	read lock, so a lookup at the same time could take a missing entry's -1
+	for a node: get_vnode(-1), B_ERROR from BFS, EINVAL here.
+*/
+static volatile int sLookupStop;
+static volatile int sLookupBad;
+static volatile long sLookupBadValue;
+static int sLookupRoot;
+static const int kLookupReaders = 8;
+	// more threads than processors: a reader preempted inside the
+	// cache lookup is what the race needs
+
+
+static void*
+lookup_reader(void* data)
+{
+	(void)data;
+	while (!sLookupStop) {
+		struct stat st;
+		if (fstatat(sLookupRoot, "d1", &st, AT_SYMLINK_NOFOLLOW) != 0
+			&& errno != ENOENT) {
+			sLookupBadValue = -errno;
+			sLookupBad++;
+		}
+		long fd = openat2_(sLookupRoot, "d1/d2/../../../secret",
+			O_RDONLY | O_CLOEXEC, RESOLVE_BENEATH);
+		if (fd >= 0)
+			close((int)fd);
+		else if (fd != -EXDEV && fd != -EAGAIN && fd != -ENOENT) {
+			sLookupBadValue = fd;
+			sLookupBad++;
+		}
+	}
+	return NULL;
+}
+
+
+static void
+lookup_race(void)
+{
+	sLookupRoot = open(P("bn/root"), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	cexpect(sLookupRoot >= 0, 1, "open bn/root");
+	sMoverStop = 0;
+	sLookupStop = 0;
+	sLookupBad = 0;
+	pthread_t moverThread, readers[kLookupReaders];
+	pthread_create(&moverThread, NULL, mover, NULL);
+	for (int i = 0; i < kLookupReaders; i++)
+		pthread_create(&readers[i], NULL, lookup_reader, NULL);
+	struct timespec start, now;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	do {
+		usleep(100000);
+		clock_gettime(CLOCK_MONOTONIC, &now);
+	} while (now.tv_sec - start.tv_sec < 20 && sLookupBad == 0);
+	sLookupStop = 1;
+	for (int i = 0; i < kLookupReaders; i++)
+		pthread_join(readers[i], NULL);
+	sMoverStop = 1;
+	pthread_join(moverThread, NULL);
+	rename(P("bn/out/d1"), P("bn/root/d1"));
+	char what[96];
+	snprintf(what, sizeof(what), "lookups while a directory is renamed "
+		"failed other than ENOENT (last %ld)", sLookupBadValue);
+	cexpect(sLookupBad, 0, what);
+	close(sLookupRoot);
+}
+
+
+static void
+lookup_race_inside(void)
+{
+	// in a mount namespace, as beneath's failures were: the renames walk
+	// their names too (the destination's lookup leaves a missing entry
+	// that the rename then fills in)
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		cexpect(enter_namespace(), 0, "enter");
+		lookup_race();
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	int status;
+	waitpid(pid, &status, 0);
+	cexpect(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0,
+		"in a namespace");
+}
+
 // #pragma mark - /proc exe, cwd, root inside a namespace
 
 
@@ -1697,6 +1797,8 @@ main(int argc, char** argv)
 		run_part("startmount", cache_inside);
 	if (wanted("beneath"))
 		run_part("beneath", beneath_inside);
+	if (wanted("lookuprace"))
+		run_part("lookuprace", lookup_race_inside);
 	if (wanted("proclinks"))
 		run_part("proclinks", proclinks_inside);
 	if (wanted("busy"))

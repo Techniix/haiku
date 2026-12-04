@@ -37,8 +37,8 @@
  * area for the program, through any system call that takes a user buffer
  * (pread(), readlink(), recv(), a futex op): user_memcpy() checks only
  * USER_TOP, and the area's address is in /proc/self/maps. So every area
- * lies in one kernel-only window per team, reserved once (4 GiB, 32768
- * slots), which the kernel's user copy functions refuse
+ * lies in one kernel-only window per team, reserved once (4 GiB, 32767
+ * slots and one left empty), which the kernel's user copy functions refuse
  * (Team::kernel_only_base, vm.cpp), except within the calling thread's
  * permit: its own area, for the length of one system call (set here,
  * cleared by foreign_personality_syscall() when the call returns, and by
@@ -75,7 +75,10 @@ static const size_t kMaxScratch = 64 * 1024;
 static const size_t kScratchAreaSize = 128 * 1024;
 static const size_t kScratchWindowSize = 4UL * 1024 * 1024 * 1024;
 static const addr_t kScratchWindowBase = 0x7a0000000000UL;
-static const int32 kScratchSlots = kScratchWindowSize / kScratchAreaSize;
+static const int32 kScratchSlots = kScratchWindowSize / kScratchAreaSize - 1;
+	// the last slot stays reserved, never an area: its last page is the
+	// address renguin_syscall() puts in place of a program argument that
+	// points into the window (renguin_scratch_window_poison())
 const char* const kRenguinScratchName = "renguin scratch";
 
 static mutex sScratchLock = MUTEX_INITIALIZER("renguin scratch");
@@ -105,6 +108,71 @@ renguin_copy_in(void* to, uint64 userFrom, size_t size)
 }
 
 
+/*!	Whether [\a address, \a address + \a size) touches the calling team's
+	kernel-only window (the scratch areas, below; Team::kernel_only_base).
+	The program never owns memory there, so no pointer it gives may point
+	there (fix/scratch-window-hardening): the kernel's user copies refuse
+	the window already, except within the calling thread's permit for its
+	own area during a call that uses scratch space, and such a call must
+	not write the program's bytes into its own scratch. renguin_syscall()
+	replaces such arguments (renguin_scratch_window_poison()); nested
+	pointers are checked where a program structure goes to the kernel.
+*/
+bool
+renguin_in_scratch_window(uint64 address, uint64 size)
+{
+	const Team* team = thread_get_current_thread()->team;
+	const addr_t base = team->kernel_only_base;
+	if (base == 0)
+		return false;
+	uint64 end = address + (size != 0 ? size : 1);
+	if (end < address)
+		end = ~(uint64)0;
+	return address < team->kernel_only_end && end > base;
+}
+
+
+static addr_t scratch_window(Team* team);
+
+
+/*!	PR #102 review, finding 1: the calling Linux team's window, reserved
+	now if it has none yet (once per program: exec clears it). Called by
+	renguin_syscall() before it rewrites the arguments: the window used to
+	be reserved inside the first call that needed scratch space, after the
+	arguments were looked at, so that call's pointers into the new window
+	(predictable without ASLR) were not rewritten. False if there is no
+	window (no team data, or no address space left).
+*/
+bool
+renguin_scratch_window_ensure(void)
+{
+	Thread* thread = thread_get_current_thread();
+	if (thread->team->kernel_only_base != 0)
+		return true;
+	if (renguin_current_team() == NULL)
+		return false;
+	// When the reservation fails (the address space has no 4 GiB range
+	// left), every system call of the team comes back here and tries again
+	// under the global lock: a cost only in that state, in which every
+	// call that needs scratch space fails with EFAULT anyway.
+	MutexLocker locker(sScratchLock);
+	return scratch_window(thread->team) != 0;
+}
+
+
+/*!	An address of the calling team's window where Renguin never puts an
+	area and the program cannot map anything (the last page of the last
+	slot, which stays reserved): any copy to or from it fails (vm.cpp
+	refuses the window outside the thread's own area), so a call given it
+	fails with EFAULT, as with any address the program has no memory at.
+*/
+uint64
+renguin_scratch_window_poison(void)
+{
+	return thread_get_current_thread()->team->kernel_only_end - B_PAGE_SIZE;
+}
+
+
 status_t
 renguin_copy_out(uint64 userTo, const void* from, size_t size)
 {
@@ -131,7 +199,8 @@ renguin_copy_string_in(char* to, uint64 userFrom, size_t size)
 
 
 /*!	The team's kernel-only window (PR #101), reserved the first time; its
-	base, or 0. sScratchLock must be held.
+	base, or 0. sScratchLock must be held. Called only by
+	renguin_scratch_window_ensure() (PR #102 review, round 2).
 */
 static addr_t
 scratch_window(Team* team)
@@ -181,7 +250,13 @@ scratch_area_top(void)
 		return 0;
 	if (data->scratch_base == 0) {
 		MutexLocker locker(sScratchLock);
-		addr_t window = scratch_window(thread->team);
+		// PR #102 review, round 2: only renguin_scratch_window_ensure()
+		// makes the window, before renguin_syscall() rewrites the
+		// arguments. Made here, mid-call (after an ensure that failed and a
+		// sibling thread freeing address space), it would lie at a
+		// predictable base after the arguments were looked at. No window:
+		// no scratch space, and the call fails with EFAULT.
+		addr_t window = thread->team->kernel_only_base;
 		area_id area = B_NO_MEMORY;
 		void* address = NULL;
 		// a slot the program has taken (_kern_unreserve_address_range()

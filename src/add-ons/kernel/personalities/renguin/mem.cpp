@@ -108,6 +108,15 @@ renguin_sys_brk(uint64 addr)
 		}
 	}
 
+	// PR #102 review, finding 4: the heap does not grow into the team's
+	// kernel-only window (an area may grow into a reservation): the old
+	// break stays, as when another mapping is in the way
+	if (newMappedEnd > data->brk_mapped_end
+		&& renguin_in_scratch_window(data->brk_mapped_end,
+			newMappedEnd - data->brk_mapped_end)) {
+		return data->brk_current;
+	}
+
 	if (newMappedEnd == data->brk_mapped_end) {
 		// Nothing to map or unmap.
 	} else if (newMappedEnd == data->brk_start) {
@@ -191,6 +200,12 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		if ((addr % B_PAGE_SIZE) != 0)
 			return -LX_EINVAL;
 		if (!is_user_range((addr_t)addr, size))
+			return -LX_ENOMEM;
+		// fix/scratch-window-hardening: the kernel-only window is reserved,
+		// and a mapping at an exact address may land in a reservation; the
+		// program has no memory there (ENOMEM, as for a range outside its
+		// address space)
+		if (renguin_in_scratch_window(addr, size))
 			return -LX_ENOMEM;
 		addressSpec = B_EXACT_ADDRESS;
 	} else if (addr != 0 && is_user_range(ROUNDDOWN((addr_t)addr, B_PAGE_SIZE),
@@ -523,11 +538,8 @@ renguin_sys_madvise(uint64 addr, uint64 length, uint64 advice)
 		return -LX_ENOMEM;
 	// PR #101: the kernel-only window (the scratch areas, usermem.cpp) is
 	// not the program's: EINVAL, as Linux for a range it may not advise
-	const Team* team = thread_get_current_thread()->team;
-	if (team->kernel_only_base != 0 && (addr_t)addr < team->kernel_only_end
-		&& (addr_t)addr + size > team->kernel_only_base) {
+	if (renguin_in_scratch_window(addr, size))
 		return -LX_EINVAL;
-	}
 	if (!range_is_mapped((addr_t)addr, size))
 		return -LX_ENOMEM;
 	if (haikuAdvice == 0)

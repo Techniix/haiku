@@ -22,6 +22,18 @@ import sys
 import argparse
 import tempfile
 import types
+import atexit
+
+
+# Every temporary file and directory of this run (about a hundred
+# tempfile.mkdtemp() calls in the checks below, and whatever ce-test.py or a
+# child process makes) goes into one directory, removed when the run ends,
+# however it ends short of a kill. Before, the checks' directories stayed in
+# /tmp after every run (infra/harness-hygiene).
+SESSION_TMP = tempfile.mkdtemp(prefix="ce-selftest.")
+tempfile.tempdir = SESSION_TMP
+os.environ["TMPDIR"] = SESSION_TMP
+atexit.register(shutil.rmtree, SESSION_TMP, True)
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -2137,6 +2149,80 @@ except BaseException as error:
 	outcome = (False, "raised %s: %s" % (type(error).__name__, error))
 expect("stall: a firmware-phase stall fails harness.firmware_stall, a boot "
 	"stall does not", outcome[0], str(outcome[1]))
+
+# run.json records the tree a run was built from (infra/harness-hygiene):
+# the commit, the branch ("detached" without one) and whether tracked files
+# had changes, so that history checks need not guess from timestamps.
+def tree_case(name, prepare, want):
+	repo = tempfile.mkdtemp()
+	try:
+		git = lambda *a: subprocess.check_output(("git", "-C", repo) + a,
+			text=True, stderr=subprocess.STDOUT).strip()
+		git("init", "-q", "-b", "work")
+		git("config", "user.email", "selftest@example.invalid")
+		git("config", "user.name", "selftest")
+		with open(os.path.join(repo, "file"), "w") as handle:
+			handle.write("one\n")
+		git("add", "file")
+		git("commit", "-q", "-m", "one")
+		prepare(repo, git)
+		state = ce_test.git_tree_state(repo)
+		head = git("rev-parse", "HEAD")
+		outcome = (state.get("commit") == head
+			and all(state.get(key) == value for key, value in want.items()),
+			state)
+	except BaseException as error:
+		outcome = (False, "raised %s: %s" % (type(error).__name__, error))
+	finally:
+		shutil.rmtree(repo, ignore_errors=True)
+	expect("tree: " + name, outcome[0], str(outcome[1]))
+
+
+def write_file(repo, text):
+	with open(os.path.join(repo, "file"), "w") as handle:
+		handle.write(text)
+
+
+tree_case("a clean branch", lambda repo, git: None,
+	{"branch": "work", "dirty": False})
+tree_case("a changed tracked file is dirty",
+	lambda repo, git: write_file(repo, "two\n"),
+	{"branch": "work", "dirty": True})
+tree_case("an untracked file alone is not (build output, logs)",
+	lambda repo, git: open(os.path.join(repo, "new"), "w").close(),
+	{"branch": "work", "dirty": False})
+tree_case("a detached HEAD", lambda repo, git: git("checkout", "-q",
+	"--detach"), {"branch": "detached", "dirty": False})
+try:
+	outcome = ce_test.git_tree_state(tempfile.gettempdir())
+	outcome = (outcome == {"commit": None, "branch": None, "dirty": None},
+		outcome)
+except BaseException as error:
+	outcome = (False, "raised %s: %s" % (type(error).__name__, error))
+expect("tree: outside a repository, every field null", outcome[0],
+	str(outcome[1]))
+
+
+# Temporary directories (infra/harness-hygiene): the checks above make
+# about a hundred with tempfile.mkdtemp(), holding fake audio.wav,
+# serial.log and images; they used to stay in /tmp after every run (some
+# 7,400 had filled the 12 GB tmpfs to 96%). A whole selftest run in a child,
+# with TMPDIR set to an empty directory of its own, must leave that directory
+# empty. The child skips this check (CE_SELFTEST_LEAK_CHILD).
+if os.environ.get("CE_SELFTEST_LEAK_CHILD") != "1":
+	probe = tempfile.mkdtemp(prefix="ce-selftest-leak.")
+	try:
+		childEnv = dict(os.environ, TMPDIR=probe, CE_SELFTEST_LEAK_CHILD="1")
+		child = subprocess.run([sys.executable, os.path.abspath(__file__)],
+			env=childEnv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+			text=True)
+		left = sorted(os.listdir(probe))
+		expect("temporary directories: a selftest run leaves nothing in its "
+			"TMPDIR", child.returncode == 0 and left == [],
+			"child exit %d, %d left: %s" % (child.returncode, len(left),
+				", ".join(left[:5])))
+	finally:
+		shutil.rmtree(probe, ignore_errors=True)
 
 print("selftest: %d failure(s)" % failures)
 sys.exit(1 if failures else 0)

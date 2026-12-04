@@ -41,6 +41,21 @@
  *                a system call's user buffer could lie in another thread's
  *                scratch area; since the fix every such pread() is EFAULT
  *                and nothing escapes
+ *  window        (Renguin only; fix/scratch-window-hardening) the team's
+ *                kernel-only window around the areas: mmap(MAP_FIXED),
+ *                mmap(MAP_FIXED_NOREPLACE) and shmat() at a free slot of
+ *                it fail; a system call that uses scratch space and writes
+ *                a program buffer (getcwd(), recvmsg() into an iovec) is
+ *                EFAULT when the buffer lies in the thread's own area (its
+ *                permit for the call covers that area, so before the fix
+ *                the call wrote the program's bytes into its own scratch);
+ *                PR #102 review: scratch-first, exec()ed with DISABLE_ASLR=1
+ *                and no C library, aims its very first call (getcwd()) at
+ *                the window's predictable base, before any window exists
+ *                (EFAULT); and
+ *                iov_race: a second thread flips an iovec entry between a
+ *                buffer and the thread's own area while recvmsg() runs (the
+ *                kernel must use the checked copy of the array)
  *  area          (Renguin only) the scratch area itself: a write to it from
  *                a thread of the same team (under a SIGSEGV handler) and from
  *                a child end with SIGSEGV; a fork()ed child has no scratch
@@ -66,7 +81,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/shm.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -778,6 +797,147 @@ area_review_cases(uintptr_t start, uintptr_t end)
 }
 
 
+// #pragma mark - the window
+
+
+static volatile struct iovec* sFlipVector;
+static volatile uintptr_t sFlipOwn;
+static char sFlipBuffer[64];
+
+
+//! iov_race: flips the iovec entry between the buffer and the own area
+static void*
+iovec_flipper(void* cookie)
+{
+	while (!sStop) {
+		sFlipVector->iov_base = (void*)sFlipOwn;
+		sFlipVector->iov_base = sFlipBuffer;
+	}
+	return NULL;
+}
+
+
+static void
+part_window(void)
+{
+	if (sHost)
+		return;
+	char cwd[256];
+	if (getcwd(cwd, sizeof(cwd)) == NULL)
+		sChildFailures++;
+	uintptr_t start = 0, end = 0;
+	cexpect(find_area(&start, &end), 0, "the area in /proc/self/maps");
+	if (start == 0)
+		return;
+	// the next slots of the window: reserved, no area in them yet (this
+	// child has one thread)
+	size_t size = end - start;
+	void* mapped = mmap((void*)end, size, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	cexpect(mapped == MAP_FAILED ? -errno : 0, -ENOMEM,
+		"mmap(MAP_FIXED) into a free slot of the window");
+	mapped = mmap((void*)(end + size), size, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+	cexpect(mapped == MAP_FAILED ? -errno : 0, -ENOMEM,
+		"mmap(MAP_FIXED_NOREPLACE) into a free slot of the window");
+	int id = shmget(IPC_PRIVATE, size, IPC_CREAT | 0600);
+	if (id >= 0) {
+		void* attached = shmat(id, (void*)(end + 2 * size), 0);
+		cexpect(attached == (void*)-1 ? -errno : 0, -EINVAL,
+			"shmat() at a free slot of the window");
+		if (attached != (void*)-1)
+			shmdt(attached);
+		shmctl(id, IPC_RMID, NULL);
+	}
+
+	// the thread's own area as the program's buffer, in calls that use
+	// scratch space
+	char* own = (char*)(end - 4096);
+	errno = 0;
+	char* result = (char*)syscall(SYS_getcwd, own, (size_t)256);
+	cexpect((long)result < 0 || result == NULL ? -errno : 0, -EFAULT,
+		"getcwd() into the thread's own area");
+	int pair[2];
+	cexpect(call(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair)), 0, "socketpair()");
+	if (write(pair[0], "own", 4) != 4)
+		sChildFailures++;
+	struct iovec vector = { own, 64 };
+	struct msghdr message = {};
+	message.msg_iov = &vector;
+	message.msg_iovlen = 1;
+	cexpect(call(recvmsg(pair[1], &message, MSG_DONTWAIT)), -EFAULT,
+		"recvmsg() into the thread's own area");
+	close(pair[0]);
+	close(pair[1]);
+	// PR #102 review, finding 1: the very first call, before any window
+	pid_t pid = fork();
+	if (pid == 0) {
+		// scratch-first, beside this program: no C library, so that its
+		// first system call is the one under test (static glibc's start
+		// makes calls that need scratch space before main())
+		char self[4096];
+		ssize_t length = readlink("/proc/self/exe", self, sizeof(self) - 32);
+		if (length <= 0)
+			_exit(4);
+		self[length] = '\0';
+		char* slash = strrchr(self, '/');
+		strcpy(slash != NULL ? slash + 1 : self, "scratch-first");
+		char* const arguments[] = { "scratch-first", NULL };
+		char* const environment[] = { "DISABLE_ASLR=1", NULL };
+		execve(self, arguments, environment);
+		_exit(3);
+	}
+	int status = wait_status(pid);
+	cexpect(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0,
+		"the first call into the window's predicted base (0: EFAULT, "
+		"1: written)");
+
+	// PR #102 review, finding 2: the iovec array the kernel uses is the
+	// one checked
+	struct iovec flip = { sFlipBuffer, 4 };
+	struct msghdr flipMessage = {};
+	flipMessage.msg_iov = &flip;
+	flipMessage.msg_iovlen = 1;
+	sFlipVector = &flip;
+	sFlipOwn = end - 4096;
+	int flipPair[2];
+	cexpect(call(socketpair(AF_UNIX, SOCK_DGRAM, 0, flipPair)), 0,
+		"socketpair() for iov_race");
+	sStop = 0;
+	pthread_t flipper;
+	pthread_create(&flipper, NULL, iovec_flipper, NULL);
+	int escaped = 0;
+	for (int i = 0; i < 20000; i++) {
+		memset(sFlipBuffer, 0, sizeof(sFlipBuffer));
+		// a refused recvmsg() leaves its datagram queued: when the queue
+		// is full, one is taken out first
+		if (send(flipPair[0], "flip", 4, MSG_DONTWAIT) != 4) {
+			char drain[8];
+			if (errno != EAGAIN
+				|| recv(flipPair[1], drain, sizeof(drain), MSG_DONTWAIT) < 0
+				|| send(flipPair[0], "flip", 4, MSG_DONTWAIT) != 4) {
+				break;
+			}
+		}
+		long received = raw_syscall4(SYS_recvmsg, flipPair[1],
+			(long)&flipMessage, MSG_DONTWAIT, 0);
+		if (received == 4 && memcmp(sFlipBuffer, "flip", 4) != 0)
+			escaped++;
+		else if (received != 4 && received != -EFAULT)
+			break;
+	}
+	sStop = 1;
+	pthread_join(flipper, NULL);
+	close(flipPair[0]);
+	close(flipPair[1]);
+	cexpect(escaped, 0,
+		"recvmsg() calls whose data went to the own area (iov_race)");
+
+	// still working
+	cexpect(getcwd(cwd, sizeof(cwd)) != NULL, 1, "getcwd() afterwards");
+}
+
+
 static volatile int sThreadsDone;
 
 
@@ -856,6 +1016,7 @@ main(int argc, char** argv)
 	run_part("stat_race", part_stat_race);
 	run_part("chroot_race", part_chroot_race);
 	run_part("kwrite_race", part_kwrite_race);
+	run_part("window", part_window);
 	run_part("area", part_area);
 	run_part("memory", part_memory);
 

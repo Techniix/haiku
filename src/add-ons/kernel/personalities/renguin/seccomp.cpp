@@ -47,8 +47,8 @@
  * still running the old chain's filters never sees one freed.
  *
  * Not yet: core files (section 6.3; a confined team's core-dumping signal
- * writes none, and its exit status has no core flag). R7: TRACE with a
- * tracer. USER_NOTIF is never offered (section 7).
+ * writes none, and its exit status has no core flag). USER_NOTIF is
+ * never offered (section 7). R7: TRACE hands the decision to a tracer.
  */
 
 
@@ -1053,8 +1053,39 @@ filter_check(Thread* thread, iframe* frame, int number)
 			return false;
 
 		case LX_SECCOMP_RET_TRACE:
-			// No tracer can ask for it before R7: ENOSYS, as Linux answers
-			// without one (section 3.5).
+		{
+			// R7: a tracer with PTRACE_O_TRACESECCOMP decides
+			// (PTRACE_EVENT_SECCOMP, the data as the event message); it
+			// may skip the call (orig_rax -1, rax its result) or change
+			// it, and the filters run again for what it named (Linux
+			// 4.8's recheck_after_trace, without a second TRACE stop).
+			// Without such a tracer: ENOSYS (section 3.5).
+			if (requested)
+				log_action(thread, data, result);
+			frame->ax = (uint64)-LX_ENOSYS;
+			if (!renguin_ptrace_seccomp_stop(frame,
+					result & LX_SECCOMP_RET_DATA)) {
+				return false;
+			}
+			int traced = (int)frame->orig_rax;
+			if (traced == -1)
+				return false;
+			data.nr = traced;
+			data.args[0] = frame->di;
+			data.args[1] = frame->si;
+			data.args[2] = frame->dx;
+			data.args[3] = frame->r10;
+			data.args[4] = frame->r8;
+			data.args[5] = frame->r9;
+			uint32 again = run_filters(chain, &data, &match)
+				& LX_SECCOMP_RET_ACTION_FULL;
+			if (again == LX_SECCOMP_RET_ALLOW || again == LX_SECCOMP_RET_LOG
+				|| again == LX_SECCOMP_RET_TRACE) {
+				return true;
+			}
+			// anything else: as the filters say, once more
+			return filter_check(thread, frame, traced);
+		}
 		case LX_SECCOMP_RET_USER_NOTIF:
 			// Never installed, as no listener can be made; a hand-made
 			// program that returns it gets what Linux answers without a
@@ -1129,6 +1160,9 @@ renguin_native_exec_allowed(Team* team)
 		renguin_exec_refused(team, "a confined thread");
 		return false;
 	}
+	// R7: a native program cannot be traced (security model 5.1): the
+	// team's threads are let go, and as a tracer its tracees
+	renguin_ptrace_team_gone(team, false, false);
 	return true;
 }
 
@@ -1212,6 +1246,107 @@ is_ancestor(const renguin_seccomp_filter* parent,
 			return true;
 	}
 	return false;
+}
+
+
+//! Whether a thread confined as \a target is as confined as \a caller:
+//! its seccomp mode is the caller's (or the caller has none) and its chain
+//! descends from the caller's
+static bool
+confined_at_least(const renguin_confinement& caller,
+	const renguin_confinement& target)
+{
+	if (caller.seccomp_mode == RENGUIN_SECCOMP_MODE_DISABLED)
+		return true;
+	if (target.seccomp_mode != caller.seccomp_mode)
+		return false;
+	return caller.seccomp_mode != RENGUIN_SECCOMP_MODE_FILTER
+		|| is_ancestor(caller.filter, target.filter);
+}
+
+
+/*!	PR #103 review (finding 5): renguin_seccomp_may_trace() for a whole
+	tracer team, TRACEME's parent: each of its threads' confinements (and
+	its initial one) against each of \a target's. The callers hold
+	\a tracer's Team lock; both data locks are only tried (-1: try again).
+*/
+int
+renguin_seccomp_team_may_trace(Team* tracer, Team* target)
+{
+	renguin_team* tracerData = (renguin_team*)tracer->personality_data;
+	renguin_team* targetData = (renguin_team*)target->personality_data;
+	if (tracerData == NULL || targetData == NULL)
+		return 0;
+	if (mutex_trylock(&tracerData->lock) != B_OK)
+		return -1;
+	MutexLocker tracerLocker(tracerData->lock, true);
+	if (tracerData != targetData && mutex_trylock(&targetData->lock) != B_OK)
+		return -1;
+	MutexLocker targetLocker(tracerData != targetData ? &targetData->lock
+		: NULL, true);
+	const renguin_confinement* tracers[1 + 64];
+	int32 count = 0;
+	tracers[count++] = &tracerData->initial_confinement;
+	for (renguin_thread* thread = tracerData->threads;
+			thread != NULL && count < 1 + 64; thread = thread->next) {
+		tracers[count++] = &thread->confinement;
+	}
+	if (tracerData->threads != NULL && count == 1 + 64)
+		return 0;		// more threads than checked: fail closed
+	for (int32 i = 0; i < count; i++) {
+		if (!confined_at_least(*tracers[i], targetData->initial_confinement))
+			return 0;
+		for (renguin_thread* thread = targetData->threads; thread != NULL;
+				thread = thread->next) {
+			if (!confined_at_least(*tracers[i], thread->confinement))
+				return 0;
+		}
+	}
+	return 1;
+}
+
+
+/*!	R7 (security model section 5.1, "Filters"): whether the calling thread
+	may trace or reach team \a target. A thread with a seccomp mode only
+	reaches a team every thread of which (and its initial confinement, for
+	threads without data yet) has that mode and, in filter mode, a chain
+	that descends from the caller's: a filtered tracer must not drive the
+	system calls of a team with fewer filters. A thread without a mode may.
+	The caller's chain is its own and stays alive; the target's chains are
+	only compared under the target's data lock. The caller holds the target
+	Team's lock (which keeps its data); the data lock is only tried, never
+	waited for under it: -1 asks the caller to drop its lock and try again.
+*/
+int
+renguin_seccomp_may_trace(Team* target)
+{
+	renguin_thread* data = renguin_current_thread_data(false);
+	renguin_confinement caller;
+	if (data != NULL)
+		caller = data->confinement;
+	else {
+		renguin_team* own = renguin_current_team();
+		if (own == NULL)
+			return false;
+		caller = own->initial_confinement;
+	}
+	if (caller.seccomp_mode == RENGUIN_SECCOMP_MODE_DISABLED)
+		return 1;
+
+	renguin_team* teamData = (renguin_team*)target->personality_data;
+	if (teamData == NULL)
+		return 0;
+	if (mutex_trylock(&teamData->lock) != B_OK)
+		return -1;
+	MutexLocker locker(teamData->lock, true);
+	if (!confined_at_least(caller, teamData->initial_confinement))
+		return 0;
+	for (renguin_thread* thread = teamData->threads; thread != NULL;
+			thread = thread->next) {
+		if (!confined_at_least(caller, thread->confinement))
+			return 0;
+	}
+	return 1;
 }
 
 

@@ -336,6 +336,10 @@ static const renguin_switch kSwitches[] = {
 	// batch 14 (maintainer, 2026-11-27): Flatpak step 1, unsandboxed
 	{ "flatpak", false, B_TRANSLATE_MARK("Run Flatpak programs, without a "
 		"sandbox (Renguin has none yet)"), true },
+	// batch 17 (R7): Yama's ptrace_scope 1 (on) or 0 (off)
+	{ "ptrace_restricted", true, B_TRANSLATE_MARK("Linux debuggers may "
+		"attach only to their own child processes, or to programs that "
+		"allow it") },
 };
 static const int32 kSwitchCount = sizeof(kSwitches) / sizeof(kSwitches[0]);
 static_assert(kSwitchCount <= 16, "RenguinView::fSwitches holds 16");

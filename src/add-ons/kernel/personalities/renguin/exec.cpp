@@ -253,6 +253,10 @@ renguin_team_forked(Team* parent, Team* child)
 		vfs_acquire_vnode(data->exe_vnode);
 
 	child->personality_data = data;
+
+	// R7: a traced parent's tracer may trace the child from its start
+	// (PTRACE_O_TRACEFORK, TRACEVFORK, TRACECLONE)
+	renguin_ptrace_new_child(child->id, child->id, 0, false);
 	return B_OK;
 }
 
@@ -478,6 +482,8 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	void* savedFPU = frame->fpu;
 	frame->fpu = NULL;
 
+	// R7: a traced caller's fork, vfork or clone event (the fork hook)
+	renguin_ptrace_fork_flags(flags);
 	thread_id child = _user_fork();
 
 	frame->fpu = savedFPU;
@@ -520,6 +526,54 @@ renguin_sys_vfork()
 // #pragma mark - wait
 
 
+/*!	R7: the wait of wait4() and waitid() (host \a pid, wait's conventions;
+	Haiku \a flags). A team that traces nothing waits for its children
+	(Haiku's wait), and \a _child is the result. A tracer waits for its
+	children and its tracees together, on its children condition variable,
+	which ptrace.cpp notifies too: the result is then either \a _child (0
+	returned), or a tracee's report: its host thread ID in the low and its
+	Linux wait status in the high 32 bits (and the ended flag in
+	\a _ended), or a negative Linux errno (EINTR, restartable).
+*/
+static int64
+wait_traced(int64 pid, uint32 flags, uint64 options, pid_t* _child,
+	siginfo_t* userInfo, team_usage_info* userUsage, bool consume,
+	bool* _ended = NULL)
+{
+	if (!renguin_ptrace_is_tracer()) {
+		*_child = _user_wait_for_child((thread_id)pid, flags, userInfo,
+			userUsage);
+		return 0;
+	}
+	Team* team = thread_get_current_thread()->team;
+	for (;;) {
+		ConditionVariableEntry entry;
+		if ((options & LX_WNOHANG) == 0)
+			team->dead_children.condition_variable.Add(&entry);
+		int32 status;
+		bool ended;
+		int64 traced = renguin_ptrace_wait(pid, consume, &status, &ended);
+		if (traced > 0) {
+			if (_ended != NULL)
+				*_ended = ended;
+			return ((int64)(uint32)status << 32) | (uint32)traced;
+		}
+		pid_t child = _user_wait_for_child((thread_id)pid, flags | WNOHANG,
+			userInfo, userUsage);
+		if (child == ECHILD && traced == 0)
+			child = B_WOULD_BLOCK;		// tracees are left to wait for
+		if (child != B_WOULD_BLOCK || (options & LX_WNOHANG) != 0) {
+			*_child = child;
+			return 0;
+		}
+		if (entry.Wait(B_CAN_INTERRUPT) == B_INTERRUPTED) {
+			renguin_set_restart(RENGUIN_RESTART_SYS, NULL);
+			return -LX_EINTR;
+		}
+	}
+}
+
+
 int64
 renguin_sys_wait4(int64 pid, uint64 statusPtr, uint64 options,
 	uint64 rusagePtr)
@@ -557,8 +611,28 @@ renguin_sys_wait4(int64 pid, uint64 statusPtr, uint64 options,
 
 	// pid follows waitpid() conventions on both systems: > 0 one child, -1
 	// any child, 0 our process group, < -1 that process group.
-	pid_t child = _user_wait_for_child((thread_id)pid, flags,
-		(siginfo_t*)(addr_t)userInfo, (team_usage_info*)(addr_t)userUsage);
+	// R7: a tracer also waits for its tracees' stops and ends
+	// (wait_traced())
+	pid_t child;
+	int64 traced = wait_traced(pid, flags, options, &child,
+		(siginfo_t*)(addr_t)userInfo, (team_usage_info*)(addr_t)userUsage,
+		true);
+	if (traced != 0) {
+		if (traced < 0)
+			return traced;
+		int32 status = (int32)(traced >> 32);
+		if (statusPtr != 0
+			&& renguin_copy_out(statusPtr, &status, sizeof(status)) != B_OK) {
+			return -LX_EFAULT;
+		}
+		if (rusagePtr != 0) {
+			int64 rusage[18];
+			memset(rusage, 0, sizeof(rusage));
+			if (renguin_copy_out(rusagePtr, rusage, sizeof(rusage)) != B_OK)
+				return -LX_EFAULT;
+		}
+		return renguin_pid_view((int32)(traced & 0xffffffff));
+	}
 	if (child == B_WOULD_BLOCK && (options & LX_WNOHANG) != 0)
 		return 0;
 	if (child < 0)
@@ -730,8 +804,40 @@ renguin_sys_waitid(int idType, int64 id, uint64 infoPtr, uint64 options,
 	static_assert(sizeof(linuxInfo) == 128, "Linux siginfo");
 	memset(&linuxInfo, 0, sizeof(linuxInfo));
 
-	pid_t result = _user_wait_for_child(child, flags,
-		(siginfo_t*)(addr_t)userInfo, (team_usage_info*)(addr_t)userUsage);
+	// R7: a tracer's tracees too (wait_traced())
+	pid_t result;
+	bool tracedEnded = false;
+	int64 traced = wait_traced(child, flags, options, &result,
+		(siginfo_t*)(addr_t)userInfo, (team_usage_info*)(addr_t)userUsage,
+		(options & LX_WNOWAIT) == 0, &tracedEnded);
+	if (traced < 0)
+		return traced;
+	if (traced > 0) {
+		int32 status = (int32)(traced >> 32);
+		linuxInfo.signo = 17;		// SIGCHLD
+		linuxInfo.pid = renguin_pid_view((int32)(traced & 0xffffffff));
+		if (!tracedEnded) {
+			linuxInfo.code = 4;		// CLD_TRAPPED
+			linuxInfo.status = (status >> 8) & 0xff;
+		} else if ((status & 0x7f) == 0) {
+			linuxInfo.code = 1;		// CLD_EXITED
+			linuxInfo.status = (status >> 8) & 0xff;
+		} else {
+			linuxInfo.code = (status & 0x80) != 0 ? 3 : 2;
+			linuxInfo.status = status & 0x7f;
+		}
+		if (infoPtr != 0 && renguin_copy_out(infoPtr, &linuxInfo,
+				sizeof(linuxInfo)) != B_OK) {
+			return -LX_EFAULT;
+		}
+		if (rusagePtr != 0) {
+			int64 rusage[18];
+			memset(rusage, 0, sizeof(rusage));
+			if (renguin_copy_out(rusagePtr, rusage, sizeof(rusage)) != B_OK)
+				return -LX_EFAULT;
+		}
+		return 0;
+	}
 	if (result == B_WOULD_BLOCK && nonBlocking)
 		return -LX_EAGAIN;
 	if (result == B_WOULD_BLOCK && (options & LX_WNOHANG) != 0) {

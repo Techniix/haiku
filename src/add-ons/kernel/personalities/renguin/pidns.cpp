@@ -1697,17 +1697,17 @@ renguin_sys_pidfd_send_signal(int fd, int64 signal, uint64 info,
 
 
 static bool
-may_still_read(Team* team, void* cookie)
+may_still_attach(Team* team, void* cookie)
 {
-	return renguin_may_read_team(team->id);
+	return renguin_ptrace_may_access(team->id, RENGUIN_PTRACE_MODE_ATTACH
+		| RENGUIN_PTRACE_MODE_REALCREDS) == 0;
 }
 
 
 /*!	pidfd_getfd(): a copy of the team's descriptor \a targetFD,
-	close-on-exec. Linux checks PTRACE_MODE_ATTACH_REALCREDS; until R7 the
-	check is userns.cpp's interim one (renguin_may_read_team(): the same
-	user, or CAP_SYS_PTRACE over the team's user namespace; never a native
-	team).
+	close-on-exec. Linux checks PTRACE_MODE_ATTACH_REALCREDS: R7's one
+	check (ptrace.cpp, renguin_ptrace_may_access(), Yama's ptrace_scope
+	included), before the descriptor is taken and again after.
 */
 int64
 renguin_sys_pidfd_getfd(int pidfd, int targetFD, uint64 flags)
@@ -1721,13 +1721,15 @@ renguin_sys_pidfd_getfd(int pidfd, int targetFD, uint64 flags)
 		return result;
 	if (exited)
 		return -LX_ESRCH;
-	if (!renguin_may_read_team(team))
-		return -LX_EPERM;
+	int64 allowed = renguin_ptrace_may_access(team,
+		RENGUIN_PTRACE_MODE_ATTACH | RENGUIN_PTRACE_MODE_REALCREDS);
+	if (allowed != 0)
+		return allowed == -LX_ESRCH ? -LX_ESRCH : -LX_EPERM;
 	if (targetFD < 0)
 		return -LX_EBADF;
 	// the check again with the descriptor taken (finding 5): a team that
 	// changed its credentials or executed a native program in between
-	int fd = pidfd_copy_team_fd(team, targetFD, O_CLOEXEC, &may_still_read,
+	int fd = pidfd_copy_team_fd(team, targetFD, O_CLOEXEC, &may_still_attach,
 		NULL);
 	if (fd == B_FILE_ERROR)
 		return -LX_EBADF;

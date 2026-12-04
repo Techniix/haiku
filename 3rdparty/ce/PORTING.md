@@ -19,6 +19,7 @@ updates this file in the same commit.
 | `eventfd()` | `<sys/eventfd.h>` (default path) | libroot (nothing extra; `-lgnu` still links) | Missing | Available |
 | `timerfd_create()` / `_settime()` / `_gettime()` | `<sys/timerfd.h>` | `-lgnu` | Missing | Available |
 | Process descriptors: `pidfd_open()`, `pidfd_send_signal()`, `pidfd_getfd()`, `pidfd_getpid()`, `waitid(P_PIDFD)`; pidfds in `poll()`/`select()`/epoll | `<sys/pidfd.h>`, `<sys/wait.h>` | libroot (nothing extra) | Missing | Available (see "Process descriptors (pidfd)") |
+| `process_vm_readv()`, `process_vm_writev()` | `<sys/uio.h>` | libroot (nothing extra) | Missing | Available (see "Another process's memory (process_vm_readv)") |
 | `memfd_create()`, file sealing (`F_ADD_SEALS`, `F_GET_SEALS`) | `<sys/mman.h>`, `<fcntl.h>` | `-lgnu` | Missing | Available |
 | `open("/proc/self/fd/N")` / `open("/dev/fd/N")` (new open file description), `/proc/self/maps`, `/proc/sys/fs/inotify/max_user_watches` | (paths) | (nothing extra) | Missing (no `/proc`) | Available (`open()` only; see "A small /proc") |
 | POSIX message queues (`mq_*`) | `<mqueue.h>` | libroot (nothing extra) | Missing | Available |
@@ -549,6 +550,35 @@ object serves Linux programs in Renguin.
 Since: batch 17 (R4, roadmap `F-69`). Tests:
 `3rdparty/ce/tests/posix_compat/pidfd_test.cpp`; Linux programs:
 `3rdparty/ce/tests/renguin/linux/libc-pidfd.c`.
+
+### Another process's memory (process_vm_readv)
+
+Linux's `process_vm_readv()` and `process_vm_writev()` (glibc 2.15+): copy
+between this process's memory and another's in one call, without stopping
+it. Debuggers, profilers, crash reporters and sandboxes (Chromium's
+crashpad, Firefox's minidump writer, `perf`-style tools) use them. The same
+kernel code serves Linux programs in Renguin (their `ptrace()` too).
+
+- `process_vm_readv(pid, local, liovcnt, remote, riovcnt, 0)` and
+  `process_vm_writev(...)`: the bytes transferred. A transfer stops at the
+  first remote vector that cannot be transferred whole; it is an error only
+  when nothing was transferred (`EFAULT` for an unmapped address on either
+  side).
+- `EINVAL` for flags other than 0 and for more than `IOV_MAX` (1024)
+  vectors on either side; nothing to transfer is 0 before the process is
+  looked up; `ESRCH` for no such process (a thread ID names its process).
+- Who may: root, or the same user as all of the target's real, effective
+  and saved IDs (Haiku's rule for who may debug whom); never the kernel
+  team (`EPERM`).
+- A write never reaches a read-only page (`EFAULT`), and no call reaches
+  the address range the kernel keeps for itself in a process (Renguin's
+  scratch window).
+- Declared in `<sys/uio.h>` unless strict POSIX is asked for
+  (`_POSIX_C_SOURCE` without `_DEFAULT_SOURCE` or `_GNU_SOURCE`).
+
+Since: batch 17 (R7, roadmap `F-69`). Tests:
+`3rdparty/ce/tests/posix_compat/process_vm_test.cpp`; Linux programs:
+`3rdparty/ce/tests/renguin/linux/libc-ptrace.c` (part `process_vm`).
 
 ### timerfd
 

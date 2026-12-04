@@ -1577,6 +1577,10 @@ team_create_thread_start_internal(void* args)
 			teamArgs->flat_args, teamArgs->arg_count, teamArgs->env_count,
 			teamArgs->umask, teamArgs->flags, &personality, &foreignEntry,
 			&foreignStackPointer);
+		// Renga (R7, PR #103 review): and once more now that the new image,
+		// its credentials and its personality are the team's: an access
+		// checked while the exec ran ends too
+		vm_team_bump_exec_generation(team->id);
 		if (err != B_NOT_SUPPORTED) {
 			free_team_arg(teamArgs);
 			if (err != B_OK)
@@ -2060,6 +2064,10 @@ exec_team(const char* path, char**& _flatArgs, size_t flatArgsSize,
 	user_debug_prepare_for_exec();
 
 	delete_team_user_data(team);
+	// Renga (R7, PR #103 review): a debugger's access checked against the
+	// old image does not reach the new one (/proc/<pid>/mem, ptrace,
+	// process_vm_*: vm_wire_page_etc()'s exec generation)
+	vm_team_bump_exec_generation(team->id);
 	vm_delete_areas(team->address_space, false);
 	// Renga (PR #101): the kernel-only window went with the areas and their
 	// reservations; the new program has none, and no permit

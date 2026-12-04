@@ -1044,6 +1044,32 @@ handle_signals(Thread* thread)
 
 		teamLocker.Unlock();
 
+		// Renga (batch 17, R7): a foreign-ABI (Linux) thread's personality
+		// sees the signal first: a ptraced thread stops here for its
+		// tracer, who may suppress the signal or replace it
+		// (foreign_personality.h, signal_delivery). SIGKILL and the
+		// kernel's own thread signals are never offered.
+		if ((thread->flags & THREAD_FLAGS_FOREIGN_ABI) != 0
+			&& signal->Number() != SIGKILL
+			&& signal->Number() != SIGKILLTHR
+			&& signal->Number() != SIGNAL_CANCEL_THREAD
+			&& signal->Number() != SIGNAL_CONTINUE_THREAD) {
+			siginfo_t info;
+			info.si_signo = signal->Number();
+			info.si_code = signal->SignalCode();
+			info.si_errno = signal->ErrorCode();
+			info.si_pid = signal->SendingProcess();
+			info.si_uid = signal->SendingUser();
+			info.si_addr = signal->Address();
+			info.si_status = signal->Status();
+			info.si_band = signal->PollBand();
+			info.si_value = signal->UserValue();
+			if (!foreign_personality_signal_delivery(thread, &info,
+					&handler)) {
+				continue;
+			}
+		}
+
 		// debug the signal, if a debugger is installed and the signal debugging
 		// flag is set
 		bool debugSignal = (~atomic_get(&team->debug_info.flags)

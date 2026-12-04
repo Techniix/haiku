@@ -37,10 +37,11 @@ libc-seccomp-filter||0|avail\ninstall\nflags\nchecker\nactions\ntrap\ndata\nnr_b
 libc-seccomp-tsync||0|tsync\ntsync_shared\ntsync_diverged\ntsync_esrch\ntsync_strict\ntsync_create\ntsync_sandbox\ntsync_nodata\ntrap_restart\nrestart_block\ntrap_handler\ndefer\ncore\nlogname\nok
 libc-seccomp||0|nnp_args\nnnp_sticky\nnnp_thread\nnnp_fork\nnnp_exec\nnative_plain\nnative_nnp\nnative_script\nnative_fd\nnoexec\nnative_race\nstrict_args\nstrict_allowed\nstrict_kill\nstrict_thread\nfilter_mode\nhigh_bits\ntrap_flag\nok
 libc-userns||0|unshare\nerrors\ndepth 33 ENOSPC\nmaps_unpriv\nmaps_priv\nmaps_root\nmaps_errors\nopener\nids\nids_cross\ncaps\ncaps_exec\nsetid\nnslink\nsetns\nclone\nsetuid_file\nhandle_race\nsnapshot_names\nhandles_many\nat_secure\nipc_ids\nproc_budget\nmaxns\nok
-libc-mountns||0|unshare\nbind\nrdonly\nroutes\nhaiku\nrace\nlocked\nmountinfo\nforkexec\nmemfd\nprocdir\nstartmount\nbeneath\nproclinks\nbusy\nlimits\nok
+libc-mountns||0|unshare\nbind\nrdonly\nroutes\nhaiku\nrace\nlocked\nmountinfo\nforkexec\nmemfd\nprocdir\nstartmount\nbeneath\nlookuprace\nproclinks\nbusy\nlimits\nok
 libc-mountns2||0|tmpfs\nproc\ndevpts\nmqueue\npivot\npivotlocked\nchroot\nrevealing\nbwrap\nbwrapreal\nbwrapsys\npredesc\nnoexec\nmove\ntmpfsmeta\npivotsibling\nproclinkscope\nnoexecrace\nok
 libc-ns||0|pid_unshare\npid_isolation\npid_init\npid_zap\npid_proc\npid_tid\npid_setns\npid_clone\npid_errors\nfix_threads\nfix_sigign\nfix_sigqueue\nfix_timer\nfix_ids\nnative_signal\nthread_storm\nkill_all\nuts\nipc\nnet\ncgroup\nnet_unbound\nnet_race\nabstract\nipc_checks\nipc_teardown\nconnect_race\nnet_loopback\nnet_bwrap\ndepth 32 ENOSPC\nok
 libc-pidfd||0|open\npoll\nwaitid\nsignal\nsiginfo\ngetfd\nclone\nerrors\nzombie\nclone_exit\nok
-libc-scratch||0|link_race\nstat_race\nchroot_race\nkwrite_race\narea\nmemory\nok
+libc-scratch||0|link_race\nstat_race\nchroot_race\nkwrite_race\nwindow\narea\nmemory\nok
 libc-ia32||0|compat\nint80_exit fault\nint80_write fault\nint80_mkdir fault\nint80_haiku_exit fault\nint80_32 fault\nsysenter_64 fault\nsysenter_32 fault\nsyscall32_exit fault\nsyscall32_write fault\nsyscall32_mkdir fault\nsyscall32_haiku_exit fault\nhandler32\nsigreturn_cs\nno_side_effects\nok
 libc-sysfs||0|tree\ncpu\nnet\ninput\nlinks\nuevent\nudevfmt\nremove\nreadonly\ninject\nnlcap\nnetns\nnlreuse\nchase\nok
+libc-ptrace||0|traceme\npeekpoke\nregs\nfpregs\nsinglestep\nsyscall\nevents\nvfork\nseize\nattach\nkill\nsiginfo\nexitkill\nnonparent\nprocess_vm\nprocmem\nseccomp\nperm\ndumpable\nmemexec\nmemexec_native\nforkpoke\nexitkill_many\nexitkill_stopped\nfilters\nuid\nsetuid\nmemexec_suid\ntraceme_suid\ndumpdrop\nunreadable unchecked (a --x program does not run here)\npidns\nscratch\nok
