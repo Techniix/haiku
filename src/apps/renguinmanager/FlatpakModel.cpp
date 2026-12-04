@@ -164,6 +164,77 @@ Search(const char* text, std::vector<App>& apps, BString* error)
 }
 
 
+static void
+add_code(std::vector<BString>& codes, const char* code)
+{
+	for (size_t i = 0; i < codes.size(); i++) {
+		if (codes[i] == code)
+			return;
+	}
+	codes.push_back(code);
+}
+
+
+void
+NotConfined(const BString& permissions, std::vector<BString>& codes)
+{
+	codes.clear();
+	BString section;
+	int32 start = 0;
+	while (start <= permissions.Length()) {
+		int32 end = permissions.FindFirst('\n', start);
+		if (end < 0)
+			end = permissions.Length();
+		BString line;
+		permissions.CopyInto(line, start, end - start);
+		line.Trim();
+		start = end + 1;
+		if (line.IsEmpty() || line[0] == '#')
+			continue;
+		if (line[0] == '[') {
+			section = line;
+			continue;
+		}
+		if (section == "[Session Bus Policy]") {
+			add_code(codes, "session-bus-names");
+			continue;
+		}
+		if (section == "[System Bus Policy]") {
+			add_code(codes, "system-bus-names");
+			continue;
+		}
+		if (section != "[Context]")
+			continue;
+		int32 equals = line.FindFirst('=');
+		if (equals < 0)
+			continue;
+		BString key, values;
+		line.CopyInto(key, 0, equals);
+		line.CopyInto(values, equals + 1, line.Length() - equals - 1);
+		key.Trim();
+		// each value ends with ';'; a leading '!' takes the right away
+		values.Prepend(";");
+		if (!values.EndsWith(";"))
+			values << ";";
+		if (key == "sockets") {
+			static const char* const kSockets[][2] = {
+				{ "wayland", "wayland" }, { "x11", "x11" },
+				{ "fallback-x11", "x11" }, { "pulseaudio", "pulseaudio" },
+				{ "session-bus", "session-bus" },
+				{ "system-bus", "system-bus" } };
+			for (size_t i = 0; i < sizeof(kSockets) / sizeof(kSockets[0]);
+					i++) {
+				BString item;
+				item << ";" << kSockets[i][0] << ";";
+				if (values.FindFirst(item) >= 0)
+					add_code(codes, kSockets[i][1]);
+			}
+		} else if (key == "devices" && values.FindFirst(";all;") >= 0)
+			add_code(codes, "devices");
+	}
+}
+
+
 status_t
 Permissions(const char* id, BString& text)
 {

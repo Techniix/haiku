@@ -914,6 +914,22 @@ off).
 - **Mount paths.** On a tmpfs (whose volume root's own path is `/`), a directory at the mount's root
   was named `<mount>/`, so names made relative to it got a double slash, which `pivot_root()` kept
   (`//newroot`); fixed.
+- **The D-Bus proxy (R5 PR B).** Alpine's `xdg-dbus-proxy` 0.1.9 (with `dbus` 1.16.2, pinned in
+  `flatpak.pins`) is what Flatpak puts between an app and the session bus. It runs outside the
+  app's sandbox and exposes a filtered socket inside it at `/run/flatpak/bus`. Under `--filter`,
+  only the names the app's `[Session Bus Policy]` allows answer; any other call gets
+  `ServiceUnknown` (`renguin.flatpak.dbus_proxy`, `renguin.flatpak.session_bus`). The proxy filters
+  names; it does not review what a reachable service does. A native service is a native helper
+  (below), and the Manager marks such a right "not confined".
+- **Flathub.** The Manager adds Flathub from its `.flatpakrepo` file (pinned by SHA-256 in the
+  harness's layer; from `dl.flathub.org` otherwise), with Flathub's GPG key, which the file carries.
+  Apps are verified by flatpak and ostree as on Linux. Renga adds no trust of its own.
+- **The Manager's Flatpak tab.** It shows an app's permissions as flatpak reports them, and states
+  whether they are enforced: they are only when both "flatpak" and "flatpak_sandbox" are on.
+  Rights that reach Renga's own servers are marked "not confined" until those servers have had
+  their review: Wayland, X11, PulseAudio, the whole session or system bus, named bus services
+  through the proxy, and `devices=all`. The tab runs flatpak as a separate program with its
+  arguments, never through a shell.
 
 ### 4.4 PID, network, UTS, IPC and cgroup namespaces (R4)
 

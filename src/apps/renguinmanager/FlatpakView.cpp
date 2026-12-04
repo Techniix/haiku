@@ -273,6 +273,32 @@ FlatpakView::_Worker(void* data)
 }
 
 
+//! The tab's words for a RenguinFlatpak::NotConfined() code
+static BString
+not_confined_text(const BString& code)
+{
+	if (code == "wayland")
+		return B_TRANSLATE("The Wayland display (Renga's compositor)");
+	if (code == "x11")
+		return B_TRANSLATE("The X11 display");
+	if (code == "pulseaudio")
+		return B_TRANSLATE("Sound (Renga's PipeWire and PulseAudio server)");
+	if (code == "session-bus")
+		return B_TRANSLATE("The whole session bus (Renga's D-Bus bridge)");
+	if (code == "system-bus")
+		return B_TRANSLATE("The whole system bus");
+	if (code == "session-bus-names")
+		return B_TRANSLATE("Named services of the session bus, filtered by "
+			"xdg-dbus-proxy");
+	if (code == "system-bus-names")
+		return B_TRANSLATE("Named services of the system bus, filtered by "
+			"xdg-dbus-proxy");
+	if (code == "devices")
+		return B_TRANSLATE("All devices (not yet checked against a list)");
+	return code;
+}
+
+
 void
 FlatpakView::_Finished(BMessage* message)
 {
@@ -287,6 +313,16 @@ FlatpakView::_Finished(BMessage* message)
 			? B_TRANSLATE("Enforced by the sandbox.")
 			: B_TRANSLATE("Not enforced: the sandbox is off.")) << "\n\n";
 		text << (status == B_OK ? output : last_line(output));
+		std::vector<BString> codes;
+		if (status == B_OK)
+			RenguinFlatpak::NotConfined(output, codes);
+		if (!codes.empty()) {
+			text << "\n" << B_TRANSLATE("Not confined: these reach Renga's "
+				"own servers, which act with your rights for any program and "
+				"have not yet been reviewed for sandboxed clients:") << "\n";
+		}
+		for (size_t i = 0; i < codes.size(); i++)
+			text << "  " << not_confined_text(codes[i]) << "\n";
 		fPermissions->SetText(text.String());
 		fStatus->SetText("");
 		return;

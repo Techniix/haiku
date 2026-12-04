@@ -99,13 +99,27 @@ flatpak_command(int argc, char** argv)
 	if (argc < 3) {
 		fprintf(stderr, "usage: RenguinManager --flatpak list | search "
 			"<text> | permissions <id> | install <remote> <id> | remove "
-			"<id> | add-flathub [<source>] | sandbox\n");
+			"<id> | add-flathub [<source>] | sandbox | not-confined\n");
 		return 2;
 	}
 	const char* operation = argv[2];
 	if (strcmp(operation, "sandbox") == 0) {
 		printf("sandbox\t%s\n", RenguinFlatpak::SandboxEnforced()
 			? "enforced" : "not enforced");
+		return 0;
+	}
+	if (strcmp(operation, "not-confined") == 0 && argc == 3) {
+		// the permissions as flatpak info --show-permissions prints them,
+		// on standard input (the tests check the rules with it)
+		BString text;
+		char buffer[1024];
+		size_t length;
+		while ((length = fread(buffer, 1, sizeof(buffer), stdin)) > 0)
+			text.Append(buffer, length);
+		std::vector<BString> codes;
+		RenguinFlatpak::NotConfined(text, codes);
+		for (size_t i = 0; i < codes.size(); i++)
+			printf("not-confined\t%s\n", codes[i].String());
 		return 0;
 	}
 	if (!RenguinFlatpak::Available()) {
@@ -123,6 +137,11 @@ flatpak_command(int argc, char** argv)
 		status = RenguinFlatpak::Permissions(argv[3], output);
 		printf("enforced\t%s\n", RenguinFlatpak::SandboxEnforced()
 			? "yes" : "no");
+		std::vector<BString> codes;
+		if (status == B_OK)
+			RenguinFlatpak::NotConfined(output, codes);
+		for (size_t i = 0; i < codes.size(); i++)
+			printf("not-confined\t%s\n", codes[i].String());
 	} else if (strcmp(operation, "install") == 0 && argc == 5)
 		status = RenguinFlatpak::Install(argv[3], argv[4], output);
 	else if (strcmp(operation, "remove") == 0 && argc == 4)

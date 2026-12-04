@@ -118,6 +118,26 @@ run_flatpak_checks()
 {
 	const char* kManager = "/boot/system/apps/RenguinManager --flatpak";
 	const char* kRoot = "/boot/system/non-packaged/compat/linux";
+
+	// the permissions marked "not confined" (the security model's native
+	// helpers): Renga's servers reached, a right taken away ("!x11") not
+	// marked, and nothing for an app with none of them
+	BString marked = run(BString("printf '[Context]\\nshared=ipc;\\n"
+		"sockets=wayland;!x11;pulseaudio;\\ndevices=all;\\n\\n"
+		"[Session Bus Policy]\\norg.freedesktop.Notifications=talk\\n' | ")
+		<< kManager << " not-confined 2>&1", NULL);
+	BString none = run(BString("printf '[Context]\\nshared=ipc;\\n"
+		"filesystems=home;\\n' | ") << kManager << " not-confined 2>&1",
+		NULL);
+	BString markedShown(marked);
+	markedShown.ReplaceAll("\n", "; ");
+	report("flatpak_not_confined",
+		marked == "not-confined\twayland\nnot-confined\tpulseaudio\n"
+			"not-confined\tdevices\nnot-confined\tsession-bus-names\n"
+			&& none.IsEmpty(),
+		"marked [%s], with none of them [%s]", markedShown.String(),
+		none.String());
+
 	BString repo = BString(kRoot) << "/opt/renguin-data/flatpak/repo/summary";
 	if (access((BString(kRoot) << "/usr/bin/flatpak").String(), X_OK) != 0
 		|| access(repo.String(), F_OK) != 0) {
@@ -151,6 +171,7 @@ run_flatpak_checks()
 			&& listed.FindFirst("org.renga.Hello\t") >= 0
 			&& permissions.FindFirst("enforced\tyes") >= 0
 			&& permissions.FindFirst("shared=ipc;") >= 0
+			&& permissions.FindFirst("not-confined") < 0
 			&& removeStatus == 0
 			&& after.FindFirst("org.renga.Hello\t") < 0,
 		"install %d, listed %s, permissions [%s], remove %d, after %s",

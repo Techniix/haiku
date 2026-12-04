@@ -35,6 +35,18 @@ bool		Available();
 // "flatpak_sandbox" both on (Alpine's bubblewrap; off: Renga's shim)
 bool		SandboxEnforced();
 
+/*!	The permissions in \a permissions (flatpak info --show-permissions)
+	that reach a native Renga server, which acts with the user's rights for
+	any client and has not yet had its review (security model, "Native
+	helpers"): the Manager marks them "not confined". Each is a code:
+	"wayland", "x11", "pulseaudio", "session-bus", "system-bus",
+	"session-bus-names" (talk rights through xdg-dbus-proxy),
+	"system-bus-names", "devices" (devices=all: not yet checked against an
+	allowlist).
+*/
+void		NotConfined(const BString& permissions,
+				std::vector<BString>& codes);
+
 // flatpak --user <arguments>; its exit status (0: success; -1: it could
 // not be run), its standard output and error in *output
 int			Run(const std::vector<BString>& arguments, BString* output);
