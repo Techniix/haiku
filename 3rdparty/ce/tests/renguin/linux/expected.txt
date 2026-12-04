@@ -42,4 +42,4 @@ libc-mountns2||0|tmpfs\nproc\ndevpts\nmqueue\npivot\npivotlocked\nchroot\nreveal
 libc-ns||0|pid_unshare\npid_isolation\npid_init\npid_zap\npid_proc\npid_tid\npid_setns\npid_clone\npid_errors\nfix_threads\nfix_sigign\nfix_sigqueue\nfix_timer\nfix_ids\nnative_signal\nthread_storm\nkill_all\nuts\nipc\nnet\ncgroup\nnet_unbound\nnet_race\nabstract\nipc_checks\nipc_teardown\nconnect_race\ndepth 32 ENOSPC\nok
 libc-pidfd||0|open\npoll\nwaitid\nsignal\nsiginfo\ngetfd\nclone\nerrors\nzombie\nclone_exit\nok
 libc-ia32||0|compat\nint80_exit fault\nint80_write fault\nint80_mkdir fault\nint80_haiku_exit fault\nint80_32 fault\nsysenter_64 fault\nsysenter_32 fault\nsyscall32_exit fault\nsyscall32_write fault\nsyscall32_mkdir fault\nsyscall32_haiku_exit fault\nhandler32\nsigreturn_cs\nno_side_effects\nok
-libc-sysfs||0|tree\ncpu\nnet\ninput\nlinks\nuevent\nudevfmt\nremove\nreadonly\ninject\nnlcap\nnlreuse\nchase\nok
+libc-sysfs||0|tree\ncpu\nnet\ninput\nlinks\nuevent\nudevfmt\nremove\nreadonly\ninject\nnlcap\nnetns\nnlreuse\nchase\nok
