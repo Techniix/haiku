@@ -42,13 +42,20 @@ struct EntryCacheKey {
 struct EntryCacheEntry {
 	EntryCacheEntry*	hash_link;
 	ino_t				node_id;
+		// Renga: kMissingEntryNode for a negative ("missing") entry. One
+		// 64-bit value, read and written atomically: Add() may change an
+		// existing entry under the read lock while Lookup() reads it, and a
+		// separate "missing" flag could be read torn against it (a missing
+		// entry's -1 taken for a node; B_ERROR from the file system)
 	ino_t				dir_id;
 	uint32				hash;
 	int32				generation;
 	int32				index;
-	bool				missing;
 	char				name[1];
 };
+
+
+static const ino_t kMissingEntryNode = -1;
 
 
 struct EntryCacheGeneration {
