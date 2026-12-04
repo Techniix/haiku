@@ -73,6 +73,19 @@
  *  move        MS_MOVE: the mount moves, its old place shows what it
  *              covered; not a mount root EINVAL, a locked one EINVAL, below
  *              itself ELOOP
+ *
+ * The security review of R3b (PR #92):
+ *  tmpfsmeta   hard links, empty user.* attributes and symbolic link
+ *              targets fill a size=1m tmpfs (ENOSPC, at most 6000 of
+ *              them) and come back when removed (finding 1)
+ *  pivotsibling a sibling forked before pivot_root() with its working
+ *              directory at "/", and one chroot()ed to "/", move to the
+ *              new root and cannot reach the detached old one (finding 2)
+ *  proclinkscope openat2() through /proc's cwd, root and fd/<n> with
+ *              RESOLVE_NO_XDEV, RESOLVE_BENEATH, RESOLVE_IN_ROOT: EXDEV
+ *              (finding 4)
+ *  noexecrace  mprotect(PROT_EXEC) by another thread while mmap() of a
+ *              noexec file runs never succeeds (finding 3; best effort)
  */
 
 #define _GNU_SOURCE
@@ -98,7 +111,10 @@
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
+#include <pthread.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef CLONE_NEWUSER
@@ -1392,6 +1408,318 @@ move_inside(void)
 }
 
 
+// #pragma mark - security review of R3b
+
+
+static char sLong[201];	// 200 x "n", for long names
+
+
+/*!	One kind of metadata, made until it fails: 0 hard links of mnt/f, 1
+	user.* attributes of mnt/f with an empty value, 2 symbolic links with a
+	1000-byte target; names of 200 bytes and more (the number first, so
+	that comparing them is cheap). Returns the count made, the error in
+	*_error (0: \a cap was reached first).
+*/
+static int
+fill_meta(int kind, int cap, long* _error)
+{
+	static char target[1001];
+	memset(target, 't', 1000);
+	target[1000] = '\0';
+	char name[600];
+	*_error = 0;
+	for (int i = 0; i < cap; i++) {
+		long result;
+		if (kind == 0) {
+			snprintf(name, sizeof(name), "%s/%d%s", P("mnt"), i, sLong);
+			result = call(link(P("mnt/f"), name));
+		} else if (kind == 1) {
+			snprintf(name, sizeof(name), "user.%d%.180s", i, sLong);
+			result = call(setxattr(P("mnt/f"), name, "", 0, 0));
+		} else {
+			snprintf(name, sizeof(name), "%s/%d%s", P("mnt"), i, sLong);
+			result = call(symlink(target, name));
+		}
+		if (result != 0) {
+			*_error = result;
+			return i;
+		}
+	}
+	return cap;
+}
+
+
+//! Removes what fill_meta() made; the number of failures
+static int
+unfill_meta(int kind, int count)
+{
+	char name[600];
+	int failures = 0;
+	for (int i = 0; i < count; i++) {
+		long result;
+		if (kind == 1) {
+			snprintf(name, sizeof(name), "user.%d%.180s", i, sLong);
+			result = call(removexattr(P("mnt/f"), name));
+		} else {
+			snprintf(name, sizeof(name), "%s/%d%s", P("mnt"), i, sLong);
+			result = call(unlink(name));
+		}
+		if (result != 0)
+			failures++;
+	}
+	return failures;
+}
+
+
+/*!	Finding 1: names (link()), attributes with an empty value and symbolic
+	link targets are kernel memory; a size-limited tmpfs fills up with them
+	(ENOSPC) instead of letting the kernel heap grow without bound, and
+	gives the memory back when they go. Linux bounds them by nr_inodes (and
+	attributes by the inode space that gives); Renguin, which keeps no inode
+	limit, by size= (section 7), so the host run passes nr_inodes=1024.
+*/
+static void
+tmpfsmeta_inside(void)
+{
+	memset(sLong, 'n', 200);
+	sLong[200] = '\0';
+	cexpect(enter_namespace(), 0, "enter");
+	static const char* const kWhat[] = { "link", "empty xattr", "symlink" };
+	const char* options = sHost ? "size=1m,nr_inodes=1024" : "size=1m";
+	// 12000 of any of them is far more than 1 MiB (each costs at least
+	// 200 bytes of name): a volume that never says ENOSPC is unbounded
+	const int kCap = 12000;
+	for (int kind = 0; kind < 3; kind++) {
+		char what[96];
+		snprintf(what, sizeof(what), "%s: mount", kWhat[kind]);
+		if (call(mount("tmpfs", P("mnt"), "tmpfs", 0, options)) != 0) {
+			cexpect(-errno, 0, what);
+			continue;
+		}
+		cexpect(write_file(P("mnt/f"), "f\n"), 0, "the file");
+		long error;
+		int first = fill_meta(kind, kCap, &error);
+		snprintf(what, sizeof(what), "%s: ENOSPC (%d made)", kWhat[kind],
+			first);
+		cexpect(error, -ENOSPC, what);
+		snprintf(what, sizeof(what), "%s: bounded by the volume (%d made)",
+			kWhat[kind], first);
+		cexpect(first > 0 && first < 6000, 1, what);
+		snprintf(what, sizeof(what), "%s: removed", kWhat[kind]);
+		cexpect(unfill_meta(kind, first), 0, what);
+		int second = fill_meta(kind, kCap, &error);
+		snprintf(what, sizeof(what), "%s: ENOSPC again", kWhat[kind]);
+		cexpect(error, -ENOSPC, what);
+		snprintf(what, sizeof(what), "%s: the removal gave it back (%d, "
+			"then %d)", kWhat[kind], first, second);
+		cexpect(second >= first - first / 10 && second <= first + first / 10
+			+ 2, 1, what);
+		unfill_meta(kind, second);
+		snprintf(what, sizeof(what), "%s: umount", kWhat[kind]);
+		cexpect(call(umount2(P("mnt"), MNT_DETACH)), 0, what);
+	}
+}
+
+
+/*!	Finding 2: pivot_root() moves the root and the working directory of
+	every process of the namespace that were the old root (Linux's
+	chroot_fs_refs()), not only the caller's: a sibling forked before the
+	pivot with its working directory at "/", and one chroot()ed to "/",
+	land in the new root and cannot reach the detached old root.
+*/
+static void
+pivotsibling_inside(void)
+{
+	cexpect(enter_namespace(), 0, "enter");
+	int ready[2], go[2];
+	if (pipe(ready) != 0 || pipe(go) != 0) {
+		cexpect(0, 1, "pipes");
+		return;
+	}
+	char relative[600];
+	snprintf(relative, sizeof(relative), "%s/src/f", sBase + 1);
+	pid_t siblings[2];
+	for (int which = 0; which < 2; which++) {
+		fflush(stdout);
+		siblings[which] = fork();
+		if (siblings[which] != 0)
+			continue;
+		sChildFailures = 0;
+		const char* who = which == 0 ? "sibling" : "chrooted sibling";
+		char what[96];
+		if (which == 1)
+			cexpect(call(chroot("/")), 0, "chroot /");
+		cexpect(call(chdir("/")), 0, "chdir /");
+		char byte = 1;
+		if (write(ready[1], &byte, 1) != 1 || read(go[0], &byte, 1) != 1)
+			_exit(1);
+		snprintf(what, sizeof(what), "%s: its working directory moved",
+			who);
+		cexpect(call(access("oldroot", F_OK)), 0, what);
+		snprintf(what, sizeof(what), "%s: nothing of the old root, "
+			"relative", who);
+		cexpect(call(access(relative, F_OK)), -ENOENT, what);
+		snprintf(what, sizeof(what), "%s: its root moved", who);
+		cexpect(call(access("/oldroot", F_OK)), 0, what);
+		snprintf(what, sizeof(what), "%s: nothing of the old root, "
+			"absolute", who);
+		cexpect(call(access(P("src/f"), F_OK)), -ENOENT, what);
+		fflush(stdout);
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	char byte;
+	for (int which = 0; which < 2; which++) {
+		if (siblings[which] < 0 || read(ready[0], &byte, 1) != 1)
+			cexpect(0, 1, "a sibling is ready");
+	}
+	cexpect(pivot_into_tmpfs(), 0, "pivot_root");
+	cexpect(call(umount2("/oldroot", MNT_DETACH)), 0, "detach the old root");
+	byte = 1;
+	for (int which = 0; which < 2; which++)
+		cexpect(write(go[1], &byte, 1), 1, "let a sibling look");
+	for (int which = 0; which < 2; which++) {
+		int status;
+		cexpect(siblings[which] > 0 && waitpid(siblings[which], &status, 0)
+			== siblings[which] && WIFEXITED(status)
+			&& WEXITSTATUS(status) == 0, 1,
+			which == 0 ? "the sibling" : "the chrooted sibling");
+	}
+}
+
+
+struct open_how_v0 {
+	uint64_t flags;
+	uint64_t mode;
+	uint64_t resolve;
+};
+#define RESOLVE_NO_XDEV_	0x01
+#define RESOLVE_BENEATH_	0x08
+#define RESOLVE_IN_ROOT_	0x10
+
+
+static long
+openat2_(int dirfd, const char* path, uint64_t flags, uint64_t resolve)
+{
+#ifndef SYS_openat2
+#define SYS_openat2 437
+#endif
+	struct open_how_v0 how = { flags, 0, resolve };
+	return call(syscall(SYS_openat2, dirfd, path, &how, sizeof(how)));
+}
+
+
+static long
+close_result(long fd)
+{
+	if (fd >= 0) {
+		close((int)fd);
+		return 0;
+	}
+	return fd;
+}
+
+
+/*!	Finding 4: /proc's magic links (cwd, root, exe, fd/<n>) are not
+	followed by a scoped walk (RESOLVE_BENEATH, RESOLVE_IN_ROOT) nor out of
+	the /proc mount with RESOLVE_NO_XDEV: EXDEV, as Linux's nd_jump_link().
+*/
+static void
+proclinkscope_inside(void)
+{
+	cexpect(enter_namespace(), 0, "enter");
+	cexpect(call(chdir(P("src"))), 0, "chdir src");
+	int proc = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	cexpect(proc >= 0, 1, "open /proc");
+	int file = open(P("src/f"), O_RDONLY | O_CLOEXEC);
+	char fdPath[32];
+	snprintf(fdPath, sizeof(fdPath), "self/fd/%d", file);
+	static const struct {
+		const char*	path;
+		uint64_t	resolve;
+		const char*	what;
+	} kCases[] = {
+		{ "self/cwd/f", RESOLVE_NO_XDEV_, "NO_XDEV through self/cwd" },
+		{ "self/cwd/f", RESOLVE_BENEATH_, "BENEATH through self/cwd" },
+		{ "self/cwd/f", RESOLVE_IN_ROOT_, "IN_ROOT through self/cwd" },
+		{ "self/root/proc", RESOLVE_NO_XDEV_, "NO_XDEV through self/root" },
+		{ "self/cwd", RESOLVE_NO_XDEV_, "NO_XDEV at self/cwd" },
+		{ NULL, RESOLVE_NO_XDEV_, "NO_XDEV at self/fd/N" },
+		{ NULL, RESOLVE_BENEATH_, "BENEATH at self/fd/N" },
+	};
+	for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); i++) {
+		cexpect(openat2_(proc, kCases[i].path != NULL ? kCases[i].path
+			: fdPath, O_RDONLY, kCases[i].resolve), -EXDEV, kCases[i].what);
+	}
+	// without those flags they are followed
+	cexpect(close_result(openat2_(proc, "self/cwd/f", O_RDONLY, 0)), 0,
+		"self/cwd/f");
+	cexpect(close_result(openat2_(proc, fdPath, O_RDONLY, 0)), 0,
+		"self/fd/N");
+	close(file);
+	close(proc);
+}
+
+
+static volatile int sRaceStop;
+static void* volatile sRaceAddress;
+static volatile long sRaceExecutable;
+
+
+static void*
+mprotect_racer(void* /*unused*/)
+{
+	while (!sRaceStop) {
+		if (mprotect(sRaceAddress, 4096, PROT_READ | PROT_EXEC) == 0)
+			sRaceExecutable++;
+	}
+	return NULL;
+}
+
+
+/*!	Finding 3: a mapping of a noexec file can never be made executable,
+	not even by another thread's mprotect() while mmap() is still running
+	(the area is created without B_EXECUTE_AREA in its maximum protection).
+	A race: best effort, it may miss the window on old code.
+*/
+static void
+noexecrace_inside(void)
+{
+	cexpect(enter_namespace(), 0, "enter");
+	cexpect(call(mount("tmpfs", P("mnt"), "tmpfs", MS_NOEXEC, NULL)), 0,
+		"tmpfs noexec");
+	cexpect(write_file(P("mnt/code"), "\xc3\xc3\xc3\xc3"), 0, "write");
+	int fd = open(P("mnt/code"), O_RDONLY | O_CLOEXEC);
+	void* map = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+	cexpect(map != MAP_FAILED, 1, "mmap PROT_READ");
+	if (map == MAP_FAILED)
+		return;
+	sRaceAddress = map;
+	pthread_t thread;
+	cexpect(pthread_create(&thread, NULL, mprotect_racer, NULL), 0,
+		"thread");
+	int bad = 0;
+	struct timespec start, now;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	do {
+		for (int i = 0; i < 100; i++) {
+			void* again = mmap(map, 4096, PROT_READ, MAP_PRIVATE | MAP_FIXED,
+				fd, 0);
+			if (again != map)
+				bad++;
+		}
+		clock_gettime(CLOCK_MONOTONIC, &now);
+	} while (now.tv_sec - start.tv_sec < 2);
+	sRaceStop = 1;
+	pthread_join(thread, NULL);
+	cexpect(bad, 0, "MAP_FIXED again");
+	cexpect(sRaceExecutable, 0, "mprotect +PROT_EXEC during mmap()");
+	cexpect(call(mprotect(map, 4096, PROT_READ | PROT_EXEC)), -EACCES,
+		"mprotect +PROT_EXEC after");
+	munmap(map, 4096);
+	close(fd);
+}
+
+
 // #pragma mark - main
 
 
@@ -1470,6 +1798,14 @@ main(int argc, char** argv)
 		run_part("noexec", noexec_inside);
 	if (wanted("move"))
 		run_part("move", move_inside);
+	if (wanted("tmpfsmeta"))
+		run_part("tmpfsmeta", tmpfsmeta_inside);
+	if (wanted("pivotsibling"))
+		run_part("pivotsibling", pivotsibling_inside);
+	if (wanted("proclinkscope"))
+		run_part("proclinkscope", proclinkscope_inside);
+	if (wanted("noexecrace"))
+		run_part("noexecrace", noexecrace_inside);
 
 	remove_tree();
 	if (sFailures == 0)
