@@ -465,14 +465,72 @@ static struct fd_ops sFileOps = {
 };
 
 // Renga (R5): a descriptor that refers to a vnode without opening it, as
-// Linux's O_PATH: no read, write, seek or ioctl; stat works. For a foreign
-// personality's O_PATH open of a file whose open would act (a device: the
-// tty driver refuses /dev/tty without a controlling terminal). See
-// vfs_open_vnode_path().
+// Linux's O_PATH: read, write, seek, ioctl and fcntl(F_SETFL) are
+// B_FILE_ERROR (EBADF); stat works. For a foreign personality's O_PATH
+// open of a file whose open would act (a device: the tty driver refuses
+// /dev/tty without a controlling terminal). See vfs_open_vnode_path().
+// PR #108 review: such a descriptor has no cookie, so fd_vnode() never
+// returns its vnode (no file system hook may run for it: F_SETFL reached
+// devfs_set_flags() with a NULL cookie, a kernel crash);
+// vfs_get_vnode_from_path_fd() is its accessor.
 static status_t
 path_close(struct file_descriptor* descriptor)
 {
 	return B_OK;
+}
+
+
+static status_t
+path_read(struct file_descriptor* descriptor, off_t pos, void* buffer,
+	size_t* length)
+{
+	return B_FILE_ERROR;
+}
+
+
+static status_t
+path_write(struct file_descriptor* descriptor, off_t pos, const void* buffer,
+	size_t* length)
+{
+	return B_FILE_ERROR;
+}
+
+
+static ssize_t
+path_readv(struct file_descriptor* descriptor, off_t pos,
+	const struct iovec* vecs, int count)
+{
+	return B_FILE_ERROR;
+}
+
+
+static ssize_t
+path_writev(struct file_descriptor* descriptor, off_t pos,
+	const struct iovec* vecs, int count)
+{
+	return B_FILE_ERROR;
+}
+
+
+static off_t
+path_seek(struct file_descriptor* descriptor, off_t pos, int seekType)
+{
+	return B_FILE_ERROR;
+}
+
+
+static status_t
+path_ioctl(struct file_descriptor* descriptor, ulong op, void* buffer,
+	size_t length)
+{
+	return B_FILE_ERROR;
+}
+
+
+static status_t
+path_set_flags(struct file_descriptor* descriptor, int flags)
+{
+	return B_FILE_ERROR;
 }
 
 
@@ -487,11 +545,13 @@ path_free_fd(struct file_descriptor* descriptor)
 static struct fd_ops sPathOps = {
 	path_close,
 	path_free_fd,
-	NULL, NULL,	// read(), write()
-	NULL, NULL,	// readv(), writev()
-	NULL,		// seek()
-	NULL,		// ioctl()
-	NULL,		// set_flags()
+	path_read,
+	path_write,
+	path_readv,
+	path_writev,
+	path_seek,
+	path_ioctl,
+	path_set_flags,
 	NULL,		// select()
 	NULL,		// deselect()
 	NULL,		// read_dir()
@@ -3171,8 +3231,7 @@ fd_vnode(struct file_descriptor* descriptor)
 	if (descriptor->ops == &sFileOps
 			|| descriptor->ops == &sDirectoryOps
 			|| descriptor->ops == &sAttributeOps
-			|| descriptor->ops == &sAttributeDirectoryOps
-			|| descriptor->ops == &sPathOps)
+			|| descriptor->ops == &sAttributeDirectoryOps)
 		return descriptor->u.vnode;
 
 	return NULL;
@@ -9955,6 +10014,30 @@ vfs_open_vnode_any(struct vnode* vnode, int openMode, bool kernel)
 
 
 //!	readlink() of  vnode itself.
+/*!	Renga (PR #108 review): the vnode of descriptor \a fd, a regular one
+	(fd_vnode()) or a path descriptor (sPathOps), with a reference. Only
+	for a foreign personality's fd links (Renguin's /proc/self/fd/<n>):
+	everything else sees no vnode for a path descriptor.
+*/
+status_t
+vfs_get_vnode_from_path_fd(int fd, bool kernel, struct vnode** _vnode)
+{
+	struct file_descriptor* descriptor
+		= get_fd(get_current_io_context(kernel), fd);
+	if (descriptor == NULL)
+		return B_FILE_ERROR;
+	struct vnode* vnode = descriptor->ops == &sPathOps
+		? descriptor->u.vnode : fd_vnode(descriptor);
+	if (vnode != NULL)
+		inc_vnode_ref_count(vnode);
+	put_fd(descriptor);
+	if (vnode == NULL)
+		return B_FILE_ERROR;
+	*_vnode = vnode;
+	return B_OK;
+}
+
+
 /*!	Renga (R5): a descriptor of \a vnode that does not open it (Linux's
 	O_PATH; sPathOps). Only O_CLOEXEC of \a openMode is used. Returns the
 	descriptor or an error.

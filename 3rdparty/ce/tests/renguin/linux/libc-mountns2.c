@@ -1441,14 +1441,14 @@ bwrap_bind(const char* source, const char* destination, const char* want)
 
 	static char below[256][512];
 	int belowCount = 0;
-	snprintf(what, sizeof(what), "%s in mountinfo", resolved);
+	snprintf(what, sizeof(what), "%.500s in mountinfo", resolved);
 	cexpect(bwrap_mountinfo(resolved, below, 256, &belowCount), 1, what);
-	snprintf(what, sizeof(what), "%s read-only", resolved);
+	snprintf(what, sizeof(what), "%.500s read-only", resolved);
 	cexpect(remount_keep(resolved, MS_RDONLY | MS_NOSUID), 0, what);
 	for (int i = 0; i < belowCount; i++) {
 		long result = remount_keep(below[i], MS_RDONLY | MS_NOSUID);
 		if (result != 0 && result != -EACCES) {
-			snprintf(what, sizeof(what), "%s (below) read-only", below[i]);
+			snprintf(what, sizeof(what), "%.500s (below) read-only", below[i]);
 			cexpect(result, 0, what);
 		}
 	}

@@ -89,6 +89,7 @@ alloc_fd(void)
 	descriptor->open_mode = 0;
 	descriptor->pos = -1;
 	descriptor->epoll_items = NULL;
+	descriptor->personality_record = NULL;
 
 	return descriptor;
 }
@@ -195,6 +196,7 @@ put_fd(struct file_descriptor* descriptor)
 		// free the underlying object
 		if (descriptor->ops != NULL && descriptor->ops->fd_free != NULL)
 			descriptor->ops->fd_free(descriptor);
+		free(descriptor->personality_record);	// Renga (PR #108 review)
 
 		object_cache_free(sFileDescriptorCache, descriptor, 0);
 	} else if ((descriptor->open_mode & O_DISCONNECTED) != 0

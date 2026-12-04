@@ -989,6 +989,7 @@ void		renguin_ns_note_fd_path(int fd, const char* path,
 				int32 mountID);
 bool		renguin_ns_fd_path(int fd, char* buffer, size_t size);
 int			renguin_proc_fd_of(const char* procPath);
+void		renguin_netns_ports_purge(uint32 namespaceInode);
 bool		renguin_proc_fd_generated(const char* procPath, char* generated,
 				size_t size);
 status_t	renguin_ns_proc_path(const char* procPath, char* buffer,
