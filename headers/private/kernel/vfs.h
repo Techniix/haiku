@@ -139,10 +139,18 @@ status_t	vfs_access_vnode(struct vnode* vnode, int mode);
 status_t	vfs_write_stat_vnode(struct vnode* vnode, const struct stat* stat,
 				int statMask);
 status_t	vfs_set_root_vnode(struct vnode* vnode);
+status_t	vfs_replace_team_dirs(team_id team, struct vnode* from,
+				struct vnode* to, bool* _cwdMoved);
+				/* Renga (R3b): pivot_root()'s chroot_fs_refs() */
 status_t	vfs_create_special_node_at(struct vnode* directory,
 				const char* name, fs_vnode* subVnode, mode_t mode,
 				uint32 flags, fs_vnode* _superVnode,
 				struct vnode** _createdVnode);
+/* Renga (batch 17, R3b): volumes no path reaches (Renguin's tmpfs, devpts
+   and mqueue mounts) */
+status_t	vfs_mount_detached(const char* fsName, const char* args,
+				dev_t* _device, struct vnode** _root);
+status_t	vfs_unmount_detached(dev_t device);
 status_t	vfs_get_file_map(struct vnode *vnode, off_t offset, size_t size,
 				struct file_io_vec *vecs, size_t *_count);
 status_t	vfs_get_fs_node_from_path(fs_volume *volume, const char *path,

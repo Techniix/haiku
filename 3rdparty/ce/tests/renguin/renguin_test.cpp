@@ -146,6 +146,7 @@
 
 #include <FindDirectory.h>
 #include <fs_info.h>
+#include <fs_volume.h>
 #include <OS.h>
 #include <Path.h>
 #include <debugger.h>
@@ -2737,6 +2738,67 @@ run_ia32_native_checks()
 }
 
 
+/*!	batch 17 (R3b review): truncate() and ftruncate() to a negative size on a
+	ramfs mounted with size= (as Renguin's tmpfs) fail with EINVAL and leave
+	the file and the free space as they were; the limit still holds after.
+*/
+static void
+ramfs_negative_size()
+{
+	const char* kDir = "/tmp/renga-ramfs-negsize";
+	const char* kFile = "/tmp/renga-ramfs-negsize/f";
+	mkdir(kDir, 0755);
+	dev_t device = fs_mount_volume(kDir, NULL, "ramfs", 0, "size=1048576");
+	if (device < 0) {
+		report("ramfs.negative_size", false, "mount: %s", strerror(device));
+		rmdir(kDir);
+		return;
+	}
+	static char chunk[65536];
+	memset(chunk, 'x', sizeof(chunk));
+	int fd = open(kFile, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+	for (int i = 0; fd >= 0 && i < 8; i++) {
+		if (write(fd, chunk, sizeof(chunk)) != (ssize_t)sizeof(chunk))
+			break;
+	}
+	fs_info before, after;
+	bool infoBefore = fs_stat_dev(device, &before) == 0;
+	int byPath = truncate(kFile, -1) == 0 ? 0 : errno;
+	int byFD = ftruncate(fd, -4096) == 0 ? 0 : errno;
+	struct stat st;
+	off_t size = fstat(fd, &st) == 0 ? st.st_size : -2;
+	bool infoAfter = fs_stat_dev(device, &after) == 0;
+	// the limit still holds: 1 MiB more does not fit next to 512 KiB
+	long written = 0;
+	int full = 0;
+	lseek(fd, 0, SEEK_END);
+	for (int i = 0; fd >= 0 && i < 16; i++) {
+		ssize_t bytes = write(fd, chunk, sizeof(chunk));
+		if (bytes < 0) {
+			full = errno;
+			break;
+		}
+		written += bytes;
+	}
+	if (fd >= 0)
+		close(fd);
+	unlink(kFile);
+	fs_unmount_volume(kDir, 0);
+	rmdir(kDir);
+	bool sameFree = infoBefore && infoAfter
+		&& before.free_blocks == after.free_blocks;
+	report("ramfs.negative_size", byPath == EINVAL && byFD == EINVAL
+			&& size == 524288 && sameFree && full == ENOSPC
+			&& written <= 524288,
+		"truncate(-1) %s, ftruncate(-4096) %s, size %lld, free blocks "
+		"%lld then %lld, then %ld more bytes written (%s)",
+		strerror(byPath), strerror(byFD), (long long)size,
+		infoBefore ? (long long)before.free_blocks : -1LL,
+		infoAfter ? (long long)after.free_blocks : -1LL, written,
+		strerror(full));
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -2849,6 +2911,12 @@ main(int argc, char** argv)
 			&& attributes.find("text/x-renguin") != std::string::npos,
 		"%s", one_line(attributes).c_str());
 	run("rm -f /tmp/renguin-xattr-native");
+
+	// batch 17 (R3b review): a negative size written to a ramfs file with a
+	// size limit (Renguin's tmpfs volumes) is refused and changes nothing;
+	// before, DataContainer::Resize() gave back charges never taken, so the
+	// limit stopped holding
+	ramfs_negative_size();
 
 	// batch 17 (R1c): libc-seccomp-tsync's logname part ran a program named
 	// "rg-<ESC>[7m-\-<0x01>" under a LOG filter for getppid; the kernel's

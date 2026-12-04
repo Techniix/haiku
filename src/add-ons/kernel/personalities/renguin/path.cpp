@@ -991,11 +991,19 @@ renguin_sys_chroot(uint64 userPath)
 	renguin_team* data = renguin_current_team();
 	if (data == NULL)
 		return -LX_EPERM;
-	// R3a: inside a mount namespace, chroot() needs the namespace's
-	// CAP_SYS_CHROOT and a root by vnode: R3b's chroot rule (section 4.3).
-	// Refused until then rather than done by host path.
+	// R3b: inside a mount namespace, chroot() needs CAP_SYS_CHROOT in the
+	// team's user namespace and sets a root position by vnode (section
+	// 4.3, the chroot privilege rule)
 	if (renguin_ns_active())
+		return renguin_ns_chroot(userPath);
+	// in the first table inside a user namespace too (Chromium's
+	// sandbox): the namespace's CAP_SYS_CHROOT, as on Linux; only the
+	// first user namespace's teams keep the unprivileged chroot() of
+	// batch 14 (a deviation, section 4.3)
+	if (data->userns != NULL
+		&& !renguin_userns_capable(18 /* CAP_SYS_CHROOT */, data->userns)) {
 		return -LX_EPERM;
+	}
 	char* buffers = (char*)malloc(B_PATH_NAME_LENGTH * 2);
 	if (buffers == NULL)
 		return -LX_ENOMEM;

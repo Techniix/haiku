@@ -177,10 +177,10 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		return -LX_EBADF;
 	// R3a: a file opened through a noexec mount is not mapped executable
 	// (Linux's do_mmap(): path_noexec() gives EPERM)
-	if (!anonymous && (prot & LX_PROT_EXEC) != 0
-		&& (renguin_fd_mount_flags((int)fd) & RENGUIN_MNT_NOEXEC) != 0) {
+	const bool noexec = !anonymous
+		&& (renguin_fd_mount_flags((int)fd) & RENGUIN_MNT_NOEXEC) != 0;
+	if (noexec && (prot & LX_PROT_EXEC) != 0)
 		return -LX_EPERM;
-	}
 
 	// Address placement.
 	bool fixed = (flags & LX_MAP_FIXED) != 0;
@@ -255,11 +255,18 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		}
 
 		uint32 mapping = shared ? REGION_NO_PRIVATE_MAP : REGION_PRIVATE_MAP;
-		area = vm_map_file(team, kMmapAreaName, &address, addressSpec, size,
+		// R3b: a noexec file's mapping may not become executable later
+		// either, by mprotect() (EACCES, Linux's VM_MAYEXEC); the area is
+		// created so (security review: not changed after it is published,
+		// when another thread's mprotect() could come first)
+		area_id (*map)(team_id, const char*, void**, uint32, addr_t, uint32,
+			uint32, bool, int, off_t)
+			= noexec ? vm_map_file_deny_execute : vm_map_file;
+		area = map(team, kMmapAreaName, &address, addressSpec, size,
 			protection, mapping, false, kernelFD, offset);
 		if (area < 0 && addressSpec == B_BASE_ADDRESS) {
 			address = NULL;
-			area = vm_map_file(team, kMmapAreaName, &address,
+			area = map(team, kMmapAreaName, &address,
 				B_RANDOMIZED_ANY_ADDRESS, size, protection, mapping, false,
 				kernelFD, offset);
 		}

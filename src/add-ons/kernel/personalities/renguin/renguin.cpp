@@ -31,10 +31,12 @@ std_ops(int32 op, ...)
 			if (status != B_OK)
 				return status;
 			renguin_procfs_init();
+			renguin_fs_instances_init();
 			dprintf("renguin: Linux x86-64 personality loaded\n");
 			return B_OK;
 		}
 		case B_MODULE_UNINIT:
+			renguin_fs_instances_uninit();
 			renguin_futex_uninit();
 			return B_OK;
 		default:

@@ -121,6 +121,12 @@ programs += [ RenguinLinuxProgram libc-userns : libc-userns.c : libc
 # (docs/design/renguin-security-model.md section 4.3).
 programs += [ RenguinLinuxProgram libc-mountns : libc-mountns.c : libc
 	: -static -pthread ] ;
+# batch 17 (R3b): tmpfs, proc, devpts and mqueue mounts, pivot_root(),
+# MS_MOVE, chroot() inside a namespace, mount_too_revealing(), descriptors
+# from before unshare(), and a bubblewrap-like sandbox end to end
+# (docs/design/renguin-security-model.md section 4.3).
+programs += [ RenguinLinuxProgram libc-mountns2 : libc-mountns2.c : libc
+	: -static -pthread ] ;
 # libseccomp's own live tests, run as its tests/regression does (R1c,
 # security model section 8; root/build-libseccomp-tests.sh builds them).
 programs += [ RenguinLinuxProgram libseccomp-live : libseccomp-live.c : libc

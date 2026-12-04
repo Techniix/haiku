@@ -369,6 +369,15 @@ statfs_device(dev_t device, uint64 buffer, uint64 mountFlags = 0)
 	linux_statfs out;
 	memset(&out, 0, sizeof(out));
 	out.f_type = fs_type_magic(info.fsh_name);
+	// R3b: a mount namespace's devpts and mqueue (ramfs volumes)
+	switch (renguin_fs_kind_of_device(device)) {
+		case RENGUIN_FS_DEVPTS:
+			out.f_type = 0x1cd1;		// DEVPTS_SUPER_MAGIC
+			break;
+		case RENGUIN_FS_MQUEUE:
+			out.f_type = 0x19800202;	// MQUEUE_MAGIC
+			break;
+	}
 	out.f_bsize = info.block_size;
 	out.f_frsize = info.block_size;
 	out.f_blocks = info.total_blocks;
@@ -411,8 +420,11 @@ static uint64
 statfs_flags(uint32 mountFlags, bool inNamespace)
 {
 	uint64 flags = 0;
-	if ((mountFlags & RENGUIN_MNT_RDONLY) != 0)
+	if ((mountFlags & (RENGUIN_MNT_RDONLY | RENGUIN_MNT_NOCREATE))
+			== RENGUIN_MNT_RDONLY) {
+		// (R3b: devpts and mqueue only refuse new names; they are rw)
 		flags |= LX_ST_RDONLY;
+	}
 	if ((mountFlags & RENGUIN_MNT_NOSUID) != 0)
 		flags |= 0x0002;
 	if ((mountFlags & RENGUIN_MNT_NODEV) != 0)
@@ -847,7 +859,7 @@ link_in_namespace(int oldDirFD, uint64 oldPath, int newDirFD,
 	if (from.dir_mount_id != to.dir_mount_id)
 		return -LX_EXDEV;
 	if ((to.dir_flags & RENGUIN_MNT_RDONLY) != 0)
-		return -LX_EROFS;
+		return renguin_ns_rofs_error(to.dir_flags);
 	if (to.vnode != NULL || to.leaf_mounted)
 		return -LX_EEXIST;
 
@@ -990,7 +1002,7 @@ create_in_namespace(int dirfd, uint64 path, const char* linkTarget,
 	else if (found.dir == NULL)
 		result = -LX_ENOENT;
 	else if ((found.dir_flags & RENGUIN_MNT_RDONLY) != 0)
-		result = -LX_EROFS;
+		result = renguin_ns_rofs_error(found.dir_flags);
 	else {
 		if (linkTarget == NULL) {
 			// a FIFO: a special node made in the directory itself

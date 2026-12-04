@@ -36,6 +36,7 @@ public:
 							 size_t *bytesWritten);
 
 private:
+	status_t _Resize(off_t newSize);
 	inline bool _RequiresCacheMode(size_t size);
 	inline bool _IsCacheMode() const;
 	status_t _SwitchToCacheMode();

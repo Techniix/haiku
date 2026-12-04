@@ -25,6 +25,8 @@ public:
 
 private:
 	String	fLinkedPath;
+	off_t	fCharged;	// Renga (R3b security review): the target's bytes
+						// charged to the volume
 };
 
 #endif	// SYMLINK_H

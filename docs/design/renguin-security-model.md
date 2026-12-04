@@ -619,8 +619,11 @@ implement, fails with `EINVAL`.
   - **Deviation:** a vnode under no mount of the table (a descriptor opened before `unshare()`, or
     received from another namespace) is its own root for `..`: the walk goes down from it, never up.
     Linux lets it walk up its own namespace's tree; failing closed keeps a descriptor from one
-    namespace from leading a team out of another. What such a walk finds is treated as on a
-    read-only, `nosuid`, `nodev`, `noexec` mount (rule 2.1; security review of R3a).
+    namespace from leading a team out of another. What such a walk finds has the flags of the
+    mount the descriptor (or working directory) was opened through when a namespace's walk opened
+    it; otherwise it came from the first table and has the first table's flags (rw; `/dev`
+    `nosuid`), as on Linux. **R3b** decided this (below, "Descriptors opened before `unshare()`");
+    the security review of R3a had made such walks read-only, `nosuid`, `nodev` and `noexec`.
   - **Deviation:** a starting vnode that two mounts show (one directory bound twice) is taken in the
     newest mount whose root is nearest; Linux knows the mount from the descriptor. Either way the
     walk stays in the table. **Security review of R3a:** the flags are not guessed: a walk from a
@@ -738,17 +741,71 @@ itself is cleared), and a bind without `MS_REC` of a tree with a locked mount be
 `MS_NODEV`, `MS_NOEXEC` and the atime flags, `MS_PRIVATE` and `MS_SLAVE` (no-ops: every mount is
 private), `umount2()` with `MNT_DETACH` and `UMOUNT_NOFOLLOW`, `/proc/<pid>/mountinfo` and
 `mounts`, `statfs()` flags, `/proc/<pid>/ns/mnt` and `setns()` into it, `openat2()`. Refused until
-R3b: new file systems (`ENODEV`), `MS_MOVE` (`EINVAL`), `pivot_root()`, and `chroot()` inside a
-namespace (`EPERM`). **Deviations:** `MS_SHARED` and `MS_UNBINDABLE` are `EINVAL` (Linux accepts
+R3b (done there, below): new file systems (`ENODEV`), `MS_MOVE` (`EINVAL`), `pivot_root()`, and
+`chroot()` inside a namespace (`EPERM`). **Deviations:** `MS_SHARED` and `MS_UNBINDABLE` are `EINVAL` (Linux accepts
 them); `mount()` in the first table is `EPERM` for every caller (it is Haiku's tree);
 `umount2()` without `MNT_DETACH` is `EBUSY` only for a mount with mounts on it (Renguin does not
 count open files in a mount); `MNT_FORCE` is `EPERM`; mountinfo shows a mount at the path it was
-made at, not recomputed after a rename; `unshare(CLONE_NEWNS)` from a multi-threaded team is
+made at, not recomputed after a rename (R3b rewrites the paths for `pivot_root()` and `MS_MOVE`); `unshare(CLONE_NEWNS)` from a multi-threaded team is
 `EINVAL` (section 7); `/proc/<pid>/exe`, `cwd` and `root` of another team inside a namespace are
 `EACCES` until R7's ptrace check.
 
 **New `proc` mounts.** A user namespace may mount `proc` only if a fully visible `proc` is already
 mounted in its mount namespace (Linux's `mount_too_revealing()`).
+
+**R3b scope** (`mountns.cpp`, `mountfs.cpp`).
+
+- **`tmpfs`**: a volume of Haiku's ramfs that covers no vnode (`vfs_mount_detached()`), so no path
+  of any team reaches it, only the mount tables that hold it. `size=` (bytes, `k`/`m`/`g`, `%` of
+  memory) and `mode=`; `nr_inodes=0`; anything else `EINVAL`. The default size is half the memory,
+  and all of Renguin's tmpfs, devpts and mqueue volumes together are held to half the memory too,
+  each file counting 512 bytes of kernel structures (Linux bounds them by the memory cgroup, which
+  Renga lacks). Security review of R3b: every name (also a hard link's), every attribute (also one
+  with an empty value) with its name, and every symbolic link's target count against `size=` and
+  that budget by their length, and come back when removed; before, `link()` and empty attributes
+  cost nothing, so a loop of them grew the kernel heap without bound. The volume goes with its last mount; while an open file or a working directory is
+  in it, a kernel daemon retries each second.
+- **`proc`** of the team's PID namespace, the one PID view until R4, under `mount_too_revealing()`
+  (Linux 6.1's `mnt_already_visible()`: a whole proc mount without a locked mount on it, whose
+  locked `ro` and atime flags the new mount must not loosen and inherits). Binds of `/proc` and of
+  `/proc` directories, and mounts on `/proc` paths (a tmpfs over `/proc/sys`), are walked like
+  any other mount. **Deviation:** Linux mounts proc only for a user namespace that owns the PID
+  namespace; Renguin, which has no PID namespaces yet, lets any user namespace that may mount do it,
+  under the same visibility rule, so the new mount shows nothing the namespace does not show
+  already. proc's options (`hidepid=`, `subset=`) are `EINVAL`.
+- **`devpts`**: a new instance per mount, as Linux since 4.7. Its ptys are Haiku's; the instance
+  numbers its own from 0, its directory lists only them and `ptmx`, and `TIOCGPTN` answers its
+  number. The instance holds a reference to each master's open file description, so a number can
+  never come to name a pty someone else (a native terminal) opened later; the entry goes when the
+  master is closed. `newinstance`, `ptmxmode=`, `mode=`, `gid=`, `max=` are accepted.
+- **`mqueue`** of the team's IPC namespace: Renguin has no POSIX message queues yet (`mq_open()` is
+  `ENOSYS`), so the directory is empty and nothing can be made in it (`EPERM`).
+- **`pivot_root()`**, Linux 6.1's checks and errors, the root's lock moved to the new root (so the
+  old root can be detached), and the root and working directory of every team of the namespace
+  that were the old root moved to the new root (Linux's `chroot_fs_refs()`; security review of
+  R3b: before, only the caller's, so a sibling whose working directory or `chroot()` root was the
+  old root kept it after the detach, with the flags it was entered with); bubblewrap's
+  `pivot_root(".", ".")` then `umount2(".", MNT_DETACH)`.
+  mountinfo's paths are rewritten for the new root.
+- **`umount2()`** goes onto the newest mount on the place it names, also for `.` (Linux's
+  `LOOKUP_MOUNTPOINT`); `MNT_DETACH` takes the mounts below too, locked ones included, as Linux's
+  `umount_tree()`.
+- **`MS_MOVE`**: `do_move_mount()`'s checks (`EINVAL` for a locked mount, the root, a mount's
+  non-root, a directory onto a file; `ELOOP` below itself); the tree moves with it.
+- **`chroot()` inside a namespace** needs `CAP_SYS_CHROOT` in the team's user namespace and sets a
+  root position by vnode (kept by exec and fork, translated into a copy by `unshare()`, reset by
+  `setns()`). `..` stops there, absolute paths and links and `/proc/self/root` start there; a
+  descriptor or working directory from outside leads out of it, as on Linux, but never out of the
+  namespace's table. `unshare(CLONE_NEWUSER)` of a chrooted team is `EPERM`.
+- **`mprotect()`** adding `PROT_EXEC` to a mapping of a file opened through a `noexec` mount is
+  `EACCES` (the area's maximum protection lacks `B_EXECUTE_AREA`), as Linux's `VM_MAYEXEC`.
+  Security review of R3b: the area is created so (`vm_map_file_deny_execute()`); before, the bit was
+  dropped after `mmap()` had made it, and another thread's `mprotect()` in between succeeded.
+- The team's own `/proc/<pid>/exe`, `cwd` and `root` are followed in the middle of a path by vnode
+  (`/proc/self/root/...`); `root` is the team's root position itself, so `..` stays there.
+  Security review of R3b: as Linux's `nd_jump_link()`, no magic link (these, `fd/<n>`, `ns/*`,
+  `map_files/*`) is followed by an `openat2()` walk with `RESOLVE_BENEATH` or `RESOLVE_IN_ROOT`, nor
+  with `RESOLVE_NO_XDEV` (its object is never in the `/proc` mount): `EXDEV`.
 
 **Read-only binds** refuse every write route with `EROFS`:
 
@@ -767,27 +824,49 @@ mounted in its mount namespace (Linux's `mount_too_revealing()`).
   `fremovexattr`, and reopening through `/proc/self/fd/<n>` for writing (R3a).
 - **Other flags (R3a):** a `noexec` mount refuses `execve()` and `#!` interpreters (`EACCES`) and
   executable mappings (`EPERM`); `nosuid` makes exec ignore set-id bits; `nodev` refuses opening
-  devices (`EACCES`). **Open (R3b):** `mprotect()` adding `PROT_EXEC` to a mapping of a `noexec`
-  file is not refused yet.
+  devices (`EACCES`). **R3b:** `mprotect()` adding `PROT_EXEC` to a mapping of a `noexec`
+  file is `EACCES`.
 
 **Descriptors opened before `unshare()` or `pivot_root()`** stay usable, as on Linux. bubblewrap
 closes the ones it must not pass on.
 
-**Caveat until R3b and R5 (security review of R3a).** A new namespace's table is a copy of the first
-table's view, so it contains Haiku's whole `/boot`, writable, and the Linux root is a directory inside
-it. A bind made inside the Linux root (a read-only bind, or one that hides a directory) can therefore
-be bypassed through `/boot/<path of the Linux root>/...`, unless `/boot` is masked. Until R3b brings
-`tmpfs`, `pivot_root()` and a fresh root, the bubblewrap shim must mask `/boot` (bind an empty
-directory over it, read-only) in every sandbox it builds. Likewise `/dev` in the copy is Haiku's devfs
-with every device in it, raw disks included, until R5's allowlist (section 6.2); the shim must replace
-it with the nodes the sandbox needs.
+- **Decided in R3b.** Reads, writes, `mmap()`, `fstat()` and the `f*()` calls act on the open file
+  and never depended on the table. A walk from such a descriptor (`*at()`, `fchdir()` then a
+  relative path) that is under no mount of the table takes the descriptor's own flags: those of the
+  mount it was opened through, which every open by a namespace's walk records in the open file
+  description (`RENGUIN_FD_MNT_KNOWN`), or, when there is no record, the first table's, because
+  only the first table opens without one (rw, and `nosuid` for `/dev`). That is Linux's semantics:
+  the descriptor keeps its own mount. It is safe: an unrecorded descriptor is one an unconfined team
+  could already use in full, and a recorded one keeps its restrictions after its mount is
+  detached. What stays a deviation is `..` above the descriptor (it stops there; Linux walks up the
+  descriptor's own namespace's tree, which Renguin does not keep), and a walk down from it does not
+  cross the old namespace's mounts (Haiku's own volumes are crossed, as in every walk).
+- **bubblewrap's sequence works**: it opens `/proc` (`O_PATH`) and its data descriptors (`--file`,
+  `--bind-data`, `--seccomp`, `--args`) before `unshare()`, reads them, and uses the `/proc`
+  descriptor (a `/proc` directory descriptor, which starts in the table's newest whole `/proc`
+  mount) for `self/mountinfo` and the maps while it builds the root. `libc-mountns2`'s `predesc`
+  part checks reads, writes, `fchmod()`, `openat()`, `mkdirat()` and `unlinkat()` from descriptors
+  opened before `unshare()`, after `pivot_root()` and the old root's detach, and that one opened
+  through a read-only bind stays read-only.
+
+**After R3b and until R5.** A new namespace's table is still a copy of the first table's view, as
+Linux copies the parent's tree: it contains Haiku's whole `/boot`, writable, with the Linux root a
+directory inside it, and Haiku's devfs at `/dev`. A sandbox that only binds over parts of that view
+can be bypassed through `/boot/<path of the Linux root>/...`; bubblewrap never does that. It builds
+its root from a tmpfs, binds what the sandbox may see into it, `pivot_root()`s into it and detaches
+the old root (security review of R3a: until R3b the shim had to mask `/boot` itself). No path then
+reaches `/boot` or the old `/dev` (`libc-mountns2`'s `pivot` and `bwrap` parts). Devices bound in
+from the old `/dev` are not yet checked against R5's allowlist (section 6.2): a sandbox that binds a
+raw disk can open it until then. Renga's bwrap shim (batch 14) does not use namespaces at all; R5
+replaces it with bubblewrap.
 
 **The chroot privilege rule.**
 
-- In the first table, `chroot()` stays unprivileged; the batch 14 shim needs that. This is a
-  **deviation**, and it is harmless there: the first table hides nothing, and the batch 14 chroot is
-  a view, not a boundary. A native exec leaves it (section 6.2).
-- Inside a user namespace, `chroot()` needs that namespace's `CAP_SYS_CHROOT`, as on Linux.
+- In the first table and the first user namespace, `chroot()` stays unprivileged; the batch 14 shim
+  needs that. This is a **deviation**, and it is harmless there: the first table hides nothing, and
+  the batch 14 chroot is a view, not a boundary. A native exec leaves it (section 6.2).
+- Inside a user namespace, `chroot()` needs that namespace's `CAP_SYS_CHROOT`, as on Linux (R3b: in
+  the first table too, and inside a mount namespace, where the root is a position by vnode).
 - `no_new_privs` does not prevent `chroot()`, as on Linux.
 
 ### 4.4 PID, network, UTS, IPC and cgroup namespaces (R4)
@@ -1227,7 +1306,7 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | Cost of a walk inside a namespace; volumes under a namespace's mounts | O(depth × mounts); such a volume cannot be unmounted while the namespace exists | Open items of R3a (section 4.3) |
 | `capget()` of another process, inside or into a user namespace | Reads as no capabilities | Another team's sets are not modelled across namespaces; the sets are only reported. Section 4.2 |
 | Attach by a filtered tracer to a less filtered team | Refused | Section 5.1 |
-| `chroot()` in the first table | Unprivileged | Section 4.3 |
+| `chroot()` in the first table | Unprivileged for the first user namespace's teams (R3b: `CAP_SYS_CHROOT` inside any other) | Section 4.3 |
 | `restart_syscall` number | The original number is reissued | Section 6.1; tested both ways in R1c (`restart_block`) |
 | `KILL_THREAD` of the main thread | Ends the whole team with `SIGSYS` | Haiku ends a team with its main thread; Linux ends that thread only and the team when it was the last. Section 3.5 |
 | No SSBD or STIBP without `SPEC_ALLOW` | Entering filter mode changes no speculation control | Linux's `arch_seccomp_spec_mitigate()` forces them for a thread that enters filter mode without `SPEC_ALLOW`, but only when booted with `spec_store_bypass_disable=seccomp` or `spectre_v2_user=seccomp`. Linux 6.1's default (`auto`) is `prctl`, which does not (`arch/x86/kernel/cpu/bugs.c`, checked). Haiku's mitigations are not per thread. Section 3.2 |
@@ -1237,6 +1316,17 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | Strict mode and `RDTSC` | `RDTSC` keeps working | Linux disables it (`TIF_NOTSC`); needs per-thread `CR4.TSD` switching. Section 3.2 |
 | Strict-mode kill of the main thread | Ends the whole team | Haiku ends a team with its main thread; Linux ends that thread only. The parent sees `SIGKILL` either way. Section 3.2 |
 | `NoNewPrivs:`, `Seccomp:` lines of another team's `/proc/<pid>/status` | Left out | Another team's per-thread data can be freed while it is read. Linux does not gate these lines. Section 3.2 |
+| A descriptor's or working directory's mount flags after a remount | The flags of the mount it was opened (or `chdir()`ed) through stay with it as they were then: a remount to rw does not lift them until the next `open()` or `chdir()` through the mount (R3b). A remount to read-only takes effect at once for walks from it inside the table | Linux keeps the mount and reads its flags at each use. Renguin records the flags in the open file description (spare `open_mode` bits); keeping the stricter ones is fail-closed. Section 4.3 |
+| `..` from a descriptor or working directory under no mount of the table | Stays there; the walk down has its own recorded flags, or the first table's (R3b) | Linux walks up the descriptor's own (older) namespace's tree, which Renguin does not keep. Section 4.3 |
+| `proc` mounts in a user namespace without a PID namespace of its own | Allowed under `mount_too_revealing()` (R3b) | Linux needs the user namespace to own the PID namespace; Renguin has none before R4, and the new mount shows only what a visible one already does. Section 4.3 |
+| Creating in an `mqueue` or `devpts` mount | `EPERM` for every name (`open(O_CREAT)` too) | Renguin has no POSIX message queues yet (`mq_open()` is `ENOSYS`); Linux's devpts says `EACCES` for `open(O_CREAT)`. Section 4.3 |
+| devpts modes and owners | Haiku's devfs modes; `ptmxmode=`, `mode=`, `gid=` are accepted and not shown | The ptys are Haiku's devices. Section 4.3 |
+| `tmpfs` size | Counted by file sizes in whole pages (a sparse file counts whole), plus names, attributes and link targets by their length; all of Renguin's tmpfs together are held to half the memory; a remount of a tmpfs's own options is `EPERM` | Linux counts allocated pages, bounds names, links and attributes by `nr_inodes` (which Renguin does not keep: only `nr_inodes=0`), and lets the owner remount `size=`; Renga has no memory cgroup. Section 4.3 |
+| The tmpfs budget | One budget, half the memory, for all of Renguin's tmpfs, devpts and mqueue volumes of every user and sandbox together; one user namespace can use all of it, and the others' new files then get `ENOSPC` | Linux charges each tmpfs page to the memory cgroup of whoever wrote it; Renga has no memory cgroups, and a per-user-namespace share would need the owner carried down to ramfs's accounting (security review of R3b: left for the resource-limit work, not R3). Native programs and the rest of memory are not affected. Section 4.3 |
+| `openat2()` with `RESOLVE_NO_XDEV` through a `/proc` magic link whose object is in the same `/proc` mount (`/proc/self/fd/<n>` of an open `/proc` file) | `EXDEV` | Linux's `nd_jump_link()` refuses only a jump into another mount; Renguin refuses every magic link under `RESOLVE_NO_XDEV` (stricter, fail-closed; `/proc` files opened by Renguin have no vnode to compare). Security review of R3b. Section 4.3 |
+| A devpts slave opened while its master closes | The walk finds `/dev/pts/<n>` and opens Haiku's slave by vnode microseconds later. If in between the master is closed, the entry pruned (once a second, or at the instance's next lookup or `ptmx` open) and the pty taken by another program's `/dev/ptmx` open (a native terminal's included), the open reaches that program's slave and its input and output | Linux's devpts dentry keeps the pty until the open is done. Closing the window means opening the slave through the instance's reference to the master instead of by number, through the walk's result; all three events must fall inside the window. Security review of R3b; until R5's device work. Section 4.3 |
+| `chroot()` inside a namespace to a `/proc` directory, `pivot_root()` with a `/proc` place | `EINVAL` | `/proc` entries have no vnode for a root position (Chromium chroots into `/proc/self/fdinfo/` in the first table, which the batch 14 chroot handles). Section 4.3 |
+| `mount()` and `pivot_root()` in the first table | `EPERM` for every caller | It is Haiku's tree. Section 4.3 |
 
 ## 8. Review and testing obligations
 

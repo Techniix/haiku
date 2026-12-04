@@ -20,7 +20,8 @@
  *  bind        a bind mount is seen inside only: the files of its source at
  *              its target, the target's own files hidden; outside nothing
  *              changes; propagation flags (MS_PRIVATE ok; Renguin-only: a
- *              shared mount EINVAL, a new tmpfs ENODEV until R3b)
+ *              shared mount EINVAL; a file system Renguin does not
+ *              have, ENODEV: new tmpfs mounts are R3b's, libc-mountns2)
  *  rdonly      a read-only bind refuses every write route with EROFS: open
  *              for writing, O_TRUNC, O_CREAT of a new name, truncate,
  *              unlink, rmdir, rename, link, symlink, mknod, mkdir, chmod,
@@ -566,12 +567,13 @@ bind_inside(void)
 	cexpect(bind_mount(P("src/f"), P("target2"), 0), -ENOTDIR, "file on dir");
 	cexpect(bind_mount(P("nonexistent"), P("target2"), 0), -ENOENT, "no source");
 	if (!sHost) {
-		// Renguin-only: shared propagation is refused (section 4.3), new
-		// file systems come with R3b
+		// Renguin-only: shared propagation is refused (section 4.3); a
+		// file system Renguin has no mount of is ENODEV (R3b: tmpfs, proc,
+		// devpts and mqueue are libc-mountns2's)
 		cexpect(call(mount(NULL, P("target"), NULL, MS_SHARED, NULL)),
 			-EINVAL, "MS_SHARED (Renguin)");
-		cexpect(call(mount("none", P("target2"), "tmpfs", 0, NULL)),
-			-ENODEV, "tmpfs (Renguin, R3b)");
+		cexpect(call(mount("none", P("target2"), "ext4", 0, NULL)),
+			-ENODEV, "ext4 (Renguin)");
 	}
 	// tell the parent, then wait for it to look
 	char byte = 1;

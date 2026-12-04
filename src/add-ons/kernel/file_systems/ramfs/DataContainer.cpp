@@ -96,8 +96,18 @@ DataContainer::DataContainer(Volume *volume)
 }
 
 
+//! Renga (batch 17, R3b): the bytes \a size counts against the size limit
+static inline off_t
+charged_size(off_t size)
+{
+	return (size + B_PAGE_SIZE - 1) / B_PAGE_SIZE * B_PAGE_SIZE;
+}
+
+
 DataContainer::~DataContainer()
 {
+	if (fVolume != NULL)
+		fVolume->UnchargeData(charged_size(fSize));
 	if (fCache != NULL) {
 		fCache->Lock();
 		fCache->ReleaseRefAndUnlock();
@@ -133,6 +143,32 @@ status_t
 DataContainer::Resize(off_t newSize)
 {
 //	PRINT("DataContainer::Resize(%lld), fSize: %lld\n", newSize, fSize);
+
+	// Renga (batch 17, R3b review): never negative (ramfs_write_stat()
+	// refuses it; charged_size() of one would give back what was never
+	// charged)
+	if (newSize < 0)
+		return B_BAD_VALUE;
+	// Renga (batch 17, R3b): the volume's size limit
+	const off_t charge = charged_size(newSize) - charged_size(fSize);
+	if (charge > 0) {
+		status_t error = fVolume->ChargeData(charge);
+		if (error != B_OK)
+			return error;
+	}
+	status_t result = _Resize(newSize);
+	if (result != B_OK) {
+		if (charge > 0)
+			fVolume->UnchargeData(charge);
+	} else if (charge < 0)
+		fVolume->UnchargeData(-charge);
+	return result;
+}
+
+
+status_t
+DataContainer::_Resize(off_t newSize)
+{
 
 	if (_RequiresCacheMode(newSize)) {
 		if (newSize < fSize) {

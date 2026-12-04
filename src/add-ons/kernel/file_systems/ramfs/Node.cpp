@@ -5,6 +5,8 @@
 
 #include "Node.h"
 
+#include <string.h>
+
 #include <util/AutoLock.h>
 
 #include "AllocationInfo.h"
@@ -159,6 +161,12 @@ status_t
 Node::CreateAttribute(const char *name, Attribute **_attribute)
 {
 	status_t error = (name && _attribute ? B_OK : B_BAD_VALUE);
+	// Renga (batch 17, R3b security review): the Attribute and its name are
+	// kernel memory however small its value (whose pages DataContainer
+	// charges): they count against the volume's limits too
+	const off_t cost = name != NULL ? _AttributeCharge(name) : 0;
+	if (error == B_OK)
+		error = fVolume->ChargeMeta(cost);
 	if (error == B_OK) {
 		// create attribute
 		Attribute *attribute = new(nothrow) Attribute(fVolume, NULL, name);
@@ -174,8 +182,19 @@ Node::CreateAttribute(const char *name, Attribute **_attribute)
 				delete attribute;
 		} else
 			SET_ERROR(error, B_NO_MEMORY);
+		if (error != B_OK)
+			fVolume->UnchargeData(cost);
 	}
 	return error;
+}
+
+
+//! Renga (batch 17, R3b security review): what CreateAttribute() charges
+off_t
+Node::_AttributeCharge(const char *name)
+{
+	return (off_t)sizeof(Attribute) + strlen(name) + 1
+		+ Volume::kMetaOverhead;
 }
 
 
@@ -183,8 +202,11 @@ status_t
 Node::DeleteAttribute(Attribute *attribute)
 {
 	status_t error = RemoveAttribute(attribute);
-	if (error == B_OK)
+	if (error == B_OK) {
+		const off_t cost = _AttributeCharge(attribute->GetName());
 		delete attribute;
+		fVolume->UnchargeData(cost);
+	}
 	return error;
 }
 

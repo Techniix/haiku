@@ -3,6 +3,8 @@
  * All rights reserved. Distributed under the terms of the MIT license.
  */
 
+#include <string.h>
+
 #include "AllocationInfo.h"
 #include "DebugSupport.h"
 #include "Directory.h"
@@ -148,11 +150,28 @@ Directory::AddEntry(Entry *entry)
 	return error;
 }
 
+// EntryCharge
+/*!	Renga (batch 17, R3b security review): what an entry named \a name
+	costs: the Entry, its name, and its nodes in the volume's tables and
+	the name index. Charged as data, so that link() (a name for an
+	existing node) cannot fill kernel memory past a size-limited volume.
+*/
+off_t
+Directory::EntryCharge(const char *name)
+{
+	return (off_t)sizeof(Entry) + (name != NULL ? strlen(name) + 1 : 0)
+		+ Volume::kMetaOverhead;
+}
+
 // CreateEntry
 status_t
-Directory::CreateEntry(Node *node, const char *name, Entry **_entry)
+Directory::CreateEntry(Node *node, const char *name, Entry **_entry,
+	int charge)
 {
-	status_t error = (node ? B_OK : B_BAD_VALUE);
+	status_t error = (node && name ? B_OK : B_BAD_VALUE);
+	const off_t cost = name != NULL ? EntryCharge(name) : 0;
+	if (error == B_OK)
+		error = GetVolume()->ChargeMeta(cost, charge == CHARGE_ENTRY_FORCED);
 	if (error == B_OK) {
 		// create an entry
 		Entry *entry = new(nothrow) Entry(name);
@@ -178,6 +197,8 @@ Directory::CreateEntry(Node *node, const char *name, Entry **_entry)
 				delete entry;
 		} else
 			SET_ERROR(error, B_NO_MEMORY);
+		if (error != B_OK)
+			GetVolume()->UnchargeData(cost);
 	}
 	return error;
 }
@@ -231,9 +252,11 @@ Directory::DeleteEntry(Entry *entry)
 	status_t error = RemoveEntry(entry);
 	if (error == B_OK) {
 		error = entry->Unlink();
-		if (error == B_OK)
+		if (error == B_OK) {
+			// Renga (batch 17, R3b security review): CreateEntry()'s charge
+			GetVolume()->UnchargeData(EntryCharge(entry->GetName()));
 			delete entry;
-		else {
+		} else {
 			FATAL("Failed to Unlink() entry %p from node %" B_PRIdINO "!\n", entry,
 				   entry->GetNode()->GetID());
 			AddEntry(entry);

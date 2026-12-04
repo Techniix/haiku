@@ -75,14 +75,61 @@ static const bigtime_t kNotificationInterval = 1000000LL;
 
 static status_t
 ramfs_mount(fs_volume* _volume, const char* /*device*/, uint32 flags,
-	const char* /*args*/, ino_t* _rootID)
+	const char* args, ino_t* _rootID)
 {
 	FUNCTION_START();
-	// parameters are ignored for now
 
 	// fail, if read-only mounting is requested
 	if (flags & B_MOUNT_READ_ONLY)
 		return B_BAD_VALUE;
+
+	// Renga (batch 17, R3b): "size=<bytes>" limits the data the volume holds,
+	// "group=<bytes>" counts it (and "node_charge=<bytes>" per node) against
+	// one limit shared by all volumes mounted with it, and "mode=<octal>" is
+	// its root directory's mode (Renguin's tmpfs, devpts and mqueue mounts
+	// pass them). Any other parameter is refused.
+	off_t sizeLimit = 0;
+	off_t groupLimit = 0;
+	off_t nodeCharge = 0;
+	mode_t rootMode = 0;
+	if (args != NULL) {
+		const char* p = args;
+		while (*p != '\0') {
+			while (*p == ',' || *p == ' ')
+				p++;
+			if (*p == '\0')
+				break;
+			char* end;
+			if (strncmp(p, "size=", 5) == 0) {
+				unsigned long long value = strtoull(p + 5, &end, 10);
+				if (end == p + 5)
+					return B_BAD_VALUE;
+				sizeLimit = (off_t)value;
+			} else if (strncmp(p, "group=", 6) == 0) {
+				// counted with every other volume mounted with group= too,
+				// against this limit (bytes)
+				unsigned long long value = strtoull(p + 6, &end, 10);
+				if (end == p + 6 || value == 0)
+					return B_BAD_VALUE;
+				groupLimit = (off_t)value;
+			} else if (strncmp(p, "node_charge=", 12) == 0) {
+				// bytes each node counts in the group
+				unsigned long long value = strtoull(p + 12, &end, 10);
+				if (end == p + 12)
+					return B_BAD_VALUE;
+				nodeCharge = (off_t)value;
+			} else if (strncmp(p, "mode=", 5) == 0) {
+				unsigned long value = strtoul(p + 5, &end, 8);
+				if (end == p + 5 || value > 07777)
+					return B_BAD_VALUE;
+				rootMode = (mode_t)(value | S_IFDIR);
+			} else
+				return B_BAD_VALUE;
+			if (*end != '\0' && *end != ',' && *end != ' ')
+				return B_BAD_VALUE;
+			p = end;
+		}
+	}
 
 	// allocate and init the volume
 	Volume *volume = new(std::nothrow) Volume(_volume);
@@ -90,7 +137,8 @@ ramfs_mount(fs_volume* _volume, const char* /*device*/, uint32 flags,
 	if (volume == NULL)
 		return B_NO_MEMORY;
 
-	status_t status = volume->Mount(flags);
+	status_t status = volume->Mount(flags, sizeLimit, rootMode, groupLimit,
+		nodeCharge);
 
 	if (status != B_OK) {
 		delete volume;
@@ -204,6 +252,11 @@ ramfs_lookup(fs_volume* _volume, fs_vnode* _dir, const char* entryName,
 			error = B_BAD_VALUE;
 	} else if (!strcmp(entryName, "..")) {
 		Directory *parent = dir->GetParent();
+		if (parent == NULL && dir == volume->GetRootDirectory()) {
+			// Renga (batch 17, R3b): the root is its own parent, as BFS's;
+			// a volume that covers no vnode (Renguin's tmpfs) is asked
+			parent = dir;
+		}
 		if (parent && volume->GetVNode(parent->GetID(), &node) == B_OK)
 			*_vnodeID = node->GetID();
 		else
@@ -608,6 +661,21 @@ ramfs_rename(fs_volume* _volume, fs_vnode* _oldDir, const char *oldName,
 			// temporarily acquire an additional reference to make
 			// sure the node isn't deleted when we remove the entry
 			error = node->AddReference();
+			// Renga (batch 17, R3b security review): what the new name
+			// costs more than the old one is taken first, so that a full
+			// volume fails the rename (ENOSPC) before anything changes; a
+			// name no longer than the old one always fits, as on Linux
+			off_t reserved = 0;
+			if (error == B_OK && clobberEntry == NULL) {
+				reserved = Directory::EntryCharge(newName)
+					- Directory::EntryCharge(oldName);
+				if (reserved > 0) {
+					error = volume->ChargeMeta(reserved);
+					if (error != B_OK)
+						node->RemoveReference();
+				} else
+					reserved = 0;
+			}
 			if (error == B_OK) {
 				// delete the original entry
 				error = oldDir->DeleteEntry(entry);
@@ -616,8 +684,12 @@ ramfs_rename(fs_volume* _volume, fs_vnode* _oldDir, const char *oldName,
 					if (clobberEntry != NULL) {
 						clobberEntry->Unlink();
 						error = clobberEntry->Link(node);
-					} else
-						error = newDir->CreateEntry(node, newName);
+					} else {
+						// (Renga) within the reservation and what the old
+						// name gave back
+						error = newDir->CreateEntry(node, newName, NULL,
+							Directory::CHARGE_ENTRY_FORCED);
+					}
 
 					if (error == B_OK) {
 						// send a "removed" notification for the clobbered
@@ -629,10 +701,14 @@ ramfs_rename(fs_volume* _volume, fs_vnode* _oldDir, const char *oldName,
 						}
 					} else {
 						// try to recreate the original entry, in case of
-						// failure
-						newDir->CreateEntry(node, oldName);
+						// failure (Renga: in its own directory, and past
+						// the volume's limits, which its removal just
+						// gave back)
+						oldDir->CreateEntry(node, oldName, NULL,
+							Directory::CHARGE_ENTRY_FORCED);
 					}
 				}
+				volume->UnchargeData(reserved);
 				node->RemoveReference();
 			}
 		}
@@ -720,6 +796,13 @@ ramfs_write_stat(fs_volume* _volume, fs_vnode* _node, const struct stat *st,
 
 	NodeStatChangeNotifier statNotifier(node);
 	status_t error = B_OK;
+
+	// Renga (batch 17, R3b review): a negative size is refused; it reached
+	// DataContainer::Resize(), which gave back charges that were never
+	// taken (size= and the group budget stopped limiting) and resized the
+	// VM cache to a negative size
+	if ((mask & B_STAT_SIZE) != 0 && st->st_size < 0)
+		RETURN_ERROR(B_BAD_VALUE);
 
 	if ((mask & B_STAT_SIZE) != 0)
 		error = node->SetSize(st->st_size);

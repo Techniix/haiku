@@ -3,13 +3,13 @@
 What the renguin personality (`src/add-ons/kernel/personalities/renguin`)
 does with each x86-64 Linux system call, as of 2026-11-21 (batch 10;
 counts and `chroot` corrected 2026-11-28; `seccomp` added 2026-11-29; `unshare` and `setns` added
-2026-11-29, batch 17 R2). The numbers and names are
+2026-11-29, batch 17 R2; `pivot_root` added 2026-12-03, R3b). The numbers and names are
 those of `abi/linux_syscall_names.h` (FreeBSD's `syscalls.master`,
 350 named entries, up to `map_shadow_stack`); the table comes from the dispatch in
 `syscall.cpp`. Roadmap F-27 keeps the plan; the harness's `renguin` suite
 tests what is listed as implemented (3rdparty/ce/README.md).
 
-- **Implemented** (245): handled, mostly on Haiku's own calls with Linux
+- **Implemented** (246): handled, mostly on Haiku's own calls with Linux
   structures, flags and errno values translated; event and memory
   descriptors (epoll, eventfd, timerfd, signalfd, inotify, memfd with
   seals) are Renga's own implementations (`fds.cpp`); sockets are Haiku's
@@ -20,7 +20,7 @@ tests what is listed as implemented (3rdparty/ce/README.md).
   attributes (`xattr.cpp`).
 - **Stubbed** (7): accepted without effect, or refused with a fixed error
   that Linux programs handle (in brackets).
-- **Missing** (98): -ENOSYS, logged once per program in the syslog
+- **Missing** (97): -ENOSYS, logged once per program in the syslog
   ("unimplemented Linux syscall").
 
 ## Implemented
@@ -92,10 +92,12 @@ filter mode R1b, `TSYNC` R1c), `318 getrandom`, `319 memfd_create`, `324 membarr
 `196 flistxattr`, `197 removexattr`, `198 lremovexattr`
 `199 fremovexattr`
 `161 chroot` (batch 14: a per-team root, kept on fork and exec; no
-privilege check, see `docs/design/flatpak-and-steam-under-renguin.md`; R3a: `EPERM` inside a
-mount namespace until R3b)
+privilege check in the first user namespace, see `docs/design/flatpak-and-steam-under-renguin.md`;
+R3b: inside a user namespace `CAP_SYS_CHROOT`, inside a mount namespace a root position by vnode)
 `165 mount`, `166 umount2`, `437 openat2` (R3a: binds and bind remounts inside a mount namespace,
-see below; `openat2()` with every `RESOLVE_*` flag but `RESOLVE_CACHED`, which is `EAGAIN`)
+see below; `openat2()` with every `RESOLVE_*` flag but `RESOLVE_CACHED`, which is `EAGAIN`;
+R3b: `tmpfs`, `proc`, `devpts`, `mqueue`, `MS_MOVE`)
+`155 pivot_root` (R3b: inside a mount namespace)
 `303 name_to_handle_at` (`EOPNOTSUPP`), `304 open_by_handle_at` (`EPERM`; R3a)
 
 ## Stubbed
@@ -107,7 +109,7 @@ see below; `openat2()` with every `RESOLVE_*` flag but `RESOLVE_CACHED`, which i
 ## Missing
 
 `78 getdents`, `101 ptrace`, `103 syslog`, `136 ustat`, `139 sysfs`, `153 vhangup`, `154 modify_ldt`
-`155 pivot_root`, `156 sysctl`, `159 adjtimex`, `163 acct`
+`156 sysctl`, `159 adjtimex`, `163 acct`
 `164 settimeofday`, `167 swapon`, `168 swapoff`
 `169 reboot`, `170 sethostname`, `171 setdomainname`, `172 iopl`
 `173 ioperm`, `175 init_module`, `176 delete_module`, `179 quotactl`
@@ -173,11 +175,19 @@ message queues (`mq_*`), which Renga has natively and only need mapping; `copy_f
   the table), absolute links and `..` stay inside, exec, `#!` interpreters, `AF_UNIX` path names,
   inotify and `openat2()` take the same walk. A read-only bind refuses every write route with
   `EROFS`. The new namespace starts with the first table's view: the Linux root with Haiku's
-  `/boot`, `/dev` and `/proc` in it. Labelled: new file systems (`tmpfs`, `proc`, `devpts`,
-  `mqueue`), `pivot_root()`, `MS_MOVE` and `chroot()` inside a namespace come with R3b;
-  `MS_SHARED` and `MS_UNBINDABLE` are `EINVAL`; `mount()` in the first table is `EPERM`;
-  `..` from a descriptor under no mount of the table stays there; the device allowlist of section
-  6.2 comes with R5.
+  `/boot`, `/dev` and `/proc` in it. R3b (`mountfs.cpp`): new `tmpfs` (`size=`, `mode=`; a
+  ramfs volume no path reaches, freed with its last mount and open file), `proc` (under
+  `mount_too_revealing()`; also binds of `/proc` and of `/proc` directories, and mounts on
+  `/proc` paths), `devpts` (a new instance per mount: its own pty numbers from 0 over Haiku's
+  ptys, `TIOCGPTN` answers them) and `mqueue` (empty: no message queues yet); `pivot_root()`
+  (the root's lock moves to the new root; bubblewrap's `pivot_root(".", ".")` and
+  `umount2(".", MNT_DETACH)`), `MS_MOVE`, `chroot()` inside a namespace (`CAP_SYS_CHROOT` in the
+  user namespace; a root position by vnode), `mprotect()` adding `PROT_EXEC` to a mapping of a
+  `noexec` file `EACCES`. Labelled: `MS_SHARED` and `MS_UNBINDABLE` are `EINVAL`; `mount()` and
+  `pivot_root()` in the first table are `EPERM`; `..` from a descriptor under no mount of the
+  table stays there (its flags are the first table's, as on Linux); a tmpfs counts names,
+  attributes and link targets against `size=` (Linux: `nr_inodes`); a remount of a tmpfs's own
+  options is `EPERM`; the device allowlist of section 6.2 comes with R5.
 - **Hard links on BFS are copies** (batch 11, switch `hardlink_copy` in the
   renguin driver settings and the Renguin Manager, on): BFS has no hard
   links, so `link()`/`linkat()` there copy the file (contents, mode, owner,

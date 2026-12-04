@@ -190,6 +190,7 @@ enum {
 	LINUX_munlock			= 150,
 	LINUX_mlockall			= 151,
 	LINUX_munlockall		= 152,
+	LINUX_pivot_root		= 155,
 	LINUX_prctl				= 157,
 	LINUX_arch_prctl		= 158,
 	LINUX_setrlimit			= 160,
@@ -966,6 +967,10 @@ renguin_syscall(struct iframe* frame)
 			break;
 		case LINUX_umount2:
 			result = renguin_sys_umount2(a1, a2);
+			break;
+		// R3b: pivot_root() inside a mount namespace
+		case LINUX_pivot_root:
+			result = renguin_sys_pivot_root(a1, a2);
 			break;
 		case LINUX_openat2:
 			result = renguin_sys_openat2((int)a1, a2, a3, a4);

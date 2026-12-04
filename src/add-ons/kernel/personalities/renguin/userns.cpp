@@ -657,10 +657,14 @@ create_ns(const ns_creds& c, renguin_userns** _ns)
 }
 
 
-//! Linux's current_chrooted(): with one mount table (R3), a chroot() root.
+/*!	Linux's current_chrooted(): a chroot() root in the first table, or (R3b)
+	a root position other than the namespace's root inside a namespace.
+*/
 static bool
 chrooted(renguin_team* data)
 {
+	if (renguin_ns_active() && renguin_ns_chrooted())
+		return true;
 	MutexLocker locker(data->lock);
 	return data->root[0] != '\0';
 }

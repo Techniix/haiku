@@ -105,6 +105,9 @@ public:
 	virtual void GetAllocationInfo(AllocationInfo &info);
 
 private:
+	static off_t _AttributeCharge(const char *name);
+
+private:
 	Node					*fHashLink;
 	Volume					*fVolume;
 	ino_t					fID;

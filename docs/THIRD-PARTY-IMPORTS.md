@@ -75,6 +75,16 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
   `pkg/sentry/vfs` (Apache-2.0, Go, user space) is the model of a mount as (parent mount, mount
   point) and of the walk, but no code of it fits a kernel module. Linux's `fs/namespace.c`,
   `fs/namei.c`, `fs/proc_namespace.c` and `fs/fhandle.c` (GPL-2.0) were used for semantics only.
+- Batch 17 R3b (tmpfs, proc, devpts and mqueue mounts, `pivot_root()`, `MS_MOVE`, chroot rule;
+  `mountns.cpp`, `mountfs.cpp`): nothing imported. FreeBSD's tmpfs (`sys/fs/tmpfs`,
+  BSD-2-Clause) is a whole file system; Haiku's own ramfs (MIT, in tree) already has VM-cache file
+  data, `mmap()` and attributes, so it gained a size limit and a volume that covers no vnode
+  (`vfs_mount_detached()`) instead of a second RAM file system. FreeBSD's Linuxulator has no
+  `pivot_root()` (it is not in `linux_sysent`), no devpts or mqueue instances (`/dev/pts` is
+  FreeBSD's devfs, `sys/compat/linux/linux_util.c`); NetBSD's ptyfs (`sys/fs/ptyfs`, BSD) has
+  per-mount instances but sits on NetBSD's tty layer, not Haiku's pty driver. Linux 6.1's
+  `fs/namespace.c` (`pivot_root()`, `do_move_mount()`, `mount_too_revealing()`), `mm/shmem.c`,
+  `fs/devpts/inode.c`, `ipc/mqueue.c` and `fs/open.c` (GPL-2.0) were used for semantics only.
 
 - `src/libs/wayland/protocols/renga-server-decoration.xml` (decision A-10, 2026-11-29) is an independent MIT
   description, in Renga's own words, of the wire interface `org_kde_kwin_server_decoration_manager` /

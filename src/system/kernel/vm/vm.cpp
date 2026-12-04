@@ -2439,7 +2439,8 @@ pre_map_area_pages(VMArea* area, VMCache* cache,
 static area_id
 _vm_map_file(team_id team, const char* name, void** _address,
 	uint32 addressSpec, size_t size, uint32 protection, uint32 mapping,
-	bool unmapAddressRange, int fd, off_t offset, bool kernel)
+	bool unmapAddressRange, int fd, off_t offset, bool kernel,
+	bool denyExecute = false)
 {
 	// TODO: for binary files, we want to make sure that they get the
 	//	copy of a file at a given time, ie. later changes should not
@@ -2588,6 +2589,15 @@ _vm_map_file(team_id team, const char* name, void** _address,
 		0, protection, protectionMax, mapping, mappingFlags,
 		&addressRestrictions, kernel, &area, _address);
 
+	if (status == B_OK && denyExecute) {
+		// Renga (batch 17, R3b security review): the area may never become
+		// executable. Set while the address space is still write-locked, so
+		// no mprotect() of another thread can make it executable before
+		uint32 maximum = area->protection_max != 0
+			? area->protection_max : (uint32)B_USER_PROTECTION;
+		area->protection_max = maximum & ~(uint32)B_EXECUTE_AREA;
+	}
+
 	if (status != B_OK || mapping == REGION_PRIVATE_MAP) {
 		// vm_map_cache() cannot know we no longer need the ref
 		cache->ReleaseRefLocked();
@@ -2628,6 +2638,24 @@ vm_map_file(team_id aid, const char* name, void** address, uint32 addressSpec,
 {
 	return _vm_map_file(aid, name, address, addressSpec, size, protection,
 		mapping, unmapAddressRange, fd, offset, true);
+}
+
+
+/*!	Renga (batch 17, R3b): vm_map_file() for an area that may never become
+	executable: B_EXECUTE_AREA is left out of its maximum protection from
+	its creation on. Renguin's mappings of a file opened through a noexec
+	mount (Linux's do_mmap() clears VM_MAYEXEC there, so mprotect(PROT_EXEC)
+	is EACCES). \a protection must not include B_EXECUTE_AREA.
+*/
+area_id
+vm_map_file_deny_execute(team_id aid, const char* name, void** address,
+	uint32 addressSpec, addr_t size, uint32 protection, uint32 mapping,
+	bool unmapAddressRange, int fd, off_t offset)
+{
+	if ((protection & B_EXECUTE_AREA) != 0)
+		return B_NOT_ALLOWED;
+	return _vm_map_file(aid, name, address, addressSpec, size, protection,
+		mapping, unmapAddressRange, fd, offset, true, true);
 }
 
 
