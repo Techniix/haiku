@@ -18,6 +18,7 @@ updates this file in the same commit.
 | --- | --- | --- | --- | --- |
 | `eventfd()` | `<sys/eventfd.h>` (default path) | libroot (nothing extra; `-lgnu` still links) | Missing | Available |
 | `timerfd_create()` / `_settime()` / `_gettime()` | `<sys/timerfd.h>` | `-lgnu` | Missing | Available |
+| Process descriptors: `pidfd_open()`, `pidfd_send_signal()`, `pidfd_getfd()`, `pidfd_getpid()`, `waitid(P_PIDFD)`; pidfds in `poll()`/`select()`/epoll | `<sys/pidfd.h>`, `<sys/wait.h>` | libroot (nothing extra) | Missing | Available (see "Process descriptors (pidfd)") |
 | `memfd_create()`, file sealing (`F_ADD_SEALS`, `F_GET_SEALS`) | `<sys/mman.h>`, `<fcntl.h>` | `-lgnu` | Missing | Available |
 | `open("/proc/self/fd/N")` / `open("/dev/fd/N")` (new open file description), `/proc/self/maps`, `/proc/sys/fs/inotify/max_user_watches` | (paths) | (nothing extra) | Missing (no `/proc`) | Available (`open()` only; see "A small /proc") |
 | POSIX message queues (`mq_*`) | `<mqueue.h>` | libroot (nothing extra) | Missing | Available |
@@ -518,6 +519,36 @@ event-loop wakeups (glib's `GWakeup`, libuv async handles), thread pools,
 and cross-process signalling.
 
 Since: commit `dba8f621`. Tests: `3rdparty/ce/tests/posix_compat/eventfd_test.cpp`.
+
+### Process descriptors (pidfd)
+
+A file descriptor that refers to one process, as Linux's `<sys/pidfd.h>`
+(glibc 2.36+) offers; Rust's standard library, GLib, Chromium and Electron
+use it to wait for and signal children without pid races. The same kernel
+object serves Linux programs in Renguin.
+
+- `pidfd_open(pid, flags)`: flags 0 or `PIDFD_NONBLOCK`; the descriptor is
+  always close-on-exec. A thread ID that is no team's is `EINVAL`.
+- Readable (`poll()`, `select()`, epoll) once the process has exited, before
+  and after it has been waited for; `read()`/`write()` are `EINVAL`.
+- `waitid(P_PIDFD, fd, &info, options)` waits for it when it is a child
+  (`ECHILD` otherwise); on a `PIDFD_NONBLOCK` descriptor a child that has
+  not changed state is `EAGAIN`.
+- `pidfd_send_signal(fd, sig, info, 0)`: `ESRCH` once the process has
+  exited, never another process. With a `siginfo_t`, another process may
+  only be sent `SI_QUEUE` or a negative code (`EPERM`).
+- `pidfd_getfd(fd, targetfd, 0)`: a close-on-exec copy of another process's
+  descriptor (shared open file description); root, or the same user as all
+  of the target's IDs; never the kernel team's.
+- `pidfd_getpid(fd)`: the process ID. **Differs from Linux:** it still
+  returns the ID after the process has been waited for (Linux: `ESRCH`).
+- Not offered: Linux 6.9's `PIDFD_THREAD` and `PIDFD_SIGNAL_*` flags
+  (`EINVAL`), `POLLHUP` after the wait. Declared unless strict POSIX is
+  asked for (`_POSIX_C_SOURCE` without `_DEFAULT_SOURCE` or `_GNU_SOURCE`).
+
+Since: batch 17 (R4, roadmap `F-69`). Tests:
+`3rdparty/ce/tests/posix_compat/pidfd_test.cpp`; Linux programs:
+`3rdparty/ce/tests/renguin/linux/libc-pidfd.c`.
 
 ### timerfd
 
@@ -1827,8 +1858,8 @@ removed again.
   `gamemode_query_status()`), backed by a native Renga service and switched
   in the Control Panel (`F-50`). Keep the existing gamemode calls of Linux
   code paths; they will work unchanged once the library ships.
-- Linux/POSIX API batch 2 (roadmap `F-52`): `pidfd_open()` and pidfds in
-  `waitid()`/poll/epoll, `close_range()`, `copy_file_range()`,
+- Linux/POSIX API batch 2 (roadmap `F-52`): `close_range()`,
+  `copy_file_range()`,
   `renameat2()` (`RENAME_NOREPLACE`, `RENAME_EXCHANGE`), `statx()`,
   `O_TMPFILE`, `openat2()` with `RESOLVE_*`, the common `prctl()` subset,
   abstract Unix socket names, `SCM_CREDENTIALS`/`SO_PASSCRED`,

@@ -904,6 +904,70 @@ replaces it with bubblewrap.
     therefore need Renguin's own bookkeeping.
 - **`/proc`** mounted in the namespace lists only its teams.
 
+**As implemented (R4 PR A, `pidns.cpp`).**
+
+- **Numbers.** Haiku's team and thread IDs stay the kernel's IDs. A namespace keeps a table from
+  host IDs to its own numbers. A team made in a namespace gets a number there and in every
+  namespace above it (Linux's one `upid` per level) in the fork hook, before it runs; the first is
+  1. A thread gets a number the first time its namespace names it (`gettid()`, `task/`, a futex
+  word) and loses it when it exits. A team's number stays after its exit until its parent waits
+  for it through Renguin, or the parent is gone (Haiku drops a dead parent's zombies), so that
+  `wait*()` and `SIGCHLD` can name it. In the first namespace a team's view is its host ID, as
+  before.
+- **Membership.** Which namespace a team is in and which its children are made in
+  (`pid_for_children`) is a list keyed by team ID that holds references, as for user and mount
+  namespaces; it survives an exec of a Linux program.
+- **Creating one.** `unshare(CLONE_NEWPID)` needs `CAP_SYS_ADMIN` in the caller's user namespace
+  (with `CLONE_NEWUSER` in the same call, the new one), changes only `pid_for_children`, and is
+  allowed from a multi-threaded team (it implies no other flag). A second one before the first
+  namespace's pid 1 exists is `EINVAL`, as is `CLONE_NEWPID` in `clone()` then. `clone()` and
+  `clone3()` with `CLONE_NEWPID` make the child's namespace below the caller's
+  `pid_for_children`, owned by the child's user namespace.
+- **Limits.** 32 levels below the first (`ENOSPC` beyond, Linux's `MAX_PID_NS_LEVEL`); 16384
+  namespaces in all and 1024 per owning user namespace, counted up the owner chain (`ENOSPC`);
+  32768 numbers per namespace (`fork()` fails with `ENOMEM` beyond).
+- **pid 1.** Its exit ends every team of the namespace and of those below it with `SIGKILL`
+  (a team watcher on pid 1; the release of its team as a fallback), and a later `fork()` into the
+  namespace fails with `ENOMEM` (Linux's `zap_pid_ns_processes()`). Signals sent from inside its
+  namespace are dropped when it has no handler for them; `SIGKILL` and `SIGSTOP` from inside always
+  are; from an ancestor namespace everything is delivered (`sig_task_ignored()`).
+- **Where numbers are translated:** `getpid`, `gettid`, `getppid`, `getpgid`, `getpgrp`,
+  `getsid`, `setpgid`, `kill`, `tgkill`, `tkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `wait4`
+  and `waitid` (arguments, result, `si_pid`), `clone`'s result with `CLONE_PARENT_SETTID` and
+  `CLONE_CHILD_SETTID`, thread creation's TIDs, `set_tid_address`, robust-list and PI-futex owner
+  TIDs, the `si_pid` of every delivered signal, `SO_PEERCRED` and `SCM_CREDENTIALS`, and the pid
+  argument of `sched_*`, `prlimit64`, `getpriority`, `setpriority` and `get_robust_list`
+  (translated after the seccomp check, which sees the numbers as given, as Linux's filters do).
+  `/proc`: numbers in paths, `self` and `thread-self`, the root listing, `task/`, and the pid
+  fields of `stat` and `status`.
+- **`/proc/<pid>/ns/pid` and `pid_for_children`** show `pid:[inode]`. `pid_for_children` is
+  `ENOENT` until its namespace has a pid 1 (`pidns_for_children_get()`). nsfs inode numbers come
+  from distinct ranges per kind, so they never collide: PID namespaces from `0xe0000000`, mount
+  namespaces from `0xe8000000`, user namespaces from `0xf0000000`; the first PID namespace's is
+  Linux's `PROC_PID_INIT_INO`.
+- **`setns()` through `ns/pid`** needs `CAP_SYS_ADMIN` over the namespace's owner and in the
+  caller's own user namespace (`EPERM`); it changes only `pid_for_children`, to the caller's
+  namespace or one below it (`EINVAL` otherwise), as `pidns_install()`.
+- **Confinement.** A team in a PID namespace is namespaced (rule 2.5): it cannot exec a native
+  program, which would leave the namespace's bookkeeping.
+- **Deviations (R4 PR A):**
+
+  | Area | Renguin | Linux | Why |
+  | --- | --- | --- | --- |
+  | Which namespace a `proc` mount shows | The reader's | The mounter's | Renguin's `/proc` is generated per reader; a reader outside the namespace sees host IDs |
+  | Orphans adopted by pid 1 | `getppid()` says 1, but pid 1 cannot `wait()` for them | pid 1 reaps them | Haiku re-parents orphans to the kernel team, which reaps them |
+  | `PR_SET_CHILD_SUBREAPER` | Not offered | Re-parents to the subreaper | Same reason; deferred |
+  | `clone3()` `set_tid` | `ENOSYS` (as before) | Chooses the numbers | Deferred (CRIU only) |
+  | Not translated yet | `capget()`'s pid, `F_GETOWN`/`F_SETOWN`, `ptrace` and `PTRACE_GETEVENTMSG`, `process_vm_*`, `/proc/<pid>/fdinfo` | Translated | R7 (ptrace) and later; none of the targets uses them inside a PID namespace |
+  | Thread numbers | Given when first named | Given at creation | Haiku's thread IDs are global; the order of numbers differs, not their uniqueness |
+  | Reaping by a native parent, or with `SIGCHLD` ignored | The exited team's number stays until the parent dies | Freed at once | Renguin learns of a wait only through its own `wait*()` |
+
+- **Reuse (M-6).** FreeBSD's Linuxulator has no PID namespaces (`CLONE_NEWPID` is passed by
+  unchecked; `unshare` and `setns` are `DUMMY()` stubs), and illumos zones filter global pids
+  rather than give a zone its own numbering, so there was nothing MIT- or BSD-licensed to adapt.
+  The semantics are Linux 6.1's (`kernel/pid_namespace.c`, `pid.c`, `signal.c`, `fork.c`,
+  `nsproxy.c`); no code is copied.
+
 **Network.**
 
 - **Interfaces.** The namespace has a loopback interface and nothing else.
@@ -945,6 +1009,49 @@ changes Haiku's.
 - `/proc/self/cgroup` shows the namespace's root as `/`.
 - There is no controller behind it. Writes to controller files fail with `EPERM` or `ENOENT`, as an
   unprivileged user would see.
+
+### 4.5 Process descriptors (R4, with `F-69`)
+
+Process descriptors (pidfds) are one kernel object, shared by native programs (`<sys/pidfd.h>` in
+libroot, roadmap `F-69`, decision A-8) and Linux programs (Renguin's `pidfd_open` 434,
+`pidfd_send_signal` 424, `pidfd_getfd` 438, `waitid(P_PIDFD)`, `CLONE_PIDFD`).
+
+- **The object** (`src/system/kernel/events/pidfd.cpp`) is a descriptor type of its own that
+  keeps a team ID and an "exited" state, modelled on FreeBSD's procdesc
+  (`sys/kern/sys_procdesc.c`, BSD-2-Clause; no code copied, and procdesc's `pdfork()`,
+  `PD_DAEMON` and kill-on-last-close are left out because they are not Linux's semantics). A team
+  watcher marks it exited when the team is deleted; `select()` also looks the team up, so it is
+  readable from the moment the team has left the team table. It is readable (`poll`, `select`,
+  epoll) once the team has exited, before and after the wait; `read()` and `write()` are `EINVAL`.
+- **Never another team.** A descriptor names one team ID and records the team's exit itself, and
+  Haiku does not reuse team IDs before its 31-bit counter wraps.
+- **`pidfd_open(pid, flags)`:** flags 0 or `PIDFD_NONBLOCK`; always close-on-exec. A thread that
+  leads no group is `EINVAL` (Linux 6.1), a pid that does not exist `ESRCH`. For a Linux program
+  the pid is a number of its PID namespace.
+- **`pidfd_send_signal()`:** flags must be 0. With a siginfo, `si_signo` must be the signal, and
+  another team may only be sent a code a user may send (Linux: negative and not `SI_TKILL`;
+  native: `SI_QUEUE` or negative), else `EPERM`. `ESRCH` once the team has exited. Permission as
+  `kill()`. Inside a PID namespace, pid 1's protection (section 4.4) applies, and a descriptor of
+  a team the caller's namespace cannot see is `EINVAL` (Linux's `access_pidfd_pidns()`).
+- **`pidfd_getfd()`:** flags must be 0; the new descriptor shares the open file description and is
+  close-on-exec. Who may: native callers, root or the user of all of the team's IDs (Haiku's rule
+  for who may debug whom, in place of Linux's `PTRACE_MODE_ATTACH_REALCREDS`); Linux programs,
+  the interim ptrace check of section 4.1 until R7 (`renguin_may_read_team()`), so never a native
+  team. The kernel team's descriptors are never given (`EPERM`).
+- **`waitid(P_PIDFD)`** waits for the descriptor's team when it is the caller's child (`ECHILD`
+  otherwise); on an `O_NONBLOCK` descriptor a child that has not changed state is `EAGAIN`
+  (Linux 5.10).
+- **`CLONE_PIDFD`:** `clone()` writes the descriptor where `parent_tid` points (so
+  `CLONE_PARENT_SETTID` with it is `EINVAL`), `clone3()` to `args.pidfd`; the address is written
+  before the child exists, so a bad one fails the call without a child. With `CLONE_THREAD` or
+  `CLONE_DETACHED` it is `EINVAL` (Linux 6.1; 6.9's `PIDFD_THREAD` is not offered).
+- **Deviations:**
+
+  | Area | Renga | Linux | Why |
+  | --- | --- | --- | --- |
+  | `pidfd_getpid()` after the wait | The team ID | `ESRCH` | Haiku cannot tell a waited-for team from a zombie; the ID never names another team |
+  | `/proc/<pid>/fdinfo/<pidfd>` | Not offered | `Pid:` line | Renguin has no `fdinfo` yet; glibc 2.39's `pidfd_getpid()` reads it (native programs use libroot's) |
+  | 6.9+ pidfs flags (`PIDFD_THREAD`, `PIDFD_SIGNAL_*`), `POLLHUP` after the wait | `EINVAL`; `POLLIN` only | Offered | Renguin reports Linux 6.1 |
 
 ## 5. ptrace (R7)
 
@@ -1293,6 +1400,8 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | Unknown flags of legacy `clone()` | Refused (`EINVAL`) | Safe: Linux ignores them |
 | `unshare(CLONE_SYSVSEM)` | Refused (`EINVAL`) | Linux accepts it and detaches the caller from the System V semaphore undo list; Renguin does not model that list per process. Safe, and no target uses it. Section 4.1 |
 | Raw sockets in a network namespace | `EPERM` | Section 4.4 |
+| A `proc` mount's PID namespace; adopted orphans; numbers of threads | The reader's namespace; not waitable by pid 1; given when first named | Section 4.4 (R4 PR A) |
+| `pidfd_getpid()` after the wait; `fdinfo` of a pidfd | The team ID; not offered | Section 4.5 |
 | `unshare(CLONE_FS)` or `CLONE_FILES` from a multi-threaded team | `EINVAL` | Haiku's teams share the working directory and the descriptors; Linux gives the calling thread its own copies. From a single-threaded team both change nothing, as on Linux. Section 4.1 |
 | A user namespace's map read through a descriptor opened before the write | The snapshot from the open | Linux shows the map at read time. Section 4.2 |
 | Open `/proc` files | Snapshots in kernel memory, budgeted: 8 MiB per opening team, 64 MiB in all; `ENOMEM` past it | Linux generates the content at read time. Section 4.2 |
@@ -1318,7 +1427,7 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | `NoNewPrivs:`, `Seccomp:` lines of another team's `/proc/<pid>/status` | Left out | Another team's per-thread data can be freed while it is read. Linux does not gate these lines. Section 3.2 |
 | A descriptor's or working directory's mount flags after a remount | The flags of the mount it was opened (or `chdir()`ed) through stay with it as they were then: a remount to rw does not lift them until the next `open()` or `chdir()` through the mount (R3b). A remount to read-only takes effect at once for walks from it inside the table | Linux keeps the mount and reads its flags at each use. Renguin records the flags in the open file description (spare `open_mode` bits); keeping the stricter ones is fail-closed. Section 4.3 |
 | `..` from a descriptor or working directory under no mount of the table | Stays there; the walk down has its own recorded flags, or the first table's (R3b) | Linux walks up the descriptor's own (older) namespace's tree, which Renguin does not keep. Section 4.3 |
-| `proc` mounts in a user namespace without a PID namespace of its own | Allowed under `mount_too_revealing()` (R3b) | Linux needs the user namespace to own the PID namespace; Renguin has none before R4, and the new mount shows only what a visible one already does. Section 4.3 |
+| `proc` mounts in a user namespace without a PID namespace of its own | Allowed under `mount_too_revealing()` (R3b) | Linux needs the user namespace to own the PID namespace; Renguin had none before R4, and the new mount shows only what a visible one already does. Since R4 PR A a PID namespace can be made; the rule stays until a `proc` mount records its namespace (section 4.4). Section 4.3 |
 | Creating in an `mqueue` or `devpts` mount | `EPERM` for every name (`open(O_CREAT)` too) | Renguin has no POSIX message queues yet (`mq_open()` is `ENOSYS`); Linux's devpts says `EACCES` for `open(O_CREAT)`. Section 4.3 |
 | devpts modes and owners | Haiku's devfs modes; `ptmxmode=`, `mode=`, `gid=` are accepted and not shown | The ptys are Haiku's devices. Section 4.3 |
 | `tmpfs` size | Counted by file sizes in whole pages (a sparse file counts whole), plus names, attributes and link targets by their length; all of Renguin's tmpfs together are held to half the memory; a remount of a tmpfs's own options is `EPERM` | Linux counts allocated pages, bounds names, links and attributes by `nr_inodes` (which Renguin does not keep: only `nr_inodes=0`), and lets the owner remount `size=`; Renga has no memory cgroup. Section 4.3 |

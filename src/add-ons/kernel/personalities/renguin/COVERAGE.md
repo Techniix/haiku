@@ -3,13 +3,14 @@
 What the renguin personality (`src/add-ons/kernel/personalities/renguin`)
 does with each x86-64 Linux system call, as of 2026-11-21 (batch 10;
 counts and `chroot` corrected 2026-11-28; `seccomp` added 2026-11-29; `unshare` and `setns` added
-2026-11-29, batch 17 R2; `pivot_root` added 2026-12-03, R3b). The numbers and names are
+2026-11-29, batch 17 R2; `pivot_root` added 2026-12-03, R3b; the pidfd calls added 2026-12-04,
+R4). The numbers and names are
 those of `abi/linux_syscall_names.h` (FreeBSD's `syscalls.master`,
 350 named entries, up to `map_shadow_stack`); the table comes from the dispatch in
 `syscall.cpp`. Roadmap F-27 keeps the plan; the harness's `renguin` suite
 tests what is listed as implemented (3rdparty/ce/README.md).
 
-- **Implemented** (246): handled, mostly on Haiku's own calls with Linux
+- **Implemented** (249): handled, mostly on Haiku's own calls with Linux
   structures, flags and errno values translated; event and memory
   descriptors (epoll, eventfd, timerfd, signalfd, inotify, memfd with
   seals) are Renga's own implementations (`fds.cpp`); sockets are Haiku's
@@ -20,7 +21,7 @@ tests what is listed as implemented (3rdparty/ce/README.md).
   attributes (`xattr.cpp`).
 - **Stubbed** (7): accepted without effect, or refused with a fixed error
   that Linux programs handle (in brackets).
-- **Missing** (97): -ENOSYS, logged once per program in the syslog
+- **Missing** (94): -ENOSYS, logged once per program in the syslog
   ("unimplemented Linux syscall").
 
 ## Implemented
@@ -99,6 +100,9 @@ see below; `openat2()` with every `RESOLVE_*` flag but `RESOLVE_CACHED`, which i
 R3b: `tmpfs`, `proc`, `devpts`, `mqueue`, `MS_MOVE`)
 `155 pivot_root` (R3b: inside a mount namespace)
 `303 name_to_handle_at` (`EOPNOTSUPP`), `304 open_by_handle_at` (`EPERM`; R3a)
+`424 pidfd_send_signal`, `434 pidfd_open`, `438 pidfd_getfd` (R4, on the kernel's pidfd object
+shared with native programs; also `waitid(P_PIDFD)` and `CLONE_PIDFD`); `unshare`, `clone` and
+`setns` with `CLONE_NEWPID` (R4: PID namespaces, security model sections 4.4 and 4.5)
 
 ## Stubbed
 
@@ -127,11 +131,11 @@ R3b: `tmpfs`, `proc`, `devpts`, `mqueue`, `MS_MOVE`)
 `313 finit_module`, `314 sched_setattr`, `315 sched_getattr`
 `320 kexec_file_load`, `321 bpf`, `322 execveat`
 `323 userfaultfd`, `329 pkey_mprotect`, `330 pkey_alloc`
-`331 pkey_free`, `333 io_pgetevents`, `424 pidfd_send_signal`
+`331 pkey_free`, `333 io_pgetevents`
 `425 io_uring_setup`, `426 io_uring_enter`, `427 io_uring_register`
 `428 open_tree`, `429 move_mount`, `430 fsopen`, `431 fsconfig`
-`432 fsmount`, `433 fspick`, `434 pidfd_open`
-`437 openat2`, `438 pidfd_getfd`, `440 process_madvise`
+`432 fsmount`, `433 fspick`
+`437 openat2`, `440 process_madvise`
 `442 mount_setattr`, `443 quotactl_fd`, `444 landlock_create_ruleset`
 `445 landlock_add_rule`, `446 landlock_restrict_self`, `447 memfd_secret`
 `448 process_mrelease`, `449 futex_waitv`, `450 set_mempolicy_home_node`
@@ -139,10 +143,10 @@ R3b: `tmpfs`, `proc`, `devpts`, `mqueue`, `MS_MOVE`)
 
 Next, by use in the application ladder (F-27): `execveat`, `restart_syscall`; the POSIX
 message queues (`mq_*`), which Renga has natively and only need mapping; `copy_file_range` and
-`splice`/`tee` (coreutils, cat and cp fall back today); `pidfd_open`,
-`pidfd_send_signal`, `pidfd_getfd` (with F-52); `getdents` (old ABI);
-`ptrace` (gdb, strace; a kernel addition); the other namespace kinds for `unshare`/`setns`
-(R3, R4; docs/design/renguin-security-model.md); `io_uring` only if F-52 adds it.
+`splice`/`tee` (coreutils, cat and cp fall back today); `getdents` (old ABI);
+`ptrace` (gdb, strace; a kernel addition); the network, UTS, IPC and cgroup namespace kinds for
+`unshare`/`setns` (R4 PR B; docs/design/renguin-security-model.md); `io_uring` only if F-52
+adds it.
 
 ## Beyond system calls
 
