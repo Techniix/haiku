@@ -2138,5 +2138,26 @@ except BaseException as error:
 expect("stall: a firmware-phase stall fails harness.firmware_stall, a boot "
 	"stall does not", outcome[0], str(outcome[1]))
 
+# Temporary directories (infra/harness-hygiene): the checks above make
+# about a hundred with tempfile.mkdtemp(), holding fake audio.wav,
+# serial.log and images; they used to stay in /tmp after every run (some
+# 7,400 had filled the 12 GB tmpfs to 96%). A whole selftest run in a child,
+# with TMPDIR set to an empty directory of its own, must leave that directory
+# empty. The child skips this check (CE_SELFTEST_LEAK_CHILD).
+if os.environ.get("CE_SELFTEST_LEAK_CHILD") != "1":
+	probe = tempfile.mkdtemp(prefix="ce-selftest-leak.")
+	try:
+		childEnv = dict(os.environ, TMPDIR=probe, CE_SELFTEST_LEAK_CHILD="1")
+		child = subprocess.run([sys.executable, os.path.abspath(__file__)],
+			env=childEnv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+			text=True)
+		left = sorted(os.listdir(probe))
+		expect("temporary directories: a selftest run leaves nothing in its "
+			"TMPDIR", child.returncode == 0 and left == [],
+			"child exit %d, %d left: %s" % (child.returncode, len(left),
+				", ".join(left[:5])))
+	finally:
+		shutil.rmtree(probe, ignore_errors=True)
+
 print("selftest: %d failure(s)" % failures)
 sys.exit(1 if failures else 0)
