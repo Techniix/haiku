@@ -165,6 +165,14 @@ App::MessageReceived(BMessage* message)
 				&& fMainWindow != NULL) {
 				BString name = message->GetString("name", "");
 				BString answer = message->GetString("answer", "cancel");
+				if (message->GetBool("resume", false)) {
+					// M-4 PR 6: the answer to a question held with "wait"
+					RengaBoundaryChoices::ResumeHarness(answer);
+					BMessage reply(B_REPLY);
+					reply.AddBool("started", true);
+					message->SendReply(&reply);
+					break;
+				}
 				bool started = false;
 				bool locked = fMainWindow->LockLooperWithTimeout(2000000)
 					== B_OK;

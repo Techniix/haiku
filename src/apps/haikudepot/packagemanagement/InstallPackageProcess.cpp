@@ -29,6 +29,8 @@
 #include <package/hpkg/PackageEntryAttribute.h>
 #include <package/hpkg/PackageReader.h>
 #include <package/manager/Exceptions.h>
+#include <package/manager/RengaBoundary.h>
+#include <package/solver/Solver.h>
 #include <package/solver/SolverPackage.h>
 
 #include "AppUtils.h"
@@ -130,14 +132,25 @@ InstallPackageProcess::RunInternal()
 
 	const char* packageNameString = packageName.String();
 
-	// Renga (M-4 PR 5, docs/design/renga-package-boundary.md, section 3):
-	// the Renga packages the preflight's "Install anyway" allowed to be
-	// replaced; a refused plan is asked about once and rerun with the
-	// override, confirming only the pairs it showed. A new PackageManager
+	// Renga (M-4 PR 5/6, docs/design/renga-package-boundary.md, section
+	// 3): the preflight, in this thread (PR 6): if libpackage hides the
+	// package being installed, ask first; "Install anyway" allows exactly
+	// the pairs it showed (Renga file -> this build), and ConfirmChanges
+	// refuses a plan that would confirm any other pair (the repository
+	// changed meanwhile). A refused plan is asked about once and rerun
+	// with the union of the names and of the pairs. A new PackageManager
 	// per attempt, so its Init() reads the switch for each transaction.
-	BStringList rengaOverride = RengaBoundaryChoices::TakeAllowed(fPackageName);
+	BStringList rengaOverride;
 	BStringList rengaShownPairs;
-	bool rengaRerun = false;
+	bool canceled = false;
+	_RengaPreflight(package, rengaOverride, rengaShownPairs, canceled);
+	if (canceled) {
+		_SetInstallingPackagesState(NONE, true);
+		SetPackageState(fPackageName, state);
+		RengaBoundaryChoices::RecordDone();
+		return B_OK;
+	}
+	bool rengaRerun = !rengaShownPairs.IsEmpty();
 
 	for (int32 attempt = 0; attempt < 2; attempt++) {
 		PackageManager* packageManager = new(std::nothrow)
@@ -153,8 +166,8 @@ InstallPackageProcess::RunInternal()
 
 		try {
 			packageManager->Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES
-				| BPackageManager::B_ADD_REMOTE_REPOSITORIES
-				| (rengaRerun ? 0 : BPackageManager::B_REFRESH_REPOSITORIES));
+				| BPackageManager::B_ADD_REMOTE_REPOSITORIES);
+				// the preflight refreshed the repositories
 
 			packageManager->SetCurrentActionPackage(package, true);
 			packageManager->AddProgressListener(this);
@@ -187,6 +200,7 @@ InstallPackageProcess::RunInternal()
 					continue;
 				}
 			} else {
+				RengaBoundaryChoices::RecordError(ex.Message());
 				AppUtils::NotifySimpleError(SimpleAlert(
 					B_TRANSLATE("Install failure"), ex.Message(),
 					B_STOP_ALERT));
@@ -238,6 +252,100 @@ InstallPackageProcess::RunInternal()
 	RengaBoundaryChoices::RecordDone();
 
 	return B_OK;
+}
+
+
+/*!	Renga (M-4 PR 6): the boundary preflight. Refreshes the repositories,
+	and while libpackage hides \a package for a Renga package not yet
+	allowed, allows that one and looks again; then asks once. On "Install
+	anyway" \a _names holds the Renga names and \a _pairs the exact pairs
+	("<renga file> -> <this build's file>"), which the install confirms
+	and nothing else; on Cancel \a _canceled is set.
+*/
+void
+InstallPackageProcess::_RengaPreflight(const PackageInfoRef& package,
+	BStringList& _names, BStringList& _pairs, bool& _canceled)
+{
+	using BPackageKit::BPrivate::RengaBoundary;
+
+	_canceled = false;
+	BStringList names;
+	BStringList pairs;
+	BString lines;
+	try {
+		for (int32 round = 0; round < 8; round++) {
+			PackageManager manager(
+				static_cast<BPackageInstallationLocation>(InstallLocation()));
+			if (!names.IsEmpty())
+				manager.SetRengaBoundaryOverride(names);
+			manager.Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES
+				| BPackageManager::B_ADD_REMOTE_REPOSITORIES
+				| (round == 0 ? BPackageManager::B_REFRESH_REPOSITORIES : 0));
+			bool found = false;
+			const BPackageManager::HiddenForeignCandidateList& hidden
+				= manager.HiddenForeignCandidates();
+			for (int32 i = 0; const BPackageManager::HiddenForeignCandidate*
+					candidate = hidden.ItemAt(i); i++) {
+				if (candidate->package == NULL
+					|| candidate->package->Name() != package->Name()
+					|| names.HasString(candidate->rengaName)) {
+					continue;
+				}
+				BString foreignFile
+					= candidate->package->Info().CanonicalFileName();
+				BString pair;
+				if (candidate->rule == RengaBoundary::RULE_LISTED_SYSTEM_NAME
+					|| candidate->rengaVersion.IsEmpty()) {
+					pair = RengaBoundary::SystemNameConfirmationPair(
+						candidate->rengaName, foreignFile);
+				} else {
+					BObjectList<BSolverPackage> installed;
+					manager.Solver()->FindPackages(candidate->rengaName,
+						BSolver::B_FIND_IN_NAME
+							| BSolver::B_FIND_INSTALLED_ONLY, installed);
+					for (int32 j = 0; BSolverPackage* renga
+							= installed.ItemAt(j); j++) {
+						if (renga->Name() == candidate->rengaName) {
+							pair = RengaBoundary::ConfirmationPair(
+								renga->Info().CanonicalFileName(),
+								foreignFile);
+							break;
+						}
+					}
+				}
+				names.Add(candidate->rengaName);
+				if (!pair.IsEmpty() && !pairs.HasString(pair))
+					pairs.Add(pair);
+				lines << "  " << candidate->ToString() << "\n";
+				found = true;
+			}
+			if (!found)
+				break;
+		}
+	} catch (BException& ex) {
+		HDERROR("renga boundary preflight for [%s] failed: %s",
+			package->Name().String(), ex.Message().String());
+		return;
+			// the install itself refuses what it must
+	}
+	if (names.IsEmpty())
+		return;
+
+	BString text(B_TRANSLATE("Installing %PackageName% would replace or "
+		"shadow Renga's own packages:"));
+	text.ReplaceAll("%PackageName%", package->Name());
+	text << "\n\n" << lines << "\n" << B_TRANSLATE("Install it anyway? Each "
+		"replacement is shown before anything changes, and a restore point "
+		"is made first.");
+	if (!RengaBoundaryChoices::Ask(B_TRANSLATE("Renga packages"), text,
+			B_TRANSLATE("Install anyway"))) {
+		HDINFO("renga boundary: the install of [%s] is canceled",
+			package->Name().String());
+		_canceled = true;
+		return;
+	}
+	_names = names;
+	_pairs = pairs;
 }
 
 

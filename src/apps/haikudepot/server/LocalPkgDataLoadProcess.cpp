@@ -231,6 +231,8 @@ LocalPkgDataLoadProcess::RunInternal()
 
 	if (result == B_OK) {
 		data.fRengaNames = RengaBoundaryChoices::RengaPackageNames();
+		RengaBoundaryChoices::SetModelRengaNames(data.fRengaNames);
+			// M-4 PR 6: the Source column's badge follows every reload
 		result = LocalPkgDataLoadProcessUtils::_CollatePackagesData(manager, data);
 		if (result == B_OK)
 			HDINFO("[%s] did collate %" B_PRIi32 " packages", Name(), data.CountPackages());

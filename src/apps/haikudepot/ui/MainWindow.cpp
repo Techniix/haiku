@@ -1686,87 +1686,6 @@ MainWindow::_QuickPreflightForPkgInstall(const BString& packageName)
 }
 
 
-/*!	Renga (M-4 PR 5, docs/design/renga-package-boundary.md, section 3):
-	libpackage hides a candidate from another source that would replace or
-	shadow a Renga package, so installing it by name would end in "nothing
-	to do" or a solver problem. Ask first: "Install anyway" lets this
-	install replace exactly those Renga packages (RengaBoundaryChoices);
-	the result window then shows each replacement before anything
-	changes. Uses a PackageManager without refreshing the repositories, so
-	it reads the switch as it is now.
-*/
-bool
-MainWindow::_RengaBoundaryPreflight(const PackageInfoRef& package)
-{
-	if (!package.IsSet())
-		return false;
-	BString packageName = package->Name();
-	RengaBoundaryChoices::TakeAllowed(packageName);
-		// nothing left over from an install that never ran
-	BStringList rengaNames;
-	BString lines;
-	try {
-		// A candidate is hidden for the first Renga package it crosses that
-		// is not allowed: allow that one and look again, until the package
-		// is no longer hidden, so the answer covers every Renga package it
-		// would replace (PR #95 review).
-		for (int32 round = 0; round < 8; round++) {
-			PackageManager manager(
-				PackageKitUtils::DeriveInstallLocation(package.Get()));
-			if (!rengaNames.IsEmpty())
-				manager.SetRengaBoundaryOverride(rengaNames);
-			manager.Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES
-				| BPackageManager::B_ADD_REMOTE_REPOSITORIES);
-			const BPackageManager::HiddenForeignCandidateList& hidden
-				= manager.HiddenForeignCandidates();
-			bool found = false;
-			for (int32 i = 0; const BPackageManager::HiddenForeignCandidate*
-					candidate = hidden.ItemAt(i); i++) {
-				if (candidate->package == NULL
-					|| candidate->package->Name() != packageName
-					|| rengaNames.HasString(candidate->rengaName)) {
-					continue;
-				}
-				rengaNames.Add(candidate->rengaName);
-				lines << "  " << candidate->ToString() << "\n";
-				found = true;
-			}
-			if (!found)
-				break;
-		}
-	} catch (BPackageKit::BManager::BPrivate::BException& ex) {
-		HDERROR("renga boundary preflight for [%s] failed: %s",
-			packageName.String(), ex.Message().String());
-		return true;
-			// the install itself refuses what it must
-	}
-	if (rengaNames.IsEmpty())
-		return true;
-
-	BString text(B_TRANSLATE("Installing %PackageName% would replace or "
-		"shadow Renga's own packages:"));
-	text.ReplaceAll("%PackageName%", packageName);
-	text << "\n\n" << lines << "\n" << B_TRANSLATE("Install it anyway? Each "
-		"replacement is shown before anything changes, and a restore point "
-		"is made first.");
-	if (!RengaBoundaryChoices::Ask(B_TRANSLATE("Renga packages"), text,
-			B_TRANSLATE("Install anyway"))) {
-		HDINFO("renga boundary: the install of [%s] is canceled",
-			packageName.String());
-		RengaBoundaryChoices::RecordDone();
-		return false;
-	}
-	RengaBoundaryChoices::AllowForInstall(packageName, rengaNames);
-	return true;
-}
-
-
-/*!	Renga (M-4 PR 5), harness images only (App, kMsgRengaHarnessInstall):
-	installs the package \a name as the Install button does (false while it
-	is not in the model yet), with the
-	boundary questions answered \a answer ("cancel" or "replace") and the
-	result window confirmed without being shown (RengaBoundaryChoices).
-*/
 /*!	Renga (M-4 PR 5), harness images only: the Source column's text for the
 	package \a name ("" if it is not in the model).
 */
@@ -1797,11 +1716,9 @@ MainWindow::_HandlePkgInstallMessageReceived(const BMessage* message)
 {
 	const InstallPackageAction action(message);
 
-	// Renga (M-4 PR 5): the boundary question comes last, so that nothing
-	// after it can turn the install down and leave its allowance behind
-	// (PR #95 review)
-	if (_QuickPreflightForPkgInstall(action.PackageName())
-		&& _RengaBoundaryPreflight(fModel.PackageForName(action.PackageName()))) {
+	// Renga (M-4 PR 6): the boundary question is asked by the install
+	// process, in its own thread (InstallPackageProcess::_RengaPreflight())
+	if (_QuickPreflightForPkgInstall(action.PackageName())) {
 		ProcessCoordinator* coordinator
 			= ProcessCoordinatorFactory::CreateInstallPackageActionCoordinator(&fModel, action);
 		_AddProcessCoordinator(coordinator);

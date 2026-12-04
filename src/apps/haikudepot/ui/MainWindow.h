@@ -135,8 +135,6 @@ private:
 
 			void				_HandlePkgInstallMessageReceived(const BMessage* message);
 			bool				_QuickPreflightForPkgInstall(const BString& packageName);
-			bool				_RengaBoundaryPreflight(
-									const PackageInfoRef& package);
 
 			void				_HandleChangePackageListViewMode();
 
