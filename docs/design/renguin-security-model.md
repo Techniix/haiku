@@ -909,8 +909,9 @@ replaces it with bubblewrap.
 - **Numbers.** Haiku's team and thread IDs stay the kernel's IDs. A namespace keeps a table from
   host IDs to its own numbers. A team made in a namespace gets a number there and in every
   namespace above it (Linux's one `upid` per level) in the fork hook, before it runs; the first is
-  1. A thread gets a number the first time its namespace names it (`gettid()`, `task/`, a futex
-  word) and loses it when it exits. A team's number stays after its exit until its parent waits
+  1. A thread gets its numbers when it is made (review fix round 2; a full namespace makes the
+  thread clone fail with `EAGAIN`, never a TID of 0) and loses them when it exits. `clone()` of a
+  thread returns the namespace's number (it returned the host's before round 2). A team's number stays after its exit until its parent waits
   for it through Renguin, or the parent is gone (Haiku drops a dead parent's zombies), so that
   `wait*()` and `SIGCHLD` can name it. In the first namespace a team's view is its host ID, as
   before.
@@ -925,8 +926,11 @@ replaces it with bubblewrap.
   `pid_for_children`, owned by the child's user namespace.
 - **Limits.** 32 levels below the first (`ENOSPC` beyond, Linux's `MAX_PID_NS_LEVEL`); 16384
   namespaces in all and 1024 per owning user namespace, counted up the owner chain (`ENOSPC`);
-  4096 numbers per namespace, threads included (`fork()` fails with `EAGAIN` beyond; review fix
-  round: was 32768).
+  32768 numbers per namespace (Linux's `pid_max` default), threads included: `fork()` and thread
+  creation fail with `EAGAIN` beyond. The tables are hashed by host ID and by number, and every
+  entry is on its team's record (its own numbers and its threads') and its parent's, so a
+  thread's exit, a team's death and a wait cost the same at any size (review fix round 2; the
+  first round had lowered the cap to 4096 over linear lists).
 - **Numbers are set aside before the fork (review fix round).** The parent reserves a number at
   every level and the child's membership before `_user_fork()`; the fork hook only fills them in
   and cannot fail, and what a failed fork did not take is given back. A fork is refused with
@@ -936,7 +940,8 @@ replaces it with bubblewrap.
   being zapped.
 - **When a dead team's numbers go (review fix round).** At its parent's wait through Renguin, or at
   once when nobody will wait: the parent is gone, native, or ignores `SIGCHLD` (`SIG_IGN` or
-  `SA_NOCLDWAIT`), or the team never started (its fork failed after the hook). Before, they stayed
+  `SA_NOCLDWAIT`), or the team never started (its fork failed after the hook: it is released
+  still in `TEAM_STATE_BIRTH`; a team that ran goes through `TEAM_STATE_SHUTDOWN`). Before, they stayed
   until the parent died, and a parent ignoring `SIGCHLD` could use up its namespace.
 - **`pid_for_children` (review fix round).** It is read and changed only under the namespaces'
   lock, and the old reference is put after the swap; `setns()` into a PID namespace needs a
@@ -974,12 +979,10 @@ replaces it with bubblewrap.
   | `PR_SET_CHILD_SUBREAPER` | Not offered | Re-parents to the subreaper | Same reason; deferred |
   | `clone3()` `set_tid` | `ENOSYS` (as before) | Chooses the numbers | Deferred (CRIU only) |
   | Not translated yet | `capget()`'s pid, `F_GETOWN`/`F_SETOWN`, `ptrace` and `PTRACE_GETEVENTMSG`, `process_vm_*`, `/proc/<pid>/fdinfo` | Translated | R7 (ptrace) and later; none of the targets uses them inside a PID namespace |
-  | Thread numbers | Given when first named | Given at creation | Haiku's thread IDs are global; the order of numbers differs, not their uniqueness |
   | `setns()` into a PID namespace | Single-threaded callers only (`EINVAL`) | Any thread | `pid_for_children` is the team's on Haiku; review fix round |
   | A parent that sets `SIG_IGN` for `SIGCHLD` after its child died | The number stays until the parent dies | Freed at the change | Renguin learns of a wait only through its own `wait*()` (review fix round covers the disposition at the child's death) |
 
-- **Follow-ups (recorded by the review, not done in R4):** hash tables instead of the linear
-  lists (the tables are bounded at 4096 entries per namespace); an `ATTACH`-level ptrace check
+- **Follow-ups (recorded by the review, not done in R4):** an `ATTACH`-level ptrace check
   with a dumpable flag for `pidfd_getfd()` (R7); running `zap_namespace()` outside the team
   watcher (it sends signals from `team_delete_team()`'s context today); the 31-bit team ID wrap,
   after which a dead entry's host ID could be reused.
@@ -1448,7 +1451,7 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | No SSBD or STIBP without `SPEC_ALLOW` | Entering filter mode changes no speculation control | Linux's `arch_seccomp_spec_mitigate()` forces them for a thread that enters filter mode without `SPEC_ALLOW`, but only when booted with `spec_store_bypass_disable=seccomp` or `spectre_v2_user=seccomp`. Linux 6.1's default (`auto`) is `prctl`, which does not (`arch/x86/kernel/cpu/bugs.c`, checked). Haiku's mitigations are not per thread. Section 3.2 |
 | Core files of Linux teams | None is written; the wait status has no core flag | Section 6.3; an open item |
 | `personality()` with unsupported values | Refused (`EINVAL`) | Linux accepts them; section 7 above |
-| A confined team signalling a native team | Refused (`EPERM`) in `kill()`, `tgkill()`, `tkill()`, `rt_sigqueueinfo()`, `rt_tgsigqueueinfo()` and `pidfd_send_signal()`; `kill(0)` and `kill(-pgrp)` reach the group's Linux teams only (since the R4 review fix round) | A Renguin rule; Linux has no native teams (section 6.2) |
+| A confined team signalling a native team | Refused (`EPERM`) in `kill()`, `tgkill()`, `tkill()`, `rt_sigqueueinfo()`, `rt_tgsigqueueinfo()` and `pidfd_send_signal()`; `kill(0)`, `kill(-pgrp)` and (review fix round 2) `kill(-1)` reach the Linux teams only (Haiku's own `kill(-1)` reaches every team but the kernel's) | A Renguin rule; Linux has no native teams (section 6.2) |
 | Strict mode and `RDTSC` | `RDTSC` keeps working | Linux disables it (`TIF_NOTSC`); needs per-thread `CR4.TSD` switching. Section 3.2 |
 | Strict-mode kill of the main thread | Ends the whole team | Haiku ends a team with its main thread; Linux ends that thread only. The parent sees `SIGKILL` either way. Section 3.2 |
 | `NoNewPrivs:`, `Seccomp:` lines of another team's `/proc/<pid>/status` | Left out | Another team's per-thread data can be freed while it is read. Linux does not gate these lines. Section 3.2 |

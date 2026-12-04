@@ -1064,10 +1064,13 @@ renguin_team_released(Team* team)
 		renguin_mntns_team_gone(team->id);
 		// R4: a dying team's pid stays for its parent's wait; pid 1's
 		// death ends its namespace
-		// (a fork()ed team is TEAM_STATE_BIRTH until it executes; one whose
-		// fork failed has no threads)
+		// (a fork()ed team is TEAM_STATE_BIRTH until it executes, and a
+		// team that ran goes through TEAM_STATE_SHUTDOWN to
+		// TEAM_STATE_DEATH: one released still in TEAM_STATE_BIRTH never
+		// started, its fork failed after the hook; review fix round 2)
 		renguin_pidns_team_gone(team->id,
-			team->state >= TEAM_STATE_SHUTDOWN || team->num_threads == 0);
+			team->state >= TEAM_STATE_SHUTDOWN || team->num_threads == 0,
+			team->state == TEAM_STATE_BIRTH);
 	}
 
 	renguin_team* data = (renguin_team*)team->personality_data;
