@@ -171,15 +171,25 @@ parts.
   package can neither cross nor shadow one in home (home is searched first), so home packages
   matter only for a home transaction; the daemon's own `PackageManager` thus never has to ask the
   roster (and through it the daemon) for them.
-- **Override names.** A name covers a crossing or a hidden candidate when it is the Renga package's
-  or the foreign package's name (for rule 5, the listed name). So `pkgman install --allow-non-renga
-  <file>` covers the file's package. Bare `--allow-non-renga` on `update` without names, or on
-  `full-sync` (which takes none), is refused with a message asking for the names.
+- **Override names (architect decision, PR 2 review, reversing the PR's first draft).** A name
+  covers a crossing or a hidden candidate only when it is the Renga side of the pair: the Renga
+  package's name, or for rule 5 the listed system package name (which equals the foreign name).
+  The foreign package's name never unlocks anything. The bare flag covers the packages named on the
+  command line by their Renga names, so a same-name file works (its name is the Renga name). For a
+  shadow under another name the user names the shadowed Renga package, as the refusal message and
+  the hidden-candidate lines suggest. Bare `--allow-non-renga` on `update` without names, or on
+  `full-sync` (which takes none), is refused with a message asking for the names. Harness check
+  `override.foreign_name_does_not_unlock`.
 - **Reports.** Hidden candidates reach the client through a new `UserInteractionHandler` virtual,
   `ReportHiddenForeignCandidates()`, appended at the end (default: nothing). pkgman prints them on
   stderr, also before "Nothing to do" and before a "Failed to find a match" error. The pairs an
   override confirms are kept (`BPackageManager::RengaConfirmations()`) and printed as
-  `confirmed replacement: <pair>`; PR 3 sends them with the transaction.
+  `confirmed replacement: <pair>`; PR 3 sends them with the transaction. A refused plan also
+  reports the hidden candidates that matter, before the refusal.
+- **For PR 5.** Renga Depot and SoftwareUpdater keep the default (no-op)
+  `ReportHiddenForeignCandidates()` until PR 5 shows them. `Init()` reads the switch once per
+  `BPackageManager`, so PR 5 must make Depot read it for each transaction (a new manager per job,
+  or a re-read), never only once per Depot session.
 - **`pkgman full-sync -R`** (`BPackageManager::FullSync(bool refresh)`), so the harness can run a
   full-sync on its test repositories only.
 

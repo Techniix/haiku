@@ -1304,14 +1304,15 @@ BPackageManager::_SnapshotInstalledRepository(InstalledRepository* repository)
 }
 
 
-//! A crossing name, or a listed system name, is in the override.
+/*!	The Renga side of a pair is in the override: the Renga package's name,
+	or for a listed system package name that name. The foreign package's
+	name never unlocks anything (architect decision, PR 2 review).
+*/
 bool
-BPackageManager::_IsRengaOverridden(const BString& rengaName,
-	const BString& foreignName) const
+BPackageManager::_IsRengaOverridden(const BString& rengaName) const
 {
-	const BStringList& names = fRengaBoundary->overrideNames;
-	return (!rengaName.IsEmpty() && names.HasString(rengaName))
-		|| (!foreignName.IsEmpty() && names.HasString(foreignName));
+	return !rengaName.IsEmpty()
+		&& fRengaBoundary->overrideNames.HasString(rengaName);
 }
 
 
@@ -1371,7 +1372,7 @@ BPackageManager::_HidingRule(const BPackageInfo& info, int32 location,
 		for (std::set<int32>::const_iterator it = candidates.begin();
 				it != candidates.end(); ++it) {
 			const RengaBoundary::Package* renga = state.active.ItemAt(*it);
-			if (_IsRengaOverridden(renga->info->Name(), info.Name()))
+			if (_IsRengaOverridden(renga->info->Name()))
 				continue;
 			int32 rule = 0;
 			if (renga->location == location
@@ -1390,7 +1391,7 @@ BPackageManager::_HidingRule(const BPackageInfo& info, int32 location,
 	}
 
 	if (RengaBoundary::IsSystemPackageName(state.systemNames, info.Name())
-		&& !_IsRengaOverridden(info.Name(), info.Name())) {
+		&& !_IsRengaOverridden(info.Name())) {
 		return RengaBoundary::RULE_LISTED_SYSTEM_NAME;
 	}
 	return 0;
@@ -1591,7 +1592,7 @@ BPackageManager::_CheckRengaBoundary(InstalledRepository& repository)
 			crossing->rengaName = foreign.Name();
 		crossing->confirmationPair = RengaBoundary::ConfirmationPair(*found);
 		crossing->allowed = !state.guardEnabled
-			|| _IsRengaOverridden(crossing->rengaName, crossing->foreignName);
+			|| _IsRengaOverridden(crossing->rengaName);
 
 		if (crossing->allowed)
 			continue;
@@ -1603,6 +1604,9 @@ BPackageManager::_CheckRengaBoundary(InstalledRepository& repository)
 
 	if (refused.IsEmpty())
 		return;
+
+	// what was hidden and matters, before the plan is refused
+	_ReportHiddenForeignCandidates(false);
 
 	BString message;
 	message << "Renga's packages are kept: this change would replace or "

@@ -125,10 +125,10 @@ public:
 			// Renga package boundary (M-4, docs/design/
 			// renga-package-boundary.md, sections 2 to 4). Set before
 			// Init(): the names of the packages whose crossings the user
-			// allows (a name covers a crossing when it is the Renga
-			// package's or the foreign package's name; for a listed system
-			// package name, that name). Never implied by non-interactive
-			// mode.
+			// allows: a name covers a crossing when it is the Renga
+			// package's name (for a listed system package name, that
+			// name), never the foreign package's. Never implied by
+			// non-interactive mode.
 			void				SetRengaBoundaryOverride(
 									const BStringList& names);
 			const BStringList&	RengaBoundaryOverride() const;
@@ -216,8 +216,8 @@ private:
 			int32				_HidingRule(const BPackageInfo& info,
 									int32 location,
 									const BPackageInfo** _renga) const;
-			bool				_IsRengaOverridden(const BString& rengaName,
-									const BString& foreignName) const;
+			bool				_IsRengaOverridden(const BString& rengaName)
+									const;
 			void				_CheckRengaBoundary(
 									InstalledRepository& repository);
 			void				_ReportHiddenForeignCandidates(

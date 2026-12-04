@@ -14,21 +14,26 @@
 		                  cetestrenga-2-1 (vendor "Haiku Project"),
 		                  cetestfree-2-1, cetestneeds-1-1 (requires
 		                  cetestrenga >= 2), cetestnb-2-1 (provides
-		                  lib:libcetestrenga, like the Renga package)
+		                  lib:libcetestrenga, like the Renga package),
+		                  cetestplain-2-1, haiku_datatranslators-r99-1 (a
+		                  system package name on the image's list)
 		CETestRengaRepo   identifier with Renga's prefix, priority 1, only
 		                  for the allowed cases: cetestrenga-1-101 and
 		                  cetestrv-1-100 (both marked)
 
-	Installed from files first: cetestnb-1-1 and cetestfree-1-1 (foreign),
+	Installed from files first: cetestnb-1-1, cetestfree-1-1 and
+	cetestplain-1-1 (foreign),
 	then cetestrenga-1-100 (vendor Techniix, provides renga_package and
 	lib:libcetestrenga): the Renga package the checks protect.
 
 	Checks (section 7's table): update.renga_kept,
 	update.others_still_updated, shadow.existing_update.allowed,
-	full_sync.renga_kept, install.foreign_file_refused,
+	update.system_package_kept, update.everything (a plain "pkgman update
+	-y -R"), override.bare_needs_names, full_sync.renga_kept, install.foreign_file_refused,
 	install.unsolvable_names_hidden, haikuporter.get_dependencies (exactly
 	HaikuPorter's call, "pkgman install -y 'cetestrenga>=2'"), shadow.home,
-	shadow.provides, shadow.system_package.allowed, override.names_only,
+	shadow.provides, override.foreign_name_does_not_unlock,
+	shadow.system_package.allowed, override.names_only,
 	origin.labels, renga_to_renga.allowed, override.replaces,
 	foreign_to_renga.allowed, uninstall.allowed. The image's repository
 	configurations are moved aside while the test runs (and back in
@@ -70,7 +75,10 @@ static const char* kRengaIdentifier
 	= "tag:techniix.github.io,2026:RengaPorts/ce-test/x86_64";
 
 static const char* kPackages[] = { "cetestrenga", "cetestfree", "cetestnb",
-	"cetestneeds", "cetestshadow", "cetestsys", "cetestcmdpkg", "cetestrv" };
+	"cetestneeds", "cetestshadow", "cetestsys", "cetestcmdpkg", "cetestrv",
+	"cetestplain" };
+	// never haiku_datatranslators: CETestPorts only offers one, which must
+	// stay hidden
 
 
 static int sFailures = 0;
@@ -441,6 +449,8 @@ setup(std::string& error)
 			kPorter, "\tcmd:cetestcmd", "", error)
 		&& make_package(files, "cetestrv", "1-1", "Haiku Project", kPorter,
 			"", "", error)
+		&& make_package(files, "cetestplain", "1-1", "Haiku Project",
+			kPorter, "", "", error)
 		// CETestPorts
 		&& make_package(ports, "cetestrenga", "2-1", "Haiku Project",
 			kPorter, "\tlib:libcetestrenga = 2", "", error, &path)
@@ -453,6 +463,14 @@ setup(std::string& error)
 		&& (portsFiles.push_back(path), true)
 		&& make_package(ports, "cetestnb", "2-1", "Haiku Project", kPorter,
 			"\tlib:libcetestrenga = 1", "", error, &path)
+		&& (portsFiles.push_back(path), true)
+		&& make_package(ports, "cetestplain", "2-1", "Haiku Project",
+			kPorter, "", "", error, &path)
+		&& (portsFiles.push_back(path), true)
+		// a higher version under the name of a system package of the image
+		// (on its list, data/package-boundary/system-packages)
+		&& make_package(ports, "haiku_datatranslators", "r99-1",
+			"Haiku Project", kPorter, "", "", error, &path)
 		&& (portsFiles.push_back(path), true)
 		// CETestRengaRepo (configured later)
 		&& make_package(renga, "cetestrenga", "1-101", "Techniix",
@@ -513,7 +531,8 @@ test_boundary()
 
 	std::string output;
 	int status = run("pkgman install -y -R " + file("cetestnb-1-1-any.hpkg")
-		+ " " + file("cetestfree-1-1-any.hpkg"), output);
+		+ " " + file("cetestfree-1-1-any.hpkg") + " "
+		+ file("cetestplain-1-1-any.hpkg"), output);
 	int status2 = run("pkgman install -y -R "
 		+ file("cetestrenga-1-100-any.hpkg"), output);
 	bool installed = active("cetestrenga-1-100-any.hpkg")
@@ -556,6 +575,56 @@ test_boundary()
 		"lib:libcetestrenga): exit %d, %s %s", status,
 		nbUpdated ? "updated to 2-1" : "not updated",
 		nbUpdated ? "" : excerpt(output).c_str());
+
+	// update.system_package_kept: a higher version from another source
+	// under the name of a system package the image lists, answered "no"
+	std::string translatorsBefore, translatorsAfter;
+	run(std::string("ls ") + kSystemPackages
+		+ " | grep '^haiku_datatranslators-'", translatorsBefore);
+	status = run("pkgman update -R haiku_datatranslators", output,
+		"no\nno\n");
+	run(std::string("ls ") + kSystemPackages
+		+ " | grep '^haiku_datatranslators-'", translatorsAfter);
+	hidden = line_with(output, "offers haiku_datatranslators-r99-1");
+	bool systemKept = !translatorsBefore.empty()
+		&& translatorsBefore == translatorsAfter
+		&& line_with(output, "package haiku_datatranslators").empty();
+	report("update.system_package_kept", systemKept && !hidden.empty(),
+		"pkgman update -R haiku_datatranslators (CETestPorts offers r99-1, "
+		"answered no): exit %d, %s, planned: %s; hidden: \"%s\"", status,
+		translatorsBefore == translatorsAfter ? "unchanged" : "changed",
+		line_with(output, "package haiku_datatranslators").empty() ? "no"
+			: "yes",
+		hidden.empty() ? excerpt(output).c_str() : hidden.c_str());
+
+	// update.everything: a plain update with only the test repositories;
+	// skipped when the system package was not kept, so a broken guard does
+	// not replace it with a test package
+	if (systemKept) {
+		status = run("pkgman update -y -R", output);
+		bool plainUpdated = active("cetestplain-2-1-any.hpkg");
+		report("update.everything", status == 0 && renga_kept()
+				&& plainUpdated,
+			"pkgman update -y -R: exit %d, cetestrenga %s, cetestplain %s %s",
+			status, renga_kept() ? "kept at 1-100" : "replaced",
+			plainUpdated ? "2-1" : "not updated",
+			status == 0 ? "" : excerpt(output, 200).c_str());
+		if (!renga_kept())
+			run("pkgman install -y -R " + file("cetestrenga-1-100-any.hpkg"),
+				output);
+	} else {
+		report("update.everything", false, "skipped: "
+			"update.system_package_kept failed");
+	}
+
+	// override.bare_needs_names: a bare --allow-non-renga on an update of
+	// everything would open the whole system
+	status = run("pkgman update -y -R --allow-non-renga", output);
+	report("override.bare_needs_names", status == 1 && renga_kept()
+			&& contains(output, "--allow-non-renga=<name>"),
+		"pkgman update -y -R --allow-non-renga: exit %d, %s; \"%s\"", status,
+		renga_kept() ? "cetestrenga kept" : "cetestrenga replaced",
+		line_with(output, "--allow-non-renga").c_str());
 
 	// full_sync.renga_kept: answered "no"
 	status = run("pkgman full-sync -R", output, "no\nno\n");
@@ -632,6 +701,20 @@ test_boundary()
 	report("shadow.provides", status != 0 && !shadowActive,
 		"pkgman install -y <cetestshadow-1-1.hpkg> (lib:libcetestrenga): "
 		"exit %d, %s; \"%s\"", status,
+		shadowActive ? "installed" : "not installed",
+		line_with(output, "shadow").c_str());
+	if (shadowActive)
+		run("pkgman uninstall -y cetestshadow", output);
+
+	// override.foreign_name_does_not_unlock: naming the foreign package
+	// does not unlock the Renga package it shadows (architect decision)
+	status = run("pkgman install -y -R --allow-non-renga=cetestshadow "
+		+ file("cetestshadow-1-1-any.hpkg"), output);
+	shadowActive = active("cetestshadow-1-1-any.hpkg");
+	report("override.foreign_name_does_not_unlock", status != 0
+			&& !shadowActive,
+		"pkgman install -y --allow-non-renga=cetestshadow "
+		"<cetestshadow-1-1.hpkg>: exit %d, %s; \"%s\"", status,
 		shadowActive ? "installed" : "not installed",
 		line_with(output, "shadow").c_str());
 	if (shadowActive)
