@@ -120,6 +120,18 @@
  *                 outside (an open ns/ipc) is refused to that team before and
  *                 after it closes the file (Renguin only: Linux's IDs are per
  *                 namespace)
+ *
+ * Regression of the review of PR B (review fix round 3):
+ *  connect_race   a thread connect()s a UDP socket to 127.0.0.1 inside a
+ *                 network namespace 3000 times while another thread
+ *                 watches the stack below its stack pointer and replaces a
+ *                 Haiku sockaddr of 127.0.0.1 there by 0.0.0.0 and one of
+ *                 AF_UNSPEC by 8.8.8.8:53: no
+ *                 connect() to loopback fails with ENETUNREACH (Linux's
+ *                 answer when no route exists, which Renguin found by
+ *                 reading the local address back from the stack) and no
+ *                 socket ends up connected off the host (the AF_UNSPEC
+ *                 disconnect read from the stack)
  *  depth          nested PID namespaces until the limit: how many, and the
  *                 errno (Linux: 32 below the first, ENOSPC; a host that
  *                 runs the test inside PID namespaces of its own, as WSL2
@@ -1923,6 +1935,118 @@ part_net_race(void)
 }
 
 
+static volatile uintptr_t sRaceSp;
+
+
+//! connect() by raw syscall; the stack pointer at the call goes to sRaceSp
+static long
+raw_connect_sp(int fd, const void* address, int length)
+{
+	long result;
+	// the store goes straight to sRaceSp, before the syscall (an "=m"
+	// output may be a temporary that is copied after the asm)
+	__asm__ volatile("movq %%rsp, (%[sp])\n\tsyscall"
+		: "=a"(result)
+		: "0"(42L), "D"((long)fd), "S"(address), "d"((long)length),
+			[sp] "r"(&sRaceSp)
+		: "rcx", "r11", "memory");
+	return result;
+}
+
+
+/*!	Renguin's scratch space starts 128 bytes below the stack pointer (the
+	red zone) and gives out 16-byte aligned blocks downwards
+	(renguin_scratch_alloc()). The writer watches the blocks from 512 bytes
+	below the stack pointer up to the red zone while the call runs, and
+	replaces a value of the kernel's as soon as it appears there: a Haiku
+	sockaddr_in of 127.0.0.1 (the local address the old ENETUNREACH check
+	read back) by 0.0.0.0, a Haiku sockaddr of AF_UNSPEC (the old undo's
+	address) by 8.8.8.8:53. On Linux, and with the fix, nothing reads them
+	back.
+*/
+static void*
+race_writer_reactive(void* cookie)
+{
+	// Haiku's sockaddr and sockaddr_in are 32 bytes (sa_len 32)
+	static const unsigned char kAny[16] = { 32, 1, 0, 53, 0, 0, 0, 0 };
+	static const unsigned char kOff[16] = { 32, 1, 0, 53, 8, 8, 8, 8 };
+	while (!sRaceStop) {
+		uintptr_t sp = sRaceSp;
+		if (!sRaceInSyscall || sp == 0) {
+			sRacePaused = 1;
+			continue;
+		}
+		sRacePaused = 0;
+		// every 16-byte block from 512 bytes below the stack pointer up to
+		// the red zone
+		uintptr_t low = (sp - 512) & ~(uintptr_t)15;
+		uintptr_t high = sp - 128;
+		while (sRaceInSyscall) {
+			for (uintptr_t at = low; at < high; at += 16) {
+				volatile unsigned char* block = (volatile unsigned char*)at;
+				if (block[0] != 32)
+					continue;
+				// a Haiku sockaddr_in (sin_len 32, AF_INET 1) of 127.0.0.1
+				if (block[1] == 1 && block[4] == 127) {
+					memcpy((void*)at, kAny, 16);
+				} else if (block[1] == 0) {
+					// a Haiku sockaddr of AF_UNSPEC (sa_len 32, family 0)
+					memcpy((void*)at, kOff, 16);
+				}
+			}
+		}
+	}
+	sRacePaused = 1;
+	return NULL;
+}
+
+
+static void
+part_connect_race(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWNET)))
+		return;
+	loopback_up();
+	sRaceStop = 0;
+	sRaceInSyscall = 0;
+	sRacePaused = 1;
+	pthread_t writer;
+	pthread_create(&writer, NULL, race_writer_reactive, NULL);
+	struct sockaddr_in to;
+	memset(&to, 0, sizeof(to));
+	to.sin_family = AF_INET;
+	to.sin_port = htons(9);
+	to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	int unreachable = 0, escaped = 0, connected = 0;
+	for (int i = 0; i < 3000; i++) {
+		int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+		sRaceSp = 0;
+		sRaceInSyscall = 1;
+		long result = raw_connect_sp(fd, &to, sizeof(to));
+		sRaceInSyscall = 0;
+		while (!sRacePaused)
+			;
+		if (result == -ENETUNREACH)
+			unreachable++;
+		struct sockaddr_in peer;
+		socklen_t length = sizeof(peer);
+		memset(&peer, 0, sizeof(peer));
+		if (getpeername(fd, (struct sockaddr*)&peer, &length) == 0) {
+			if (result == 0)
+				connected++;
+			if (ntohl(peer.sin_addr.s_addr) != INADDR_LOOPBACK)
+				escaped++;
+		}
+		close(fd);
+	}
+	sRaceStop = 1;
+	pthread_join(writer, NULL);
+	cexpect(unreachable, 0, "connects to loopback that failed ENETUNREACH");
+	cexpect(escaped, 0, "sockets connected to an address off the host");
+	cexpect_true(connected > 0, "connects to loopback");
+}
+
+
 static void
 abstract_outside(void* cookie)
 {
@@ -2157,6 +2281,7 @@ main(int argc, char** argv)
 	run_part("abstract", part_abstract);
 	run_part("ipc_checks", part_ipc_checks);
 	run_part("ipc_teardown", part_ipc_teardown);
+	run_part("connect_race", part_connect_race);
 	depth();
 
 	rmdir(proc);
