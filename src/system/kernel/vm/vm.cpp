@@ -1263,11 +1263,15 @@ page_in_source_chain(VMCache* cache, off_t offset)
 */
 static status_t
 dontneed_area_range(VMArea* area, addr_t address, addr_t size,
-	vm_page_reservation* reservation, page_num_t* _neededPages)
+	vm_page_reservation* reservation, page_num_t* _neededPages, bool kernel)
 {
 	addr_t offset;
 	if (!intersect_area(area, address, size, offset))
 		return B_OK;
+	// Renga (PR #101): a user caller must not drop the pages of an area
+	// only the kernel may use (Renguin's scratch areas)
+	if (!kernel && (area->protection & B_KERNEL_AREA) != 0)
+		return B_NOT_ALLOWED;
 	if ((area->protection & B_SHARED_AREA) != 0)
 		return B_OK;
 
@@ -1365,6 +1369,17 @@ static status_t
 discard_address_range(VMAddressSpace* addressSpace, addr_t address, addr_t size,
 	bool kernel)
 {
+	// Renga (PR #101): a user caller must not discard the pages of an area
+	// only the kernel may use (Renguin's scratch areas); nothing is done
+	if (!kernel) {
+		for (VMAddressSpace::AreaRangeIterator it
+			= addressSpace->GetAreaRangeIterator(address, size);
+				VMArea* area = it.Next();) {
+			if ((area->protection & B_KERNEL_AREA) != 0)
+				return B_NOT_ALLOWED;
+		}
+	}
+
 	for (VMAddressSpace::AreaRangeIterator it
 		= addressSpace->GetAreaRangeIterator(address, size);
 			VMArea* area = it.Next();) {
@@ -5193,6 +5208,74 @@ validate_memory_range(const void* addr, size_t size)
 }
 
 
+/*!	Renga (PR #101): whether [\a address, \a address + \a size) touches the
+	current team's kernel-only window (Team::kernel_only_base) outside the
+	calling thread's permit. Renguin's scratch areas lie in that window: their
+	pages are supervisor pages, which the team's threads cannot touch, but
+	user_memcpy() and friends could write them for any system call that takes
+	a user buffer (pread(), readlink(), recv(), ...), so that one thread's
+	call could change the values another thread's call has checked. Only the
+	thread whose scratch area it is may copy to and from it, and only during
+	its own personality system call (the permit).
+	Cheap for every other team: one load and a test.
+*/
+static inline bool
+touches_kernel_only_window(addr_t address, size_t size)
+{
+	Thread* thread = thread_get_current_thread();
+	if (thread == NULL || thread->team == NULL)
+		return false;
+	const addr_t windowBase = thread->team->kernel_only_base;
+	if (windowBase == 0 || size == 0)
+		return false;
+	const addr_t windowEnd = thread->team->kernel_only_end;
+	addr_t end = address + size;
+	if (end < address)
+		end = ~(addr_t)0;
+	if (end <= windowBase || address >= windowEnd)
+		return false;
+	const addr_t permitBase = thread->kernel_only_permit_base;
+	return permitBase == 0 || address < permitBase
+		|| end > thread->kernel_only_permit_end;
+}
+
+
+bool
+vm_touches_kernel_only_window(const void* address, size_t size)
+{
+	return touches_kernel_only_window((addr_t)address, size);
+}
+
+
+/*!	Renga (PR #101): limits \a maxSize, the bytes user_strlcpy() may read
+	from \a from, so that the read stays out of the kernel-only window (or,
+	starting in the calling thread's permit, inside it); B_BAD_ADDRESS if
+	\a from itself lies in the window outside the permit.
+*/
+static inline status_t
+limit_string_to_kernel_only_window(addr_t from, size_t& maxSize)
+{
+	Thread* thread = thread_get_current_thread();
+	if (thread == NULL || thread->team == NULL)
+		return B_OK;
+	const addr_t windowBase = thread->team->kernel_only_base;
+	if (windowBase == 0)
+		return B_OK;
+	const addr_t windowEnd = thread->team->kernel_only_end;
+	const addr_t permitBase = thread->kernel_only_permit_base;
+	const addr_t permitEnd = thread->kernel_only_permit_end;
+	if (permitBase != 0 && from >= permitBase && from < permitEnd) {
+		maxSize = std::min(maxSize, (size_t)(permitEnd - from));
+		return B_OK;
+	}
+	if (from >= windowBase && from < windowEnd)
+		return B_BAD_ADDRESS;
+	if (from < windowBase && maxSize > windowBase - from)
+		maxSize = windowBase - from;
+	return B_OK;
+}
+
+
 //	#pragma mark - kernel public API
 
 
@@ -5201,6 +5284,10 @@ user_memcpy(void* to, const void* from, size_t size)
 {
 	if (!validate_memory_range(to, size) || !validate_memory_range(from, size))
 		return B_BAD_ADDRESS;
+	if (touches_kernel_only_window((addr_t)to, size)
+		|| touches_kernel_only_window((addr_t)from, size)) {
+		return B_BAD_ADDRESS;
+	}
 
 	if (arch_cpu_user_memcpy(to, from, size) < B_OK)
 		return B_BAD_ADDRESS;
@@ -5232,8 +5319,12 @@ user_strlcpy(char* to, const char* from, size_t size)
 		maxSize -= (addr_t)from + maxSize;
 	if (IS_USER_ADDRESS(from) && !IS_USER_ADDRESS((addr_t)from + maxSize))
 		maxSize = USER_TOP - (addr_t)from;
+	if (limit_string_to_kernel_only_window((addr_t)from, maxSize) != B_OK)
+		return B_BAD_ADDRESS;
 
 	if (!validate_memory_range(to, maxSize))
+		return B_BAD_ADDRESS;
+	if (touches_kernel_only_window((addr_t)to, maxSize))
 		return B_BAD_ADDRESS;
 
 	ssize_t result = arch_cpu_user_strlcpy(to, from, maxSize);
@@ -5252,6 +5343,8 @@ status_t
 user_memset(void* s, char c, size_t count)
 {
 	if (!validate_memory_range(s, count))
+		return B_BAD_ADDRESS;
+	if (touches_kernel_only_window((addr_t)s, count))
 		return B_BAD_ADDRESS;
 
 	if (arch_cpu_user_memset(s, c, count) < B_OK)
@@ -6717,7 +6810,7 @@ _user_memory_advice(void* _address, size_t size, uint32 advice)
 							size);
 						VMArea* area = it.Next();) {
 					status = dontneed_area_range(area, address, size,
-						&reservation, &neededPages);
+						&reservation, &neededPages, false);
 					if (status != B_OK)
 						break;
 				}
@@ -6752,7 +6845,10 @@ _user_memory_advice(void* _address, size_t size, uint32 advice)
 			} while (wait_if_address_range_is_wired(locker.AddressSpace(),
 					address, size, &locker));
 
-			discard_address_range(locker.AddressSpace(), address, size, false);
+			status_t status = discard_address_range(locker.AddressSpace(),
+				address, size, false);
+			if (status != B_OK)
+				return status;
 			break;
 		}
 

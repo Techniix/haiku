@@ -141,6 +141,12 @@ renguin_team_forked(Team* parent, Team* child)
 		// Another thread may be moving the break.
 		MutexLocker locker(parentData->lock);
 		memcpy(data, parentData, sizeof(*data));
+		// PR #101: the parent's list of free scratch slots is not the
+		// child's (renguin_scratch_forked() below starts it afresh)
+		data->scratch_free_slots = NULL;
+		data->scratch_free_count = 0;
+		data->scratch_free_capacity = 0;
+		data->scratch_next_slot = 0;
 		// batch 17 (R1a): the child's main thread has the forking thread's
 		// seccomp mode and no_new_privs (rule 2.5), from its first
 		// instruction; R1b: and its filter chain, shared with a reference
@@ -235,6 +241,11 @@ renguin_team_forked(Team* parent, Team* child)
 	}
 
 	data->fork_gs_base = thread_get_current_thread()->arch_info.user_gs_base;
+
+	// PR C, PR #101: fork_team() copied the scratch areas of the parent's
+	// threads into the child; they go, so that the child neither shares nor
+	// keeps them (its threads make their own, in a window of its own)
+	renguin_scratch_forked(child, data);
 
 	// the executable: the child holds a reference of its own (the memcpy()
 	// copied the pointer)

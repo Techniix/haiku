@@ -141,6 +141,11 @@ programs += [ RenguinLinuxProgram libc-ns : libc-ns.c : libc
 # pidfd_getfd(), waitid(P_PIDFD), CLONE_PIDFD (security model section 4.5).
 programs += [ RenguinLinuxProgram libc-pidfd : libc-pidfd.c : libc
 	: -static -pthread ] ;
+# batch 17 (PR C): Renguin's scratch space is the kernel's only: racing
+# threads cannot change a checked path or name before the kernel reads it
+# (docs/design/renguin-security-model.md section 6.4).
+programs += [ RenguinLinuxProgram libc-scratch : libc-scratch.c : libc
+	: -static -pthread ] ;
 # libseccomp's own live tests, run as its tests/regression does (R1c,
 # security model section 8; root/build-libseccomp-tests.sh builds them).
 programs += [ RenguinLinuxProgram libseccomp-live : libseccomp-live.c : libc

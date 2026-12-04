@@ -427,6 +427,14 @@ private:
 			UserTimerList		fUserTimers;			// protected by fLock
 			ThreadTimeUserTimerList fCPUTimeUserTimers;
 									// protected by time_lock
+
+public:
+	// Renga (PR #101): the part of the team's kernel-only window (Team::
+	// kernel_only_base below) this thread's user memory copies may touch
+	// during one system call of a personality (Renguin: the thread's own
+	// scratch area); 0: none. Only the thread itself sets and clears it.
+	addr_t			kernel_only_permit_base;
+	addr_t			kernel_only_permit_end;
 };
 
 
@@ -654,6 +662,16 @@ private:
 
 			ConditionVariable*	fCoreDumpCondition;
 									// protected by fLock
+
+public:
+	// Renga (PR #101): a range of the team's user address space that only
+	// the kernel may use (Renguin's scratch areas). user_memcpy(),
+	// user_strlcpy() and user_memset() refuse it, except within the calling
+	// thread's permit (Thread::kernel_only_permit_base). 0: none. Set once
+	// by the personality (end first, then base), cleared when the team
+	// starts a new program.
+	addr_t			kernel_only_base;
+	addr_t			kernel_only_end;
 };
 
 

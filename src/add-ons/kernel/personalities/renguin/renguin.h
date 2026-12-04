@@ -252,6 +252,10 @@ struct renguin_team {
 								// (Haiku's fork copies only the FS base)
 	image_id app_image;			// registered B_APP_IMAGE, or -1
 	addr_t	vdso_base;			// the vDSO's address (vdso.cpp), or 0
+	addr_t*	scratch_free_slots;	// PR #101: slots of the kernel-only window
+	int32	scratch_free_count;	// threads gave back (usermem.cpp), and the
+	int32	scratch_free_capacity;	// next slot never used; reset in a
+	int32	scratch_next_slot;	// fork()ed child; under usermem's lock
 	bool	have_linux_root;	// the root (below) existed at exec time
 	dev_t	root_device;		// batch 14: the root's directory, for
 	ino_t	root_node;			// is_root_dirfd() (path.cpp); set with root
@@ -375,6 +379,9 @@ struct renguin_thread {
 									// number (Haiku keeps the rest)
 	int8		nice;				// setpriority() value (sysinfo.cpp), when
 	bool		nice_set;			// nice_set
+	area_id		scratch_area;		// PR C: the thread's scratch area
+	team_id		scratch_team;		// (usermem.cpp), its team, and its
+	addr_t		scratch_base;		// base; 0: none yet
 	struct renguin_confinement confinement;
 		// batch 17 (R1a): this thread's seccomp mode and no_new_privs; R1b:
 		// its filter chain. Changed by the thread itself and by another
@@ -1061,7 +1068,12 @@ void		renguin_scratch_init(struct renguin_scratch* scratch);
 uint64		renguin_scratch_alloc(struct renguin_scratch* scratch, size_t size);
 uint64		renguin_scratch_put(struct renguin_scratch* scratch,
 				const void* data, size_t size);
-	// returns 0 if the user stack is not writable
+	// returns 0 if there is no scratch space
+void		renguin_scratch_free(struct renguin_team* teamData,
+				struct renguin_thread* data, bool reuse);
+void		renguin_scratch_forked(Team* child, struct renguin_team* childData);
+void		renguin_scratch_team_free(struct renguin_team* teamData);
+extern const char* const kRenguinScratchName;
 
 // path.cpp: Linux root ("emul path") handling.
 #define RENGUIN_STATUS_IN_PROC	(B_GENERAL_ERROR_BASE + 0x5250)

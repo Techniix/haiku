@@ -1079,6 +1079,7 @@ renguin_team_released(Team* team)
 	if (data != NULL) {
 		renguin_trace_team_released(data);
 		renguin_team_threads_free(data);
+		renguin_scratch_team_free(data);	// PR #101
 		renguin_confinement_put(&data->initial_confinement);
 		if (data->exe_vnode != NULL)
 			vfs_put_vnode(data->exe_vnode);

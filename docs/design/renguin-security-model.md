@@ -1551,6 +1551,78 @@ therefore runs again from user mode and goes through the filter again. Restartin
   `renguin.ia32.syscall32_path` tell it from the CPU's `#UD` by `SIGBUS`. The change and those
   tests' new expectation belong together, with R13b.
 
+### 6.4 Scratch space: nothing checked is handed back through the program's memory (PR C)
+
+**The rule.** A value Renguin has checked or translated (a path inside a namespace or a `chroot()`,
+a name below a directory, an address, a mapped ID) never reaches the kernel through memory the
+program can write. Haiku's `_user_*` calls read their arguments from user space with
+`user_memcpy()`; Renguin hands them such values through scratch space, which since PR C is an
+area of the team that only the kernel may access.
+
+**The area.** One per thread, made the first time the thread needs scratch space:
+
+- `B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA | B_KERNEL_AREA`, no user protection. Its pages are
+  supervisor pages; `user_memcpy()` reads and writes them as any kernel memory, with or without
+  SMAP (`stac`/`clac` only lift SMAP's block on user pages; SMEP is about execution). A program's
+  thread that touches it gets `SIGSEGV`. `B_KERNEL_AREA` makes `vm.cpp` refuse a user caller's
+  `munmap()`, `mmap(MAP_FIXED)` over it and `mprotect()`.
+- 128 KiB, `B_NO_LOCK` and overcommitting: only touched pages are committed (one or two for most
+  calls).
+- In a slot of the team's kernel-only window (below). A program's `MAP_FIXED` into a range it
+  mapped itself never meets it; a blind `MAP_FIXED` onto it fails instead of replacing it.
+- It goes with the thread's data (its exit, or the team's); at a thread's exit its slot is reserved
+  again for the team's next thread. `exec` removes every area and the window. `fork()` copies all
+  areas, so the fork hook removes every kernel-only area of that name in the child, in one pass:
+  the child shares none and keeps none, and reserves a window of its own when it first needs one.
+  A thread's area is used only by that thread's own system calls, so it cannot be freed while in
+  use: the thread frees it at its exit, after its last call.
+- Native teams that open Renguin's `/proc` (`renguin_native_proc_open()`) keep the old stack
+  scratch space: nothing Renguin checks confines them.
+
+**The kernel-only window (PR #101 review).** Supervisor pages stop the program's own stores, but
+not the kernel's: any system call that writes a user buffer (`pread()`, `readlink()`, `recv()`, a
+futex operation) could write into another thread's area, whose address is public in
+`/proc/self/maps`, because `user_memcpy()` checked only `USER_TOP`. So:
+
+- One window per team, reserved once (4 GiB, 32768 slots of 128 KiB), holds every thread's area.
+  `Team::kernel_only_base`/`kernel_only_end` record it (0: none; set end first, then base).
+- `user_memcpy()`, `user_strlcpy()` and `user_memset()` (`vm.cpp`), and the personality's atomic
+  operation on user memory (`foreign_personality_user_atomic_test_and_set()`, used by futexes),
+  refuse any range that touches the window (`B_BAD_ADDRESS`, `EFAULT` for the program), except
+  within the calling thread's permit: `Thread::kernel_only_permit_base`/`_end`, its own area, set
+  when a system call first uses scratch space and cleared by `foreign_personality_syscall()` when
+  the call returns, whichever way, and by `exec`. A team without a window pays one load and a test.
+  `user_strlcpy()` stops a string at the window's edge. The debugger's memory writes go through
+  `user_memcpy()` in a thread of the team and are refused the same way.
+- `madvise(MADV_DONTNEED)` and `MADV_FREE` on a `B_KERNEL_AREA` area are refused for user callers
+  (`vm.cpp`); Renguin answers `EINVAL` for the window.
+- Placement: a randomised address from `0x7a0000000000`, below Haiku's stack region
+  (`0x7f0000000000`). That range is application memory for ASan (high memory), TSan (modules and
+  main stack) and MSan (app-3) on x86_64, outside their shadow and meta ranges.
+- A program that unreserves part of the window (`_kern_unreserve_address_range()`) and maps memory
+  there harms only itself: the kernel refuses to copy into that memory, and a scratch slot it
+  occupies is skipped.
+
+**The audit (origin/ce/main before PR C).** Every `renguin_scratch_put()`/`alloc()` and
+`renguin_user_path()`; all are closed by the area.
+
+| Site | Checked or translated | Swap | Impact |
+| --- | --- | --- | --- |
+| `fsops.cpp` `link_in_namespace()` → `copy_instead_of_link()` | single-component names below the namespace's directories (BFS has no hard links: `link()` is a copy) | `"../../x"` | **Mount-namespace escape**: read or create files outside the namespace or its read-only mounts |
+| `fsops.cpp` `write_stat_at()`, `AT_FDCWD` with an empty path | `"."` | any absolute path | **Mount-namespace escape**: mode, owner, times of any host file |
+| `path.cpp` `renguin_user_path()` (users in `file.cpp`, `fsops.cpp`, `xattr.cpp`, `fds.cpp`) | the host path through the Linux root and the `chroot()` root (first table) | any host path | **`chroot()` escape** in the first table |
+| `procfs.cpp` reopen of `/proc/<pid>/cwd`, `root`, `exe` (first table) | the host path | any host path | **`chroot()` escape** |
+| `net.cpp` `bind`/`connect`/`sendto`/`sendmsg` outside a network namespace | the `AF_UNIX` path through the `chroot()` root | any host socket path | **`chroot()` escape** to host sockets |
+| `sysinfo.cpp` `setgroups()`; `fsops.cpp` chown IDs; `ipc.cpp` `IPC_SET` | IDs mapped through the user namespace | unmapped host IDs | Minor: the user namespace's mapping rule (Haiku still checks host credentials; every team is host user 0) |
+| `xattr.cpp` attribute name | the `user.` name mapped to a BFS attribute | any BFS attribute | Minor: attribute namespace rule on a file the team may open |
+| `ipc.cpp` `*_fits()`, `net.cpp` `getsockname`/`getsockopt` read back | kernel output read back | the team's own view | Harmless: the team only fools itself; the kernel checks the real operation |
+| signal masks and actions, `poll()`, `tty` ioctls, timers, wait results, locks, rlimits, receive and copy buffers, `exec`'s argument block (the program is opened by its kept vnode) | — | — | Harmless |
+
+The racing tests are `libc-scratch` `link_race`, `stat_race`, `chroot_race` (two CPUs) and
+`kwrite_race` (the same three swaps written by the kernel through `pread()` into the victim's
+area), with `area` (the protections, the fork()ed child, `madvise()`, exec) and `memory` (1000
+threads commit far less than 128 MiB).
+
 ## 7. Refused, deferred or labelled, said plainly
 
 **Refused or not implemented:**

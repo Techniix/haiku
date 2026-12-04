@@ -325,6 +325,12 @@ foreign_personality_syscall(struct iframe* frame)
 
 	personality->syscall(frame);
 
+	// Renga (PR #101): the permit for the thread's part of the kernel-only
+	// window (Thread::kernel_only_permit_base) lasts one call, whichever
+	// way it returned (error, restart, a signal to deliver)
+	thread->kernel_only_permit_base = 0;
+	thread->kernel_only_permit_end = 0;
+
 	// As the native syscall path does after every call: the restarted flag
 	// is valid for exactly one call. Haiku's restartable _user_* functions,
 	// which personalities may call, read it to pick up saved parameters.
@@ -546,6 +552,11 @@ foreign_personality_user_atomic_test_and_set(int32* value, int32 newValue,
 	// it up (stac/clac with SMAP) are patched in at boot in the kernel image
 	// only. user_access() handles faults as user_memcpy() does.
 	if (!IS_USER_ADDRESS(value) || ((addr_t)value & (sizeof(int32) - 1)) != 0)
+		return B_BAD_ADDRESS;
+	// Renga (PR #101): as user_memcpy(), never into the team's kernel-only
+	// window outside the thread's permit (a futex op on another thread's
+	// scratch area)
+	if (vm_touches_kernel_only_window(value, sizeof(int32)))
 		return B_BAD_ADDRESS;
 
 	int32 oldValue = 0;
