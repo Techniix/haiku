@@ -329,6 +329,26 @@ print_modalias(sys_text& out, const gamepad_device_info& info)
 }
 
 
+/*!	PR #99 review: a string a program chose (a uinput pad's name, phys and
+	uniq) inside uevent text, which is split into variables at line ends:
+	control characters (below 0x20, and DEL) become '?', so the string can
+	never start a variable of its own in the uevent file, in the kernel's
+	messages or in udevd's, which go out with the kernel's credentials.
+*/
+static void
+print_safe(sys_text& out, const char* format, const char* value)
+{
+	char safe[96];
+	size_t i = 0;
+	for (; value[i] != '\0' && i < sizeof(safe) - 1; i++) {
+		uint8 c = (uint8)value[i];
+		safe[i] = c < 0x20 || c == 0x7f ? '?' : (char)c;
+	}
+	safe[i] = '\0';
+	out.Printf(format, safe);
+}
+
+
 /*!	The uevent variables of input<N>, one per line, as Linux's
 	input_dev_uevent() makes them.
 */
@@ -337,11 +357,11 @@ input_uevent(sys_text& out, const gamepad_device_info& info)
 {
 	out.Printf("PRODUCT=%x/%x/%x/%x\n", info.id.bustype, info.id.vendor,
 		info.id.product, info.id.version);
-	out.Printf("NAME=\"%s\"\n", info.name);
+	print_safe(out, "NAME=\"%s\"\n", info.name);
 	if (info.phys[0] != '\0')
-		out.Printf("PHYS=\"%s\"\n", info.phys);
+		print_safe(out, "PHYS=\"%s\"\n", info.phys);
 	if (info.uniq[0] != '\0')
-		out.Printf("UNIQ=\"%s\"\n", info.uniq);
+		print_safe(out, "UNIQ=\"%s\"\n", info.uniq);
 	out.Printf("PROP=");
 	print_bitmap(out, info.prop_bits, sizeof(info.prop_bits), INPUT_PROP_MAX);
 	out.Printf("\nEV=");
@@ -501,7 +521,24 @@ struct usb_entry {
 	char		name[32];		// "usb<bus>" or "<bus>-<port>[.<port>...]"
 	int32		bus;
 	char		devpath[24];	// the ports after the bus, "0" for a root hub
+	usb_device_descriptor descriptor;
 };
+
+/*!	PR #99 review: the USB devices as the stack's notify hooks reported
+	them, with a copy of each device descriptor taken in the hook, while
+	the device is certainly there. /sys reads only this list, never a
+	usb_device the stack may have freed meanwhile. Filled from the first
+	/sys USB access or uevent socket on (usb_cache_start()).
+*/
+static mutex sUSBLock = MUTEX_INITIALIZER("renguin sysfs usb");
+static mutex sUSBStartLock = MUTEX_INITIALIZER("renguin sysfs usb start");
+static usb_entry sUSBCache[kMaxUSBDevices];
+static bool sUSBCacheUsed[kMaxUSBDevices];
+static bool sUSBListening = false;
+static bool sUSBInitialScan = false;
+	// install_notify() reports the devices there already: no "add" for
+	// them, as Linux sends none for devices present before a listener
+static void usb_cache_start();
 
 
 //! The Linux name of \a device ("usb1", "1-2", "1-2.4").
@@ -554,37 +591,15 @@ usb_name(usb_module_info* usb, usb_device device, usb_entry* entry)
 }
 
 
-static void
-usb_walk(usb_module_info* usb, usb_device hub, usb_entry* entries,
-	int32* count, int32 maxCount, int32 depth)
-{
-	if (*count >= maxCount)
-		return;
-	if (usb_name(usb, hub, &entries[*count]))
-		(*count)++;
-	if (depth > 7)
-		return;
-	for (uint8 i = 0; i < 8 && *count < maxCount; i++) {
-		usb_device child;
-		if (usb->get_nth_child(hub, i, &child) != B_OK)
-			break;
-		usb_walk(usb, child, entries, count, maxCount, depth + 1);
-	}
-}
-
-
 static int32
 usb_devices(usb_entry* entries, int32 maxCount)
 {
-	usb_module_info* usb = usb_module();
-	if (usb == NULL)
-		return 0;
+	usb_cache_start();
+	MutexLocker locker(sUSBLock);
 	int32 count = 0;
-	for (uint32 i = 0; i < 16; i++) {
-		usb_device root;
-		if (usb->get_nth_roothub(i, &root) != B_OK)
-			break;
-		usb_walk(usb, root, entries, &count, maxCount, 0);
+	for (int32 i = 0; i < kMaxUSBDevices && count < maxCount; i++) {
+		if (sUSBCacheUsed[i])
+			entries[count++] = sUSBCache[i];
 	}
 	return count;
 }
@@ -593,19 +608,18 @@ usb_devices(usb_entry* entries, int32 maxCount)
 static usb_entry*
 usb_find(const char* name)
 {
-	usb_entry* entries
-		= (usb_entry*)malloc(sizeof(usb_entry) * kMaxUSBDevices);
-	if (entries == NULL)
+	usb_entry* entry = (usb_entry*)malloc(sizeof(usb_entry));
+	if (entry == NULL)
 		return NULL;
-	int32 count = usb_devices(entries, kMaxUSBDevices);
-	for (int32 i = 0; i < count; i++) {
-		if (strcmp(entries[i].name, name) == 0) {
-			if (i != 0)
-				entries[0] = entries[i];
-			return entries;
+	usb_cache_start();
+	MutexLocker locker(sUSBLock);
+	for (int32 i = 0; i < kMaxUSBDevices; i++) {
+		if (sUSBCacheUsed[i] && strcmp(sUSBCache[i].name, name) == 0) {
+			*entry = sUSBCache[i];
+			return entry;
 		}
 	}
-	free(entries);
+	free(entry);
 	return NULL;
 }
 
@@ -1213,18 +1227,11 @@ read_net(const char* name, const char* leaf, sys_text& out)
 static bool
 read_usb(const char* name, const char* leaf, sys_text& out)
 {
-	usb_module_info* usb = usb_module();
 	usb_entry* entry = usb_find(name);
-	if (usb == NULL || entry == NULL) {
-		free(entry);
+	if (entry == NULL)
 		return false;
-	}
 	MemoryDeleter deleter(entry);
-	const usb_device_descriptor* pointer
-		= usb->get_device_descriptor(entry->device);
-	if (pointer == NULL)
-		return false;
-	usb_device_descriptor descriptor = *pointer;
+	const usb_device_descriptor& descriptor = entry->descriptor;
 
 	if (strcmp(leaf, "idVendor") == 0)
 		out.Printf("%04x\n", descriptor.vendor_id);
@@ -1529,11 +1536,10 @@ static uevent_item* sUeventTail = NULL;
 static thread_id sUeventThread = -1;
 static bool sUeventQuit = false;
 static bool sUeventStarted = false;
+static const int32 kMaxQueuedUevents = 256;
+static int32 sUeventQueued = 0;
+static uint64 sUeventsDropped = 0;
 static bool sGamepadListening = false;
-static bool sUSBListening = false;
-static bool sUSBInitialScan = false;
-	// install_notify() reports the devices there already: no "add" for
-	// them, as Linux sends none for devices present before a listener
 static bigtime_t sSoundRescanAt = 0;
 static uint64 sSequence = 0;
 static input_record sInputs[GAMEPAD_MAX_DEVICES];
@@ -1543,6 +1549,18 @@ static int32 sSoundCardCount = 0;
 static const char* const kUSBDriverName = "renguin_sysfs";
 
 
+static bool
+uevents_running()
+{
+	return sUeventStarted && !sUeventQuit;
+}
+
+
+/*!	PR #99 review: at most kMaxQueuedUevents wait for the thread; past
+	that an event is dropped and counted (a source that changes faster
+	than the thread sends, or a stuck thread, cannot take kernel memory
+	without bound). Linux drops uevents to full sockets too.
+*/
 static void
 queue_item(uevent_item* item)
 {
@@ -1551,6 +1569,16 @@ queue_item(uevent_item* item)
 		free(item);
 		return;
 	}
+	if (sUeventQueued >= kMaxQueuedUevents) {
+		sUeventsDropped++;
+		if ((sUeventsDropped & (sUeventsDropped - 1)) == 0) {
+			dprintf("renguin: %" B_PRIu64 " uevents dropped (queue full)\n",
+				sUeventsDropped);
+		}
+		free(item);
+		return;
+	}
+	sUeventQueued++;
 	item->next = NULL;
 	if (sUeventTail != NULL)
 		sUeventTail->next = item;
@@ -1574,42 +1602,51 @@ input_listener(void* cookie, int32 index, bool added)
 }
 
 
+/*!	The stack's notify hooks (under its explore lock): the device goes into
+	(or out of) the cache, and a uevent is queued once uevents run. The
+	cookie is the cache slot.
+*/
 static status_t
 usb_device_added(usb_device device, void** _cookie)
 {
-	usb_module_info* usb = usb_module();
-	uevent_item* item = (uevent_item*)calloc(1, sizeof(uevent_item));
-	if (usb == NULL || item == NULL) {
-		free(item);
-		return B_NO_MEMORY;
-	}
+	usb_module_info* usb = sUSB;
+	if (usb == NULL)
+		return B_ERROR;
 	usb_entry entry;
 	const usb_device_descriptor* descriptor
 		= usb->get_device_descriptor(device);
-	if (descriptor == NULL || !usb_name(usb, device, &entry)) {
-		free(item);
+	if (descriptor == NULL || !usb_name(usb, device, &entry))
 		return B_ERROR;
-	}
-	item->kind = UEVENT_USB;
-	item->added = true;
-	snprintf(item->devpath, sizeof(item->devpath), "/devices/usb/%s",
-		entry.name);
-	sys_text text = { item->variables, 0, sizeof(item->variables) };
-	usb_uevent(text, entry, *descriptor);
+	entry.descriptor = *descriptor;
 
-	// the cookie: the same event, sent again as "remove"
-	uevent_item* removal = (uevent_item*)malloc(sizeof(uevent_item));
-	if (removal == NULL) {
-		free(item);
-		return B_NO_MEMORY;
+	int32 slot = -1;
+	{
+		MutexLocker locker(sUSBLock);
+		for (int32 i = 0; i < kMaxUSBDevices; i++) {
+			if (!sUSBCacheUsed[i]) {
+				slot = i;
+				sUSBCacheUsed[i] = true;
+				sUSBCache[i] = entry;
+				break;
+			}
+		}
 	}
-	memcpy(removal, item, sizeof(uevent_item));
-	removal->added = false;
-	*_cookie = removal;
-	if (sUSBInitialScan)
-		free(item);
-	else
-		queue_item(item);
+	if (slot < 0)
+		return B_NO_MEMORY;
+	*_cookie = (void*)(addr_t)(slot + 1);
+
+	if (!sUSBInitialScan && uevents_running()) {
+		uevent_item* item = (uevent_item*)calloc(1, sizeof(uevent_item));
+		if (item != NULL) {
+			item->kind = UEVENT_USB;
+			item->added = true;
+			snprintf(item->devpath, sizeof(item->devpath), "/devices/usb/%s",
+				entry.name);
+			sys_text text = { item->variables, 0, sizeof(item->variables) };
+			usb_uevent(text, entry, entry.descriptor);
+			queue_item(item);
+		}
+	}
 	return B_OK;
 }
 
@@ -1617,7 +1654,27 @@ usb_device_added(usb_device device, void** _cookie)
 static status_t
 usb_device_removed(void* cookie)
 {
-	queue_item((uevent_item*)cookie);
+	int32 slot = (int32)(addr_t)cookie - 1;
+	if (slot < 0 || slot >= kMaxUSBDevices)
+		return B_OK;
+	usb_entry entry;
+	{
+		MutexLocker locker(sUSBLock);
+		entry = sUSBCache[slot];
+		sUSBCacheUsed[slot] = false;
+	}
+	if (uevents_running()) {
+		uevent_item* item = (uevent_item*)calloc(1, sizeof(uevent_item));
+		if (item != NULL) {
+			item->kind = UEVENT_USB;
+			item->added = false;
+			snprintf(item->devpath, sizeof(item->devpath), "/devices/usb/%s",
+				entry.name);
+			sys_text text = { item->variables, 0, sizeof(item->variables) };
+			usb_uevent(text, entry, entry.descriptor);
+			queue_item(item);
+		}
+	}
 	return B_OK;
 }
 
@@ -1626,6 +1683,24 @@ static const usb_notify_hooks kUSBHooks = {
 	&usb_device_added,
 	&usb_device_removed
 };
+
+
+//! Registers the notify-only USB driver once (the cache's source).
+static void
+usb_cache_start()
+{
+	MutexLocker locker(sUSBStartLock);
+	if (sUSBListening)
+		return;
+	usb_module_info* usb = usb_module();
+	if (usb == NULL)
+		return;
+	if (usb->register_driver(kUSBDriverName, NULL, 0, NULL) != B_OK)
+		return;
+	sUSBInitialScan = true;
+	sUSBListening = usb->install_notify(kUSBDriverName, &kUSBHooks) == B_OK;
+	sUSBInitialScan = false;
+}
 
 
 //! MurmurHash2 (Austin Appleby, public domain), as libudev's filters use.
@@ -1759,7 +1834,8 @@ send_uevent(bool added, const char* devpath, const char* subsystem,
 	header->filter_subsystem_hash
 		= to_big_endian(murmur_hash2(subsystem, strlen(subsystem), 0));
 	size_t udevLength = sizeof(*header);
-	size_t bodyLength = length - properties;
+	size_t bodyLength = min_c(length - properties, kSize - sizeof(*header));
+		// (PR #99 review: the udevd copy has the header in front)
 	memcpy(udev + udevLength, buffer + properties, bodyLength);
 	udevLength += bodyLength;
 	udevLength = append_lines(udev, udevLength, kSize, udevExtra);
@@ -1908,6 +1984,7 @@ uevent_thread(void*)
 				sUeventHead = item->next;
 				if (sUeventHead == NULL)
 					sUeventTail = NULL;
+				sUeventQueued--;
 			} else if (sSoundRescanAt != 0
 				&& system_time() >= sSoundRescanAt) {
 				sSoundRescanAt = 0;
@@ -1972,14 +2049,7 @@ renguin_uevent_start()
 	gamepad_module_info* gamepad = gamepad_module();
 	if (gamepad != NULL && gamepad->add_listener(&input_listener, NULL) == B_OK)
 		sGamepadListening = true;
-	usb_module_info* usb = usb_module();
-	if (usb != NULL && usb->register_driver(kUSBDriverName, NULL, 0, NULL)
-			== B_OK) {
-		sUSBInitialScan = true;
-		sUSBListening = usb->install_notify(kUSBDriverName, &kUSBHooks)
-			== B_OK;
-		sUSBInitialScan = false;
-	}
+	usb_cache_start();
 	dprintf("renguin: uevents started (input %s, USB %s)\n",
 		sGamepadListening ? "yes" : "no", sUSBListening ? "yes" : "no");
 }
@@ -1990,9 +2060,13 @@ renguin_sysfs_uninit()
 {
 	if (sGamepadListening)
 		sGamepad->remove_listener(&input_listener, NULL);
-	if (sUSBListening)
+	if (sUSBListening) {
 		sUSB->uninstall_notify(kUSBDriverName);
-		// (its device_removed calls queue removals, which are dropped)
+			// its device_removed hooks run here: they empty the cache and
+			// queue "remove" events, which the thread may still send or
+			// which are freed below
+		sUSBListening = false;
+	}
 	if (sUeventThread >= 0) {
 		{
 			MutexLocker locker(sUeventLock);
@@ -2011,11 +2085,16 @@ renguin_sysfs_uninit()
 			free(item);
 		}
 		sUeventTail = NULL;
+		sUeventQueued = 0;
 	}
 	for (int32 i = 0; i < GAMEPAD_MAX_DEVICES; i++)
 		input_record_clear(i);
 	if (sGamepad != NULL)
 		put_module(GAMEPAD_MODULE_NAME);
+	{
+		MutexLocker locker(sUSBLock);
+		memset(sUSBCacheUsed, 0, sizeof(sUSBCacheUsed));
+	}
 	if (sUSB != NULL)
 		put_module(B_USB_MODULE_NAME);
 	sGamepad = NULL;

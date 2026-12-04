@@ -349,7 +349,8 @@ renguin_proc_path(int dirfd, const char* rawPath, char* procPath,
 	char base[kMaxProcPath];
 	if (rawPath[0] == '/') {
 		if (strncmp(rawPath, "/proc", 5) != 0
-			&& strncmp(rawPath, SYS_ROOT, 4) != 0
+			&& (strncmp(rawPath, SYS_ROOT, 4) != 0
+				|| (rawPath[4] != '\0' && rawPath[4] != '/'))
 			&& strncmp(rawPath, "//", 2) != 0
 			&& strncmp(rawPath, "/.", 2) != 0) {
 			return false;		// the common case, quickly
@@ -1953,6 +1954,8 @@ struct proc_content {
 	struct renguin_userns_handle* handle;
 	team_id		charged_team;	// whose budget \a charged is counted in
 	size_t		charged;
+	bool		path_only;		// R8: an O_PATH descriptor of a /sys link:
+								// read() and write() give EBADF
 };
 
 static const size_t kMaxWritableContent = 4096;
@@ -2073,6 +2076,8 @@ content_read(struct file_descriptor* descriptor, off_t pos, void* buffer,
 {
 	proc_content* content = (proc_content*)descriptor->cookie;
 	MutexLocker locker(content->lock);
+	if (content->path_only)
+		return B_FILE_ERROR;	// EBADF, as Linux's O_PATH descriptors
 	off_t position = pos == -1 ? content->position : pos;
 	size_t length = 0;
 	if (position >= 0 && (uint64)position < content->size) {
@@ -2115,6 +2120,8 @@ content_write(struct file_descriptor* descriptor, off_t pos,
 {
 	proc_content* content = (proc_content*)descriptor->cookie;
 	MutexLocker locker(content->lock);
+	if (content->path_only)
+		return B_FILE_ERROR;
 	if (content->handle != NULL) {
 		// a map or setgroups file: map_write(), proc_setgroups_write()
 		if (pos != -1)
@@ -2228,7 +2235,8 @@ static struct fd_ops sContentOps = {
 static int64
 open_content(const char* data, size_t size, uint64 access, bool writable,
 	bool closeOnExec, const struct stat* st, const char* link,
-	const char* reopen, struct renguin_userns_handle* handle)
+	const char* reopen, struct renguin_userns_handle* handle,
+	bool pathOnly = false)
 {
 	// the budget first: what the descriptor will hold, a writable file's
 	// room to grow included
@@ -2253,6 +2261,7 @@ open_content(const char* data, size_t size, uint64 access, bool writable,
 	memcpy(content->data, data, size);
 	content->size = content->capacity = size;
 	content->writable = writable;
+	content->path_only = pathOnly;
 	content->st = *st;
 	strlcpy(content->link, link, sizeof(content->link));
 	if (reopen != NULL)
@@ -2820,7 +2829,7 @@ renguin_proc_open(const char* procPath, uint64 flags)
 			if (!renguin_sysfs_readlink(node.path, target, sizeof(target)))
 				return -LX_ENOENT;
 			return open_content("", 0, LX_O_RDONLY, false, closeOnExec, &st,
-				node.path, NULL, NULL);
+				node.path, NULL, NULL, true);
 		}
 		if (!follow)
 			return -LX_ELOOP;

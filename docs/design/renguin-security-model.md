@@ -1115,6 +1115,16 @@ group); group 2 udevd's "libudev" format with the `ID_INPUT*` properties udevd's
 with the kernel's credentials (uid 0) for `SO_PASSCRED`. What a program sends on a uevent socket is
 dropped: only Renguin sends uevents. Sockets in several groups learn the lowest one as the source.
 
+**Limits (PR #99 review).** Strings a program chooses (a uinput pad's name, phys and uniq) have their
+control characters replaced by `?` in uevent text, so they cannot add variables to the uevent file or to
+the messages, which carry the kernel's credentials. Teams in a network namespace of their own get no
+uevents (Linux sends them only to the initial network namespace; the check waits for R4 PR B, #98, and
+is a TODO naming it in `net.cpp`). At most 256 uevents wait for the sending thread; more are dropped and
+counted. The netlink table has 256 sockets and one team may hold 32, so no team can take
+`NETLINK_ROUTE` from the others; a socket is made only after its slot is reserved. /sys USB attributes
+come from a list the USB stack's notify hooks keep, with each device descriptor copied while the device
+is there.
+
 **Deviations from Linux.**
 
 | Linux | Renguin | Why |
