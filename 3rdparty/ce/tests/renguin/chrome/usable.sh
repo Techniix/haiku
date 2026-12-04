@@ -35,15 +35,21 @@ mkdir -p "$downloads"
 	printf 'Content-Length: %d\r\n\r\n' $payload
 	head -c $payload /dev/zero | tr '\0' 'r'
 } > /tmp/rg-use-response
-# (in a loop: Chromium may open a connection ahead of the request, a
-# preconnect, which a one-shot nc would answer and then be gone)
-(
-	while :; do
-		nc -l -p $port -s 127.0.0.1 < /tmp/rg-use-response > /dev/null 2>&1 &
-		echo $! > /tmp/rg-use-nc.pid
-		wait $!
-	done
-) &
+# One listener for every connection (nc -lk: it forks a server per
+# connection and keeps listening). Chromium may open connections ahead of
+# the request (preconnects) and in parallel; the earlier loop of one-shot
+# listeners left a gap after each, and a connection in it was refused:
+# the HTTP download then never came (chrome.usable_download, --smp 2, runs
+# 20261204-143619 and -165207). Each server sends the response, then reads
+# what the client sent (so that closing does not reset the connection
+# before the client has read it), for at most 5 s.
+cat > /tmp/rg-use-serve.sh <<'END'
+#!/bin/sh
+cat /tmp/rg-use-response
+timeout 5 cat > /dev/null
+END
+chmod 755 /tmp/rg-use-serve.sh
+nc -lk -p $port -s 127.0.0.1 -e /tmp/rg-use-serve.sh > /dev/null 2>&1 &
 server=$!
 sleep 1
 
@@ -191,8 +197,7 @@ grep -E 'FATAL|Check failed|Received signal|CRASHING|exited unexpectedly|launch 
 	| cut -c 1-240 | head -n 10 | sed 's/^/INFO /'
 kill "$server" 2>/dev/null
 wait "$server" 2>/dev/null
-kill "$(cat /tmp/rg-use-nc.pid 2>/dev/null)" 2>/dev/null
-rm -f /tmp/rg-use-nc.pid
+rm -f /tmp/rg-use-serve.sh
 
 # 2. the downloaded clip, played from the Downloads folder
 rm -rf "$profile"
