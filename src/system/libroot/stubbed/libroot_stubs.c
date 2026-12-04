@@ -1182,6 +1182,10 @@ void _kern_open_entry_ref() {}
 void _kern_open_index_dir() {}
 void _kern_open_parent_dir() {}
 void _kern_open_query() {}
+void _kern_pidfd_get_pid() {}
+void _kern_pidfd_getfd() {}
+void _kern_pidfd_open() {}
+void _kern_pidfd_send_signal() {}
 void _kern_poll() {}
 void _kern_port_buffer_size_etc() {}
 void _kern_port_count() {}

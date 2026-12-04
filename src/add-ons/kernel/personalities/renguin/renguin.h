@@ -183,6 +183,7 @@ renguin_confined(const renguin_confinement& confinement)
 // membership list, which holds the reference.
 struct renguin_userns;
 struct renguin_mntns;			// R3a: a mount namespace (mountns.cpp)
+struct renguin_pidns;			// R4: a PID namespace (pidns.cpp)
 struct renguin_userns_handle;	// userns.cpp: what an open map, setgroups or
 								// ns/user file carries (procfs.cpp)
 struct file_descriptor;
@@ -287,6 +288,15 @@ struct renguin_team {
 		// only TSYNC (R1c) changes it, under the lock below, to a chain it
 		// is an ancestor of. A thread's own data starts from it.
 
+	struct renguin_pidns* pidns;
+		// R4: the team's PID namespace and the one its children are made in
+	struct renguin_pidns* pidns_children;
+		// (Linux's pid_ns_for_children), NULL for the first. Borrowed from
+		// pidns.cpp's membership list (which holds the references, like
+		// userns above); changed only by the team itself (unshare(),
+		// setns()), under the lock below, or by the fork hook
+	int32	ns_pid;				// R4: the team's number in its own PID
+								// namespace (its host ID in the first)
 	struct renguin_mntns* mntns;
 		// R3a: the team's mount namespace, NULL for the first table.
 		// Borrowed from mountns.cpp's membership list (which holds the
@@ -387,7 +397,7 @@ status_t	renguin_team_forked(Team* parent, Team* child);
 int64		renguin_sys_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 				uint64 childTid, uint64 tls);
 int64		renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
-				uint64 childTid, uint64 tls, bool clone3);
+				uint64 childTid, uint64 tls, bool clone3, uint64 pidfdAddress);
 int64		renguin_clone_namespace_check(uint64 flags, bool clone3);
 	// R2: clone() and clone3() with their namespace flags
 int64		renguin_sys_fork();
@@ -768,6 +778,82 @@ bool		renguin_ns_mount_flags_of(int fd, uint64* _statfsFlags);
 	// statfs() f_flags of a descriptor's mount
 status_t	renguin_ns_root_vnode(struct vnode** _vnode);
 	// the namespace's root, with a reference
+
+// pidns.cpp (R4, security model sections 4.4 and 4.5): PID namespaces, the
+// pid translation, and process descriptors for Linux programs
+void		renguin_pidns_init();
+void		renguin_pidns_put(struct renguin_pidns* ns);
+struct renguin_pidns* renguin_pidns_acquire(struct renguin_pidns* ns);
+bool		renguin_pidns_active();
+	// the calling team is in a PID namespace other than the first
+int32		renguin_pid_view(int32 hostID);
+	// a host team or thread ID as the calling team's namespace numbers it;
+	// 0 if it has no number there (identity in the first)
+int32		renguin_pid_host(int32 localID);
+	// a number of the calling team's namespace as a host ID; -1 if there is
+	// none (identity in the first)
+int32		renguin_self_tid(Thread* thread);
+	// a thread's ID in its own team's namespace (gettid(), futex words)
+int32		renguin_pid_parent_view();
+	// getppid()
+int64		renguin_pidns_create_for_clone(struct renguin_userns* owner,
+				struct renguin_pidns** _ns);
+int64		renguin_pidns_unshare();
+/*!	R4 review, finding 11: what renguin_pidns_fork_check() sets aside for a
+	fork, so that the fork hook cannot fail: a number at every level and the
+	child's membership entry.
+*/
+struct renguin_pid_reservation {
+	struct renguin_pidns*	ns;		// with a reference; NULL: the first
+	struct pid_entry*		entries[33];	// the namespace's level first
+	int32					levels;
+	bool					is_init;
+	struct pidns_member*	member;
+	struct team_record*		records[2];	// review fix round 2: spares for
+										// the child's and parent's records
+};
+void		renguin_pidns_forked(Team* parent, Team* child,
+				struct renguin_team* childData,
+				struct renguin_pid_reservation* reservation);
+	// takes what renguin_pidns_fork_check() set aside; never fails
+void		renguin_pidns_release(struct renguin_pid_reservation* reservation);
+status_t	renguin_pidns_thread_created(team_id team, thread_id thread);
+	// review fix round 2: a new thread's numbers; B_WOULD_BLOCK when a
+	// level is full
+bool		renguin_pidns_children_own();
+int64		renguin_signal_target_check(team_id target, int linuxSignal);
+	// R4 review: 0 send, 1 drop quietly (pid 1), or a negative errno
+	// (a confined team signalling a native one: EPERM)
+int64		renguin_pidns_fork_check(struct renguin_pidns* newNS,
+				struct renguin_pid_reservation* reservation);
+	// before a fork: ENOMEM into a namespace whose pid 1 has exited
+void		renguin_pidns_child_started(team_id child);
+void		renguin_pidns_team_gone(team_id team, bool dying,
+				bool neverStarted);
+void		renguin_pidns_thread_gone(thread_id thread);
+void		renguin_pidns_reaped(team_id team);
+void		renguin_pidns_entered(struct renguin_team* data, team_id team);
+bool		renguin_pidns_init_ignores(team_id target, int linuxSignal);
+int64		renguin_pidns_kill_many(int32 pid, int haikuSignal,
+				int linuxSignal);
+	// kill(0), kill(-1) and kill(-pgrp) inside a namespace
+struct renguin_pidns* renguin_pidns_acquire_of(team_id team,
+				bool forChildren, bool* _missing);
+	// /proc/<pid>/ns/pid or pid_for_children, with a reference (NULL: the
+	// first); \a _missing: pid_for_children whose pid 1 does not exist yet
+	// (ENOENT)
+uint32		renguin_pidns_inode(const struct renguin_pidns* ns);
+struct renguin_userns* renguin_pidns_owner(const struct renguin_pidns* ns);
+int64		renguin_pidns_join(struct renguin_pidns* target);
+bool		renguin_pidns_list(void (*callback)(int32 host, int32 local,
+				void* cookie), void* cookie);
+int64		renguin_sys_pidfd_open(int64 pid, uint64 flags);
+int64		renguin_sys_pidfd_send_signal(int fd, int64 signal, uint64 info,
+				uint64 flags);
+int64		renguin_sys_pidfd_getfd(int pidfd, int targetFD, uint64 flags);
+int64		renguin_pidfd_wait_target(int fd, team_id* _team,
+				bool* _nonBlocking);
+int64		renguin_pidfd_for_child(team_id child);
 status_t	renguin_ns_proc_object(const char* procPath, struct vnode** _vnode,
 				uint32* _mountFlags);
 	// security review of R3a: inside a namespace, the object of

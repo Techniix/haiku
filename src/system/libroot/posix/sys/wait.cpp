@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 
 #include <syscall_utils.h>
@@ -95,6 +96,7 @@ int
 waitid(idtype_t idType, id_t id, siginfo_t* info, int options)
 {
 	// translate the idType, id pair to a waitpid() style ID
+	bool nonBlocking = false;
 	switch (idType) {
 		case P_ALL:
 			// any child
@@ -114,11 +116,31 @@ waitid(idtype_t idType, id_t id, siginfo_t* info, int options)
 			id = -id;
 			break;
 
+		case P_PIDFD:
+		{
+			// Renga (F-69): the child a process descriptor refers to. With
+			// O_NONBLOCK on the descriptor, a child that has not changed
+			// state is EAGAIN instead of a wait, as on Linux 5.10+.
+			pid_t pid = _kern_pidfd_get_pid((int)id);
+			if (pid < 0)
+				RETURN_AND_SET_ERRNO_TEST_CANCEL(pid);
+			int descriptorFlags = fcntl((int)id, F_GETFL);
+			if (descriptorFlags >= 0 && (descriptorFlags & O_NONBLOCK) != 0
+				&& (options & WNOHANG) == 0) {
+				options |= WNOHANG;
+				nonBlocking = true;
+			}
+			id = pid;
+			break;
+		}
+
 		default:
 			RETURN_AND_SET_ERRNO_TEST_CANCEL(EINVAL);
 	}
 
 	pid_t child = _kern_wait_for_child(id, options, info, NULL);
+	if (child == B_WOULD_BLOCK && nonBlocking)
+		RETURN_AND_SET_ERRNO_TEST_CANCEL(EAGAIN);
 	if (child >= 0 || child == B_WOULD_BLOCK)
 		return 0;
 

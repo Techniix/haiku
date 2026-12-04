@@ -132,6 +132,15 @@ programs += [ RenguinLinuxProgram libc-mountns : libc-mountns.c : libc
 # (docs/design/renguin-security-model.md section 4.3).
 programs += [ RenguinLinuxProgram libc-mountns2 : libc-mountns2.c : libc
 	: -static -pthread ] ;
+# batch 17 (R4): PID namespaces (one part per check, setns() through
+# /proc/<pid>/ns/pid); the other kinds of R4 add their parts here
+# (docs/design/renguin-security-model.md section 4.4).
+programs += [ RenguinLinuxProgram libc-ns : libc-ns.c : libc
+	: -static -pthread ] ;
+# batch 17 (R4, F-69): process descriptors, pidfd_open(), pidfd_send_signal(),
+# pidfd_getfd(), waitid(P_PIDFD), CLONE_PIDFD (security model section 4.5).
+programs += [ RenguinLinuxProgram libc-pidfd : libc-pidfd.c : libc
+	: -static -pthread ] ;
 # libseccomp's own live tests, run as its tests/regression does (R1c,
 # security model section 8; root/build-libseccomp-tests.sh builds them).
 programs += [ RenguinLinuxProgram libseccomp-live : libseccomp-live.c : libc

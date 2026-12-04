@@ -94,6 +94,16 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
   per-mount instances but sits on NetBSD's tty layer, not Haiku's pty driver. Linux 6.1's
   `fs/namespace.c` (`pivot_root()`, `do_move_mount()`, `mount_too_revealing()`), `mm/shmem.c`,
   `fs/devpts/inode.c`, `ipc/mqueue.c` and `fs/open.c` (GPL-2.0) were used for semantics only.
+- Batch 17 R4 PR A (PID namespaces, `pidns.cpp`; process descriptors, the kernel's
+  `events/pidfd.cpp` and libroot's `pidfd.cpp`): nothing imported. FreeBSD's procdesc
+  (`sys/kern/sys_procdesc.c`, BSD-2-Clause) is the model of the descriptor (a type of its own
+  holding the process and an exit state, readable on exit), but its code sits on FreeBSD's proc
+  locks and knotes and carries `pdfork()`/`PD_DAEMON`/kill-on-close semantics Linux does not have;
+  Haiku's team watchers and select pools did the rest. FreeBSD's Linuxulator has no PID
+  namespaces (`CLONE_NEWPID` passed by unchecked, `unshare`/`setns` `DUMMY()` stubs) and illumos
+  zones (CDDL) filter global pids instead of renumbering them. Linux 6.1's
+  `kernel/pid_namespace.c`, `kernel/pid.c`, `kernel/signal.c`, `kernel/fork.c` and
+  `kernel/nsproxy.c` (GPL-2.0) were used for semantics only.
 
 - `src/libs/wayland/protocols/renga-server-decoration.xml` (decision A-10, 2026-11-29) is an independent MIT
   description, in Renga's own words, of the wire interface `org_kde_kwin_server_decoration_manager` /

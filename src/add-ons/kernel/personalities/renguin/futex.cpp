@@ -612,7 +612,8 @@ futex_lock_pi(bool isPrivate, uint64 address, uint64 userTimeout,
 			return error;
 	}
 
-	uint32 tid = (uint32)thread_get_current_thread()->id & LX_FUTEX_TID_MASK;
+	uint32 tid = (uint32)renguin_self_tid(thread_get_current_thread())
+		& LX_FUTEX_TID_MASK;	// R4: the namespace's number
 	for (int attempt = 0; attempt < 100000; attempt++) {
 		uint32 value;
 		if (renguin_copy_in(&value, address, sizeof(value)) != B_OK)
@@ -665,7 +666,8 @@ futex_lock_pi(bool isPrivate, uint64 address, uint64 userTimeout,
 static int64
 futex_unlock_pi(bool isPrivate, uint64 address)
 {
-	uint32 tid = (uint32)thread_get_current_thread()->id & LX_FUTEX_TID_MASK;
+	uint32 tid = (uint32)renguin_self_tid(thread_get_current_thread())
+		& LX_FUTEX_TID_MASK;	// R4: the namespace's number
 	for (int attempt = 0; attempt < 100000; attempt++) {
 		uint32 value;
 		if (renguin_copy_in(&value, address, sizeof(value)) != B_OK)
