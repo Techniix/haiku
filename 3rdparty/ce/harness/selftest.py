@@ -22,6 +22,18 @@ import sys
 import argparse
 import tempfile
 import types
+import atexit
+
+
+# Every temporary file and directory of this run (about a hundred
+# tempfile.mkdtemp() calls in the checks below, and whatever ce-test.py or a
+# child process makes) goes into one directory, removed when the run ends,
+# however it ends short of a kill. Before, the checks' directories stayed in
+# /tmp after every run (infra/harness-hygiene).
+SESSION_TMP = tempfile.mkdtemp(prefix="ce-selftest.")
+tempfile.tempdir = SESSION_TMP
+os.environ["TMPDIR"] = SESSION_TMP
+atexit.register(shutil.rmtree, SESSION_TMP, True)
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
