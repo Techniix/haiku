@@ -803,22 +803,34 @@ renguin_sys_unshare(uint64 flags)
 	// unshare_userns() comes first, unshare_nsproxy_namespaces() checks
 	// with the new credentials). Without it, the check comes first, so a
 	// refused call changes nothing. R4: the same for CLONE_NEWPID.
+	// Review fix round 2 (PR B finding 7): the UTS, IPC, network and cgroup
+	// namespaces are made first, owned by the user namespace they will be
+	// in (the new one with CLONE_NEWUSER), so that a refusal (ENOSPC, EPERM)
+	// changes nothing; they are installed last.
+	renguin_simplens* fresh[RENGUIN_SIMPLE_NS_KINDS] = {};
+	struct FreshPutter {
+		renguin_simplens** ns;
+		~FreshPutter() { renguin_simplens_put_all(ns); }
+	} freshPutter = { fresh };
+
 	if ((flags & LX_CLONE_NEWUSER) == 0) {
 		if (!renguin_userns_capable(LX_CAP_SYS_ADMIN, data->userns))
 			return -LX_EPERM;
+		int64 result = renguin_simplens_create_for_clone(
+			flags & kSimpleKinds, data->userns, fresh);
+		if (result != 0)
+			return result;
 		if ((flags & LX_CLONE_NEWNS) != 0) {
-			int64 result = renguin_mntns_unshare(false);
+			result = renguin_mntns_unshare(false);
 			if (result != 0)
 				return result;
 		}
 		if ((flags & LX_CLONE_NEWPID) != 0) {
-			int64 result = renguin_pidns_unshare();
+			result = renguin_pidns_unshare();
 			if (result != 0)
 				return result;
 		}
-		if ((flags & kSimpleKinds) != 0)
-			return renguin_simplens_unshare(flags & kSimpleKinds);
-		return 0;
+		return renguin_simplens_install(fresh);
 	}
 
 	ns_creds c;
@@ -831,6 +843,14 @@ renguin_sys_unshare(uint64 flags)
 	if (chrooted(data)) {
 		renguin_userns_put(ns);
 		return -LX_EPERM;
+	}
+	{
+		int64 result = renguin_simplens_create_for_clone(
+			flags & kSimpleKinds, ns, fresh);
+		if (result != 0) {
+			renguin_userns_put(ns);
+			return result;
+		}
 	}
 	status = enter_ns(data, ns);
 	renguin_userns_put(ns);
@@ -846,9 +866,7 @@ renguin_sys_unshare(uint64 flags)
 		if (result != 0)
 			return result;
 	}
-	if ((flags & kSimpleKinds) != 0)
-		return renguin_simplens_unshare(flags & kSimpleKinds);
-	return 0;
+	return renguin_simplens_install(fresh);
 }
 
 

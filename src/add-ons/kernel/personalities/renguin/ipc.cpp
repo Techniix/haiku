@@ -42,7 +42,10 @@
 #include <posix/xsi_message_queue.h>
 #include <posix/xsi_semaphore.h>
 #include <posix/xsi_shared_memory.h>
+#include <team.h>
+#include <thread.h>
 #include <util/AutoLock.h>
+#include <util/ThreadAutoLock.h>
 
 
 #define LX_IPC_RMID		0
@@ -235,6 +238,98 @@ msg_create(key_t key, int flags, void* cookie)
 }
 
 
+/*!	Review fix round 2 (PR B review, finding 8): Linux's ipcperms() for an
+	existing object found by key in an IPC namespace: the class of the
+	caller (owner or creator, group, others) must grant every bit the
+	flags ask for (EACCES).
+*/
+static int64
+ipc_permission(const ipc_perm& perm, int flags)
+{
+	int requested = flags & 0777;
+	if (requested == 0)
+		return 0;
+	// CAP_IPC_OWNER (15) over the caller's user namespace grants all, as
+	// Linux's ipcperms() over the IPC namespace's owner (which made it)
+	renguin_team* data = renguin_current_team();
+	if (renguin_userns_capable(15, data != NULL ? data->userns : NULL))
+		return 0;
+	Team* team = thread_get_current_thread()->team;
+	uid_t uid;
+	gid_t gid;
+	{
+		TeamLocker teamLocker(team);
+		uid = team->effective_uid;
+		gid = team->effective_gid;
+	}
+	int granted = perm.mode & 0777;
+	if (uid == perm.uid || uid == perm.cuid)
+		granted >>= 6;
+	else if (gid == perm.gid || gid == perm.cgid)
+		granted >>= 3;
+	int asked = (requested >> 6) | (requested >> 3) | requested;
+	return (asked & ~granted & 0007) != 0 ? -LX_EACCES : 0;
+}
+
+
+static int64
+shm_fits(int32 id, int flags, void* cookie)
+{
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	uint64 user = renguin_scratch_alloc(&scratch, sizeof(shmid_ds));
+	if (user == 0)
+		return -LX_EFAULT;
+	if (_user_xsi_shmctl(id, IPC_STAT, (shmid_ds*)(addr_t)user) != B_OK)
+		return 0;	// gone in between: the ID's next use says so
+	shmid_ds stat;
+	if (user_memcpy(&stat, (void*)(addr_t)user, sizeof(stat)) != B_OK)
+		return -LX_EFAULT;
+	if (((shm_get_args*)cookie)->size > stat.shm_segsz)
+		return -LX_EINVAL;
+	return ipc_permission(stat.shm_perm, flags);
+}
+
+
+static int64
+sem_fits(int32 id, int flags, void* cookie)
+{
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	uint64 user = renguin_scratch_alloc(&scratch, sizeof(semid_ds));
+	union semun args;
+	args.buf = (semid_ds*)(addr_t)user;
+	uint64 userArgs = renguin_scratch_put(&scratch, &args, sizeof(args));
+	if (user == 0 || userArgs == 0)
+		return -LX_EFAULT;
+	if (_user_xsi_semctl(id, 0, IPC_STAT, (union semun*)(addr_t)userArgs) < 0)
+		return 0;
+	semid_ds stat;
+	if (user_memcpy(&stat, (void*)(addr_t)user, sizeof(stat)) != B_OK)
+		return -LX_EFAULT;
+	if (*(int*)cookie > (int)stat.sem_nsems)
+		return -LX_EINVAL;
+	return ipc_permission(stat.sem_perm, flags);
+}
+
+
+static int64
+msg_fits(int32 id, int flags, void* cookie)
+{
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	uint64 user = renguin_scratch_alloc(&scratch, sizeof(msqid_ds));
+	if (user == 0)
+		return -LX_EFAULT;
+	if (_user_xsi_msgctl(id, IPC_STAT, (msqid_ds*)(addr_t)user) < 0)
+		return 0;
+	msqid_ds stat;
+	if (user_memcpy(&stat, (void*)(addr_t)user, sizeof(stat)) != B_OK)
+		return -LX_EFAULT;
+	return ipc_permission(stat.msg_perm, flags);
+}
+
+
 // #pragma mark - shared memory
 
 
@@ -244,7 +339,7 @@ renguin_sys_shmget(uint64 key, uint64 size, uint64 flags)
 	// SHM_HUGETLB and SHM_NORESERVE are hints here
 	shm_get_args args = { (size_t)size };
 	return renguin_ipcns_get(RENGUIN_IPC_SHM, (int32)key, get_flags(flags),
-		&shm_create, &args);
+		&shm_create, &args, &shm_fits);
 }
 
 
@@ -358,7 +453,7 @@ renguin_sys_semget(uint64 key, uint64 count, uint64 flags)
 {
 	int semCount = (int)count;
 	return renguin_ipcns_get(RENGUIN_IPC_SEM, (int32)key, get_flags(flags),
-		&sem_create, &semCount);
+		&sem_create, &semCount, &sem_fits);
 }
 
 
@@ -539,7 +634,7 @@ int64
 renguin_sys_msgget(uint64 key, uint64 flags)
 {
 	return renguin_ipcns_get(RENGUIN_IPC_MSG, (int32)key, get_flags(flags),
-		&msg_create, NULL);
+		&msg_create, NULL, &msg_fits);
 }
 
 

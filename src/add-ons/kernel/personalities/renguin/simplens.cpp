@@ -54,6 +54,7 @@
 #include <team.h>
 #include <thread.h>
 #include <util/AutoLock.h>
+#include <util/ThreadAutoLock.h>
 
 
 #define LX_CAP_SYS_ADMIN		21
@@ -72,19 +73,28 @@ static const char* const kKindNames[RENGUIN_SIMPLE_NS_KINDS] = {
 	"uts", "ipc", "net", "cgroup"
 };
 static const int32 kMaxIpcObjects = 4096;	// per IPC namespace
+static const int32 kMaxIpcObjectsPerUser = 16384;	// all IPC namespaces
+static const int32 kIdHashSize = 512;
 
+
+struct renguin_simplens;
 
 struct ipc_object {
-	ipc_object*		next;
+	ipc_object*		next;		// its namespace's list
+	ipc_object*		id_next;	// sIpcIds' bucket (review fix round 2)
+	struct renguin_simplens* ns;	// NULL: its namespace is gone and the
+								// object is being removed
 	int32			kind;		// RENGUIN_IPC_SHM, _SEM, _MSG
 	int32			key;		// the namespace's key (IPC_PRIVATE: 0)
 	int32			id;			// the host's ID
+	uid_t			creator;	// host euid charged for it
 	bool			removed;	// IPC_RMID: no longer found by key
 };
 
 struct renguin_simplens {
 	int32				refs;
 	int32				kind;
+	uid_t				creator;	// host euid charged (review fix round 2)
 	renguin_userns*		owner;		// with a reference (NULL: the first)
 	uint32				inode;
 	renguin_simplens*	live_next;
@@ -116,6 +126,105 @@ struct owner_count {
 };
 static owner_count* sOwnerCounts = NULL;
 
+/*!	Review fix round 2 (PR B review, finding 6): the namespaces each host
+	user made in the first user namespace (where the owner chain ends), per
+	kind, and the System V objects each host user made in IPC namespaces,
+	all together.
+*/
+struct user_count {
+	user_count*	next;
+	uid_t		uid;
+	int32		namespaces[RENGUIN_SIMPLE_NS_KINDS];
+	int32		ipc_objects;
+};
+static user_count* sUserCounts = NULL;
+
+// every IPC namespace's objects by ID, for the checks (finding 8), and how
+// many there are (dead namespaces' included: read without the lock)
+static ipc_object* sIpcIds[kIdHashSize];
+static int32 sIpcIdsUsed = 0;
+
+
+static user_count*
+user_count_of(uid_t uid, bool create)
+{
+	for (user_count* entry = sUserCounts; entry != NULL; entry = entry->next) {
+		if (entry->uid == uid)
+			return entry;
+	}
+	if (!create)
+		return NULL;
+	user_count* entry = (user_count*)calloc(1, sizeof(user_count));
+	if (entry == NULL)
+		return NULL;
+	entry->uid = uid;
+	entry->next = sUserCounts;
+	sUserCounts = entry;
+	return entry;
+}
+
+
+static void
+user_count_drop_if_empty(user_count* entry)
+{
+	if (entry == NULL || entry->ipc_objects > 0)
+		return;
+	for (int32 i = 0; i < RENGUIN_SIMPLE_NS_KINDS; i++) {
+		if (entry->namespaces[i] > 0)
+			return;
+	}
+	for (user_count** link = &sUserCounts; *link != NULL;
+			link = &(*link)->next) {
+		if (*link == entry) {
+			*link = entry->next;
+			free(entry);
+			return;
+		}
+	}
+}
+
+
+static uid_t
+current_euid()
+{
+	Team* team = thread_get_current_thread()->team;
+	TeamLocker teamLocker(team);
+	return team->effective_uid;
+}
+
+
+static inline uint32
+id_bucket(int32 kind, int32 id)
+{
+	return ((uint32)id * 2654435761u + (uint32)kind) % kIdHashSize;
+}
+
+
+static ipc_object*
+find_id_locked(int32 kind, int32 id)
+{
+	for (ipc_object* object = sIpcIds[id_bucket(kind, id)]; object != NULL;
+			object = object->id_next) {
+		if (object->kind == kind && object->id == id)
+			return object;
+	}
+	return NULL;
+}
+
+
+static void
+unhash_id_locked(ipc_object* object)
+{
+	for (ipc_object** link = &sIpcIds[id_bucket(object->kind, object->id)];
+			*link != NULL; link = &(*link)->id_next) {
+		if (*link == object) {
+			*link = object->id_next;
+			atomic_add(&sIpcIdsUsed, -1);
+			return;
+		}
+	}
+}
+
 
 // #pragma mark - namespaces
 
@@ -140,18 +249,31 @@ owner_count_of(renguin_userns* owner, bool create)
 }
 
 
-//! Linux's inc_ucount() for one kind, up the owner chain; the lock is held
+/*!	Linux's inc_ucount() for one kind, up the owner chain, and (review fix
+	round 2) for the host user \a uid at the top, as Linux charges the
+	user in the initial user namespace; the lock is held.
+*/
 static status_t
-charge_locked(renguin_userns* owner, int32 kind, int32 delta)
+charge_locked(renguin_userns* owner, int32 kind, int32 delta, uid_t uid)
 {
+	user_count* user = user_count_of(uid, delta > 0);
 	if (delta > 0) {
-		if (sCount >= kMaxNamespaces)
+		if (user == NULL)
+			return B_NO_MEMORY;
+		if (user->namespaces[kind] >= kMaxNamespacesPerOwner) {
+			user_count_drop_if_empty(user);
 			return ENOSPC;
+		}
+		if (sCount >= kMaxNamespaces) {
+			user_count_drop_if_empty(user);
+			return ENOSPC;
+		}
 		for (renguin_userns* level = owner; level != NULL;
 				level = renguin_userns_parent(level)) {
 			owner_count* entry = owner_count_of(level, false);
 			if (entry != NULL
 				&& entry->counts[kind] >= kMaxNamespacesPerOwner) {
+				user_count_drop_if_empty(user);
 				return ENOSPC;
 			}
 		}
@@ -166,6 +288,10 @@ charge_locked(renguin_userns* owner, int32 kind, int32 delta)
 		owner_count* entry = owner_count_of(level, false);
 		if (entry != NULL)
 			entry->counts[kind] += delta;
+	}
+	if (user != NULL) {
+		user->namespaces[kind] += delta;
+		user_count_drop_if_empty(user);
 	}
 	for (owner_count** link = &sOwnerCounts; *link != NULL;) {
 		owner_count* entry = *link;
@@ -219,27 +345,75 @@ renguin_simplens_acquire(renguin_simplens* ns)
 }
 
 
-//! free_ipc_ns(): the namespace's objects go with it
+//! Removes one host object as the kernel team (no permission check fails)
 static void
-remove_ipc_objects(renguin_simplens* ns)
+remove_host_object(int32 kind, int32 id)
 {
-	while (ns->objects != NULL) {
-		ipc_object* object = ns->objects;
-		ns->objects = object->next;
-		if (!object->removed) {
-			switch (object->kind) {
-				case RENGUIN_IPC_SHM:
-					_user_xsi_shmctl(object->id, IPC_RMID, NULL);
-					break;
-				case RENGUIN_IPC_SEM:
-					_user_xsi_semctl(object->id, 0, IPC_RMID, NULL);
-					break;
-				case RENGUIN_IPC_MSG:
-					_user_xsi_msgctl(object->id, IPC_RMID, NULL);
-					break;
-			}
+	switch (kind) {
+		case RENGUIN_IPC_SHM:
+			_user_xsi_shmctl(id, IPC_RMID, NULL);
+			break;
+		case RENGUIN_IPC_SEM:
+			_user_xsi_semctl(id, 0, IPC_RMID, NULL);
+			break;
+		case RENGUIN_IPC_MSG:
+			_user_xsi_msgctl(id, IPC_RMID, NULL);
+			break;
+	}
+}
+
+
+/*!	free_ipc_ns() (PR B review, finding 3): a dead namespace's objects are
+	removed by a kernel thread, in the kernel team, whose IPC_RMID no
+	permission check refuses (the team that put the last reference may be
+	another user's). Until each is gone, its ID stays in sIpcIds with no
+	namespace, so renguin_ipcns_check() refuses it to every team.
+*/
+static status_t
+ipc_teardown_thread(void* data)
+{
+	ipc_object* objects = (ipc_object*)data;
+	while (objects != NULL) {
+		ipc_object* object = objects;
+		objects = object->next;
+		if (!object->removed)
+			remove_host_object(object->kind, object->id);
+		MutexLocker locker(sLock);
+		unhash_id_locked(object);
+		user_count* user = user_count_of(object->creator, false);
+		if (user != NULL) {
+			user->ipc_objects--;
+			user_count_drop_if_empty(user);
 		}
+		locker.Unlock();
 		free(object);
+	}
+	return B_OK;
+}
+
+
+static void
+start_ipc_teardown(renguin_simplens* ns)
+{
+	ipc_object* objects;
+	{
+		MutexLocker locker(sLock);
+		objects = ns->objects;
+		ns->objects = NULL;
+		for (ipc_object* object = objects; object != NULL;
+				object = object->next) {
+			object->ns = NULL;
+		}
+	}
+	if (objects == NULL)
+		return;
+	thread_id thread = spawn_kernel_thread(&ipc_teardown_thread,
+		"renguin ipc namespace teardown", B_NORMAL_PRIORITY, objects);
+	if (thread >= 0)
+		resume_thread(thread);
+	else {
+		dprintf("renguin: ipcns: no thread to remove a namespace's "
+			"objects; they stay, and stay refused\n");
 	}
 }
 
@@ -258,12 +432,10 @@ renguin_simplens_put(renguin_simplens* ns)
 				break;
 			}
 		}
-		charge_locked(ns->owner, ns->kind, -1);
+		charge_locked(ns->owner, ns->kind, -1, ns->creator);
 	}
-	if (ns->kind == RENGUIN_NS_IPC) {
-		// no team can name the objects any more; the lock is not needed
-		remove_ipc_objects(ns);
-	}
+	if (ns->kind == RENGUIN_NS_IPC)
+		start_ipc_teardown(ns);
 	renguin_userns_put(ns->owner);
 	free(ns);
 }
@@ -294,7 +466,8 @@ create_ns(int32 kind, renguin_userns* owner, renguin_simplens* from,
 		return -LX_ENOMEM;
 	{
 		MutexLocker locker(sLock);
-		status_t status = charge_locked(owner, kind, 1);
+		ns->creator = current_euid();
+		status_t status = charge_locked(owner, kind, 1, ns->creator);
 		if (status != B_OK) {
 			free(ns);
 			return status == ENOSPC ? -LX_ENOSPC : -LX_ENOMEM;
@@ -464,36 +637,37 @@ renguin_simplens_put_all(renguin_simplens** namespaces)
 }
 
 
-/*!	unshare() of the kinds in \a flags: the calling team moves into new
-	namespaces owned by its user namespace (checked by the caller:
-	CAP_SYS_ADMIN there). All are made first, so a failure changes nothing.
+/*!	unshare(), second half (review fix round 2, PR B finding 7): the
+	calling team moves into \a fresh (made before by
+	renguin_simplens_create_for_clone(), before the user and PID namespaces
+	changed, so that a refusal changes nothing); entries NULL keep the
+	team's. Takes no reference of \a fresh's: the caller puts them after.
 */
 int64
-renguin_simplens_unshare(uint64 flags)
+renguin_simplens_install(renguin_simplens* const* fresh)
 {
 	renguin_team* data = renguin_current_team();
 	if (data == NULL)
 		return -LX_EINVAL;
-	renguin_simplens* fresh[RENGUIN_SIMPLE_NS_KINDS];
-	int64 result = renguin_simplens_create_for_clone(flags, data->userns,
-		fresh);
-	if (result != 0)
-		return result;
 	renguin_simplens* namespaces[RENGUIN_SIMPLE_NS_KINDS];
-	for (int32 i = 0; i < RENGUIN_SIMPLE_NS_KINDS; i++)
+	bool any = false;
+	for (int32 i = 0; i < RENGUIN_SIMPLE_NS_KINDS; i++) {
 		namespaces[i] = fresh[i] != NULL ? fresh[i] : data->simplens[i];
+		any |= fresh[i] != NULL;
+	}
+	if (!any)
+		return 0;
 	status_t status = set_member(thread_get_current_thread()->team->id,
 		namespaces);
-	if (status == B_OK) {
-		MutexLocker locker(data->lock);
-		memcpy(data->simplens, namespaces, sizeof(data->simplens));
-		data->initial_confinement.namespaced = true;
-		renguin_thread* threadData = renguin_current_thread_data(true);
-		if (threadData != NULL)
-			threadData->confinement.namespaced = true;
-	}
-	renguin_simplens_put_all(fresh);
-	return status == B_OK ? 0 : -LX_ENOMEM;
+	if (status != B_OK)
+		return -LX_ENOMEM;
+	MutexLocker locker(data->lock);
+	memcpy(data->simplens, namespaces, sizeof(data->simplens));
+	data->initial_confinement.namespaced = true;
+	renguin_thread* threadData = renguin_current_thread_data(true);
+	if (threadData != NULL)
+		threadData->confinement.namespaced = true;
+	return 0;
 }
 
 
@@ -631,73 +805,104 @@ renguin_sys_set_uts_name(uint64 name, int64 length, bool domain)
 */
 int64
 renguin_ipcns_get(int32 kind, int32 key, int flags,
-	int (*create)(key_t key, int flags, void* cookie), void* cookie)
+	int (*create)(key_t key, int flags, void* cookie), void* cookie,
+	int64 (*fits)(int32 id, int flags, void* cookie))
 {
 	renguin_simplens* ns = current_ns(RENGUIN_NS_IPC);
 	if (ns == NULL)
 		return renguin_encode(create((key_t)key, flags, cookie));
 
 	if (key != IPC_PRIVATE) {
-		MutexLocker locker(sLock);
-		for (ipc_object* object = ns->objects; object != NULL;
-				object = object->next) {
-			if (object->kind == kind && object->key == key
-				&& !object->removed) {
-				if ((flags & (IPC_CREAT | IPC_EXCL))
-						== (IPC_CREAT | IPC_EXCL)) {
-					return -LX_EEXIST;
+		int32 found = -1;
+		{
+			MutexLocker locker(sLock);
+			for (ipc_object* object = ns->objects; object != NULL;
+					object = object->next) {
+				if (object->kind == kind && object->key == key
+					&& !object->removed) {
+					found = object->id;
+					break;
 				}
-				return object->id;
 			}
+		}
+		if (found >= 0) {
+			if ((flags & (IPC_CREAT | IPC_EXCL)) == (IPC_CREAT | IPC_EXCL))
+				return -LX_EEXIST;
+			// review fix round 2 (finding 8): Linux's size and permission
+			// checks of an existing object (EINVAL, EACCES)
+			if (fits != NULL) {
+				int64 check = fits(found, flags, cookie);
+				if (check != 0)
+					return check;
+			}
+			return found;
 		}
 		if ((flags & IPC_CREAT) == 0)
 			return -LX_ENOENT;
 	}
-	{
-		MutexLocker locker(sLock);
-		if (ns->object_count >= kMaxIpcObjects)
-			return -LX_ENOSPC;
-	}
-	ipc_object* object = (ipc_object*)malloc(sizeof(ipc_object));
+	ipc_object* object = (ipc_object*)calloc(1, sizeof(ipc_object));
 	if (object == NULL)
 		return -LX_ENOMEM;
+	uid_t uid = current_euid();
+	{
+		// counted before the object is made, so that the limits hold under
+		// one lock (review fix round 2)
+		MutexLocker locker(sLock);
+		user_count* user = user_count_of(uid, true);
+		if (ns->object_count >= kMaxIpcObjects || user == NULL
+			|| user->ipc_objects >= kMaxIpcObjectsPerUser) {
+			user_count_drop_if_empty(user);
+			locker.Unlock();
+			free(object);
+			return -LX_ENOSPC;
+		}
+		ns->object_count++;
+		user->ipc_objects++;
+	}
 	int id = create(IPC_PRIVATE, flags | IPC_CREAT, cookie);
+	MutexLocker locker(sLock);
 	if (id < 0) {
+		ns->object_count--;
+		user_count* user = user_count_of(uid, false);
+		if (user != NULL) {
+			user->ipc_objects--;
+			user_count_drop_if_empty(user);
+		}
+		locker.Unlock();
 		free(object);
 		return renguin_encode(id);
 	}
-	object->kind = kind;
-	object->key = key;
-	object->id = id;
-	object->removed = false;
-	MutexLocker locker(sLock);
 	// a racing get of the same key made one first: keep that one
 	if (key != IPC_PRIVATE) {
 		for (ipc_object* other = ns->objects; other != NULL;
 				other = other->next) {
 			if (other->kind == kind && other->key == key && !other->removed) {
+				ns->object_count--;
+				user_count* user = user_count_of(uid, false);
+				if (user != NULL) {
+					user->ipc_objects--;
+					user_count_drop_if_empty(user);
+				}
+				int32 otherID = other->id;
 				locker.Unlock();
 				free(object);
-				switch (kind) {
-					case RENGUIN_IPC_SHM:
-						_user_xsi_shmctl(id, IPC_RMID, NULL);
-						break;
-					case RENGUIN_IPC_SEM:
-						_user_xsi_semctl(id, 0, IPC_RMID, NULL);
-						break;
-					case RENGUIN_IPC_MSG:
-						_user_xsi_msgctl(id, IPC_RMID, NULL);
-						break;
-				}
+				remove_host_object(kind, id);
 				if ((flags & IPC_EXCL) != 0)
 					return -LX_EEXIST;
-				return other->id;
+				return otherID;
 			}
 		}
 	}
+	object->ns = ns;
+	object->kind = kind;
+	object->key = key;
+	object->id = id;
+	object->creator = uid;
 	object->next = ns->objects;
 	ns->objects = object;
-	ns->object_count++;
+	object->id_next = sIpcIds[id_bucket(kind, id)];
+	sIpcIds[id_bucket(kind, id)] = object;
+	atomic_add(&sIpcIdsUsed, 1);
 	return id;
 }
 
@@ -710,26 +915,19 @@ renguin_ipcns_get(int32 kind, int32 key, int flags,
 bool
 renguin_ipcns_check(int32 kind, int32 id, int32* _key)
 {
-	if (atomic_get(&sCount) == 0)
+	if (atomic_get(&sCount) == 0 && atomic_get(&sIpcIdsUsed) == 0)
 		return true;
 	renguin_simplens* ns = current_ns(RENGUIN_NS_IPC);
 	MutexLocker locker(sLock);
-	for (renguin_simplens* live = sLive; live != NULL;
-			live = live->live_next) {
-		if (live->kind != RENGUIN_NS_IPC)
-			continue;
-		for (ipc_object* object = live->objects; object != NULL;
-				object = object->next) {
-			if (object->kind == kind && object->id == id) {
-				if (live != ns)
-					return false;
-				if (_key != NULL)
-					*_key = object->key;
-				return true;
-			}
-		}
-	}
-	return ns == NULL;
+	ipc_object* object = find_id_locked(kind, id);
+	if (object == NULL)
+		return ns == NULL;
+	// a dead namespace's object (ns NULL) is refused to everyone
+	if (object->ns == NULL || object->ns != ns)
+		return false;
+	if (_key != NULL)
+		*_key = object->key;
+	return true;
 }
 
 
@@ -747,6 +945,12 @@ renguin_ipcns_removed(int32 kind, int32 id)
 		if (object->kind == kind && object->id == id) {
 			*link = object->next;
 			ns->object_count--;
+			unhash_id_locked(object);
+			user_count* user = user_count_of(object->creator, false);
+			if (user != NULL) {
+				user->ipc_objects--;
+				user_count_drop_if_empty(user);
+			}
 			free(object);
 			return;
 		}

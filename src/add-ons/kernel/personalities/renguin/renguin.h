@@ -850,7 +850,7 @@ int64		renguin_pidns_fork_check(struct renguin_pidns* newNS,
 void		renguin_pidns_child_started(team_id child);
 void		renguin_pidns_team_gone(team_id team, bool dying,
 				bool neverStarted);
-void		renguin_pidns_thread_gone(thread_id thread);
+void		renguin_pidns_thread_gone(team_id team, thread_id thread);
 void		renguin_pidns_reaped(team_id team);
 void		renguin_pidns_entered(struct renguin_team* data, team_id team);
 bool		renguin_pidns_init_ignores(team_id target, int linuxSignal);
@@ -883,7 +883,7 @@ int64		renguin_simplens_create_for_clone(uint64 flags,
 				struct renguin_userns* owner,
 				struct renguin_simplens** fresh);
 	// \a fresh: RENGUIN_SIMPLE_NS_KINDS entries
-int64		renguin_simplens_unshare(uint64 flags);
+int64		renguin_simplens_install(struct renguin_simplens* const* fresh);
 int64		renguin_simplens_join(int32 kind, struct renguin_simplens* target);
 int32		renguin_simplens_kind(const char* name);
 const char*	renguin_simplens_kind_name(int32 kind);
@@ -898,7 +898,10 @@ void		renguin_uts_names(char* hostname, size_t hostSize,
 int64		renguin_sys_set_uts_name(uint64 name, int64 length, bool domain);
 int64		renguin_ipcns_get(int32 kind, int32 key, int flags,
 				int (*create)(key_t key, int flags, void* cookie),
-				void* cookie);
+				void* cookie,
+				int64 (*fits)(int32 id, int flags, void* cookie));
+	// fits: an existing object's size and permission check (0, or a
+	// negative errno), review fix round 2
 bool		renguin_ipcns_check(int32 kind, int32 id, int32* _key);
 void		renguin_ipcns_removed(int32 kind, int32 id);
 bool		renguin_netns_active();
