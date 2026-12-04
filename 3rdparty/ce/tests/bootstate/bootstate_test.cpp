@@ -347,7 +347,8 @@ remove_checks()
 
 	int listed = run("/bin/bootstate list --home 2>&1", output,
 		sizeof(output));
-	bool homeListed = listed == 0 && strstr(output, kName) != NULL
+	bool homeListed = listed == 0 && strncmp(output, "latest\t", 7) != 0
+		&& strstr(output, kName) != NULL
 		&& strstr(output, "Before replacing Renga packages, 1 January 2001")
 			!= NULL;
 	report("list_home", made && homeListed, "%.*s", 200, output);
