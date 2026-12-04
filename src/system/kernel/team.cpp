@@ -2347,9 +2347,27 @@ err6:
 	}
 
 	sNotificationService.Notify(TEAM_REMOVED, team);
+
+	// Renga (R4 review): watchers that were installed while the team was in
+	// the team table (start_watching_team()) hold references of their own
+	// to their data; run and free them, as team_delete_team() does
+	{
+		struct team_watcher* watcher;
+		while ((watcher = (struct team_watcher*)list_remove_head_item(
+				&team->watcher_list)) != NULL) {
+			watcher->hook(team->id, watcher->data);
+			free(watcher);
+		}
+	}
 err5:
 	remove_images(team);
 err4:
+	// Renga (R4 review): the copied areas and the user data area go, as
+	// in load_image_internal()'s and exec_team()'s error paths; before,
+	// they stayed in the address space, and with them the team (its
+	// descriptors included)
+	delete_team_user_data(team);
+	vm_delete_areas(team->address_space, false);
 	team->address_space->RemoveAndPut();
 err3:
 	delete_realtime_sem_context(team->realtime_sem_context);
