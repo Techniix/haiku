@@ -72,3 +72,6 @@ All four recommendations: (1) B, replace server-decoration.xml with the MIT xdg-
 
 ## A-10 (2026-11-29 23:50 UTC)
 B: keep GTK 3's Renga tab. Describe KDE's server-decoration protocol in Renga's own MIT XML (only the interface, request, event and enum names and numbers needed for wire compatibility; no KDE text), implement it again in the compositor alongside xdg-decoration, and add a regression test in which a GTK 3-style client requests server decoration and gets Renga's tab. List it in docs/THIRD-PARTY-IMPORTS.md (or the licence notes) as an independent description of an interface. Then merge PR #85 with its early-close fix.
+
+## M-7 (2026-12-04 02:20 UTC)
+Continue autonomously and do not stop to wait for me; I will review progress thoroughly in a few days. Keep going through batch 17, then 18 and on in the planned order. When a question comes up, post it in questions.md with options, a recommendation and a default, then carry on at once with the recommendation as the working answer; do not wait on the reply. For a decision that cannot be undone, keep it out of ce/main (branch or parked PR), take the reversible path, and move on to the next piece rather than idling. Hardware-only checks are listed for me and do not block QEMU-tested work. Keep status.md current, with a line at least every few hours.
