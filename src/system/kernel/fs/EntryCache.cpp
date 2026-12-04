@@ -117,10 +117,11 @@ EntryCache::Add(ino_t dirID, const char* name, ino_t nodeID, bool missing)
 	if (entry == NULL)
 		return B_NO_MEMORY;
 
-	entry->node_id = nodeID;
+	// Renga: a missing entry is its node ID (see EntryCacheEntry)
+	const ino_t storedID = missing ? kMissingEntryNode : nodeID;
+	entry->node_id = storedID;
 	entry->dir_id = dirID;
 	entry->hash = key.hash;
-	entry->missing = missing;
 	entry->index = kEntryNotInArray;
 	entry->generation = -1;
 	memcpy(entry->name, name, nameLen + 1);
@@ -137,8 +138,9 @@ EntryCache::Add(ino_t dirID, const char* name, ino_t nodeID, bool missing)
 		free(entry);
 		entry = existingEntry;
 
-		entry->node_id = nodeID;
-		entry->missing = missing;
+		// under the read lock only: one atomic store, so that a Lookup()
+		// meanwhile sees either the old or the new entry, never half of each
+		atomic_set64((int64*)&entry->node_id, storedID);
 	}
 
 	readLocker.Detach();
@@ -188,8 +190,10 @@ EntryCache::Lookup(ino_t dirID, const char* name, ino_t& _nodeID,
 	if (entry == NULL)
 		return false;
 
-	_nodeID = entry->node_id;
-	_missing = entry->missing;
+	// Renga: one atomic read (see Add())
+	const ino_t nodeID = atomic_get64((int64*)&entry->node_id);
+	_missing = nodeID == kMissingEntryNode;
+	_nodeID = nodeID;
 
 	readLocker.Detach();
 	return _AddEntryToCurrentGeneration(entry, true);
