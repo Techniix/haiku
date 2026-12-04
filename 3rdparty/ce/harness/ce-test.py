@@ -22,6 +22,8 @@ Every run writes to <output>/ce-test-results/<timestamp>/ (and refreshes the
     results.json    the same data, machine readable
     serial.log      complete serial console output of the guest
     serial.timed.log  the same, each line prefixed with host seconds since boot
+    guest-syslog.log  the guest's syslog tail after each failed test program
+                    (only when one failed)
     qemu.log        QEMU's own diagnostics, including guest errors reported
                     by device models (e.g. malformed virtio requests)
     build.log       build output (if a build ran)
@@ -645,6 +647,55 @@ def runner_text(line):
 		return None
 	match = RUNNER_MARKER.search(line)
 	return match.group(1) if match else None
+
+
+# A test program that exits with a failure status is followed by the tail of
+# the guest's syslog, between these two marker lines (guest/runner.sh,
+# dump_guest_syslog). Every line of the block starts with "| ", and no check
+# or timing marker inside it counts (a syslog line can hold any text, also
+# "CE-TEST x PASS"); the host writes the blocks to guest-syslog.log.
+SYSLOG_BEGIN = "CE-SYSLOG-BEGIN "
+SYSLOG_END = "CE-SYSLOG-END "
+
+
+def split_syslog_blocks(items, text=lambda item: item):
+	"""(kept, blocks) of \a items (serial lines, or anything text(item)
+	reads one from): the items outside the guest syslog blocks, and the
+	blocks as (header, [lines]) pairs. A block without its end marker (the
+	guest died inside it) runs to the next "CE-HARNESS START" or the end."""
+	kept = []
+	blocks = []
+	current = None
+	for item in items:
+		line = text(item).rstrip("\r")
+		if current is None:
+			if line.startswith(SYSLOG_BEGIN):
+				current = (line[len(SYSLOG_BEGIN):], [])
+				blocks.append(current)
+			else:
+				kept.append(item)
+		elif line.startswith(SYSLOG_END):
+			current = None
+		elif line.startswith("CE-HARNESS START"):
+			current = None
+			kept.append(item)
+		else:
+			current[1].append(line[2:] if line.startswith("| ") else line)
+	return kept, blocks
+
+
+def write_guest_syslog(results_dir, blocks):
+	"""guest-syslog.log of a run: each block under a "=== <test> ===" header.
+	Rewritten from the whole serial log on every analysis, so a second
+	analysis of the same run does not repeat the blocks; no file without
+	blocks."""
+	if not blocks:
+		return
+	path = os.path.join(results_dir, "guest-syslog.log")
+	with open(path, "w", errors="replace") as logFile:
+		for header, lines in blocks:
+			logFile.write("=== %s ===\n" % header)
+			logFile.write("".join(line + "\n" for line in lines))
 
 
 TEST_PATTERN = re.compile(r"^CE-TEST (\S+) (PASS|FAIL) ?(.*)")
@@ -4111,6 +4162,9 @@ def parse_serial(results_dir, report, parts=()):
 	driver_lines = []
 	problems = []
 	text = "".join(serial_segments(results_dir, "serial.log", parts))
+	text_lines, syslog_blocks = split_syslog_blocks(text.splitlines())
+	write_guest_syslog(results_dir, syslog_blocks)
+	text = "\n".join(text_lines) + "\n"
 
 	in_expected_kdl = False
 	kept = []		# the text without the announced debugger entries
@@ -4205,6 +4259,7 @@ def parse_serial(results_dir, report, parts=()):
 				last = float(match.group(1))
 				timed_lines.append((last + shift, match.group(2)))
 		shift += last
+	timed_lines, _ = split_syslog_blocks(timed_lines, lambda item: item[1])
 	for stamp, line in timed_lines:
 		# The runner's lines can land in the middle of another program's
 		# (batch 13: "package_daemon: [...] CE-INFO running

@@ -1815,6 +1815,76 @@ expect("markers: a CE-HOST request printed mid-line is carried out",
 shutil.rmtree(hostline)
 
 
+# The guest syslog after a failed program (infra/guest-syslog): the runner
+# prints the tail of /var/log/syslog between CE-SYSLOG-BEGIN/END with every
+# line prefixed "| "; the host writes it to guest-syslog.log and counts no
+# marker inside the block (a syslog line can say anything, also a check).
+# Known bad: before the piece, the fake checks inside were counted.
+sysdir = tempfile.mkdtemp()
+with open(os.path.join(sysdir, "serial.log"), "w") as serialFile:
+	serialFile.write("CE-HARNESS START x\r\n"
+		"CE-INFO running beta_test\r\n"
+		"CE-SUITE beta START\r\n"
+		"CE-TEST beta.one FAIL broken\r\n"
+		"CE-SUITE beta DONE failures=1\r\n"
+		"CE-INFO beta_test exited with 1\r\n"
+		"CE-SYSLOG-BEGIN beta_test status=1\r\n"
+		"| input_server: lost the keyboard\r\n"
+		"| daemon: CE-TEST fake.inside PASS in the syslog\r\n"
+		"| CE-INFO running fake_test\r\n"
+		"| CE-SYSLOG-END fake_test\r\n"
+		"| CE-TEST fake.second FAIL\r\n"
+		"CE-SYSLOG-END beta_test\r\n"
+		"CE-INFO running gamma_test\r\n"
+		"CE-TEST gamma.one PASS fine\r\n"
+		"CE-INFO gamma_test exited with 0\r\n"
+		"CE-SYSLOG-BEGIN cut_test status=137\r\n"
+		"| the guest died here CE-TEST fake.cut PASS\r\n"
+		"CE-HARNESS START again\r\n"
+		"CE-TEST delta.one PASS after the cut block\r\n")
+sys_report = {}
+ce_test.parse_serial(sysdir, sys_report)
+sys_names = sorted(t["name"] for t in sys_report["tests"]
+	if not t["name"].startswith(("harness.", "driver.")))
+expect("syslog block: no check inside it is counted",
+	sys_names == ["beta.one", "delta.one", "gamma.one"], str(sys_names))
+sys_path = os.path.join(sysdir, "guest-syslog.log")
+sys_text = open(sys_path).read() if os.path.exists(sys_path) else ""
+expect("syslog block: extracted to guest-syslog.log under the test's name",
+	sys_text.startswith("=== beta_test status=1 ===\ninput_server: lost the "
+		"keyboard\ndaemon: CE-TEST fake.inside PASS in the syslog\n")
+		and "=== cut_test status=137 ===\n" in sys_text
+		and "delta.one" not in sys_text, repr(sys_text))
+ce_test.parse_serial(sysdir, {})
+sys_again = open(sys_path).read() if os.path.exists(sys_path) else ""
+expect("syslog block: a second analysis does not repeat the blocks",
+	sys_again == sys_text and sys_text != "")
+shutil.rmtree(sysdir)
+
+# runner.sh's dump_guest_syslog, run on the host with a syslog of 300 lines:
+# the last 200 come out prefixed, between the markers.
+with open(os.path.join(HERE, "guest", "runner.sh")) as runnerFile:
+	runner = runnerFile.read()
+function = runner[runner.index("# syslog: begin"):runner.index("# syslog: end")]
+directory = tempfile.mkdtemp()
+script = os.path.join(directory, "syslog.sh")
+fake_syslog = os.path.join(directory, "syslog")
+with open(script, "w") as scriptFile:
+	scriptFile.write(function.replace("/var/log/syslog", fake_syslog)
+		+ 'i=1; while [ $i -le 300 ]; do echo "line $i"; i=$((i+1)); done > '
+		+ fake_syslog + '\ndump_guest_syslog input_test 1\n')
+result = subprocess.run(["sh", script], capture_output=True, text=True)
+out_lines = result.stdout.splitlines()
+expect("syslog block: the runner prints the last 200 lines, prefixed, "
+	"between markers",
+	len(out_lines) == 202 and out_lines[0] == "CE-SYSLOG-BEGIN input_test "
+		"status=1" and out_lines[1] == "| line 101"
+		and out_lines[-2] == "| line 300"
+		and out_lines[-1] == "CE-SYSLOG-END input_test", repr(out_lines[:2]
+		+ out_lines[-2:]))
+shutil.rmtree(directory)
+
+
 # The guest runner's per-program watchdog, run on the host: the function
 # between runner.sh's "watchdog" markers, with a program that hangs and
 # one that finishes.
