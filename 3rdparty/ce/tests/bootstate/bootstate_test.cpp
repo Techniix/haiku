@@ -394,6 +394,33 @@ remove_checks()
 		? "latest, missing, paths and the running state refused"
 		: accepted.c_str());
 
+	// PR #95 review, finding 2: without a readable boot state file the
+	// running and last working states are unknown, so a system state is
+	// not removed (unless --force)
+	snprintf(command, sizeof(command), "mkdir -p '%s/%s'", places[0], kName);
+	run(command, output, sizeof(output));
+	char statePath[B_PATH_NAME_LENGTH];
+	BootState::file_path(statePath, sizeof(statePath));
+	char awayPath[B_PATH_NAME_LENGTH + 8];
+	snprintf(awayPath, sizeof(awayPath), "%s.away", statePath);
+	bool moved = rename(statePath, awayPath) == 0;
+	snprintf(command, sizeof(command), "/bin/bootstate remove %s 2>&1",
+		kName);
+	int unknownStatus = run(command, output, sizeof(output));
+	snprintf(path, sizeof(path), "%s/%s", places[0], kName);
+	bool kept = stat(path, &st) == 0;
+	snprintf(command, sizeof(command), "/bin/bootstate remove --force %s "
+		"2>&1", kName);
+	int forcedStatus = run(command, output, sizeof(output));
+	bool forcedGone = stat(path, &st) != 0;
+	if (moved)
+		rename(awayPath, statePath);
+	report("remove_needs_state_file", moved && unknownStatus != 0 && kept
+			&& forcedStatus == 0 && forcedGone,
+		"state file moved away %s; remove: exit %d, %s; --force: exit %d, "
+		"%s", moved ? "yes" : "no", unknownStatus, kept ? "kept" : "removed",
+		forcedStatus, forcedGone ? "removed" : "kept");
+
 	for (int i = 0; i < 2; i++) {
 		snprintf(command, sizeof(command), "rm -rf '%s/%s'", places[i],
 			kName);
