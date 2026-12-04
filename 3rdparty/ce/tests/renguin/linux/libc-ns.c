@@ -75,6 +75,63 @@
  *  kill_all       (Renguin only) kill(-1) of a confined team in the first
  *                 PID namespace reaches the other Linux teams (a sibling
  *                 that counts SIGUSR2) and no native team (the run goes on)
+ *
+ * The other kinds (PR B of R4); each part also has a team outside join the
+ * namespace with setns() through /proc/<pid>/ns/<kind> (after joining the
+ * user namespace that owns it):
+ *  uts            unshare(CLONE_NEWUTS): the names start as the outer ones;
+ *                 sethostname() and setdomainname() change uname() and
+ *                 /proc/sys/kernel/hostname inside only; 65 bytes EINVAL;
+ *                 without the capability EPERM; a joining team sees the
+ *                 names; the wrong type EINVAL; from a multi-threaded team
+ *                 EINVAL (Renguin only: a deviation)
+ *  ipc            unshare(CLONE_NEWIPC): a key made outside is not found
+ *                 inside (ENOENT), an ID from outside is EINVAL; the same
+ *                 key makes a new object (shm, sem, msg), whose IPC_STAT
+ *                 shows the key; a joining team finds it by the key
+ *  net            unshare(CLONE_NEWNET): the loopback interface only
+ *                 (if_nameindex(), SIOCGIFCONF); no route off the host
+ *                 (connect ENETUNREACH), no other address (bind
+ *                 EADDRNOTAVAIL); TCP over loopback inside works; an
+ *                 abstract AF_UNIX name bound outside is not found inside
+ *                 (ECONNREFUSED) and the same name can be bound there;
+ *                 a joining team sees the loopback interface only; raw
+ *                 sockets EPERM (Renguin only: Linux gives the owner
+ *                 CAP_NET_RAW there)
+ *  cgroup         unshare(CLONE_NEWCGROUP): /proc/self/cgroup is "0::/",
+ *                 ns/cgroup a new inode; a joining team has it
+ *
+ * Regressions of the review of PR B (review fix round 2):
+ *  net_unbound    (Renguin only) inside a network namespace, listen() and
+ *                 sendto() of a socket never bound bind it to 127.0.0.1,
+ *                 not the unspecified address (Linux: its own loopback-only
+ *                 stack, where 0.0.0.0 is harmless)
+ *  net_race       a thread connect()s a UDP socket to 127.0.0.1 in a loop
+ *                 while another thread writes a sockaddr of 8.8.8.8 over the
+ *                 stack below the first one's stack pointer: the socket
+ *                 never connects anywhere but loopback
+ *  abstract       an abstract name in the autobind form bound inside is the
+ *                 namespace's (ECONNREFUSED outside); outside, a name under
+ *                 the namespaces' tag prefix cannot be bound (Renguin only,
+ *                 EINVAL)
+ *  ipc_checks     a key found again: a larger shm size EINVAL, more
+ *                 semaphores EINVAL
+ *  ipc_teardown   an object of an IPC namespace whose last holder is a team
+ *                 outside (an open ns/ipc) is refused to that team before and
+ *                 after it closes the file (Renguin only: Linux's IDs are per
+ *                 namespace)
+ *
+ * Regression of the review of PR B (review fix round 3):
+ *  connect_race   a thread connect()s a UDP socket to 127.0.0.1 inside a
+ *                 network namespace 3000 times while another thread
+ *                 watches the stack below its stack pointer and replaces a
+ *                 Haiku sockaddr of 127.0.0.1 there by 0.0.0.0 and one of
+ *                 AF_UNSPEC by 8.8.8.8:53: no
+ *                 connect() to loopback fails with ENETUNREACH (Linux's
+ *                 answer when no route exists, which Renguin found by
+ *                 reading the local address back from the stack) and no
+ *                 socket ends up connected off the host (the AF_UNSPEC
+ *                 disconnect read from the stack)
  *  depth          nested PID namespaces until the limit: how many, and the
  *                 errno (Linux: 32 below the first, ENOSPC; a host that
  *                 runs the test inside PID namespaces of its own, as WSL2
@@ -92,6 +149,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/ioctl.h>
+#include <sys/ipc.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/utsname.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/shm.h>
@@ -136,10 +203,31 @@ call(long result)
 }
 
 
+/*!	A failure also goes to the kernel log on Renguin (/dev/dprintf, the
+	harness's serial log): renguin_test shows only the start of the output
+*/
+static void
+log_failure(const char* text)
+{
+	if (sHost)
+		return;
+	int fd = open("/dev/dprintf", O_WRONLY | O_CLOEXEC);
+	if (fd >= 0) {
+		if (write(fd, text, strlen(text)) < 0)
+			;
+		close(fd);
+	}
+}
+
+
 static void
 cexpect(long result, long want, const char* what)
 {
 	if (result != want) {
+		char text[300];
+		snprintf(text, sizeof(text), "libc-ns FAIL %s: %s gave %ld, want %ld\n",
+			sPart, what, result, want);
+		log_failure(text);
 		printf("FAIL %s: %s gave %ld, want %ld\n", sPart, what, result, want);
 		fflush(stdout);
 		sChildFailures++;
@@ -151,6 +239,9 @@ static void
 cexpect_true(int condition, const char* what)
 {
 	if (!condition) {
+		char text[300];
+		snprintf(text, sizeof(text), "libc-ns FAIL %s: %s\n", sPart, what);
+		log_failure(text);
 		printf("FAIL %s: %s\n", sPart, what);
 		fflush(stdout);
 		sChildFailures++;
@@ -1310,6 +1401,777 @@ part_kill_all(void)
 }
 
 
+// #pragma mark - the other kinds (PR B)
+
+
+/*!	A team outside joins the namespace of \a kind of the team \a target
+	(after its user namespace) through /proc/<pid>/ns/<kind>, then runs
+	\a check. Returns its exit status (0: passed).
+*/
+static int sJoinPipe[2];
+
+
+static void
+join_and_check(const char* kind, int type, void (*check)(void))
+{
+	pid_t target;
+	if (read(sJoinPipe[0], &target, sizeof(target)) != sizeof(target))
+		_exit(1);
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/ns/user", (int)target);
+	int userFD = open(path, O_RDONLY | O_CLOEXEC);
+	snprintf(path, sizeof(path), "/proc/%d/ns/%s", (int)target, kind);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	cexpect_true(userFD >= 0 && fd >= 0, "open(ns/user, ns/<kind>)");
+	char link[64], want[64];
+	ssize_t length = readlink(path, link, sizeof(link) - 1);
+	link[length > 0 ? length : 0] = '\0';
+	struct stat st;
+	fstat(fd, &st);
+	snprintf(want, sizeof(want), "%s:[%lu]", kind, (unsigned long)st.st_ino);
+	cexpect_true(strcmp(link, want) == 0, "the link names the inode");
+	cexpect(call(setns(fd, type)), -EPERM,
+		"setns() without the user namespace");
+	cexpect(call(setns(userFD, CLONE_NEWUSER)), 0, "setns(ns/user)");
+	cexpect(call(setns(fd, type == CLONE_NEWIPC ? CLONE_NEWUTS
+		: CLONE_NEWIPC)), -EINVAL, "setns() with the wrong type");
+	cexpect(call(setns(fd, type)), 0, "setns(ns/<kind>)");
+	snprintf(path, sizeof(path), "/proc/self/ns/%s", kind);
+	struct stat self;
+	stat(path, &self);
+	cexpect(self.st_ino == st.st_ino, 1, "ns/<kind> after setns()");
+	check();
+}
+
+
+//! Forks the team that joins; the caller writes its pid to sJoinPipe
+static pid_t
+spawn_joiner(const char* kind, int type, void (*check)(void))
+{
+	if (pipe(sJoinPipe) != 0)
+		return -1;
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		close(sJoinPipe[1]);
+		sChildFailures = 0;
+		join_and_check(kind, type, check);
+		fflush(stdout);
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	close(sJoinPipe[0]);
+	return pid;
+}
+
+
+static void
+let_join(pid_t joiner)
+{
+	pid_t self = getpid();
+	if (write(sJoinPipe[1], &self, sizeof(self)) != sizeof(self))
+		sChildFailures++;
+	close(sJoinPipe[1]);
+	expect_child(joiner, "the team that joins");
+}
+
+
+static void
+abandon_join(pid_t joiner)
+{
+	close(sJoinPipe[1]);
+	expect_child(joiner, "the team that joins");
+}
+
+
+// uts
+
+
+static void*
+thread_sleeps_briefly(void* cookie)
+{
+	*(pid_t*)cookie = (pid_t)syscall(SYS_gettid);
+	sleep_ms(300);
+	return NULL;
+}
+
+
+static void
+check_uts_joined(void)
+{
+	struct utsname names;
+	uname(&names);
+	cexpect_true(strcmp(names.nodename, "rg-uts") == 0,
+		"uname() after setns() names the namespace's host");
+}
+
+
+static void
+part_uts(void)
+{
+	struct utsname outer;
+	uname(&outer);
+	cexpect(call(sethostname("rg-uts", 6)), -EPERM,
+		"sethostname() without the capability");
+	pid_t joiner = spawn_joiner("uts", CLONE_NEWUTS, check_uts_joined);
+	if (!entered(enter_user_namespace(CLONE_NEWUTS))) {
+		abandon_join(joiner);
+		return;
+	}
+	struct utsname names;
+	uname(&names);
+	cexpect_true(strcmp(names.nodename, outer.nodename) == 0,
+		"the names start as the outer ones");
+	char long_name[65];
+	memset(long_name, 'x', sizeof(long_name));
+	cexpect(call(sethostname(long_name, 65)), -EINVAL, "65 bytes");
+	if (!sHost) {
+		// Renguin only: unshare() of these kinds from a multi-threaded
+		// team is EINVAL (a deviation: Linux changes the calling thread's)
+		pid_t tid = 0;
+		pthread_t thread;
+		pthread_create(&thread, NULL, thread_sleeps_briefly, &tid);
+		for (int i = 0; i < 100 && tid == 0; i++)
+			sleep_ms(10);
+		cexpect(call(unshare(CLONE_NEWUTS)), -EINVAL,
+			"unshare(CLONE_NEWUTS) from a multi-threaded team");
+		pthread_join(thread, NULL);
+	}
+	cexpect(call(sethostname("rg-uts", 6)), 0, "sethostname()");
+	cexpect(call(setdomainname("rg-domain", 9)), 0, "setdomainname()");
+	uname(&names);
+	cexpect_true(strcmp(names.nodename, "rg-uts") == 0, "uname() nodename");
+	cexpect_true(strcmp(names.domainname, "rg-domain") == 0,
+		"uname() domainname");
+	int fd = open("/proc/sys/kernel/hostname", O_RDONLY | O_CLOEXEC);
+	char text[80] = "";
+	if (fd >= 0) {
+		ssize_t length = read(fd, text, sizeof(text) - 1);
+		text[length > 0 ? length : 0] = '\0';
+		close(fd);
+	}
+	cexpect_true(strcmp(text, "rg-uts\n") == 0,
+		"/proc/sys/kernel/hostname");
+	// a team outside still has the outer name
+	pid_t pid = fork();
+	if (pid == 0) {
+		// a fork()ed child is in the namespace too
+		struct utsname child;
+		uname(&child);
+		_exit(strcmp(child.nodename, "rg-uts") == 0 ? 0 : 1);
+	}
+	expect_child(pid, "a child shares the names");
+	let_join(joiner);
+}
+
+
+// ipc
+
+
+static const key_t kKey = 0x52470001;
+
+
+static void
+check_ipc_joined(void)
+{
+	int id = shmget(kKey, 4096, 0);
+	cexpect_true(id >= 0, "shmget(key) after setns() finds the object");
+}
+
+
+static void
+part_ipc(void)
+{
+	int outer = shmget(kKey, 4096, IPC_CREAT | 0600);
+	cexpect_true(outer >= 0, "shmget() outside");
+	int outerMsg = msgget(kKey, IPC_CREAT | 0600);
+	pid_t joiner = spawn_joiner("ipc", CLONE_NEWIPC, check_ipc_joined);
+	if (!entered(enter_user_namespace(CLONE_NEWIPC))) {
+		abandon_join(joiner);
+		shmctl(outer, IPC_RMID, NULL);
+		msgctl(outerMsg, IPC_RMID, NULL);
+		return;
+	}
+	cexpect(call(shmget(kKey, 4096, 0)), -ENOENT,
+		"shmget() of the outer key inside");
+	struct shmid_ds stat;
+	if (!sHost) {
+		// Linux's IDs are per namespace and may coincide; Renguin's are the
+		// host's, and the outer one is not the namespace's
+		cexpect(call(shmctl(outer, IPC_STAT, &stat)), -EINVAL,
+			"IPC_STAT of an ID from outside");
+		cexpect(call(msgctl(outerMsg, IPC_RMID, NULL)), -EINVAL,
+			"IPC_RMID of a queue from outside");
+	}
+	int inner = shmget(kKey, 4096, IPC_CREAT | IPC_EXCL | 0600);
+	cexpect_true(inner >= 0, "the same key makes a new object inside");
+	cexpect(call(shmget(kKey, 4096, IPC_CREAT | IPC_EXCL | 0600)), -EEXIST,
+		"IPC_EXCL of it again");
+	cexpect(call(shmget(kKey, 4096, 0)), inner, "shmget() finds it");
+	memset(&stat, 0, sizeof(stat));
+	cexpect(call(shmctl(inner, IPC_STAT, &stat)), 0, "IPC_STAT inside");
+	cexpect(stat.shm_perm.__key, kKey, "its key");
+	int sem = semget(kKey, 1, IPC_CREAT | 0600);
+	int msg = msgget(kKey, IPC_CREAT | 0600);
+	cexpect_true(sem >= 0 && msg >= 0, "semget() and msgget() inside");
+	cexpect(call(semget(kKey, 1, 0)), sem, "semget() finds it");
+	let_join(joiner);
+	shmctl(inner, IPC_RMID, NULL);
+	semctl(sem, 0, IPC_RMID);
+	msgctl(msg, IPC_RMID, NULL);
+	cexpect(call(shmget(kKey, 4096, 0)), -ENOENT, "the key after IPC_RMID");
+	// the outer objects go from outside (remove_outer_ipc())
+}
+
+
+static void
+remove_outer_ipc(void)
+{
+	int id = shmget(kKey, 4096, 0);
+	if (id >= 0)
+		shmctl(id, IPC_RMID, NULL);
+	id = msgget(kKey, 0);
+	if (id >= 0)
+		msgctl(id, IPC_RMID, NULL);
+}
+
+
+// net
+
+
+static int
+only_loopback(void)
+{
+	struct if_nameindex* names = if_nameindex();
+	if (names == NULL)
+		return 0;
+	int count = 0, loopback = 0;
+	for (struct if_nameindex* name = names; name->if_index != 0; name++) {
+		count++;
+		loopback += strcmp(name->if_name, "lo") == 0;
+	}
+	if_freenameindex(names);
+	return count == 1 && loopback == 1;
+}
+
+
+static void
+check_net_joined(void)
+{
+	cexpect(only_loopback(), 1, "the loopback interface only, after setns()");
+}
+
+
+static void
+loopback_up(void)
+{
+	// a new Linux network namespace's lo is down; Renguin's is up
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	struct ifreq request;
+	memset(&request, 0, sizeof(request));
+	strcpy(request.ifr_name, "lo");
+	if (ioctl(fd, SIOCGIFFLAGS, &request) == 0
+		&& (request.ifr_flags & IFF_UP) == 0) {
+		request.ifr_flags |= IFF_UP;
+		cexpect(call(ioctl(fd, SIOCSIFFLAGS, &request)), 0, "lo up");
+	}
+	close(fd);
+}
+
+
+static void
+abstract_address(struct sockaddr_un* address, socklen_t* length,
+	const char* name)
+{
+	memset(address, 0, sizeof(*address));
+	address->sun_family = AF_UNIX;
+	size_t nameLength = strlen(name);
+	memcpy(address->sun_path + 1, name, nameLength);
+	*length = offsetof(struct sockaddr_un, sun_path) + 1 + nameLength;
+}
+
+
+static void
+part_net(void)
+{
+	char name[64];
+	snprintf(name, sizeof(name), "rg-libc-ns-%d", (int)getpid());
+	struct sockaddr_un unixAddress;
+	socklen_t unixLength;
+	abstract_address(&unixAddress, &unixLength, name);
+	int outer = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	cexpect(call(bind(outer, (struct sockaddr*)&unixAddress, unixLength)), 0,
+		"bind() of an abstract name outside");
+	listen(outer, 4);
+
+	pid_t joiner = spawn_joiner("net", CLONE_NEWNET, check_net_joined);
+	if (!entered(enter_user_namespace(CLONE_NEWNET))) {
+		abandon_join(joiner);
+		return;
+	}
+	cexpect(only_loopback(), 1, "the loopback interface only");
+	loopback_up();
+
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_in address;
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_port = htons(80);
+	inet_pton(AF_INET, "192.0.2.1", &address.sin_addr);
+	cexpect(call(connect(fd, (struct sockaddr*)&address, sizeof(address))),
+		-ENETUNREACH, "connect() off the host");
+	close(fd);
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	address.sin_port = 0;
+	cexpect(call(bind(fd, (struct sockaddr*)&address, sizeof(address))),
+		-EADDRNOTAVAIL, "bind() to an address the namespace has not");
+	address.sin_port = htons(53);
+	cexpect(call(sendto(fd, "x", 1, 0, (struct sockaddr*)&address,
+		sizeof(address))), -ENETUNREACH, "sendto() off the host");
+	close(fd);
+
+	// TCP over loopback inside
+	int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	socklen_t length = sizeof(address);
+	cexpect(call(bind(listener, (struct sockaddr*)&address, sizeof(address))),
+		0, "bind(127.0.0.1)");
+	listen(listener, 4);
+	getsockname(listener, (struct sockaddr*)&address, &length);
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	cexpect(call(connect(fd, (struct sockaddr*)&address, sizeof(address))),
+		0, "connect() over loopback");
+	int accepted = accept(listener, NULL, NULL);
+	cexpect_true(accepted >= 0, "accept()");
+	close(accepted);
+	close(fd);
+	close(listener);
+
+	// abstract AF_UNIX names are the namespace's own
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	cexpect(call(connect(fd, (struct sockaddr*)&unixAddress, unixLength)),
+		-ECONNREFUSED, "connect() to an abstract name bound outside");
+	close(fd);
+	int inner = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	cexpect(call(bind(inner, (struct sockaddr*)&unixAddress, unixLength)), 0,
+		"bind() of the same abstract name inside");
+	struct sockaddr_un bound;
+	socklen_t boundLength = sizeof(bound);
+	getsockname(inner, (struct sockaddr*)&bound, &boundLength);
+	cexpect_true(boundLength == unixLength
+		&& memcmp(&bound, &unixAddress, unixLength) == 0,
+		"getsockname() gives the name as bound");
+	listen(inner, 4);
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	cexpect(call(connect(fd, (struct sockaddr*)&unixAddress, unixLength)), 0,
+		"connect() to it inside");
+	close(fd);
+	close(inner);
+
+	if (!sHost) {
+		cexpect(call(socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMP)),
+			-EPERM, "a raw socket");
+	}
+	let_join(joiner);
+	close(outer);
+}
+
+
+// cgroup
+
+
+static void
+check_cgroup_joined(void)
+{
+}
+
+
+static void
+part_cgroup(void)
+{
+	struct stat before;
+	stat("/proc/self/ns/cgroup", &before);
+	pid_t joiner = spawn_joiner("cgroup", CLONE_NEWCGROUP,
+		check_cgroup_joined);
+	if (!entered(enter_user_namespace(CLONE_NEWCGROUP))) {
+		abandon_join(joiner);
+		return;
+	}
+	struct stat after;
+	stat("/proc/self/ns/cgroup", &after);
+	cexpect_true(after.st_ino != before.st_ino, "a new ns/cgroup");
+	int fd = open("/proc/self/cgroup", O_RDONLY | O_CLOEXEC);
+	char text[256] = "";
+	if (fd >= 0) {
+		ssize_t length = read(fd, text, sizeof(text) - 1);
+		text[length > 0 ? length : 0] = '\0';
+		close(fd);
+	}
+	cexpect_true(strcmp(text, "0::/\n") == 0, "/proc/self/cgroup");
+	let_join(joiner);
+}
+
+
+// #pragma mark - review fix round 2 (PR B)
+
+
+static void
+net_unbound_inside(void)
+{
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	cexpect(call(listen(fd, 4)), 0, "listen() of a socket never bound");
+	struct sockaddr_in local;
+	socklen_t length = sizeof(local);
+	memset(&local, 0, sizeof(local));
+	getsockname(fd, (struct sockaddr*)&local, &length);
+	cexpect(ntohl(local.sin_addr.s_addr), INADDR_LOOPBACK,
+		"its local address");
+	close(fd);
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_in to;
+	memset(&to, 0, sizeof(to));
+	to.sin_family = AF_INET;
+	to.sin_port = htons(9);
+	to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sendto(fd, "x", 1, 0, (struct sockaddr*)&to, sizeof(to));
+	length = sizeof(local);
+	memset(&local, 0, sizeof(local));
+	getsockname(fd, (struct sockaddr*)&local, &length);
+	cexpect(ntohl(local.sin_addr.s_addr), INADDR_LOOPBACK,
+		"the local address after sendto() unbound");
+	close(fd);
+}
+
+
+static void
+part_net_unbound(void)
+{
+	if (sHost)
+		return;
+	if (!entered(enter_user_namespace(CLONE_NEWNET)))
+		return;
+	net_unbound_inside();
+}
+
+
+static volatile int sRaceInSyscall;
+static volatile int sRacePaused = 1;
+static volatile int sRaceStop;
+static volatile uintptr_t sRaceStack;
+
+
+static void*
+race_writer(void* cookie)
+{
+	// a Haiku sockaddr_in of 8.8.8.8:53 (sin_len, sin_family AF_INET 1)
+	unsigned char pattern[16] = { 16, 1, 0, 53, 8, 8, 8, 8 };
+	while (!sRaceStop) {
+		if (!sRaceInSyscall) {
+			sRacePaused = 1;
+			continue;
+		}
+		sRacePaused = 0;
+		uintptr_t top = sRaceStack - 128;
+		for (uintptr_t at = top - 16; at >= top - 1536 && sRaceInSyscall;
+				at -= 8) {
+			memcpy((void*)at, pattern, 16);
+		}
+	}
+	sRacePaused = 1;
+	return NULL;
+}
+
+
+static long
+raw_connect(int fd, const void* address, int length)
+{
+	long result;
+	__asm__ volatile("syscall" : "=a"(result)
+		: "0"(42L), "D"((long)fd), "S"(address), "d"((long)length)
+		: "rcx", "r11", "memory");
+	return result;
+}
+
+
+static void
+part_net_race(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWNET)))
+		return;
+	loopback_up();
+	pthread_t writer;
+	pthread_create(&writer, NULL, race_writer, NULL);
+	struct sockaddr_in to;
+	memset(&to, 0, sizeof(to));
+	to.sin_family = AF_INET;
+	to.sin_port = htons(9);
+	to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	int escaped = 0, connected = 0;
+	for (int i = 0; i < 3000; i++) {
+		int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+		volatile char marker;
+		sRaceStack = (uintptr_t)&marker;
+		sRaceInSyscall = 1;
+		long result = raw_connect(fd, &to, sizeof(to));
+		sRaceInSyscall = 0;
+		while (!sRacePaused)
+			;
+		if (result == 0) {
+			connected++;
+			struct sockaddr_in peer;
+			socklen_t length = sizeof(peer);
+			memset(&peer, 0, sizeof(peer));
+			getpeername(fd, (struct sockaddr*)&peer, &length);
+			if (ntohl(peer.sin_addr.s_addr) != INADDR_LOOPBACK)
+				escaped++;
+		}
+		close(fd);
+	}
+	sRaceStop = 1;
+	pthread_join(writer, NULL);
+	cexpect(escaped, 0, "connects that reached an address off the host");
+	cexpect_true(connected > 0, "connects to loopback");
+}
+
+
+static volatile uintptr_t sRaceSp;
+
+
+//! connect() by raw syscall; the stack pointer at the call goes to sRaceSp
+static long
+raw_connect_sp(int fd, const void* address, int length)
+{
+	long result;
+	// the store goes straight to sRaceSp, before the syscall (an "=m"
+	// output may be a temporary that is copied after the asm)
+	__asm__ volatile("movq %%rsp, (%[sp])\n\tsyscall"
+		: "=a"(result)
+		: "0"(42L), "D"((long)fd), "S"(address), "d"((long)length),
+			[sp] "r"(&sRaceSp)
+		: "rcx", "r11", "memory");
+	return result;
+}
+
+
+/*!	Renguin's scratch space starts 128 bytes below the stack pointer (the
+	red zone) and gives out 16-byte aligned blocks downwards
+	(renguin_scratch_alloc()). The writer watches the blocks from 512 bytes
+	below the stack pointer up to the red zone while the call runs, and
+	replaces a value of the kernel's as soon as it appears there: a Haiku
+	sockaddr_in of 127.0.0.1 (the local address the old ENETUNREACH check
+	read back) by 0.0.0.0, a Haiku sockaddr of AF_UNSPEC (the old undo's
+	address) by 8.8.8.8:53. On Linux, and with the fix, nothing reads them
+	back.
+*/
+static void*
+race_writer_reactive(void* cookie)
+{
+	// Haiku's sockaddr and sockaddr_in are 32 bytes (sa_len 32)
+	static const unsigned char kAny[16] = { 32, 1, 0, 53, 0, 0, 0, 0 };
+	static const unsigned char kOff[16] = { 32, 1, 0, 53, 8, 8, 8, 8 };
+	while (!sRaceStop) {
+		uintptr_t sp = sRaceSp;
+		if (!sRaceInSyscall || sp == 0) {
+			sRacePaused = 1;
+			continue;
+		}
+		sRacePaused = 0;
+		// every 16-byte block from 512 bytes below the stack pointer up to
+		// the red zone
+		uintptr_t low = (sp - 512) & ~(uintptr_t)15;
+		uintptr_t high = sp - 128;
+		while (sRaceInSyscall) {
+			for (uintptr_t at = low; at < high; at += 16) {
+				volatile unsigned char* block = (volatile unsigned char*)at;
+				if (block[0] != 32)
+					continue;
+				// a Haiku sockaddr_in (sin_len 32, AF_INET 1) of 127.0.0.1
+				if (block[1] == 1 && block[4] == 127) {
+					memcpy((void*)at, kAny, 16);
+				} else if (block[1] == 0) {
+					// a Haiku sockaddr of AF_UNSPEC (sa_len 32, family 0)
+					memcpy((void*)at, kOff, 16);
+				}
+			}
+		}
+	}
+	sRacePaused = 1;
+	return NULL;
+}
+
+
+static void
+part_connect_race(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWNET)))
+		return;
+	loopback_up();
+	sRaceStop = 0;
+	sRaceInSyscall = 0;
+	sRacePaused = 1;
+	pthread_t writer;
+	pthread_create(&writer, NULL, race_writer_reactive, NULL);
+	struct sockaddr_in to;
+	memset(&to, 0, sizeof(to));
+	to.sin_family = AF_INET;
+	to.sin_port = htons(9);
+	to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	int unreachable = 0, escaped = 0, connected = 0;
+	for (int i = 0; i < 3000; i++) {
+		int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+		sRaceSp = 0;
+		sRaceInSyscall = 1;
+		long result = raw_connect_sp(fd, &to, sizeof(to));
+		sRaceInSyscall = 0;
+		while (!sRacePaused)
+			;
+		if (result == -ENETUNREACH)
+			unreachable++;
+		struct sockaddr_in peer;
+		socklen_t length = sizeof(peer);
+		memset(&peer, 0, sizeof(peer));
+		if (getpeername(fd, (struct sockaddr*)&peer, &length) == 0) {
+			if (result == 0)
+				connected++;
+			if (ntohl(peer.sin_addr.s_addr) != INADDR_LOOPBACK)
+				escaped++;
+		}
+		close(fd);
+	}
+	sRaceStop = 1;
+	pthread_join(writer, NULL);
+	cexpect(unreachable, 0, "connects to loopback that failed ENETUNREACH");
+	cexpect(escaped, 0, "sockets connected to an address off the host");
+	cexpect_true(connected > 0, "connects to loopback");
+}
+
+
+static void
+abstract_outside(void* cookie)
+{
+	struct sockaddr_un* address = (struct sockaddr_un*)cookie;
+	socklen_t length = offsetof(struct sockaddr_un, sun_path) + 6;
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	cexpect(call(connect(fd, (struct sockaddr*)address, length)),
+		-ECONNREFUSED, "connect() outside to the name bound inside");
+	close(fd);
+}
+
+
+static void
+part_abstract(void)
+{
+	struct sockaddr_un address;
+	memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	snprintf(address.sun_path + 1, sizeof(address.sun_path) - 1, "%05x",
+		(unsigned)(getpid() & 0xfffff) ^ 0x5a5a5);
+	socklen_t length = offsetof(struct sockaddr_un, sun_path) + 6;
+	if (!sHost) {
+		struct sockaddr_un tagged;
+		memset(&tagged, 0, sizeof(tagged));
+		tagged.sun_family = AF_UNIX;
+		memcpy(tagged.sun_path + 1, "\x01rn00000000:x", 14);
+		int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		cexpect(call(bind(fd, (struct sockaddr*)&tagged,
+			offsetof(struct sockaddr_un, sun_path) + 15)), -EINVAL,
+			"bind() outside under the namespaces' tag prefix");
+		close(fd);
+	}
+	// the team outside is forked first, then told to try
+	if (pipe(sGo) != 0)
+		sChildFailures++;
+	fflush(stdout);
+	pid_t outside = fork();
+	if (outside == 0) {
+		close(sGo[1]);
+		char byte;
+		if (read(sGo[0], &byte, 1) != 1)
+			_exit(1);
+		sChildFailures = 0;
+		abstract_outside(&address);
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	close(sGo[0]);
+	if (!entered(enter_user_namespace(CLONE_NEWNET))) {
+		close(sGo[1]);
+		expect_child(outside, "the team outside");
+		return;
+	}
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	cexpect(call(bind(fd, (struct sockaddr*)&address, length)), 0,
+		"bind() inside of a name in the autobind form");
+	listen(fd, 4);
+	char byte = 'g';
+	if (write(sGo[1], &byte, 1) != 1)
+		sChildFailures++;
+	expect_child(outside, "the team outside");
+	close(fd);
+}
+
+
+static void
+part_ipc_checks(void)
+{
+	if (!entered(enter_user_namespace(CLONE_NEWIPC)))
+		return;
+	int id = shmget(kKey, 4096, IPC_CREAT | 0600);
+	cexpect_true(id >= 0, "shmget()");
+	cexpect(call(shmget(kKey, 8192, 0)), -EINVAL, "a larger size again");
+	cexpect(call(shmget(kKey, 4096, 0)), id, "the same size again");
+	int sem = semget(kKey, 2, IPC_CREAT | 0600);
+	cexpect(call(semget(kKey, 3, 0)), -EINVAL, "more semaphores again");
+	cexpect(call(semget(kKey, 1, 0)), sem, "fewer semaphores again");
+	shmctl(id, IPC_RMID, NULL);
+	semctl(sem, 0, IPC_RMID);
+}
+
+
+static void
+teardown_inside(void* cookie)
+{
+	int id = shmget(kKey, 4096, IPC_CREAT | 0600);
+	if (write(sPipe[1], &id, sizeof(id)) != sizeof(id))
+		_exit(2);
+	// ends with the object still there; the team outside holds the
+	// namespace through its open ns/ipc
+}
+
+
+static void
+part_ipc_teardown(void)
+{
+	if (sHost)
+		return;
+	if (pipe(sPipe) != 0)
+		sChildFailures++;
+	pid_t holder = fork();
+	if (holder == 0) {
+		if (enter_user_namespace(CLONE_NEWIPC) != 0)
+			_exit(1);
+		pid_t pid = spawn(teardown_inside, NULL);
+		expect_child(pid, "the team that made the object");
+		_exit(0);
+	}
+	int id = -1;
+	if (read(sPipe[0], &id, sizeof(id)) != sizeof(id))
+		sChildFailures++;
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/ns/ipc", (int)holder);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	cexpect_true(fd >= 0, "open(ns/ipc) of the namespace");
+	expect_child(holder, "the namespace's last team");
+	struct shmid_ds stat;
+	cexpect(call(shmctl(id, IPC_STAT, &stat)), -EINVAL,
+		"the namespace's object, outside, while it lives");
+	close(fd);
+	sleep_ms(200);
+	cexpect(call(shmctl(id, IPC_STAT, &stat)), -EINVAL,
+		"the object of a namespace that is gone");
+}
+
+
 // #pragma mark - pid_errors, depth
 
 
@@ -1409,6 +2271,17 @@ main(int argc, char** argv)
 	run_part("native_signal", part_native_signal);
 	run_part("thread_storm", part_thread_storm);
 	run_part("kill_all", part_kill_all);
+	run_part("uts", part_uts);
+	run_part("ipc", part_ipc);
+	remove_outer_ipc();
+	run_part("net", part_net);
+	run_part("cgroup", part_cgroup);
+	run_part("net_unbound", part_net_unbound);
+	run_part("net_race", part_net_race);
+	run_part("abstract", part_abstract);
+	run_part("ipc_checks", part_ipc_checks);
+	run_part("ipc_teardown", part_ipc_teardown);
+	run_part("connect_race", part_connect_race);
 	depth();
 
 	rmdir(proc);

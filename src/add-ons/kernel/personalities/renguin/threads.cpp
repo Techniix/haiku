@@ -367,7 +367,7 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 
 	thread_id id = thread_create_thread(attributes, false);
 	if (id < 0) {
-		renguin_pidns_thread_gone(thread->id);
+		renguin_pidns_thread_gone(team->id, thread->id);
 		thread->personality_data = NULL;
 		free(forkArgs);
 		free_thread_data(teamData, data);
@@ -663,7 +663,7 @@ renguin_thread_exit(status_t status)
 			free_thread_data(teamData, data);
 	}
 	// R4: the thread's numbers in PID namespaces go with it
-	renguin_pidns_thread_gone(thread->id);
+	renguin_pidns_thread_gone(thread->team->id, thread->id);
 
 	if (thread == thread->team->main_thread) {
 		static int32 sLogged = 0;

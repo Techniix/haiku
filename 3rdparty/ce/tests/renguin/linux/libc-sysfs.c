@@ -50,6 +50,7 @@
 #include <linux/uinput.h>
 #include <net/if.h>
 #include <poll.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -601,6 +602,90 @@ test_netlink_reuse(void)
 }
 
 
+/*!	A uevent socket made inside a network namespace of its own gets no
+	uevents (they describe the host's devices; Linux sends them to the
+	initial namespace's sockets only), while one outside gets the pad's.
+*/
+static void
+test_netns_uevent(void)
+{
+	int ready[2], result[2];
+	CHECK(pipe(ready) == 0 && pipe(result) == 0, "pipe");
+	pid_t child = fork();
+	CHECK(child >= 0, "fork");
+	if (child == 0) {
+		close(ready[0]);
+		close(result[0]);
+		int count = -1;
+		if (unshare(CLONE_NEWUSER | CLONE_NEWNET) == 0) {
+			int fd = uevent_socket(1 | 2);
+			char byte = 'r';
+			if (write(ready[1], &byte, 1) != 1)
+				_exit(1);
+			// everything that arrives within 2 s of the pad's creation
+			count = 0;
+			for (int round = 0; round < 10; round++) {
+				struct pollfd poller = { fd, POLLIN, 0 };
+				if (poll(&poller, 1, 200) != 1)
+					continue;
+				char buffer[8192];
+				if (recv(fd, buffer, sizeof(buffer), 0) > 0)
+					count++;
+			}
+		} else {
+			char byte = 'e';
+			if (write(ready[1], &byte, 1) != 1)
+				_exit(1);
+		}
+		_exit(write(result[1], &count, sizeof(count)) == sizeof(count)
+			? 0 : 1);
+	}
+	close(ready[1]);
+	close(result[1]);
+	char byte = 0;
+	CHECK(read(ready[0], &byte, 1) == 1 && byte == 'r',
+		"unshare(CLONE_NEWUSER | CLONE_NEWNET) in the child (%c)", byte);
+
+	int outside = uevent_socket(1);
+	int pad = open("/dev/uinput", O_RDWR | O_CLOEXEC);
+	CHECK(pad >= 0, "open /dev/uinput");
+	CHECK(ioctl(pad, UI_SET_EVBIT, EV_KEY) == 0
+		&& ioctl(pad, UI_SET_KEYBIT, BTN_SOUTH) == 0, "UI_SET_*BIT");
+	struct uinput_setup setup;
+	memset(&setup, 0, sizeof(setup));
+	setup.id.bustype = BUS_USB;
+	setup.id.vendor = 0x2dc8;
+	setup.id.product = 0x310b;
+	strcpy(setup.name, "Renguin netns pad");
+	CHECK(ioctl(pad, UI_DEV_SETUP, &setup) == 0
+		&& ioctl(pad, UI_DEV_CREATE) == 0, "UI_DEV_CREATE");
+	char sysname[32] = "";
+	CHECK(ioctl(pad, UI_GET_SYSNAME(sizeof(sysname)), sysname) >= 0
+		&& strncmp(sysname, "input", 5) == 0, "UI_GET_SYSNAME");
+	char inputPath[64];
+	snprintf(inputPath, sizeof(inputPath), "/devices/virtual/input/%s",
+		sysname);
+	char properties[4096];
+	size_t propertiesLength;
+	CHECK(wait_uevent(outside, "add", inputPath, 0, properties,
+		sizeof(properties), &propertiesLength, NULL),
+		"add %s outside the namespace", inputPath);
+
+	int count = -2;
+	CHECK(read(result[0], &count, sizeof(count)) == sizeof(count),
+		"the child's count");
+	CHECK(count == 0, "%d uevents inside the network namespace", count);
+	int status = 0;
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status)
+		&& WEXITSTATUS(status) == 0, "child status %#x", status);
+	ioctl(pad, UI_DEV_DESTROY);
+	close(pad);
+	close(outside);
+	close(ready[0]);
+	close(result[0]);
+	printf("netns\n");
+}
+
 int
 main(void)
 {
@@ -612,6 +697,7 @@ main(void)
 	test_readonly();
 	test_inject();
 	test_netlink_cap();
+	test_netns_uevent();
 	test_netlink_reuse();
 	test_chase();
 	printf("ok\n");

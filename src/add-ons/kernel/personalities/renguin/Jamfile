@@ -69,6 +69,7 @@ if $(TARGET_ARCH) = x86_64 {
 		userns.cpp
 		mountns.cpp
 		pidns.cpp
+		simplens.cpp
 		mountfs.cpp
 		sysfs.cpp
 	;

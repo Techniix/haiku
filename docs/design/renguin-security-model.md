@@ -1014,8 +1014,62 @@ replaces it with bubblewrap.
   - If Haiku's stack cannot keep two loopbacks apart, the namespace gets `AF_UNIX` and `AF_NETLINK`
     only, and `AF_INET` fails with `EAFNOSUPPORT`.
 
+**As implemented for network namespaces (R4 PR B, `simplens.cpp`, `net.cpp`).** The model is
+"loopback only", enforced on addresses, not by a second stack. **Said plainly: network
+namespaces have no route off the host. They are not isolated from services on the host's
+loopback, or from each other over it. Not equivalent to Linux `--unshare-net`.** Loopback-port
+isolation per namespace is R5's (bubblewrap and Flatpak).
+
+- Interface lists (`SIOCGIFCONF`, the `SIOCGIF*` requests, netlink `RTM_GETLINK`, `RTM_GETADDR`,
+  `RTM_GETROUTE`, hence `if_nameindex()` and `getifaddrs()`) show `lo` only.
+- `bind()` to the unspecified address binds loopback; to a loopback address is allowed; to any
+  other address fails with `EADDRNOTAVAIL`. `connect()`, `sendto()` and `sendmsg()` to a
+  non-loopback address fail with `ENETUNREACH` (no route); the unspecified destination means
+  loopback, as on Linux. Raw sockets fail with `EPERM`.
+- A socket with no local address yet (unspecified, port 0) is bound to loopback port 0 before
+  `listen()`, `connect()`, `sendto()` and `sendmsg()` (review fix round 2: the stack would bind the
+  unspecified address, reachable from off the host). The checked addresses reach the stack from
+  kernel memory (`socket_bind_kernel()`, `socket_connect_kernel()`, `socket_sendto_kernel()`,
+  `socket_sendmsg_kernel()`, `socket_getsockname_kernel()`, private kernel entry points next to
+  `socket.cpp`'s `common_*()`), never through the user stack, where another thread could change
+  them between the check and the call (review fix round 2). Renguin's "no route" check after a
+  datagram `connect()` (Linux's `ENETUNREACH`, undone by an `AF_UNSPEC` connect) is skipped inside
+  a network namespace, where the local address is already loopback; elsewhere it reads the socket
+  type and local address into kernel memory (`socket_getsockopt_kernel()`) and disconnects through
+  `socket_connect_kernel()` (review fix round 3: before, a sibling thread could fake an unroutable
+  socket and plant an off-host address as the disconnect's).
+- Abstract `AF_UNIX` names carry the namespace's tag (`"\x01rn"`, the nsfs inode in hex, `":"`)
+  after their null byte, so each namespace has its own abstract names; the tag is taken off again
+  for the namespace's own names in `getsockname()`, `getpeername()`, `accept()` and
+  `recvfrom()`. Every `bind()` is tagged, the autobind form (a null byte and five hex digits)
+  included; outside a namespace, binding a name under the tag prefix is `EINVAL`. **Residual:** a
+  destination in the autobind form is not tagged, so a socket the stack autobound (no tag) can be
+  reached from any namespace by its random name; and a team in the first namespace can connect to
+  a namespace's abstract name if it knows the tag.
+- **Limits, said plainly (deviations):**
+
+  | Area | Renguin | Linux |
+  | --- | --- | --- |
+  | Loopback | The host's: a service listening on the host's `127.0.0.1` or `::1` is reachable from inside, and one bound inside from the host and from other namespaces. Not equivalent to `--unshare-net`; per-namespace loopback ports are R5's | A loopback of the namespace's own |
+  | `lo` | Up from the start; `SIOCSIFFLAGS` not needed | Down until brought up |
+  | Which namespace a rule follows | The calling team's | The socket's (a socket made before `unshare()` keeps the old one) |
+  | Native programs | Not filtered | No native programs |
+  | Abstract names | At most 95 bytes inside (`EINVAL` beyond): the tag takes 12 | 107 |
+  | Raw sockets | `EPERM` | The owner holds `CAP_NET_RAW` |
+
+  The loopback row is the one that matters for a sandbox: bubblewrap's `--unshare-net` keeps a
+  sandboxed program from the network and from the host's abstract sockets (X11, D-Bus), but not
+  from TCP services on the host's loopback. Separate loopbacks need the stack to tag sockets by
+  namespace; that is left for a later step (R6's Chromium sandbox does not depend on it).
+
 **UTS.** The host name and domain name belong to the namespace. `sethostname()` inside it never
 changes Haiku's.
+
+- **As implemented (R4 PR B).** A new namespace copies its parent's names. `uname()` and
+  `/proc/sys/kernel/hostname` and `domainname` show the caller's. `sethostname()` and
+  `setdomainname()` take at most 64 bytes (`EINVAL`) and need `CAP_SYS_ADMIN` over the namespace's
+  owner (`EPERM`); in the first namespace they fail with `EPERM` for every caller, root included
+  (**deviation**: Haiku's name is changed in Haiku's preferences, not by a Linux program).
 
 **IPC.**
 
@@ -1028,12 +1082,59 @@ changes Haiku's.
   namespace, Renguin keeps its own tables, so a confined team can never name a native program's
   object.
 - **POSIX shared memory** follows `/dev/shm` in the mount table.
+- **As implemented (R4 PR B).** Inside a namespace every System V object is the host's, made with
+  `IPC_PRIVATE`, and the namespace keeps its own table from keys to IDs (`IPC_CREAT`, `IPC_EXCL`
+  `EEXIST`, `ENOENT`). Every call that takes an ID fails with `EINVAL` for an object the caller's
+  namespace does not own, and, outside any namespace, for every object a namespace owns.
+  `IPC_STAT` shows the namespace's key; `IPC_RMID` drops the key. A key found again is checked as
+  Linux does: a larger size or more semaphores than the object has is `EINVAL`, a permission its
+  class lacks `EACCES`. The objects are indexed by ID, so the checks of `shmat()`, `semop()` and
+  `msgsnd()` cost the same at any count (review fix round 2). When the namespace goes
+  (`free_ipc_ns()`), a kernel thread removes its objects as the kernel team, which no permission
+  check refuses (the team that put the last reference may be another user's); until each is gone
+  its ID is refused (`EINVAL`) to every team (review fix round 2). The
+  `*_STAT` and `*_INFO` enumerations stay `EINVAL`, as before. `unshare(CLONE_NEWIPC)` implies
+  `CLONE_SYSVSEM` on Linux; Renguin keeps no per-process undo list, so that changes nothing.
+  **Deviations:** POSIX message queues are still `ENOSYS` in Renguin, so there is nothing to key
+  per namespace yet (when they come, they follow the `mqueue` mount); a native program can name a
+  namespace's object by its ID (Haiku's IDs are global); IDs are not renumbered per namespace.
 
 **cgroup.**
 
 - `/proc/self/cgroup` shows the namespace's root as `/`.
 - There is no controller behind it. Writes to controller files fail with `EPERM` or `ENOENT`, as an
   unprivileged user would see.
+- **As implemented (R4 PR B).** `/proc/<pid>/cgroup` was already `0::/` for every team; the
+  namespace adds `ns/cgroup` and `setns()`.
+
+**Common to the four kinds (R4 PR B).**
+
+- `unshare()`, `clone()` and `clone3()` with `CLONE_NEWUTS`, `CLONE_NEWIPC`, `CLONE_NEWNET` or
+  `CLONE_NEWCGROUP` need `CAP_SYS_ADMIN` in the caller's user namespace (the new one with
+  `CLONE_NEWUSER` in the same call), which owns the namespace. `unshare()` and `setns()` of these
+  kinds need a single-threaded team (`EINVAL`; **deviation**: Linux changes the calling thread's
+  only; Renguin's are the team's, read by its other threads without a lock, the hazard the PR A
+  review found for `pid_for_children`). A thread clone with any `CLONE_NEW*` flag fails with `EINVAL`
+  (**deviation**: Linux gives such a thread namespaces of its own; Haiku's threads share their
+  team's). `clone()` with `CLONE_NEWIPC | CLONE_SYSVSEM` fails with `EINVAL`, as on Linux.
+- `setns()` through `/proc/<pid>/ns/uts`, `ipc`, `net`, `cgroup`: the type, if given, must match
+  (`EINVAL`); the caller needs `CAP_SYS_ADMIN` over the namespace's owner and in its own user
+  namespace (`EPERM`).
+- Limits: 1024 namespaces of each kind per owning user namespace, counted up the owner chain, and
+  (review fix round 2) per host user at the top, as Linux charges the user in the initial user
+  namespace; 16384 of the four kinds together (`ENOSPC`). System V objects in IPC namespaces:
+  4096 per namespace and 16384 per host user across all namespaces (`ENOSPC`), counted before
+  the object is made.
+- `unshare()` makes the UTS, IPC, network and cgroup namespaces before it changes the user, mount
+  and PID namespaces, and installs them last, so a refusal of theirs changes nothing (review fix
+  round 2).
+- nsfs inodes: dynamic ones from `0xd8000000` (below the PID, mount and user ranges); the first
+  ones are Linux's `PROC_UTS_INIT_INO`, `PROC_IPC_INIT_INO`, `PROC_CGROUP_INIT_INO`, and
+  `0xeffffff9` for the first network namespace (dynamic on Linux).
+- A team in any of them is namespaced (rule 2.5): no native exec.
+- Reuse (M-6): FreeBSD's Linuxulator has none of these; FreeBSD jails' host name and System V IPC
+  separation and VNET are the closest designs (BSD-2-Clause), but their code is built on prisons
+  and vnets. Nothing is imported; Linux 6.1 for semantics only.
 
 ### 4.5 Process descriptors (R4, with `F-69`)
 
@@ -1118,9 +1219,9 @@ dropped: only Renguin sends uevents. Sockets in several groups learn the lowest 
 **Limits (PR #99 review).** Strings a program chooses (a uinput pad's name, phys and uniq) have their
 control characters replaced by `?` in uevent text, so they cannot add variables to the uevent file or to
 the messages, which carry the kernel's credentials. Teams in a network namespace of their own get no
-uevents (Linux sends them only to the initial network namespace; the check waits for R4 PR B, #98, and
-is a TODO naming it in `net.cpp`). At most 256 uevents wait for the sending thread; more are dropped and
-counted. The netlink table has 256 sockets and one team may hold 32, so no team can take
+uevents (Linux sends them only to the initial network namespace; R4 PR B review fix round 3: a uevent
+socket made inside a network namespace is marked so and gets none, libc-sysfs `netns`). At most 256
+uevents wait for the sending thread; more are dropped and counted. The netlink table has 256 sockets and one team may hold 32, so no team can take
 `NETLINK_ROUTE` from the others; a socket is made only after its slot is reserved. /sys USB attributes
 come from a list the USB stack's notify hooks keep, with each device descriptor copied while the device
 is there.
@@ -1488,6 +1589,9 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | Raw sockets in a network namespace | `EPERM` | Section 4.4 |
 | A `proc` mount's PID namespace; adopted orphans; numbers of threads | The reader's namespace; not waitable by pid 1; given when first named | Section 4.4 (R4 PR A) |
 | `pidfd_getpid()` after the wait; `fdinfo` of a pidfd | The team ID; not offered | Section 4.5 |
+| Network namespace loopback | No route off the host, but the host's loopback, shared with the host and the other namespaces; abstract names tagged (autobind-form destinations and tag-knowing first-namespace teams excepted). Not equivalent to Linux `--unshare-net` | Section 4.4 (R4 PR B); per-namespace loopback ports are R5's |
+| `sethostname()` in the first namespace | `EPERM` for root too | Section 4.4 (R4 PR B) |
+| Thread clones with `CLONE_NEW*` | `EINVAL` | Section 4.4 (R4 PR B) |
 | `unshare(CLONE_FS)` or `CLONE_FILES` from a multi-threaded team | `EINVAL` | Haiku's teams share the working directory and the descriptors; Linux gives the calling thread its own copies. From a single-threaded team both change nothing, as on Linux. Section 4.1 |
 | A user namespace's map read through a descriptor opened before the write | The snapshot from the open | Linux shows the map at read time. Section 4.2 |
 | Open `/proc` files | Snapshots in kernel memory, budgeted: 8 MiB per opening team, 64 MiB in all; `ENOMEM` past it | Linux generates the content at read time. Section 4.2 |

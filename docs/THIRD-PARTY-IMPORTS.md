@@ -104,6 +104,13 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
   zones (CDDL) filter global pids instead of renumbering them. Linux 6.1's
   `kernel/pid_namespace.c`, `kernel/pid.c`, `kernel/signal.c`, `kernel/fork.c` and
   `kernel/nsproxy.c` (GPL-2.0) were used for semantics only.
+- Batch 17 R4 PR B (UTS, IPC, network and cgroup namespaces, `simplens.cpp`, `net.cpp`,
+  `ipc.cpp`): nothing imported. FreeBSD's Linuxulator has none of these namespaces; FreeBSD jails
+  (BSD-2-Clause) keep a host name per jail, separate System V IPC per jail and give a jail its own
+  network stack with VNET, which are the closest designs, but their code is built on FreeBSD's
+  prison and vnet structures. Linux 6.1's `kernel/utsname.c`, `ipc/namespace.c`, `ipc/util.c`,
+  `net/core/net_namespace.c` and `kernel/cgroup/namespace.c` (GPL-2.0) were used for semantics
+  only.
 
 - `src/libs/wayland/protocols/renga-server-decoration.xml` (decision A-10, 2026-11-29) is an independent MIT
   description, in Renga's own words, of the wire interface `org_kde_kwin_server_decoration_manager` /

@@ -42,7 +42,10 @@
 #include <posix/xsi_message_queue.h>
 #include <posix/xsi_semaphore.h>
 #include <posix/xsi_shared_memory.h>
+#include <team.h>
+#include <thread.h>
 #include <util/AutoLock.h>
+#include <util/ThreadAutoLock.h>
 
 
 #define LX_IPC_RMID		0
@@ -192,12 +195,151 @@ plain_command(uint64 command)
 // #pragma mark - shared memory
 
 
+// #pragma mark - IPC namespaces (R4 PR B)
+
+
+/*!	R4 PR B (security model section 4.4): every call that names an object
+	checks that the caller's IPC namespace may name it (simplens.cpp keeps
+	each namespace's objects; inside one, the keys are its own and the
+	objects are made with IPC_PRIVATE). One that it may not is EINVAL, as an
+	ID that does not exist in a Linux namespace.
+*/
+#define CHECK_IPC_ID(kind, id, _key) \
+	do { \
+		if (!renguin_ipcns_check((kind), (int32)(id), (_key))) \
+			return -LX_EINVAL; \
+	} while (false)
+
+static const int32 kNoKey = (int32)0x80000000;
+
+
+struct shm_get_args {
+	size_t	size;
+};
+
+static int
+shm_create(key_t key, int flags, void* cookie)
+{
+	return _user_xsi_shmget(key, ((shm_get_args*)cookie)->size, flags);
+}
+
+
+static int
+sem_create(key_t key, int flags, void* cookie)
+{
+	return _user_xsi_semget(key, *(int*)cookie, flags);
+}
+
+
+static int
+msg_create(key_t key, int flags, void* cookie)
+{
+	return _user_xsi_msgget(key, flags);
+}
+
+
+/*!	Review fix round 2 (PR B review, finding 8): Linux's ipcperms() for an
+	existing object found by key in an IPC namespace: the class of the
+	caller (owner or creator, group, others) must grant every bit the
+	flags ask for (EACCES).
+*/
+static int64
+ipc_permission(const ipc_perm& perm, int flags)
+{
+	int requested = flags & 0777;
+	if (requested == 0)
+		return 0;
+	// CAP_IPC_OWNER (15) over the caller's user namespace grants all, as
+	// Linux's ipcperms() over the IPC namespace's owner (which made it)
+	renguin_team* data = renguin_current_team();
+	if (renguin_userns_capable(15, data != NULL ? data->userns : NULL))
+		return 0;
+	Team* team = thread_get_current_thread()->team;
+	uid_t uid;
+	gid_t gid;
+	{
+		TeamLocker teamLocker(team);
+		uid = team->effective_uid;
+		gid = team->effective_gid;
+	}
+	int granted = perm.mode & 0777;
+	if (uid == perm.uid || uid == perm.cuid)
+		granted >>= 6;
+	else if (gid == perm.gid || gid == perm.cgid)
+		granted >>= 3;
+	int asked = (requested >> 6) | (requested >> 3) | requested;
+	return (asked & ~granted & 0007) != 0 ? -LX_EACCES : 0;
+}
+
+
+static int64
+shm_fits(int32 id, int flags, void* cookie)
+{
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	uint64 user = renguin_scratch_alloc(&scratch, sizeof(shmid_ds));
+	if (user == 0)
+		return -LX_EFAULT;
+	if (_user_xsi_shmctl(id, IPC_STAT, (shmid_ds*)(addr_t)user) != B_OK)
+		return 0;	// gone in between: the ID's next use says so
+	shmid_ds stat;
+	if (user_memcpy(&stat, (void*)(addr_t)user, sizeof(stat)) != B_OK)
+		return -LX_EFAULT;
+	if (((shm_get_args*)cookie)->size > stat.shm_segsz)
+		return -LX_EINVAL;
+	return ipc_permission(stat.shm_perm, flags);
+}
+
+
+static int64
+sem_fits(int32 id, int flags, void* cookie)
+{
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	uint64 user = renguin_scratch_alloc(&scratch, sizeof(semid_ds));
+	union semun args;
+	args.buf = (semid_ds*)(addr_t)user;
+	uint64 userArgs = renguin_scratch_put(&scratch, &args, sizeof(args));
+	if (user == 0 || userArgs == 0)
+		return -LX_EFAULT;
+	if (_user_xsi_semctl(id, 0, IPC_STAT, (union semun*)(addr_t)userArgs) < 0)
+		return 0;
+	semid_ds stat;
+	if (user_memcpy(&stat, (void*)(addr_t)user, sizeof(stat)) != B_OK)
+		return -LX_EFAULT;
+	if (*(int*)cookie > (int)stat.sem_nsems)
+		return -LX_EINVAL;
+	return ipc_permission(stat.sem_perm, flags);
+}
+
+
+static int64
+msg_fits(int32 id, int flags, void* cookie)
+{
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	uint64 user = renguin_scratch_alloc(&scratch, sizeof(msqid_ds));
+	if (user == 0)
+		return -LX_EFAULT;
+	if (_user_xsi_msgctl(id, IPC_STAT, (msqid_ds*)(addr_t)user) < 0)
+		return 0;
+	msqid_ds stat;
+	if (user_memcpy(&stat, (void*)(addr_t)user, sizeof(stat)) != B_OK)
+		return -LX_EFAULT;
+	return ipc_permission(stat.msg_perm, flags);
+}
+
+
+// #pragma mark - shared memory
+
+
 int64
 renguin_sys_shmget(uint64 key, uint64 size, uint64 flags)
 {
 	// SHM_HUGETLB and SHM_NORESERVE are hints here
-	return renguin_encode(_user_xsi_shmget((key_t)(int32)key, (size_t)size,
-		get_flags(flags)));
+	shm_get_args args = { (size_t)size };
+	return renguin_ipcns_get(RENGUIN_IPC_SHM, (int32)key, get_flags(flags),
+		&shm_create, &args, &shm_fits);
 }
 
 
@@ -206,6 +348,7 @@ renguin_sys_shmat(uint64 id, uint64 address, uint64 flags)
 {
 	if ((flags & LX_SHM_REMAP) != 0 && address == 0)
 		return -LX_EINVAL;
+	CHECK_IPC_ID(RENGUIN_IPC_SHM, id, NULL);
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
 	uint64 userAddress = renguin_scratch_alloc(&scratch, sizeof(void*));
@@ -240,9 +383,16 @@ renguin_sys_shmctl(uint64 id, uint64 command, uint64 buffer)
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
 	int cmd = plain_command(command);
+	int32 nsKey = kNoKey;
+	CHECK_IPC_ID(RENGUIN_IPC_SHM, id, &nsKey);
 	switch (cmd) {
 		case LX_IPC_RMID:
-			return renguin_encode(_user_xsi_shmctl((int)id, IPC_RMID, NULL));
+		{
+			status_t status = _user_xsi_shmctl((int)id, IPC_RMID, NULL);
+			if (status == B_OK)
+				renguin_ipcns_removed(RENGUIN_IPC_SHM, (int32)id);
+			return renguin_encode(status);
+		}
 
 		case LX_IPC_STAT:
 		case LX_IPC_SET:
@@ -275,6 +425,8 @@ renguin_sys_shmctl(uint64 id, uint64 command, uint64 buffer)
 			linux_shmid64_ds linux;
 			memset(&linux, 0, sizeof(linux));
 			perm_from_haiku(haiku.shm_perm, &linux.perm);
+			if (nsKey != kNoKey)
+				linux.perm.key = nsKey;		// the namespace's key
 			linux.segsz = haiku.shm_segsz;
 			linux.atime = haiku.shm_atime;
 			linux.dtime = haiku.shm_dtime;
@@ -299,8 +451,9 @@ renguin_sys_shmctl(uint64 id, uint64 command, uint64 buffer)
 int64
 renguin_sys_semget(uint64 key, uint64 count, uint64 flags)
 {
-	return renguin_encode(_user_xsi_semget((key_t)(int32)key, (int)count,
-		get_flags(flags)));
+	int semCount = (int)count;
+	return renguin_ipcns_get(RENGUIN_IPC_SEM, (int32)key, get_flags(flags),
+		&sem_create, &semCount, &sem_fits);
 }
 
 
@@ -314,6 +467,7 @@ renguin_sys_semtimedop(uint64 id, uint64 operations, uint64 count,
 {
 	if (count == 0 || count > LX_SEMOPM)
 		return count == 0 ? -LX_EINVAL : -LX_E2BIG;
+	CHECK_IPC_ID(RENGUIN_IPC_SEM, id, NULL);
 
 	bigtime_t deadline = B_INFINITE_TIMEOUT;
 	if (timeout != 0) {
@@ -386,8 +540,16 @@ renguin_sys_semctl(uint64 id, uint64 number, uint64 command, uint64 argument)
 	memset(&args, 0, sizeof(args));
 	int haikuCommand;
 	int cmd = plain_command(command);
+	int32 nsKey = kNoKey;
+	CHECK_IPC_ID(RENGUIN_IPC_SEM, id, &nsKey);
 	switch (cmd) {
-		case LX_IPC_RMID:	haikuCommand = IPC_RMID; break;
+		case LX_IPC_RMID:
+		{
+			int result = _user_xsi_semctl((int)id, 0, IPC_RMID, NULL);
+			if (result >= 0)
+				renguin_ipcns_removed(RENGUIN_IPC_SEM, (int32)id);
+			return renguin_encode(result);
+		}
 		case LX_GETPID:		haikuCommand = GETPID; break;
 		case LX_GETVAL:		haikuCommand = GETVAL; break;
 		case LX_GETNCNT:	haikuCommand = GETNCNT; break;
@@ -440,6 +602,8 @@ renguin_sys_semctl(uint64 id, uint64 number, uint64 command, uint64 argument)
 			linux_semid64_ds linux;
 			memset(&linux, 0, sizeof(linux));
 			perm_from_haiku(haiku.sem_perm, &linux.perm);
+			if (nsKey != kNoKey)
+				linux.perm.key = nsKey;
 			linux.otime = haiku.sem_otime;
 			linux.ctime = haiku.sem_ctime;
 			linux.nsems = haiku.sem_nsems;
@@ -469,8 +633,8 @@ renguin_sys_semctl(uint64 id, uint64 number, uint64 command, uint64 argument)
 int64
 renguin_sys_msgget(uint64 key, uint64 flags)
 {
-	return renguin_encode(_user_xsi_msgget((key_t)(int32)key,
-		get_flags(flags)));
+	return renguin_ipcns_get(RENGUIN_IPC_MSG, (int32)key, get_flags(flags),
+		&msg_create, NULL, &msg_fits);
 }
 
 
@@ -478,6 +642,7 @@ int64
 renguin_sys_msgsnd(uint64 id, uint64 message, uint64 size, uint64 flags)
 {
 	// struct msgbuf is a long and the text on both systems
+	CHECK_IPC_ID(RENGUIN_IPC_MSG, id, NULL);
 	return renguin_encode(_user_xsi_msgsnd((int)id,
 		(const void*)(addr_t)message, (size_t)size,
 		(int)(flags & LX_IPC_NOWAIT)));
@@ -490,6 +655,7 @@ renguin_sys_msgrcv(uint64 id, uint64 message, uint64 size, uint64 type,
 {
 	if ((flags & (LX_MSG_EXCEPT | LX_MSG_COPY)) != 0)
 		return -LX_EINVAL;
+	CHECK_IPC_ID(RENGUIN_IPC_MSG, id, NULL);
 	return renguin_encode(_user_xsi_msgrcv((int)id, (void*)(addr_t)message,
 		(size_t)size, (long)type,
 		(int)(flags & (LX_IPC_NOWAIT | LX_MSG_NOERROR))));
@@ -500,8 +666,14 @@ int64
 renguin_sys_msgctl(uint64 id, uint64 command, uint64 buffer)
 {
 	int cmd = plain_command(command);
-	if (cmd == LX_IPC_RMID)
-		return renguin_encode(_user_xsi_msgctl((int)id, IPC_RMID, NULL));
+	int32 nsKey = kNoKey;
+	CHECK_IPC_ID(RENGUIN_IPC_MSG, id, &nsKey);
+	if (cmd == LX_IPC_RMID) {
+		int result = _user_xsi_msgctl((int)id, IPC_RMID, NULL);
+		if (result >= 0)
+			renguin_ipcns_removed(RENGUIN_IPC_MSG, (int32)id);
+		return renguin_encode(result);
+	}
 	if (cmd != LX_IPC_STAT && cmd != LX_IPC_SET)
 		return -LX_EINVAL;	// IPC_INFO, MSG_INFO, MSG_STAT(_ANY)
 
@@ -532,6 +704,8 @@ renguin_sys_msgctl(uint64 id, uint64 command, uint64 buffer)
 	linux_msqid64_ds linux;
 	memset(&linux, 0, sizeof(linux));
 	perm_from_haiku(haiku.msg_perm, &linux.perm);
+	if (nsKey != kNoKey)
+		linux.perm.key = nsKey;
 	linux.stime = haiku.msg_stime;
 	linux.rtime = haiku.msg_rtime;
 	linux.ctime = haiku.msg_ctime;

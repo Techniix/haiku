@@ -56,6 +56,7 @@
 #include "renguin.h"
 #include "linux_defs.h"
 
+#include <ctype.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -86,6 +87,7 @@
 #include <team.h>
 #include <thread.h>
 #include <vfs.h>
+#include <util/iovec_support.h>
 #include <unix_credentials.h>
 
 
@@ -106,6 +108,7 @@
 #define LX_ESOCKTNOSUPPORT	94
 #define LX_EAFNOSUPPORT		97
 #define LX_EADDRNOTAVAIL	99
+#define LX_ENETUNREACH		101
 #define LX_ENOBUFS			105
 #define LX_ENODEV			19
 
@@ -528,7 +531,7 @@ family_from_haiku(int family)
 	Returns 0 or a negative Linux errno.
 */
 static int64
-address_from_linux(uint64 userAddress, uint32 length,
+address_from_linux_plain(uint64 userAddress, uint32 length,
 	sockaddr_storage* address, socklen_t* _length, bool create)
 {
 	memset(address, 0, sizeof(*address));
@@ -644,6 +647,163 @@ address_from_linux(uint64 userAddress, uint32 length,
 }
 
 
+// #pragma mark - network namespaces (R4 PR B)
+
+
+/*!	R4 PR B (security model section 4.4): an abstract AF_UNIX name of a
+	team in a network namespace other than the first carries the
+	namespace's tag after its null byte, so that abstract names are the
+	namespace's own, as on Linux. Haiku's autobind names ("\0" and five hex
+	digits) are left alone: the stack makes them, and they are random.
+*/
+static const size_t kAbstractTagLength = 12;	// "\x01rn" + 8 hex + ":"
+
+static void
+abstract_tag(char* tag)
+{
+	char text[16];
+	snprintf(text, sizeof(text), "\x01rn%08" B_PRIx32 ":",
+		renguin_netns_inode());
+	memcpy(tag, text, kAbstractTagLength);
+}
+
+
+static bool
+is_autobind_name(const char* name, size_t length)
+{
+	if (length != 6 || name[0] != '\0')
+		return false;
+	for (size_t i = 1; i < 6; i++) {
+		if (!isxdigit((uint8)name[i]))
+			return false;
+	}
+	return true;
+}
+
+
+static bool
+is_loopback(const sockaddr_storage& address)
+{
+	if (address.ss_family == AF_INET) {
+		uint32 host = B_BENDIAN_TO_HOST_INT32(
+			((const sockaddr_in&)address).sin_addr.s_addr);
+		return (host >> 24) == 127;
+	}
+	const uint8* bytes = ((const sockaddr_in6&)address).sin6_addr.s6_addr;
+	static const uint8 kLoopback[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 1 };
+	if (memcmp(bytes, kLoopback, 16) == 0)
+		return true;
+	// IPv4-mapped 127.x.y.z
+	static const uint8 kMapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff,
+		0xff };
+	return memcmp(bytes, kMapped, 12) == 0 && bytes[12] == 127;
+}
+
+
+static bool
+is_unspecified(const sockaddr_storage& address)
+{
+	if (address.ss_family == AF_INET) {
+		return ((const sockaddr_in&)address).sin_addr.s_addr == INADDR_ANY;
+	}
+	const uint8* bytes = ((const sockaddr_in6&)address).sin6_addr.s6_addr;
+	for (int i = 0; i < 16; i++) {
+		if (bytes[i] != 0)
+			return false;
+	}
+	return true;
+}
+
+
+/*!	The network namespace's rules, after the address was read: it has a
+	loopback interface and nothing else. bind() (\a create) to the
+	unspecified address binds loopback, to loopback is allowed, to anything
+	else EADDRNOTAVAIL; a destination (connect(), sendto(), sendmsg()) that
+	is not loopback is ENETUNREACH (no route); the unspecified one, as
+	Linux, means this host's loopback. Abstract AF_UNIX names get the
+	namespace's tag.
+*/
+static int64
+netns_filter(sockaddr_storage* address, socklen_t* _length, bool create)
+{
+	switch (address->ss_family) {
+		case AF_INET:
+		case AF_INET6:
+			if (is_loopback(*address))
+				return 0;
+			if (is_unspecified(*address)) {
+				if (address->ss_family == AF_INET) {
+					((sockaddr_in*)address)->sin_addr.s_addr
+						= B_HOST_TO_BENDIAN_INT32(INADDR_LOOPBACK);
+				} else {
+					uint8* bytes = ((sockaddr_in6*)address)->sin6_addr.s6_addr;
+					bytes[15] = 1;
+				}
+				return 0;
+			}
+			return create ? -LX_EADDRNOTAVAIL : -LX_ENETUNREACH;
+
+		case AF_UNIX:
+		{
+			sockaddr_un* un = (sockaddr_un*)address;
+			size_t nameLength = un->sun_len > offsetof(sockaddr_un, sun_path)
+				? un->sun_len - offsetof(sockaddr_un, sun_path) : 0;
+			// review fix round 2 (PR B finding 5): a bind() is always
+			// tagged, the autobind form included; a destination in the
+			// autobind form is left alone (it names a socket the stack
+			// autobound, which has no tag: the connect residual, section
+			// 4.4)
+			if (nameLength < 2 || un->sun_path[0] != '\0'
+				|| (!create && is_autobind_name(un->sun_path, nameLength))) {
+				return 0;
+			}
+			if (nameLength + kAbstractTagLength > LX_UNIX_PATH_MAX
+				|| nameLength + kAbstractTagLength > sizeof(un->sun_path)) {
+				return -LX_EINVAL;
+			}
+			memmove(un->sun_path + 1 + kAbstractTagLength, un->sun_path + 1,
+				nameLength - 1);
+			abstract_tag(un->sun_path + 1);
+			un->sun_len += kAbstractTagLength;
+			*_length = un->sun_len;
+			return 0;
+		}
+	}
+	return 0;
+}
+
+
+/*!	Reads a Linux socket address (address_from_linux_plain()) and applies
+	the caller's network namespace's rules (R4 PR B).
+*/
+static int64
+address_from_linux(uint64 userAddress, uint32 length,
+	sockaddr_storage* address, socklen_t* _length, bool create)
+{
+	int64 result = address_from_linux_plain(userAddress, length, address,
+		_length, create);
+	if (result != 0)
+		return result;
+	if (!renguin_netns_active()) {
+		// review fix round 2 (PR B finding 5): outside a network namespace
+		// no abstract name may be bound under a namespace's tag
+		if (create && address->ss_family == AF_UNIX) {
+			const sockaddr_un* un = (const sockaddr_un*)address;
+			size_t nameLength = un->sun_len
+					> offsetof(sockaddr_un, sun_path)
+				? un->sun_len - offsetof(sockaddr_un, sun_path) : 0;
+			if (nameLength >= 4 && un->sun_path[0] == '\0'
+				&& memcmp(un->sun_path + 1, "\x01rn", 3) == 0) {
+				return -LX_EINVAL;
+			}
+		}
+		return 0;
+	}
+	return netns_filter(address, _length, create);
+}
+
+
 /*!	Writes the Haiku socket address \a address (of \a length bytes) to the
 	Linux program as a Linux one, truncated to the buffer's size as Linux
 	does; the full length goes to \a userLength.
@@ -711,6 +871,21 @@ address_to_linux(const sockaddr* address, socklen_t length,
 				nameLength = end > offsetof(sockaddr_un, sun_path)
 					? end - offsetof(sockaddr_un, sun_path) : 0;
 				memcpy(lx->sun_path, un->sun_path, nameLength);
+				// R4 PR B: the caller's own network namespace's tag goes
+				if (renguin_netns_active()
+					&& nameLength >= 1 + kAbstractTagLength) {
+					char tag[kAbstractTagLength];
+					abstract_tag(tag);
+					if (memcmp(lx->sun_path + 1, tag, kAbstractTagLength)
+							== 0) {
+						memmove(lx->sun_path + 1,
+							lx->sun_path + 1 + kAbstractTagLength,
+							nameLength - 1 - kAbstractTagLength);
+						nameLength -= kAbstractTagLength;
+						memset(lx->sun_path + nameLength, 0,
+							kAbstractTagLength);
+					}
+				}
 				outLength = offsetof(linux_sockaddr_un, sun_path) + nameLength;
 				break;
 			}
@@ -868,13 +1043,11 @@ is_netlink(int fd)
 /*!	PR #99 review: whether the calling team is in a network namespace of
 	its own. Uevents describe the host's devices, which Linux sends only
 	to the initial network namespace's sockets.
-	TODO(PR #98, R4 PR B): return renguin_netns_active() once network
-	namespaces are merged; until then no team is in one.
 */
 static bool
 in_network_namespace()
 {
-	return false;
+	return renguin_netns_active();
 }
 
 
@@ -1104,6 +1277,9 @@ collect_interfaces(NetInterface* interfaces, int maxCount)
 				&request) == B_OK) {
 			haikuFlags = request.ifr_flags;
 		}
+		// R4 PR B: a network namespace has its loopback interface only
+		if ((haikuFlags & IFF_LOOPBACK) == 0 && renguin_netns_active())
+			continue;
 		interface.flags = interface_flags_from_haiku(haikuFlags);
 		interface.mtu = 1500;
 		if (interface_request(linkSocket, interface.haikuName, SIOCGIFMTU,
@@ -2098,6 +2274,11 @@ renguin_sys_socket(int64 family, uint64 type, int64 protocol)
 	if (haikuFamily < 0 || haikuFamily == AF_UNSPEC)
 		return -LX_EAFNOSUPPORT;
 	int kind = type & LX_SOCK_TYPE_MASK;
+	// R4 PR B: no raw sockets in a network namespace: Haiku's reach the
+	// real interfaces (section 4.4; Linux gives the namespace's owner
+	// CAP_NET_RAW there)
+	if (kind == SOCK_RAW && renguin_netns_active())
+		return -LX_EPERM;
 	if ((type & ~(uint64)(LX_SOCK_TYPE_MASK | LX_SOCK_NONBLOCK
 			| LX_SOCK_CLOEXEC)) != 0) {
 		return -LX_EINVAL;
@@ -2134,6 +2315,49 @@ renguin_sys_socketpair(int64 family, uint64 type, int64 protocol, uint64 fds)
 	// The int[2] layout is the same; the program's buffer is used as is.
 	return renguin_encode(_user_socketpair(AF_UNIX, haikuType, (int)protocol,
 		(int*)(addr_t)fds));
+}
+
+
+/*!	R4 PR B review, finding 1: in a network namespace, an IPv4 or IPv6
+	socket that has no local address yet (unspecified, port 0) is bound to
+	loopback port 0 before listen(), connect(), sendto() and sendmsg(): the
+	stack would otherwise bind the unspecified address, reachable from off
+	the host. The local address is read into kernel memory
+	(socket_getsockname_kernel()), not through user memory.
+*/
+static int64
+netns_bind_unbound(int fd)
+{
+	if (!renguin_netns_active())
+		return 0;
+	sockaddr_storage local;
+	memset(&local, 0, sizeof(local));
+	socklen_t length = sizeof(local);
+	if (socket_getsockname_kernel(fd, (sockaddr*)&local, &length) != B_OK)
+		return 0;
+	if (local.ss_family != AF_INET && local.ss_family != AF_INET6)
+		return 0;
+	uint16 port = local.ss_family == AF_INET
+		? ((sockaddr_in&)local).sin_port : ((sockaddr_in6&)local).sin6_port;
+	if (port != 0 || !is_unspecified(local))
+		return 0;
+	sockaddr_storage loopback;
+	memset(&loopback, 0, sizeof(loopback));
+	if (local.ss_family == AF_INET) {
+		sockaddr_in& in = (sockaddr_in&)loopback;
+		in.sin_len = sizeof(sockaddr_in);
+		in.sin_family = AF_INET;
+		in.sin_addr.s_addr = B_HOST_TO_BENDIAN_INT32(INADDR_LOOPBACK);
+	} else {
+		sockaddr_in6& in6 = (sockaddr_in6&)loopback;
+		in6.sin6_len = sizeof(sockaddr_in6);
+		in6.sin6_family = AF_INET6;
+		in6.sin6_addr.s6_addr[15] = 1;
+	}
+	status_t status = socket_bind_kernel(fd, (sockaddr*)&loopback,
+		loopback.ss_len);
+	// EINVAL: bound in between by another thread; that bind was filtered
+	return status == B_OK || status == B_BAD_VALUE ? 0 : renguin_encode(status);
 }
 
 
@@ -2174,13 +2398,19 @@ renguin_sys_bind(int fd, uint64 address, uint64 length)
 	result = prepare_mapped(fd, haiku, haikuLength);
 	if (result != 0)
 		return result;
-	renguin_scratch scratch;
-	renguin_scratch_init(&scratch);
-	uint64 user = renguin_scratch_put(&scratch, &haiku, haikuLength);
-	if (user == 0)
-		return -LX_EFAULT;
-	status_t bindStatus = _user_bind(fd, (sockaddr*)(addr_t)user,
-		haikuLength);
+	status_t bindStatus;
+	if (renguin_netns_active()) {
+		// R4 PR B review, finding 2: the checked address from kernel
+		// memory, never through the user stack
+		bindStatus = socket_bind_kernel(fd, (sockaddr*)&haiku, haikuLength);
+	} else {
+		renguin_scratch scratch;
+		renguin_scratch_init(&scratch);
+		uint64 user = renguin_scratch_put(&scratch, &haiku, haikuLength);
+		if (user == 0)
+			return -LX_EFAULT;
+		bindStatus = _user_bind(fd, (sockaddr*)(addr_t)user, haikuLength);
+	}
 	TRACE("bind(%d, family %d len %d) -> %#" B_PRIx32 "\n", fd,
 		haiku.ss_family, (int)haikuLength, bindStatus);
 	return renguin_encode(bindStatus);
@@ -2189,37 +2419,26 @@ renguin_sys_bind(int fd, uint64 address, uint64 length)
 
 /*!	True when \a fd is a connected IPv4/IPv6 datagram socket whose local
 	address stayed unspecified, meaning the stack found no route to the peer.
+	PR B review fix round 3: the socket type and the local address are read
+	into kernel memory, never back from the caller's stack, where a sibling
+	thread could fake a datagram socket with no route.
 */
 static bool
 datagram_connect_unroutable(int fd)
 {
 	int32 type = 0;
 	socklen_t typeLength = sizeof(type);
-	renguin_scratch scratch;
-	renguin_scratch_init(&scratch);
-	uint64 userType = renguin_scratch_alloc(&scratch, sizeof(type));
-	uint64 userTypeLength = renguin_scratch_put(&scratch, &typeLength,
-		sizeof(typeLength));
-	if (userType == 0 || userTypeLength == 0
-		|| _user_getsockopt(fd, SOL_SOCKET, SO_TYPE, (void*)(addr_t)userType,
-			(socklen_t*)(addr_t)userTypeLength) != B_OK
-		|| renguin_copy_in(&type, userType, sizeof(type)) != B_OK
+	if (socket_getsockopt_kernel(fd, SOL_SOCKET, SO_TYPE, &type,
+			&typeLength) != B_OK
 		|| type != SOCK_DGRAM) {
 		return false;
 	}
 
 	sockaddr_storage local;
 	socklen_t length = sizeof(local);
-	renguin_scratch_init(&scratch);
-	uint64 userAddress = renguin_scratch_alloc(&scratch, sizeof(local));
-	uint64 userLength = renguin_scratch_put(&scratch, &length,
-		sizeof(length));
-	if (userAddress == 0 || userLength == 0
-		|| _user_getsockname(fd, (sockaddr*)(addr_t)userAddress,
-			(socklen_t*)(addr_t)userLength) != B_OK
-		|| renguin_copy_in(&local, userAddress, sizeof(local)) != B_OK) {
+	memset(&local, 0, sizeof(local));
+	if (socket_getsockname_kernel(fd, (sockaddr*)&local, &length) != B_OK)
 		return false;
-	}
 	if (local.ss_family == AF_INET)
 		return ((sockaddr_in&)local).sin_addr.s_addr == INADDR_ANY;
 	if (local.ss_family == AF_INET6) {
@@ -2254,18 +2473,34 @@ renguin_sys_connect(int fd, uint64 address, uint64 length)
 		return result;
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
-	uint64 user = renguin_scratch_put(&scratch, &haiku, haikuLength);
-	if (user == 0)
-		return -LX_EFAULT;
-	status_t connectStatus = _user_connect(fd, (sockaddr*)(addr_t)user,
-		haikuLength);
+	uint64 user = 0;
+	status_t connectStatus;
+	if (renguin_netns_active()) {
+		// R4 PR B review, findings 1 and 2: loopback as the local address,
+		// and the checked destination from kernel memory
+		result = netns_bind_unbound(fd);
+		if (result != 0)
+			return result;
+		connectStatus = socket_connect_kernel(fd, (sockaddr*)&haiku,
+			haikuLength);
+	} else {
+		user = renguin_scratch_put(&scratch, &haiku, haikuLength);
+		if (user == 0)
+			return -LX_EFAULT;
+		connectStatus = _user_connect(fd, (sockaddr*)(addr_t)user,
+			haikuLength);
+	}
 	TRACE("connect(%d, family %d len %d) -> %#" B_PRIx32 "\n", fd,
 		haiku.ss_family, (int)haikuLength, connectStatus);
 	result = renguin_encode(connectStatus);
 	if (result == -LX_EINTR)
 		renguin_set_restart(RENGUIN_RESTART_SYS, NULL);
-	if (result == 0 && (haiku.ss_family == AF_INET
-			|| haiku.ss_family == AF_INET6)
+	// PR B review fix round 3: not inside a network namespace, where
+	// netns_bind_unbound() gave the socket loopback as its local address
+	// and every destination is loopback; elsewhere the check and the undo
+	// go through kernel memory only
+	if (result == 0 && !renguin_netns_active()
+		&& (haiku.ss_family == AF_INET || haiku.ss_family == AF_INET6)
 		&& datagram_connect_unroutable(fd)) {
 		// Linux fails connect() on a datagram socket with ENETUNREACH when
 		// there is no route to the peer. Haiku accepts it and leaves the
@@ -2275,10 +2510,7 @@ renguin_sys_connect(int fd, uint64 address, uint64 length)
 		sockaddr unspec = {};
 		unspec.sa_len = sizeof(unspec);
 		unspec.sa_family = AF_UNSPEC;
-		renguin_scratch_init(&scratch);
-		user = renguin_scratch_put(&scratch, &unspec, sizeof(unspec));
-		if (user != 0)
-			_user_connect(fd, (sockaddr*)(addr_t)user, sizeof(unspec));
+		socket_connect_kernel(fd, &unspec, sizeof(unspec));
 		TRACE("connect(%d): no route, ENETUNREACH\n", fd);
 		return renguin_encode(ENETUNREACH);
 	}
@@ -2291,6 +2523,11 @@ renguin_sys_listen(int fd, int64 backlog)
 {
 	if (backlog < 0)
 		backlog = 0;
+	// R4 PR B review, finding 1: a listening socket in a network namespace
+	// that was never bound listens on loopback, not on every interface
+	int64 bound = netns_bind_unbound(fd);
+	if (bound != 0)
+		return bound;
 	status_t status = _user_listen(fd, (int)min_c(backlog, SOMAXCONN));
 	TRACE("listen(%d) -> %#" B_PRIx32 "\n", fd, status);
 	return renguin_encode(status);
@@ -2713,6 +2950,50 @@ do_sendmsg(int fd, const linux_msghdr& message, uint64 flags,
 	if (result != 0)
 		return result;
 
+	if (renguin_netns_active() && addressLength != 0) {
+		// R4 PR B review, findings 1 and 2: loopback as the local address,
+		// and the checked destination, the iovec array and the control
+		// data from kernel memory
+		result = netns_bind_unbound(fd);
+		if (result != 0)
+			return result;
+		iovec* vecs = NULL;
+		MemoryDeleter vecsDeleter;
+		if (message.msg_iovlen > 0) {
+			vecs = (iovec*)malloc(sizeof(iovec) * message.msg_iovlen);
+			if (vecs == NULL)
+				return -LX_ENOMEM;
+			vecsDeleter.SetTo(vecs);
+			if (get_iovecs_from_user((const iovec*)(addr_t)message.msg_iov,
+					message.msg_iovlen, vecs) != B_OK) {
+				return -LX_EFAULT;
+			}
+		}
+		void* kernelControl = NULL;
+		MemoryDeleter controlDeleter;
+		if (control != 0 && controlLength > 0) {
+			kernelControl = malloc(controlLength);
+			if (kernelControl == NULL)
+				return -LX_ENOMEM;
+			controlDeleter.SetTo(kernelControl);
+			if (user_memcpy(kernelControl, (void*)(addr_t)control,
+					controlLength) != B_OK) {
+				return -LX_EFAULT;
+			}
+		}
+		msghdr kernelMessage;
+		memset(&kernelMessage, 0, sizeof(kernelMessage));
+		kernelMessage.msg_name = &address;
+		kernelMessage.msg_namelen = addressLength;
+		kernelMessage.msg_iov = vecs;
+		kernelMessage.msg_iovlen = (int)message.msg_iovlen;
+		kernelMessage.msg_control = kernelControl;
+		kernelMessage.msg_controllen = kernelControl != NULL ? controlLength : 0;
+		ssize_t sent = socket_sendmsg_kernel(fd, &kernelMessage,
+			msg_flags_to_haiku(flags));
+		return sent == B_TIMED_OUT ? -LX_EAGAIN : renguin_encode(sent);
+	}
+
 	msghdr haiku;
 	memset(&haiku, 0, sizeof(haiku));
 	haiku.msg_name = (void*)(addr_t)userAddress;
@@ -2913,6 +3194,16 @@ renguin_sys_sendto(int fd, uint64 buffer, uint64 length, uint64 flags,
 	result = prepare_mapped(fd, haiku, haikuLength);
 	if (result != 0)
 		return result;
+	if (renguin_netns_active()) {
+		// R4 PR B review, findings 1 and 2
+		result = netns_bind_unbound(fd);
+		if (result != 0)
+			return result;
+		ssize_t sent = socket_sendto_kernel(fd, (const void*)(addr_t)buffer,
+			length, msg_flags_to_haiku(flags), (sockaddr*)&haiku,
+			haikuLength);
+		return sent == B_TIMED_OUT ? -LX_EAGAIN : renguin_encode(sent);
+	}
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
 	uint64 user = renguin_scratch_put(&scratch, &haiku, haikuLength);

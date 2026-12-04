@@ -897,6 +897,111 @@ _user_socket(int family, int type, int protocol)
 }
 
 
+//	#pragma mark - Renga: kernel-address entry points
+
+
+/*!	Renga (R4 PR B review): bind() with \a address in kernel memory, for a
+	descriptor of the calling team (see vfs.h).
+*/
+status_t
+socket_bind_kernel(int socket, const struct sockaddr *address,
+	socklen_t addressLength)
+{
+	if (address == NULL || addressLength > MAX_SOCKET_ADDRESS_LENGTH)
+		return B_BAD_VALUE;
+	SyscallRestartWrapper<status_t> result;
+	return result = common_bind(socket, address, addressLength, false);
+}
+
+
+status_t
+socket_connect_kernel(int socket, const struct sockaddr *address,
+	socklen_t addressLength)
+{
+	if (address == NULL || addressLength > MAX_SOCKET_ADDRESS_LENGTH)
+		return B_BAD_VALUE;
+	SyscallRestartWrapper<status_t> result;
+	return result = common_connect(socket, address, addressLength, false);
+}
+
+
+/*!	sendto() with \a address in kernel memory; \a userData is the caller's
+	buffer, as for _user_sendto().
+*/
+ssize_t
+socket_sendto_kernel(int socket, const void *userData, size_t length,
+	int flags, const struct sockaddr *address, socklen_t addressLength)
+{
+	// review fix round 3: the whole buffer is the caller's, as for
+	// _user_sendto(); a zero-length datagram may have no buffer
+	if (length > 0
+		&& (userData == NULL || !is_user_address_range(userData, length))) {
+		return B_BAD_ADDRESS;
+	}
+	if (addressLength > MAX_SOCKET_ADDRESS_LENGTH)
+		return B_BAD_VALUE;
+	SyscallRestartWrapper<ssize_t> result;
+	return result = common_sendto(socket, userData, length, flags, address,
+		address != NULL ? addressLength : 0, false);
+}
+
+
+/*!	sendmsg() with \a message, its iovec array, msg_name and msg_control in
+	kernel memory (as _user_sendmsg() prepares them); the iov_base buffers are
+	the caller's.
+*/
+ssize_t
+socket_sendmsg_kernel(int socket, const struct msghdr *message, int flags)
+{
+	if (message == NULL || message->msg_iovlen < 0
+		|| message->msg_iovlen > IOV_MAX
+		|| message->msg_namelen > MAX_SOCKET_ADDRESS_LENGTH
+		|| message->msg_controllen > MAX_ANCILLARY_DATA_LENGTH) {
+		return B_BAD_VALUE;
+	}
+	// review fix round 3: an iovec array for every count, and each buffer
+	// wholly the caller's
+	if (message->msg_iovlen > 0 && message->msg_iov == NULL)
+		return B_BAD_VALUE;
+	for (int i = 0; i < message->msg_iovlen; i++) {
+		if (message->msg_iov[i].iov_len > 0
+			&& (message->msg_iov[i].iov_base == NULL
+				|| !is_user_address_range(message->msg_iov[i].iov_base,
+					message->msg_iov[i].iov_len))) {
+			return B_BAD_ADDRESS;
+		}
+	}
+	SyscallRestartWrapper<ssize_t> result;
+	return result = common_sendmsg(socket, message, flags, false);
+}
+
+
+//! getsockname() into kernel memory, for a descriptor of the calling team
+status_t
+socket_getsockname_kernel(int socket, struct sockaddr *address,
+	socklen_t *_addressLength)
+{
+	if (address == NULL || _addressLength == NULL)
+		return B_BAD_VALUE;
+	return common_getsockname(socket, address, _addressLength, false);
+}
+
+
+/*!	getsockopt() into kernel memory, for a descriptor of the calling team
+	(review fix round 3: SO_TYPE for Renguin's connect() check)
+*/
+status_t
+socket_getsockopt_kernel(int socket, int level, int option, void *value,
+	socklen_t *_length)
+{
+	if (value == NULL || _length == NULL
+		|| *_length > MAX_SOCKET_OPTION_LENGTH) {
+		return B_BAD_VALUE;
+	}
+	return common_getsockopt(socket, level, option, value, _length, false);
+}
+
+
 status_t
 _user_bind(int socket, const struct sockaddr *userAddress,
 	socklen_t addressLength)

@@ -289,6 +289,8 @@ enum {
 	LINUX_statx				= 332,
 	LINUX_rseq				= 334,
 	LINUX_waitid			= 247,
+	LINUX_sethostname		= 170,
+	LINUX_setdomainname		= 171,
 	LINUX_pidfd_send_signal	= 424,
 	LINUX_pidfd_open		= 434,
 	LINUX_clone3			= 435,
@@ -1572,6 +1574,13 @@ renguin_syscall(struct iframe* frame)
 		// --- Threads and futexes (threads.cpp, futex.cpp) ---
 		case LINUX_futex:
 			result = renguin_sys_futex(a1, a2, a3, a4, a5, a6);
+			break;
+		// R4 PR B: the names of the caller's UTS namespace (simplens.cpp)
+		case LINUX_sethostname:
+			result = renguin_sys_set_uts_name(a1, (int64)a2, false);
+			break;
+		case LINUX_setdomainname:
+			result = renguin_sys_set_uts_name(a1, (int64)a2, true);
 			break;
 		// R4: process descriptors (pidns.cpp, the kernel's pidfd object)
 		case LINUX_pidfd_open:

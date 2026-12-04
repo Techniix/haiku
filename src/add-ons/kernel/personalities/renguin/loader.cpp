@@ -911,6 +911,7 @@ renguin_load(foreign_exec_args* args)
 	data->mntns = renguin_mntns_member(team->id);
 	// R4: and so do the PID namespaces and the team's number
 	renguin_pidns_entered(data, team->id);
+	renguin_simplens_entered(data, team->id);
 	data->exe_vnode = NULL;
 	data->exe_mount_flags = creds.mount_flags;
 	renguin_exec_apply_creds(team, data, &creds, args->fd);
@@ -1071,6 +1072,7 @@ renguin_team_released(Team* team)
 		renguin_pidns_team_gone(team->id,
 			team->state >= TEAM_STATE_SHUTDOWN || team->num_threads == 0,
 			team->state == TEAM_STATE_BIRTH);
+		renguin_simplens_team_gone(team->id);
 	}
 
 	renguin_team* data = (renguin_team*)team->personality_data;
