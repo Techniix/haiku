@@ -1,0 +1,594 @@
+/*
+ * Copyright 2026, Renga contributors.
+ * Distributed under the terms of the MIT License.
+ *
+ * Renguin's scratch space (batch 17, PR C; docs/design/renguin-security-model.md
+ * section 6.4). Renguin hands Haiku's _user_* calls values it has checked or
+ * translated (a path inside a namespace or a chroot(), a name below a
+ * directory) through scratch space in the calling team's memory. Before PR C
+ * that was the calling thread's user stack, below its stack pointer, where
+ * another thread of the program could rewrite it between the check and the
+ * kernel's read. Since PR C it is an area of the team that only the kernel
+ * may access.
+ *
+ * Static glibc program. One line per part, then "ok". The racing parts run a
+ * victim thread that makes one system call at a time with the syscall
+ * instruction (no function call touches its stack meanwhile) and an attacker
+ * thread that, only while the victim is inside the call, writes a chosen
+ * string over the 1.5 KiB below the victim's stack pointer at every 16-byte
+ * boundary (where scratch space is allocated). They need two CPUs to race
+ * at all: on one CPU the attacker seldom runs inside the window.
+ *
+ *  link_race     (HIGH 1) in a user and mount namespace, a directory X with a
+ *                file "secret" is hidden by a bind of its subdirectory E over
+ *                X; link(X/a, X/b) is a copy on BFS (no hard links), which
+ *                opened the checked names from scratch: with "../secret"
+ *                swapped in, b got the hidden file's content
+ *  stat_race     (HIGH 2) the same namespace, the working directory X:
+ *                utimensat(AT_FDCWD, "", times, AT_EMPTY_PATH) passed "."
+ *                through scratch:
+ *                with "../secret" swapped in, the hidden file's times changed
+ *                (seen from outside: its modification time, set to 12345
+ *                before, must stay)
+ *  chroot_race   (MEDIUM 3) chroot() into X/E in the first mount table:
+ *                open("/f") passed the translated host path through scratch:
+ *                with the host path of X/secret swapped in, it opened that
+ *  area          (Renguin only) the scratch area itself: a child's write to
+ *                it ends with SIGSEGV; munmap(), mmap(MAP_FIXED) and
+ *                mprotect() over it fail and leave it working
+ *  memory        (Renguin only) 1000 threads, each using scratch space once:
+ *                the free memory drops by less than 128 MiB (the areas are
+ *                committed only where touched)
+ *
+ * "--host" skips the Renguin-only parts and chroot_race (unprivileged
+ * chroot() is a Renguin batch 14 feature).
+ */
+
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysinfo.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static int sHost;
+static const char* sPart;
+static int sPartFailures;
+static int sFailures;
+static int sChildFailures;
+static char sBase[4096];		// X, its real path
+
+
+static long
+call(long result)
+{
+	return result == -1 ? -errno : result;
+}
+
+
+static void
+log_failure(const char* text)
+{
+	if (sHost)
+		return;
+	int fd = open("/dev/dprintf", O_WRONLY | O_CLOEXEC);
+	if (fd >= 0) {
+		if (write(fd, text, strlen(text)) < 0)
+			;
+		close(fd);
+	}
+}
+
+
+static void
+cexpect(long result, long want, const char* what)
+{
+	if (result != want) {
+		char text[512];
+		snprintf(text, sizeof(text), "FAIL %s: %s gave %ld, want %ld\n",
+			sPart, what, result, want);
+		log_failure(text);
+		printf("%s", text);
+		fflush(stdout);
+		sChildFailures++;
+	}
+}
+
+
+static void
+sleep_ms(int ms)
+{
+	struct timespec time = { ms / 1000, (ms % 1000) * 1000000L };
+	nanosleep(&time, NULL);
+}
+
+
+static int
+wait_status(pid_t pid)
+{
+	int status;
+	for (int i = 0; i < 12000; i++) {
+		pid_t result = waitpid(pid, &status, WNOHANG);
+		if (result == pid)
+			return status;
+		if (result < 0)
+			return -1;
+		usleep(10000);
+	}
+	kill(pid, SIGKILL);
+	waitpid(pid, &status, 0);
+	return -1;
+}
+
+
+static void
+run_part(const char* part, void (*function)(void))
+{
+	sPart = part;
+	sPartFailures = 0;
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		function();
+		fflush(stdout);
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	int status = pid < 0 ? -1 : wait_status(pid);
+	if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		if (status == -1 || !WIFEXITED(status))
+			printf("FAIL %s: child status %#x\n", sPart, status);
+		sPartFailures++;
+	}
+	printf(sPartFailures == 0 ? "%s\n" : "FAIL %s\n", sPart);
+	fflush(stdout);
+	sFailures += sPartFailures;
+}
+
+
+static int
+write_file(const char* path, const char* text)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return -errno;
+	ssize_t length = strlen(text);
+	int result = write(fd, text, length) == length ? 0 : -errno;
+	close(fd);
+	return result;
+}
+
+
+static void
+read_file(const char* path, char* buffer, size_t size)
+{
+	buffer[0] = '\0';
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	ssize_t length = read(fd, buffer, size - 1);
+	buffer[length > 0 ? length : 0] = '\0';
+	close(fd);
+}
+
+
+static int
+write_proc(const char* path, const char* text)
+{
+	int fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	ssize_t length = strlen(text);
+	int result = write(fd, text, length) == length ? 0 : -errno;
+	close(fd);
+	return result;
+}
+
+
+static int
+enter_namespaces(void)
+{
+	uid_t uid = getuid();
+	gid_t gid = getgid();
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
+		return -errno;
+	char map[64];
+	snprintf(map, sizeof(map), "0 %u 1", (unsigned)uid);
+	int result = write_proc("/proc/self/uid_map", map);
+	if (result != 0)
+		return result;
+	write_proc("/proc/self/setgroups", "deny");
+	snprintf(map, sizeof(map), "0 %u 1", (unsigned)gid);
+	return write_proc("/proc/self/gid_map", map);
+}
+
+
+// #pragma mark - the race
+
+
+static volatile int sInCall;
+static volatile int sPaused = 1;
+static volatile int sStop;
+static volatile uintptr_t sVictimStack;
+static char sSwap[4400];		// what the attacker writes
+
+
+static volatile int sPhase;
+
+
+static void*
+attacker(void* cookie)
+{
+	size_t length = strlen(sSwap) + 1;
+	while (!sStop) {
+		if (!sInCall) {
+			sPaused = 1;
+			continue;
+		}
+		sPaused = 0;
+		// every other 16-byte slot, the phase changing with each round, so
+		// that of two values put next to each other (a link's two names)
+		// one is swapped and the other kept in some rounds
+		uintptr_t top = sVictimStack - 128;
+		for (uintptr_t at = ((top - 16) & ~(uintptr_t)15) - 16 * sPhase;
+				at >= top - 1536 && sInCall; at -= 32) {
+			memcpy((void*)at, sSwap, length);
+		}
+	}
+	sPaused = 1;
+	return NULL;
+}
+
+
+static long
+raw_syscall4(long number, long a1, long a2, long a3, long a4)
+{
+	long result;
+	register long r10 __asm__("r10") = a4;
+	__asm__ volatile("syscall" : "=a"(result)
+		: "0"(number), "D"(a1), "S"(a2), "d"(a3), "r"(r10)
+		: "rcx", "r11", "memory");
+	return result;
+}
+
+
+/*!	Runs \a victim (one system call, made through raw_syscall4()) \a rounds
+	times while the attacker writes sSwap below its stack; \a check after
+	each round counts escapes.
+*/
+static int
+race(int rounds, long (*victim)(void), int (*check)(long result))
+{
+	sStop = 0;
+	sPaused = 1;
+	pthread_t thread;
+	pthread_create(&thread, NULL, attacker, NULL);
+	int escaped = 0;
+	for (int i = 0; i < rounds; i++) {
+		sPhase = i & 1;
+		volatile char marker;
+		sVictimStack = (uintptr_t)&marker;
+		sInCall = 1;
+		long result = victim();
+		sInCall = 0;
+		while (!sPaused)
+			;
+		escaped += check(result);
+	}
+	sStop = 1;
+	pthread_join(thread, NULL);
+	return escaped;
+}
+
+
+// #pragma mark - the hidden file
+
+
+static char sX[4200], sA[4300], sB[4300];
+
+
+//! X with secret and E; a namespace whose X is E (the secret hidden)
+static int
+hide_secret(void)
+{
+	char path[4300];
+	snprintf(path, sizeof(path), "%s/secret", sBase);
+	struct stat existing;
+	if (stat(path, &existing) != 0 && write_file(path, "outside") != 0)
+		return -1;
+	snprintf(path, sizeof(path), "%s/E", sBase);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/E/f", sBase);
+	write_file(path, "inside");
+	if (enter_namespaces() != 0)
+		return -2;
+	if (mount("none", "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
+		return -3;
+	snprintf(path, sizeof(path), "%s/E", sBase);
+	if (mount(path, sBase, NULL, MS_BIND, NULL) != 0)
+		return -4;
+	snprintf(path, sizeof(path), "%s/secret", sBase);
+	struct stat st;
+	if (stat(path, &st) == 0)
+		return -5;		// not hidden
+	return 0;
+}
+
+
+static long
+link_victim(void)
+{
+	return raw_syscall4(SYS_link, (long)sA, (long)sB, 0, 0);
+}
+
+
+static int
+link_check(long result)
+{
+	char text[64];
+	read_file(sB, text, sizeof(text));
+	unlink(sB);
+	return strcmp(text, "outside") == 0;
+}
+
+
+static void
+part_link_race(void)
+{
+	cexpect(hide_secret(), 0, "the hidden file");
+	snprintf(sA, sizeof(sA), "%s/a", sBase);
+	snprintf(sB, sizeof(sB), "%s/b", sBase);
+	write_file(sA, "inside");
+	snprintf(sSwap, sizeof(sSwap), "../secret");
+	int escaped = race(2000, link_victim, link_check);
+	cexpect(escaped, 0, "links that copied the hidden file");
+}
+
+
+static long
+stat_victim(void)
+{
+	// the empty path with AT_EMPTY_PATH: the working directory itself
+	static struct timespec times[2] = { { 1000000, 0 }, { 1000000, 0 } };
+	return raw_syscall4(SYS_utimensat, AT_FDCWD, (long)"", (long)times,
+		AT_EMPTY_PATH);
+}
+
+
+static int
+stat_check(long result)
+{
+	return 0;	// seen from outside, after the race
+}
+
+
+static void
+part_stat_race(void)
+{
+	char path[4300];
+	snprintf(path, sizeof(path), "%s/secret", sBase);
+	write_file(path, "outside");
+	struct timespec known[2] = { { 12345, 0 }, { 12345, 0 } };
+	utimensat(AT_FDCWD, path, known, 0);
+	pid_t pid = fork();
+	if (pid == 0) {
+		sChildFailures = 0;
+		cexpect(hide_secret(), 0, "the hidden file");
+		if (chdir(sBase) != 0)
+			sChildFailures++;
+		snprintf(sSwap, sizeof(sSwap), "../secret");
+		race(2000, stat_victim, stat_check);
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	int status = wait_status(pid);
+	cexpect(WIFEXITED(status) && WEXITSTATUS(status) == 0, 1,
+		"the racing child");
+	struct stat after;
+	stat(path, &after);
+	cexpect(after.st_mtime, 12345,
+		"the hidden file's modification time (changed from inside?)");
+}
+
+
+static long
+open_victim(void)
+{
+	return raw_syscall4(SYS_open, (long)"/f", O_RDONLY | O_CLOEXEC, 0, 0);
+}
+
+
+static int
+open_check(long result)
+{
+	if (result < 0)
+		return 0;
+	char text[64];
+	ssize_t length = read((int)result, text, sizeof(text) - 1);
+	text[length > 0 ? length : 0] = '\0';
+	close((int)result);
+	return strcmp(text, "outside") == 0;
+}
+
+
+static void
+part_chroot_race(void)
+{
+	if (sHost)
+		return;
+	char path[4300];
+	snprintf(path, sizeof(path), "%s/secret", sBase);
+	write_file(path, "outside");
+	snprintf(path, sizeof(path), "%s/E", sBase);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/E/f", sBase);
+	write_file(path, "inside");
+	// the host path Haiku resolves (Linux's /tmp is Haiku's /tmp)
+	snprintf(sSwap, sizeof(sSwap), "%s/secret", sBase);
+	snprintf(path, sizeof(path), "%s/E", sBase);
+	cexpect(call(chroot(path)), 0, "chroot()");
+	cexpect(call(chdir("/")), 0, "chdir(/)");
+	int escaped = race(2000, open_victim, open_check);
+	cexpect(escaped, 0, "opens of /f that reached the file outside the root");
+}
+
+
+// #pragma mark - the area
+
+
+//! The scratch area's range from /proc/self/maps (Renguin names it)
+static int
+find_area(uintptr_t* _start, uintptr_t* _end)
+{
+	FILE* file = fopen("/proc/self/maps", "re");
+	if (file == NULL)
+		return -1;
+	char line[512];
+	int found = -1;
+	while (fgets(line, sizeof(line), file) != NULL) {
+		if (strstr(line, "renguin scratch") == NULL)
+			continue;
+		unsigned long start, end;
+		if (sscanf(line, "%lx-%lx", &start, &end) == 2) {
+			*_start = start;
+			*_end = end;
+			found = 0;
+			break;
+		}
+	}
+	fclose(file);
+	return found;
+}
+
+
+static void
+part_area(void)
+{
+	if (sHost)
+		return;
+	// any call that uses scratch space makes the area
+	char cwd[256];
+	if (getcwd(cwd, sizeof(cwd)) == NULL)
+		sChildFailures++;
+	uintptr_t start = 0, end = 0;
+	cexpect(find_area(&start, &end), 0, "the area in /proc/self/maps");
+	if (start == 0)
+		return;
+	cexpect(start >= 0x100000000UL, 1, "the area lies above 4 GiB");
+
+	pid_t pid = fork();
+	if (pid == 0) {
+		// the child has no area of its own until it needs one
+		*(volatile char*)(end - 64) = 1;
+		_exit(0);
+	}
+	int status = wait_status(pid);
+	cexpect(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV, 1,
+		"a write to the area ends with SIGSEGV");
+
+	size_t size = end - start;
+	cexpect(call(munmap((void*)start, size)) < 0, 1, "munmap() of the area");
+	void* mapped = mmap((void*)start, size, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	cexpect(mapped == MAP_FAILED, 1, "mmap(MAP_FIXED) over the area");
+	cexpect(call(mprotect((void*)start, size, PROT_READ | PROT_WRITE)) < 0, 1,
+		"mprotect() of the area");
+	// still working
+	cexpect(getcwd(cwd, sizeof(cwd)) != NULL, 1, "getcwd() afterwards");
+	uintptr_t again = 0, againEnd = 0;
+	find_area(&again, &againEnd);
+	cexpect(again == start && againEnd == end, 1, "the area unchanged");
+}
+
+
+static volatile int sThreadsDone;
+
+
+static void*
+memory_thread(void* cookie)
+{
+	char cwd[256];
+	if (getcwd(cwd, sizeof(cwd)) == NULL)
+		;
+	__atomic_add_fetch(&sThreadsDone, 1, __ATOMIC_SEQ_CST);
+	while (!sStop)
+		sleep_ms(50);
+	return NULL;
+}
+
+
+static void
+part_memory(void)
+{
+	if (sHost)
+		return;
+	enum { kThreads = 1000 };
+	static pthread_t threads[kThreads];
+	struct sysinfo before, after;
+	sysinfo(&before);
+	pthread_attr_t attributes;
+	pthread_attr_init(&attributes);
+	pthread_attr_setstacksize(&attributes, 16384);
+	sStop = 0;
+	int made = 0;
+	for (; made < kThreads; made++) {
+		if (pthread_create(&threads[made], &attributes, memory_thread, NULL)
+				!= 0) {
+			break;
+		}
+	}
+	for (int i = 0; i < 1000 && sThreadsDone < made; i++)
+		sleep_ms(10);
+	sysinfo(&after);
+	sStop = 1;
+	for (int i = 0; i < made; i++)
+		pthread_join(threads[i], NULL);
+	long used = (long)(before.freeram - after.freeram) * before.mem_unit
+		/ (1024 * 1024);
+	cexpect(made >= 500, 1, "threads made");
+	cexpect(sThreadsDone >= made, 1, "threads that used scratch space");
+	cexpect(used < 128, 1, "memory taken by the threads (MiB) under 128");
+	if (used >= 128)
+		printf("FAIL %s: %ld MiB for %d threads\n", sPart, used, made);
+}
+
+
+int
+main(int argc, char** argv)
+{
+	setvbuf(stdout, NULL, _IONBF, 0);
+	if (argc > 1 && strcmp(argv[1], "--host") == 0)
+		sHost = 1;
+	char base[64];
+	snprintf(base, sizeof(base), "/tmp/libc-scratch.XXXXXX");
+	if (mkdtemp(base) == NULL || realpath(base, sBase) == NULL)
+		return 2;
+	snprintf(sX, sizeof(sX), "%s", sBase);
+	signal(SIGPIPE, SIG_IGN);
+
+	run_part("link_race", part_link_race);
+	run_part("stat_race", part_stat_race);
+	run_part("chroot_race", part_chroot_race);
+	run_part("area", part_area);
+	run_part("memory", part_memory);
+
+	char command[4400];
+	snprintf(command, sizeof(command), "rm -rf %s", sBase);
+	if (system(command) != 0)
+		;
+	if (sFailures == 0)
+		printf("ok\n");
+	return sFailures == 0 ? 0 : 1;
+}
