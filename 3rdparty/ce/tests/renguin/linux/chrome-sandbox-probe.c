@@ -23,7 +23,11 @@
  *    that follows arrives as a signal-delivery-stop: its siginfo is printed
  *    ("SIGSYS code ... syscall ... arch ..."), then the signal is delivered,
  *    and Chromium's own SIGSYS handler ("seccomp-bpf failure in syscall")
- *    ends the renderer ("RENDERER ..." line with how it ended).
+ *    ends the renderer. A renderer that is still starting has no policy
+ *    yet, and its changed call runs (seen once, run 20261204-165953: a new
+ *    renderer's mprotect()): the probe then tries the other renderers and,
+ *    2 s later, that one again, which must trap by then
+ *    ("RESULT unfiltered_left 0").
  * Prints "RESULT <key> <value>" lines for renguin_test; exits 0 when it got
  * as far as the end, whatever it found.
  *
@@ -340,25 +344,41 @@ policy_probe(const char* session, pid_t pid, long nr)
 }
 
 
-//! Makes the renderer \a pid call \a nr from its main thread (see above).
-static void
-renderer_forbidden_call(const char* session, pid_t pid, long nr)
+enum {
+	CALL_TRAPPED,		// SIGSYS from the seccomp policy
+	CALL_UNFILTERED,	// the call ran: no policy yet (or none trapping it)
+	CALL_NONE			// no syscall-enter-stop, or it could not be changed
+};
+
+
+/*!	Makes the renderer \a pid call \a nr from its main thread (see above).
+	After the change the thread is resumed with PTRACE_SYSCALL, so that a
+	call that runs without SIGSYS shows in its syscall-exit-stop (with a
+	result in rax; a trapped call shows its number rolled back there, and
+	the SIGSYS follows). A renderer that is still starting has no seccomp
+	policy yet (Chromium's renderer engages it in RendererMain, after its
+	fork from the zygote; a spare renderer is made ahead of need), so such
+	a call runs: the caller tries again, there and in the other renderers
+	(chrome.sandbox_sigsys, run 20261204-165953, the new renderer's
+	mprotect() during its start).
+*/
+static int
+renderer_forbidden_call(const char* session, pid_t pid, long nr,
+	bool deliver)
 {
 	if (ptrace(PTRACE_SEIZE, pid, 0, (void*)PTRACE_O_TRACESYSGOOD) != 0) {
-		printf("RESULT seize %s\n", strerror(errno));
-		return;
+		printf("INFO seize %d: %s\n", (int)pid, strerror(errno));
+		return CALL_NONE;
 	}
-	printf("RESULT seize ok\n");
-	fflush(stdout);
 	ptrace(PTRACE_INTERRUPT, pid, 0, 0);
 
 	bool changed = false;
-	bool sawSigsys = false;
+	int outcome = CALL_NONE;
 	int stops = 0;
-	double deadline = now() + 60;
+	double deadline = now() + 30;
 	double nextNudge = 0;
 	int status;
-	while (now() < deadline) {
+	while (now() < deadline && outcome == CALL_NONE) {
 		if (!changed && now() >= nextNudge) {
 			// a script in the page wakes the renderer's main thread
 			// (the reply comes from the renderer, so do not wait for it)
@@ -371,27 +391,16 @@ renderer_forbidden_call(const char* session, pid_t pid, long nr)
 			usleep(20000);
 			continue;
 		}
-		if (waited < 0) {
-			printf("RESULT wait %s\n", strerror(errno));
-			break;
-		}
-		if (WIFEXITED(status) || WIFSIGNALED(status)) {
-			printf("RENDERER ended: %s %d after %d stops\n",
-				WIFEXITED(status) ? "exit" : "signal",
-				WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status),
-				stops);
-			printf("RESULT renderer_end %s %d\n",
-				WIFEXITED(status) ? "exit" : "signal",
-				WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status));
-			fflush(stdout);
-			return;
+		if (waited < 0 || WIFEXITED(status) || WIFSIGNALED(status)) {
+			printf("INFO renderer %d ended during the attempt\n", (int)pid);
+			return CALL_NONE;
 		}
 		if (!WIFSTOPPED(status))
 			continue;
 		stops++;
 		int signal = WSTOPSIG(status);
 		int event = status >> 16;
-		int deliver = 0;
+		int pass = 0;
 		if (event != 0) {
 			// PTRACE_EVENT_STOP (the interrupt, a group stop): go on
 		} else if (signal == (SIGTRAP | 0x80)) {
@@ -399,58 +408,66 @@ renderer_forbidden_call(const char* session, pid_t pid, long nr)
 			memset(&info, 0, sizeof(info));
 			long size = ptrace(PTRACE_GET_SYSCALL_INFO, pid,
 				(void*)sizeof(info), &info);
+			struct user_regs_struct regs;
+			ptrace(PTRACE_GETREGS, pid, 0, &regs);
 			if (!changed && size > 0
 				&& info.op == PTRACE_SYSCALL_INFO_ENTRY) {
-				struct user_regs_struct regs;
-				ptrace(PTRACE_GETREGS, pid, 0, &regs);
-				printf("INFO changed syscall %llu to %ld\n",
-					(unsigned long long)regs.orig_rax, nr);
+				printf("INFO renderer %d: changed syscall %llu to %ld\n",
+					(int)pid, (unsigned long long)regs.orig_rax, nr);
 				regs.orig_rax = nr;
 				if (ptrace(PTRACE_SETREGS, pid, 0, &regs) != 0) {
-					printf("RESULT setregs %s\n", strerror(errno));
+					printf("INFO setregs %s\n", strerror(errno));
 					break;
 				}
 				changed = true;
-				fflush(stdout);
+			} else if (changed && size > 0
+				&& info.op == PTRACE_SYSCALL_INFO_EXIT
+				&& (long long)regs.rax != nr) {
+				printf("INFO renderer %d: the call ran without SIGSYS "
+					"(result %lld): no seccomp policy yet\n", (int)pid,
+					(long long)regs.rax);
+				outcome = CALL_UNFILTERED;
 			}
-		} else if (signal == SIGSYS) {
+		} else if (signal == SIGSYS && changed) {
 			siginfo_t info;
 			memset(&info, 0, sizeof(info));
 			ptrace(PTRACE_GETSIGINFO, pid, 0, &info);
 			printf("RESULT sigsys code %d syscall %d arch %#x errno %d\n",
 				info.si_code, info.si_syscall, info.si_arch, info.si_errno);
-			fflush(stdout);
-			sawSigsys = true;
-			deliver = SIGSYS;
-		} else {
-			printf("INFO signal %d\n", signal);
-			deliver = signal;
-		}
-		if (sawSigsys) {
-			// leave the renderer to Chromium's handler
-			ptrace(PTRACE_DETACH, pid, 0, (void*)(long)deliver);
+			outcome = CALL_TRAPPED;
+			pass = deliver ? SIGSYS : 0;
+		} else
+			pass = signal;
+		fflush(stdout);
+		if (outcome != CALL_NONE) {
+			// a trapped renderer is left to Chromium's handler
+			ptrace(PTRACE_DETACH, pid, 0, (void*)(long)pass);
 			break;
 		}
-		ptrace(changed ? PTRACE_CONT : PTRACE_SYSCALL, pid, 0,
-			(void*)(long)deliver);
+		ptrace(PTRACE_SYSCALL, pid, 0, (void*)(long)pass);
 	}
-	if (!sawSigsys) {
-		printf("RESULT sigsys none (changed %d, %d stops)\n", changed, stops);
+	if (outcome == CALL_NONE) {
+		printf("INFO renderer %d: no SIGSYS and no result (changed %d, %d "
+			"stops)\n", (int)pid, changed, stops);
 		ptrace(PTRACE_DETACH, pid, 0, 0);
 	}
-	// the renderer is the zygote's child: whether it ended shows in /proc
+	fflush(stdout);
+	return outcome;
+}
+
+
+//! Whether \a pid is gone within 10 s (Chromium's handler ended it).
+static bool
+renderer_gone(pid_t pid)
+{
 	for (int i = 0; i < 100; i++) {
 		char path[64];
 		snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
-		if (access(path, F_OK) != 0) {
-			printf("RESULT renderer_end gone\n");
-			fflush(stdout);
-			return;
-		}
+		if (access(path, F_OK) != 0)
+			return true;
 		usleep(100000);
 	}
-	printf("RESULT renderer_end running\n");
-	fflush(stdout);
+	return false;
 }
 
 
@@ -533,21 +550,67 @@ main(int argc, char** argv)
 		free(text);
 		pid_t after[32];
 		int countAfter = renderer_pids(after, 32);
-		pid_t renderer = -1;
-		for (int i = 0; i < countAfter && renderer < 0; i++) {
-			bool old = false;
-			for (int j = 0; j < countBefore; j++)
-				old |= after[i] == before[j];
-			if (!old)
-				renderer = after[i];
+		printf("RESULT renderers %d before, %d after\n", countBefore,
+			countAfter);
+		// The renderers, the ones made since the page opened last (one of
+		// them may be a spare renderer still starting, without its policy
+		// yet). Up to three rounds, 2 s apart; a renderer whose call ran
+		// unfiltered is tried again in the next round, and must trap then
+		// (it has engaged its policy meanwhile): every renderer that took
+		// part ends trapped, or the check fails.
+		pid_t order[32];
+		int count = 0;
+		for (int pass = 0; pass < 2; pass++) {
+			for (int i = 0; i < countAfter; i++) {
+				bool old = false;
+				for (int j = 0; j < countBefore; j++)
+					old |= after[i] == before[j];
+				if (old == (pass == 0))
+					order[count++] = after[i];
+			}
 		}
-		if (renderer < 0 && countAfter > 0)
-			renderer = after[countAfter - 1];
-		printf("RESULT renderer %d (%d before, %d after)\n", (int)renderer,
-			countBefore, countAfter);
+		int unfilteredLeft = 0;
+		pid_t trappedPid = -1;
+		bool unfiltered[32] = {};
+		for (int round = 0; round < 3 && pageSession != NULL; round++) {
+			if (round > 0)
+				sleep(2);
+			for (int i = 0; i < count; i++) {
+				if (trappedPid > 0 && !unfiltered[i])
+					continue;
+				// the first trap is delivered (Chromium's handler ends that
+				// renderer); a re-check of an earlier unfiltered one is not
+				bool deliver = trappedPid < 0;
+				int outcome = renderer_forbidden_call(pageSession, order[i],
+					nr, deliver);
+				if (outcome == CALL_UNFILTERED)
+					unfiltered[i] = true;
+				else if (outcome == CALL_TRAPPED) {
+					if (unfiltered[i]) {
+						printf("INFO renderer %d traps now: it was still "
+							"starting before\n", (int)order[i]);
+						unfiltered[i] = false;
+					}
+					if (trappedPid < 0) {
+						trappedPid = order[i];
+						printf("RESULT renderer %d\n", (int)trappedPid);
+					}
+				}
+			}
+			unfilteredLeft = 0;
+			for (int i = 0; i < count; i++)
+				unfilteredLeft += unfiltered[i] ? 1 : 0;
+			if (trappedPid > 0 && unfilteredLeft == 0)
+				break;
+		}
+		if (trappedPid < 0)
+			printf("RESULT sigsys none\n");
+		else {
+			printf("RESULT renderer_end %s\n", renderer_gone(trappedPid)
+				? "gone" : "running");
+		}
+		printf("RESULT unfiltered_left %d\n", unfilteredLeft);
 		fflush(stdout);
-		if (renderer > 0 && pageSession != NULL)
-			renderer_forbidden_call(pageSession, renderer, nr);
 	}
 
 	// 2b. (diagnostics) which calls a process type's policy allows:
