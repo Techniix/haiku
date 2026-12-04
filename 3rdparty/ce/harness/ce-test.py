@@ -641,6 +641,10 @@ RUNNER_MARKER = re.compile(
 
 
 def runner_text(line):
+	if line.startswith("| "):
+		# A line of a guest syslog block (SYSLOG_BEGIN): the syslog holds
+		# the runner's own earlier output as "KERN: CE-HOST ..." and so on.
+		return None
 	if line.startswith("CE-"):
 		return line
 	if line.startswith("KERN: "):
@@ -658,29 +662,42 @@ SYSLOG_BEGIN = "CE-SYSLOG-BEGIN "
 SYSLOG_END = "CE-SYSLOG-END "
 
 
+SYSLOG_MARKER = re.compile(
+	r"(?:^|\s)(CE-SYSLOG-BEGIN|CE-SYSLOG-END|CE-HARNESS START)\b ?(.*)$")
+
+
 def split_syslog_blocks(items, text=lambda item: item):
 	"""(kept, blocks) of \a items (serial lines, or anything text(item)
 	reads one from): the items outside the guest syslog blocks, and the
-	blocks as (header, [lines]) pairs. A block without its end marker (the
-	guest died inside it) runs to the next "CE-HARNESS START" or the end."""
+	blocks as (header, [lines]) pairs. Inside a block only the lines
+	starting with "| " are the syslog; any other line (a check, a PANIC: of
+	the kernel, a runner line printed in the middle of the dump) stays in
+	normal parsing. The markers count at a line's start or after
+	whitespace (like runner_text()), never inside a "| " line. A block
+	without its end marker (the guest died inside it) ends at the next
+	"CE-HARNESS START" or at the end."""
 	kept = []
 	blocks = []
 	current = None
 	for item in items:
 		line = text(item).rstrip("\r")
-		if current is None:
-			if line.startswith(SYSLOG_BEGIN):
-				current = (line[len(SYSLOG_BEGIN):], [])
-				blocks.append(current)
+		if line.startswith("| "):
+			if current is not None:
+				current[1].append(line[2:])
 			else:
 				kept.append(item)
-		elif line.startswith(SYSLOG_END):
+			continue
+		match = SYSLOG_MARKER.search(line) \
+			if not line.startswith("KERN: ") else None
+		if match and match.group(1) == "CE-SYSLOG-BEGIN":
+			current = (match.group(2), [])
+			blocks.append(current)
+		elif match and match.group(1) == "CE-SYSLOG-END":
 			current = None
-		elif line.startswith("CE-HARNESS START"):
-			current = None
-			kept.append(item)
 		else:
-			current[1].append(line[2:] if line.startswith("| ") else line)
+			if match:
+				current = None
+			kept.append(item)
 	return kept, blocks
 
 

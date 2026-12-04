@@ -97,14 +97,21 @@ run_watched() {
 # serial log: the last 200 lines between two marker lines, each line
 # prefixed with "| " (ce-test.py takes the block out of the serial log, writes
 # it to guest-syslog.log and counts no marker inside it). $1: the program's
-# name, $2: its exit status. Only tools of the minimum image are used.
+# name, $2: its exit status. Only tools of the minimum image are used; the
+# 1000 lines read before the filter leave 200 of the userland ones.
 # syslog: begin
 dump_guest_syslog() {
 	echo "CE-SYSLOG-BEGIN $1 status=$2"
 	if [ -f /var/log/syslog ]; then
-		tail -n 200 /var/log/syslog 2>&1 | while IFS= read -r syslog_line; do
+		# Without the "KERN: " lines: the kernel log holds the serial
+		# output again (the runner's lines, the earlier dumps).
+		tail -n 1000 /var/log/syslog 2>&1 | while IFS= read -r syslog_line \
+				|| [ -n "$syslog_line" ]; do
+			case "$syslog_line" in
+				"KERN: "*) continue ;;
+			esac
 			echo "| $syslog_line"
-		done
+		done | tail -n 200
 	else
 		echo "| (no /var/log/syslog)"
 	fi

@@ -1861,6 +1861,54 @@ expect("syslog block: a second analysis does not repeat the blocks",
 	sys_again == sys_text and sys_text != "")
 shutil.rmtree(sysdir)
 
+# Review of PR 107: the syslog holds the runner's own output as "KERN: ..."
+# lines, which the dump replays as "| KERN: CE-HOST ..."; the live reader
+# must not carry the request out a second time.
+replay = tempfile.mkdtemp()
+reader = ce_test.SerialReader(FakeQemu(b"CE-SYSLOG-BEGIN x_test status=1\r\n"
+	b"| KERN: CE-HOST screenshot syslogprobe\r\n"
+	b"| foo CE-SYSLOG-BEGIN y_test status=1\r\n"
+	b"CE-SYSLOG-END x_test\r\n"), os.path.join(replay, "serial.log"))
+reader.run()
+expect("syslog block: a replayed CE-HOST request is not carried out again",
+	reader.host_requests == [], str(reader.host_requests))
+shutil.rmtree(replay)
+
+# Only the "| " lines are the syslog: a real check, a kernel PANIC and the
+# runner's end printed inside the block's span stay in normal parsing, a
+# marker printed mid-line is recognised, and a BEGIN inside a "| " line is
+# not one.
+mix = tempfile.mkdtemp()
+with open(os.path.join(mix, "serial.log"), "w") as serialFile:
+	serialFile.write("CE-HARNESS START x\r\n"
+		"CE-SYSLOG-BEGIN a_test status=1\r\n"
+		"| line one\r\n"
+		"| x CE-SYSLOG-BEGIN fake_test status=1\r\n"
+		"CE-TEST real.during PASS printed between dump lines\r\n"
+		"PANIC: real panic inside the span\r\n"
+		"| CE-TEST fake.inside PASS\r\n"
+		"usb_hid: CE-SYSLOG-END a_test\r\n"
+		"CE-TEST real.after PASS\r\n"
+		"CE-SYSLOG-BEGIN b_test status=1\r\n"
+		"| line two\r\n"
+		"CE-HARNESS END\r\n")
+mix_report = {}
+ce_test.parse_serial(mix, mix_report)
+mix_names = sorted(t["name"] for t in mix_report["tests"]
+	if not t["name"].startswith(("harness.", "driver.")))
+mix_text = open(os.path.join(mix, "guest-syslog.log")).read()
+expect("syslog block: a real check inside the span and after a mid-line "
+	"END counts, a check in a '| ' line does not",
+	mix_names == ["real.after", "real.during"], str(mix_names))
+expect("syslog block: a PANIC: line inside the span is still a problem",
+	any("real panic" in line for line in mix_report["problems"]),
+	str(mix_report["problems"]))
+expect("syslog block: mid-line END, a '| ' BEGIN and an unfinished block",
+	mix_text == "=== a_test status=1 ===\nline one\nx CE-SYSLOG-BEGIN "
+		"fake_test status=1\nCE-TEST fake.inside PASS\n"
+		"=== b_test status=1 ===\nline two\n", repr(mix_text))
+shutil.rmtree(mix)
+
 # runner.sh's dump_guest_syslog, run on the host with a syslog of 300 lines:
 # the last 200 come out prefixed, between the markers.
 with open(os.path.join(HERE, "guest", "runner.sh")) as runnerFile:
@@ -1872,14 +1920,16 @@ fake_syslog = os.path.join(directory, "syslog")
 with open(script, "w") as scriptFile:
 	scriptFile.write(function.replace("/var/log/syslog", fake_syslog)
 		+ 'i=1; while [ $i -le 300 ]; do echo "line $i"; i=$((i+1)); done > '
+		+ fake_syslog + '\nprintf "KERN: CE-HOST echo\\nlast without newline" >> '
 		+ fake_syslog + '\ndump_guest_syslog input_test 1\n')
 result = subprocess.run(["sh", script], capture_output=True, text=True)
 out_lines = result.stdout.splitlines()
-expect("syslog block: the runner prints the last 200 lines, prefixed, "
-	"between markers",
+expect("syslog block: the runner prints the last 200 userland lines (no "
+	"KERN: echo), the unterminated last one too, prefixed, between markers",
 	len(out_lines) == 202 and out_lines[0] == "CE-SYSLOG-BEGIN input_test "
-		"status=1" and out_lines[1] == "| line 101"
-		and out_lines[-2] == "| line 300"
+		"status=1" and out_lines[1] == "| line 102"
+		and out_lines[-2] == "| last without newline"
+		and "KERN" not in result.stdout
 		and out_lines[-1] == "CE-SYSLOG-END input_test", repr(out_lines[:2]
 		+ out_lines[-2:]))
 shutil.rmtree(directory)
