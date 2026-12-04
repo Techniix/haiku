@@ -369,6 +369,11 @@ remove_host_object(int32 kind, int32 id)
 	another user's). Until each is gone, its ID stays in sIpcIds with no
 	namespace, so renguin_ipcns_check() refuses it to every team.
 */
+static int32 sTeardownThreads = 0;
+	// PR B review fix round 3: teardown threads still running, which the
+	// module's UNINIT waits for (renguin_ipcns_uninit())
+
+
 static status_t
 ipc_teardown_thread(void* data)
 {
@@ -388,6 +393,7 @@ ipc_teardown_thread(void* data)
 		locker.Unlock();
 		free(object);
 	}
+	atomic_add(&sTeardownThreads, -1);
 	return B_OK;
 }
 
@@ -407,14 +413,31 @@ start_ipc_teardown(renguin_simplens* ns)
 	}
 	if (objects == NULL)
 		return;
+	atomic_add(&sTeardownThreads, 1);
 	thread_id thread = spawn_kernel_thread(&ipc_teardown_thread,
 		"renguin ipc namespace teardown", B_NORMAL_PRIORITY, objects);
 	if (thread >= 0)
 		resume_thread(thread);
 	else {
+		atomic_add(&sTeardownThreads, -1);
 		dprintf("renguin: ipcns: no thread to remove a namespace's "
 			"objects; they stay, and stay refused\n");
 	}
+}
+
+
+/*!	The module's UNINIT (PR B review fix round 3): waits until every IPC
+	namespace teardown thread has finished its work, so that none runs
+	module code that is about to be unloaded. A thread decrements the count
+	as its last step before it returns.
+*/
+void
+renguin_ipcns_uninit()
+{
+	while (atomic_get(&sTeardownThreads) > 0)
+		snooze(10000);
+	// the return from ipc_teardown_thread() that may still follow
+	thread_yield();
 }
 
 

@@ -904,6 +904,8 @@ int64		renguin_ipcns_get(int32 kind, int32 key, int flags,
 	// negative errno), review fix round 2
 bool		renguin_ipcns_check(int32 kind, int32 id, int32* _key);
 void		renguin_ipcns_removed(int32 kind, int32 id);
+void		renguin_ipcns_uninit();
+	// module UNINIT: waits for the IPC namespace teardown threads
 bool		renguin_netns_active();
 uint32		renguin_netns_inode();
 

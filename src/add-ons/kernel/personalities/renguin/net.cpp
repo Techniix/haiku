@@ -1043,13 +1043,11 @@ is_netlink(int fd)
 /*!	PR #99 review: whether the calling team is in a network namespace of
 	its own. Uevents describe the host's devices, which Linux sends only
 	to the initial network namespace's sockets.
-	TODO(PR #98, R4 PR B): return renguin_netns_active() once network
-	namespaces are merged; until then no team is in one.
 */
 static bool
 in_network_namespace()
 {
-	return false;
+	return renguin_netns_active();
 }
 
 
@@ -2421,37 +2419,26 @@ renguin_sys_bind(int fd, uint64 address, uint64 length)
 
 /*!	True when \a fd is a connected IPv4/IPv6 datagram socket whose local
 	address stayed unspecified, meaning the stack found no route to the peer.
+	PR B review fix round 3: the socket type and the local address are read
+	into kernel memory, never back from the caller's stack, where a sibling
+	thread could fake a datagram socket with no route.
 */
 static bool
 datagram_connect_unroutable(int fd)
 {
 	int32 type = 0;
 	socklen_t typeLength = sizeof(type);
-	renguin_scratch scratch;
-	renguin_scratch_init(&scratch);
-	uint64 userType = renguin_scratch_alloc(&scratch, sizeof(type));
-	uint64 userTypeLength = renguin_scratch_put(&scratch, &typeLength,
-		sizeof(typeLength));
-	if (userType == 0 || userTypeLength == 0
-		|| _user_getsockopt(fd, SOL_SOCKET, SO_TYPE, (void*)(addr_t)userType,
-			(socklen_t*)(addr_t)userTypeLength) != B_OK
-		|| renguin_copy_in(&type, userType, sizeof(type)) != B_OK
+	if (socket_getsockopt_kernel(fd, SOL_SOCKET, SO_TYPE, &type,
+			&typeLength) != B_OK
 		|| type != SOCK_DGRAM) {
 		return false;
 	}
 
 	sockaddr_storage local;
 	socklen_t length = sizeof(local);
-	renguin_scratch_init(&scratch);
-	uint64 userAddress = renguin_scratch_alloc(&scratch, sizeof(local));
-	uint64 userLength = renguin_scratch_put(&scratch, &length,
-		sizeof(length));
-	if (userAddress == 0 || userLength == 0
-		|| _user_getsockname(fd, (sockaddr*)(addr_t)userAddress,
-			(socklen_t*)(addr_t)userLength) != B_OK
-		|| renguin_copy_in(&local, userAddress, sizeof(local)) != B_OK) {
+	memset(&local, 0, sizeof(local));
+	if (socket_getsockname_kernel(fd, (sockaddr*)&local, &length) != B_OK)
 		return false;
-	}
 	if (local.ss_family == AF_INET)
 		return ((sockaddr_in&)local).sin_addr.s_addr == INADDR_ANY;
 	if (local.ss_family == AF_INET6) {
@@ -2508,8 +2495,12 @@ renguin_sys_connect(int fd, uint64 address, uint64 length)
 	result = renguin_encode(connectStatus);
 	if (result == -LX_EINTR)
 		renguin_set_restart(RENGUIN_RESTART_SYS, NULL);
-	if (result == 0 && (haiku.ss_family == AF_INET
-			|| haiku.ss_family == AF_INET6)
+	// PR B review fix round 3: not inside a network namespace, where
+	// netns_bind_unbound() gave the socket loopback as its local address
+	// and every destination is loopback; elsewhere the check and the undo
+	// go through kernel memory only
+	if (result == 0 && !renguin_netns_active()
+		&& (haiku.ss_family == AF_INET || haiku.ss_family == AF_INET6)
 		&& datagram_connect_unroutable(fd)) {
 		// Linux fails connect() on a datagram socket with ENETUNREACH when
 		// there is no route to the peer. Haiku accepts it and leaves the
@@ -2519,10 +2510,7 @@ renguin_sys_connect(int fd, uint64 address, uint64 length)
 		sockaddr unspec = {};
 		unspec.sa_len = sizeof(unspec);
 		unspec.sa_family = AF_UNSPEC;
-		renguin_scratch_init(&scratch);
-		user = renguin_scratch_put(&scratch, &unspec, sizeof(unspec));
-		if (user != 0)
-			_user_connect(fd, (sockaddr*)(addr_t)user, sizeof(unspec));
+		socket_connect_kernel(fd, &unspec, sizeof(unspec));
 		TRACE("connect(%d): no route, ENETUNREACH\n", fd);
 		return renguin_encode(ENETUNREACH);
 	}
