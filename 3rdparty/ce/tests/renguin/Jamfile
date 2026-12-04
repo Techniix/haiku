@@ -151,6 +151,15 @@ programs += [ RenguinLinuxProgram libc-scratch : libc-scratch.c : libc
 # (docs/design/renguin-security-model.md section 4.7).
 programs += [ RenguinLinuxProgram libc-ptrace : libc-ptrace.c : libc
 	: -static -pthread ] ;
+# batch 17 (R6): Chromium's namespace sandbox step by step: clone(CLONE_FS),
+# the zygote's clone() and maps, chroot() to /proc/self/fdinfo/.
+programs += [ RenguinLinuxProgram libc-chromens : libc-chromens.c : libc
+	: -static -pthread ] ;
+# batch 17 (R6): Chromium's sandbox from the outside (chrome://sandbox over
+# the DevTools pipe; a renderer's forbidden call made through ptrace), for
+# renguin_test chrome.sandbox_* in images with the Chromium layer.
+programs += [ RenguinLinuxProgram chrome-sandbox-probe
+	: chrome-sandbox-probe.c : libc : -static ] ;
 # libseccomp's own live tests, run as its tests/regression does (R1c,
 # security model section 8; root/build-libseccomp-tests.sh builds them).
 programs += [ RenguinLinuxProgram libseccomp-live : libseccomp-live.c : libc

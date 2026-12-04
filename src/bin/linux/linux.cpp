@@ -696,23 +696,55 @@ ensure_linux_user()
 	--in-process-gpu did in the browser; and --ozone-platform=wayland.
 	The note's marker file is new, so users who saw the old note see this
 	one once.
+
+	Batch 17 (R6): --no-sandbox is gone. Renguin now has what Chromium's
+	sandbox needs (user, PID and network namespaces, clone(CLONE_FS) and
+	chroot() to /proc/self/fdinfo/, seccomp-bpf with SIGSYS and TSYNC), so
+	the zygote and its children run under both of its layers
+	(docs/design/renguin-security-model.md, section 9). The switch
+	"chromium_no_sandbox" (off by default; Renguin Manager, with a warning)
+	puts --no-sandbox back for troubleshooting, with the note above once.
+	Without a render node the GPU process also gets --disable-gpu-sandbox:
+	Alpine's Chromium 158 with musl 1.2.6 loses its software-compositing
+	GPU process to its own seccomp policy, on Linux too (checked on a Linux
+	host's Wayland: "seccomp-bpf failure in syscall nr=0x148" three times,
+	then "GPU process isn't usable"). Its shared memory region's reopen
+	through /proc/self/fd is refused by the GPU broker, the /dev/shm
+	fallback's fallocate() by the policy, and the next fallback's pwrite()
+	is musl's pwritev2(RWF_NOAPPEND), which the policy traps. The renderers,
+	the network service and the other children keep both layers.
 */
-static const char* kChromiumConf =
+static const char* kChromiumConfHead =
 	"# Written by Renga's \"linux\" command (switch \"chromium_flags\" in the\n"
-	"# Renguin Manager). Renguin has no Linux namespaces or seccomp, which\n"
-	"# Chromium's sandbox needs, so web content runs without it.\n"
+	"# Renguin Manager).\n";
+// batch 17 (R6): Chromium's own sandbox is on: Renguin has the user, PID
+// and network namespaces and seccomp-bpf it needs
+static const char* kChromiumConfSandbox =
+	"# Chromium runs with its sandbox (namespaces and seccomp-bpf). The\n"
+	"# switch \"chromium_no_sandbox\" turns it off, for troubleshooting.\n";
+// the switch "chromium_no_sandbox" (off by default): --no-sandbox, said
+// once in the terminal
+static const char* kChromiumConfNoSandbox =
+	"# The switch \"chromium_no_sandbox\" is on: web content runs without\n"
+	"# Chromium's sandbox.\n"
 	"if [ ! -e \"$HOME/.config/renguin/chromium-sandbox-noted\" ]; then\n"
 	"	echo \"Renguin: Chromium runs with --no-sandbox: web content runs "
-		"without Chromium's sandbox (Renguin has no Linux namespaces or "
-		"seccomp yet).\" >&2\n"
+		"without Chromium's sandbox (switch \\\"chromium_no_sandbox\\\" "
+		"in the Renguin Manager).\" >&2\n"
 	"	mkdir -p \"$HOME/.config/renguin\" && : > "
 		"\"$HOME/.config/renguin/chromium-sandbox-noted\"\n"
 	"fi\n"
-	"CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland\"\n"
+	"CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --no-sandbox\"\n";
+static const char* kChromiumConfTail =
+	"CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --ozone-platform=wayland\"\n"
 	"# No GL driver reaches Renga's GPUs without a DRM render node: software\n"
 	"# compositing then (the GPU process would fail and leave no frame).\n"
+	"# The GPU process's own seccomp policy is off then: its software\n"
+	"# output's shared memory falls back to pwrite(), which musl makes\n"
+	"# pwritev2() and the policy traps (the same on Linux); web content\n"
+	"# keeps its sandbox.\n"
 	"[ -e /dev/dri/renderD128 ] || CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS "
-		"--disable-gpu\"\n";
+		"--disable-gpu --disable-gpu-sandbox\"\n";
 
 
 static bool
@@ -818,10 +850,16 @@ ensure_chromium_flags()
 			unlink((debian[i] + "/etc/chromium.d/renguin").c_str());
 		return;
 	}
-	write_root_file("/etc/chromium/renguin.conf", kChromiumConf, 0644);
+	// batch 17 (R6): the sandbox stays on unless the switch
+	// "chromium_no_sandbox" (off by default) asks for --no-sandbox
+	std::string conf = std::string(kChromiumConfHead)
+		+ (linux_setting("chromium_no_sandbox", false)
+			? kChromiumConfNoSandbox : kChromiumConfSandbox)
+		+ kChromiumConfTail;
+	write_root_file("/etc/chromium/renguin.conf", conf.c_str(), 0644);
 	for (size_t i = 0; i < debian.size(); i++) {
 		write_file_in_root(debian[i], "/etc/chromium.d/renguin",
-			kChromiumConf, 0644);
+			conf.c_str(), 0644);
 	}
 }
 
@@ -1217,10 +1255,13 @@ main(int argc, char** argv)
 		return 1;
 	}
 	if (argc > 1 && strcmp(argv[1], "--ensure-flatpak") == 0) {
-		// the apk hook and the Renguin Manager's Flatpak switch
+		// the apk hook and the Renguin Manager's switches (Flatpak; batch
+		// 17, R6: Chromium's sandbox, so that the switch applies to the
+		// next Chromium, not only after the next "linux")
 		if (!root_installed())
 			return 1;
 		ensure_flatpak();
+		ensure_chromium_flags();
 		return 0;
 	}
 	if (argc > 1 && strcmp(argv[1], "--setup") == 0) {

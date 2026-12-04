@@ -9977,6 +9977,32 @@ vfs_set_root_vnode(struct vnode* vnode)
 }
 
 
+/*!	Renga (batch 17, R6 review): the calling team's working directory
+	becomes \a vnode (a directory), by vnode: Renguin's clone(CLONE_FS)
+	share hands a partner's working directory over without a descriptor
+	(which a directory of mode 0111 could not give, and which would take a
+	slot of the team's table). The permission to search it was checked
+	when the partner entered it.
+*/
+status_t
+vfs_set_cwd_vnode(struct vnode* vnode)
+{
+	if (vnode == NULL || !S_ISDIR(vnode->Type()))
+		return B_NOT_A_DIRECTORY;
+	struct io_context* context = get_current_io_context(false);
+	inc_vnode_ref_count(vnode);
+	struct vnode* oldCwd;
+	{
+		WriteLocker locker(context->lock);
+		oldCwd = context->cwd;
+		context->cwd = vnode;
+	}
+	if (oldCwd != NULL)
+		put_vnode(oldCwd);
+	return B_OK;
+}
+
+
 /*!	Renga (batch 17, R3b security review): Linux's chroot_fs_refs() for the
 	team \a teamID: its I/O context's root and working directory, where they
 	are \a from, become \a to (Renguin's pivot_root() for the other teams of

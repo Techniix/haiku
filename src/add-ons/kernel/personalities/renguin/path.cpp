@@ -38,9 +38,14 @@
 #include <lock.h>
 
 #include <kernel.h>
+#include <fs/KPath.h>
+#include <team.h>
+#include <thread.h>
 #include <syscalls.h>
 #include <vfs.h>
 
+#include <NodeMonitor.h>
+#include <fs_volume.h>
 #include <sys/stat.h>
 
 
@@ -441,6 +446,163 @@ renguin_get_user_path(uint64 userPath, uint32 flags, char* path,
 }
 
 
+/*!	R6 (batch 17): /dev/shm. Linux always has a tmpfs there, and Chromium
+	puts the shared memory files it cannot make as memfds in it
+	(base::GetShmemTempDir(); its GPU process's broker allows /dev/shm and
+	refuses /tmp). Haiku's devfs cannot hold files, so /dev/shm is a
+	Renguin tmpfs (ramfs in the one budget of all of Renguin's tmpfs, half
+	the memory, as Linux's /dev/shm), mode 1777, mounted at
+	/boot/system/var/renguin/shm: in memory, gone at the next boot.
+
+	Review of PR #109, finding 5, and re-review N2: the mount point and the
+	directory above it are made by the kernel (0755, owned by root) in
+	/boot/system/var, which only root may change, so no other user can
+	swap either name for a link between the check and the mount (the
+	first place, in /var/shared_memory, was mode 0777). Each is taken
+	only if lstat() shows a directory owned by root; the kernel never
+	changes the mode of what it finds (the tmpfs gets its mode at the
+	mount). After the mount, the name itself (not followed) must lead to
+	the new volume, else it is unmounted and /dev/shm stays absent (fail
+	closed). If the volume has moved away since (only root could), it is
+	unmounted before a new one is made, so none is leaked. The sticky bit
+	is kept by Renguin's unlink and rename
+	(renguin_dev_shm_sticky_denied()), which the ramfs does not do.
+*/
+static const char* kShmParent = "/boot/system/var/renguin";
+static const char* kShmDir = "/boot/system/var/renguin/shm";
+static mutex sShmLock = MUTEX_INITIALIZER("renguin /dev/shm");
+static dev_t sShmDevice = -1;
+
+
+//! Whether the name kShmDir itself (a link not followed) is the root of
+//! the volume \a device.
+static bool
+shm_mounted(dev_t device)
+{
+	struct stat st;
+	return device >= 0 && vfs_read_stat(-1, kShmDir, false, &st, true) == B_OK
+		&& st.st_dev == device && S_ISDIR(st.st_mode);
+}
+
+
+//! A directory \a path owned by root, made (0755) if absent; never a link.
+static status_t
+root_directory(const char* path)
+{
+	struct stat st;
+	status_t status = vfs_read_stat(-1, path, false, &st, true);
+	if (status == B_ENTRY_NOT_FOUND) {
+		status = _kern_create_dir(-1, path, 0755);
+		if (status != B_OK && status != B_FILE_EXISTS)
+			return status;
+		status = vfs_read_stat(-1, path, false, &st, true);
+	}
+	if (status != B_OK)
+		return status;
+	if (!S_ISDIR(st.st_mode) || st.st_uid != 0)
+		return B_NOT_ALLOWED;
+	return B_OK;
+}
+
+
+static status_t
+dev_shm_ready()
+{
+	MutexLocker locker(sShmLock);
+	if (shm_mounted(sShmDevice))
+		return B_OK;
+	if (sShmDevice >= 0) {
+		// moved away, or covered: not leaked
+		vfs_unmount(sShmDevice, B_FORCE_UNMOUNT);
+		sShmDevice = -1;
+	}
+	status_t status = root_directory(kShmParent);
+	if (status == B_OK)
+		status = root_directory(kShmDir);
+	if (status != B_OK)
+		return status;
+	dev_t device;
+	status = renguin_fs_mount_tmpfs(kShmDir, 01777, &device);
+	if (status != B_OK)
+		return status;
+	if (!shm_mounted(device)) {
+		vfs_unmount(device, B_FORCE_UNMOUNT);
+		return B_NOT_ALLOWED;
+	}
+	sShmDevice = device;
+	return B_OK;
+}
+
+
+static status_t
+dev_shm_path(char* path, size_t pathSize)
+{
+	status_t status = dev_shm_ready();
+	if (status != B_OK) {
+		dprintf("renguin: /dev/shm not available: %s\n", strerror(status));
+		return B_ENTRY_NOT_FOUND;
+	}
+	char rest[B_PATH_NAME_LENGTH];
+	strlcpy(rest, path + 8, sizeof(rest));
+	int written = snprintf(path, pathSize, "%s%s", kShmDir, rest);
+	if (written < 0 || (size_t)written >= pathSize)
+		return B_NAME_TOO_LONG;
+	return B_OK;
+}
+
+
+/*!	R6 (review of PR #109, finding 5): /dev/shm's sticky bit for unlink(),
+	rmdir() and rename() (both names): an entry of the /dev/shm volume
+	whose owner is not the caller's effective user may be removed or
+	replaced only by root (the directory's owner), as Linux's
+	may_delete() with S_ISVTX. \a hostPath is the translated path in the
+	caller's memory, relative to \a dirfd.
+*/
+//! The owner rule of renguin_dev_shm_sticky_denied() for a stat().
+static bool
+shm_sticky_denied(const struct stat& st)
+{
+	dev_t shm = sShmDevice;
+	if (shm < 0 || st.st_dev != shm)
+		return false;
+	uid_t euid = thread_get_current_thread()->team->effective_uid;
+	return euid != 0 && euid != st.st_uid;
+}
+
+
+/*!	Re-review of PR #109, N3: the same for the entry a mount namespace's
+	walk found (a bind of /dev/shm's volume), by vnode.
+*/
+bool
+renguin_dev_shm_sticky_denied_vnode(struct vnode* vnode)
+{
+	struct stat st;
+	return vnode != NULL && sShmDevice >= 0
+		&& vfs_stat_vnode(vnode, &st) == B_OK && shm_sticky_denied(st);
+}
+
+
+bool
+renguin_dev_shm_sticky_denied(int dirfd, uint64 hostPath)
+{
+	dev_t shm = sShmDevice;
+	if (shm < 0 || hostPath == 0)
+		return false;
+	char* path = (char*)malloc(B_PATH_NAME_LENGTH);
+	if (path == NULL)
+		return true;
+	MemoryDeleter pathDeleter(path);
+	if (user_strlcpy(path, (const char*)(addr_t)hostPath, B_PATH_NAME_LENGTH)
+			< 0) {
+		return true;
+	}
+	struct stat st;
+	if (vfs_read_stat(dirfd, path, false, &st, false) != B_OK)
+		return false;		// not there
+	return shm_sticky_denied(st);
+}
+
+
 status_t
 renguin_translate_path(char* path, size_t pathSize, uint32 flags)
 {
@@ -451,6 +613,11 @@ renguin_translate_path(char* path, size_t pathSize, uint32 flags)
 	// the devfs mounted at /compat/linux/dev. Otherwise "> /dev/null" (an
 	// O_CREAT open) would create a plain file inside the Linux root.
 	if (strncmp(path, "/dev", 4) == 0 && (path[4] == '\0' || path[4] == '/')) {
+		// R6: /dev/shm is a directory of Haiku's /var/shared_memory ramfs
+		if (strncmp(path, "/dev/shm", 8) == 0
+			&& (path[8] == '\0' || path[8] == '/')) {
+			return dev_shm_path(path, pathSize);
+		}
 		// devpts: /dev/pts/<n> is Haiku's /dev/tt/<l><h>
 		char host[32];
 		if (renguin_linux_pts_to_host(path, host, sizeof(host)))
@@ -1016,8 +1183,20 @@ renguin_sys_chroot(uint64 userPath)
 
 	status_t status = renguin_get_user_path(userPath,
 		RENGUIN_PATH_FOLLOW_LEAF, path, B_PATH_NAME_LENGTH);
-	if (status == RENGUIN_STATUS_IN_PROC)
-		return -LX_EINVAL;
+	if (status == RENGUIN_STATUS_IN_PROC) {
+		// R6: a /proc directory (Chromium's sandbox chroot()s to
+		// /proc/self/fdinfo/): an empty root (mountns.cpp)
+		struct stat procStat;
+		int64 result = renguin_proc_stat(path, true, &procStat);
+		if (result != 0)
+			return result;
+		if (!S_ISDIR(procStat.st_mode))
+			return -LX_ENOTDIR;
+		result = renguin_ns_chroot_empty();
+		if (result == 0)
+			renguin_fs_share_changed();
+		return result;
+	}
 	if (status != B_OK)
 		return renguin_encode(status);
 	if (path[0] == '\0')
@@ -1066,5 +1245,8 @@ renguin_sys_chroot(uint64 userPath)
 	// Path translation is on from now on, also in a program that started
 	// without a Linux root (the root is a directory that exists).
 	data->have_linux_root = true;
+	locker.Unlock();
+	// R6: a clone(CLONE_FS) relative sees it too (fsshare.cpp)
+	renguin_fs_share_changed();
 	return 0;
 }

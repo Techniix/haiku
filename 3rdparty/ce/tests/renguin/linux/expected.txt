@@ -37,6 +37,10 @@ libc-seccomp-filter||0|avail\ninstall\nflags\nchecker\nactions\ntrap\ndata\nnr_b
 libc-seccomp-tsync||0|tsync\ntsync_shared\ntsync_diverged\ntsync_esrch\ntsync_strict\ntsync_create\ntsync_sandbox\ntsync_nodata\ntrap_restart\nrestart_block\ntrap_handler\ndefer\ncore\nlogname\nok
 libc-seccomp||0|nnp_args\nnnp_sticky\nnnp_thread\nnnp_fork\nnnp_exec\nnative_plain\nnative_nnp\nnative_script\nnative_fd\nnoexec\nnative_race\nstrict_args\nstrict_allowed\nstrict_kill\nstrict_thread\nfilter_mode\nhigh_bits\ntrap_flag\nok
 libc-userns||0|unshare\nerrors\ndepth 33 ENOSPC\nmaps_unpriv\nmaps_priv\nmaps_root\nmaps_errors\nopener\nids\nids_cross\ncaps\ncaps_exec\nsetid\nnslink\nsetns\nclone\nsetuid_file\nhandle_race\nsnapshot_names\nhandles_many\nat_secure\nipc_ids\nproc_budget\nok
+libc-chromens||0|share\nleave\ncwd0111\npivot\nfdinfo\nshm\nzygote\nempty\nok
+libc-chromens|uaf 300|0|uaf 300
+libc-chromens|uaf2 300|0|uaf2 300
+libc-chromens|sticky|0|sticky
 libc-mountns||0|unshare\nbind\nrdonly\nroutes\nhaiku\nrace\nlocked\nmountinfo\nforkexec\nmemfd\nprocdir\nstartmount\nbeneath\nlookuprace\nproclinks\nbusy\nlimits\nok
 libc-mountns2||0|tmpfs\nproc\ndevpts\nmqueue\npivot\npivotlocked\nchroot\nrevealing\nbwrap\npredesc\nnoexec\nmove\ntmpfsmeta\npivotsibling\nproclinkscope\nnoexecrace\nok
 libc-ns||0|pid_unshare\npid_isolation\npid_init\npid_zap\npid_proc\npid_tid\npid_setns\npid_clone\npid_errors\nfix_threads\nfix_sigign\nfix_sigqueue\nfix_timer\nfix_ids\nnative_signal\nthread_storm\nkill_all\nuts\nipc\nnet\ncgroup\nnet_unbound\nnet_race\nabstract\nipc_checks\nipc_teardown\nconnect_race\ndepth 32 ENOSPC\nok

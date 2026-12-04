@@ -1815,8 +1815,17 @@ threads commit far less than 128 MiB).
 | The tmpfs budget | One budget, half the memory, for all of Renguin's tmpfs, devpts and mqueue volumes of every user and sandbox together; one user namespace can use all of it, and the others' new files then get `ENOSPC` | Linux charges each tmpfs page to the memory cgroup of whoever wrote it; Renga has no memory cgroups, and a per-user-namespace share would need the owner carried down to ramfs's accounting (security review of R3b: left for the resource-limit work, not R3). Native programs and the rest of memory are not affected. Section 4.3 |
 | `openat2()` with `RESOLVE_NO_XDEV` through a `/proc` magic link whose object is in the same `/proc` mount (`/proc/self/fd/<n>` of an open `/proc` file) | `EXDEV` | Linux's `nd_jump_link()` refuses only a jump into another mount; Renguin refuses every magic link under `RESOLVE_NO_XDEV` (stricter, fail-closed; `/proc` files opened by Renguin have no vnode to compare). Security review of R3b. Section 4.3 |
 | A devpts slave opened while its master closes | The walk finds `/dev/pts/<n>` and opens Haiku's slave by vnode microseconds later. If in between the master is closed, the entry pruned (once a second, or at the instance's next lookup or `ptmx` open) and the pty taken by another program's `/dev/ptmx` open (a native terminal's included), the open reaches that program's slave and its input and output | Linux's devpts dentry keeps the pty until the open is done. Closing the window means opening the slave through the instance's reference to the master instead of by number, through the walk's result; all three events must fall inside the window. Security review of R3b; until R5's device work. Section 4.3 |
-| `chroot()` inside a namespace to a `/proc` directory, `pivot_root()` with a `/proc` place | `EINVAL` | `/proc` entries have no vnode for a root position (Chromium chroots into `/proc/self/fdinfo/` in the first table, which the batch 14 chroot handles). Section 4.3 |
+| `pivot_root()` with a `/proc` place | `EINVAL` | `/proc` entries have no vnode for a root position. Since R6 `chroot()` to a `/proc` directory gives an empty root instead (row above; section 9). Section 4.3 |
 | `mount()` and `pivot_root()` in the first table | `EPERM` for every caller | It is Haiku's tree. Section 4.3 |
+| `chroot()` to a `/proc` directory (R6) | An empty, read-only root in a mount namespace of the caller's own at once | `/proc` entries have no vnode; it is what Chromium's root becomes once its helper ends. Section 9 |
+| `clone(CLONE_FS)` (R6) | A change reaches the other teams at their next system call; exec and `setns()` leave the share | Haiku keeps the root and working directory per team. Section 9 |
+| `/proc/<pid>/fdinfo/<fd>` (R6) | No `mnt_id:` line; another team's position reads as 0 | Section 9 |
+| `/dev/shm` (R6) | A Renguin tmpfs (one budget with every Renguin tmpfs) mounted at `/boot/system/var/renguin/shm`, mode 1777, the sticky bit kept by Renguin's unlink and rename; not listed in `/dev`'s directory, and absent in a mount namespace's devfs `/dev` unless bound | Haiku's devfs holds no files. Section 9 |
+| `clone(CLONE_FS)` and another mount namespace (R6) | A multi-threaded team offered its partner's other namespace is killed | Section 9 |
+| `chroot()` to a `/proc` directory by a multi-threaded process (R6) | `EINVAL` | Its empty root is a mount namespace of its own, and a Haiku team changes namespace only while single-threaded (its threads read it without a lock; re-review of PR #109, N1). Chromium's helper is single-threaded. Section 9 |
+| A refused `unshare()` with `CLONE_FS` (given or implied) (R6) | The `clone(CLONE_FS)` share is left before the permission checks, so a call that then fails (`EPERM`) has still ended the sharing | Linux unshares the `fs_struct` only on success; leaving early is the stricter side and no target relies on sharing after a failed `unshare()`. Section 9 |
+| `pwritev2()` with `iovcnt` 0 | Returns 0 before the descriptor is checked | Linux checks the descriptor first (`EBADF`); found by the R6 policy probe |
+| `RLIMIT_AS`, `RLIMIT_DATA` | Accepted, not enforced | Haiku enforces `RLIMIT_NOFILE` only; Chromium's renderer limit is a defence in depth. Section 9 |
 
 ## 8. Review and testing obligations
 
@@ -1853,3 +1862,127 @@ go down.
 - helpers.
 
 That review is its own PR comment.
+
+
+## 9. Chromium's sandbox (R6)
+
+Since R6 (batch 17) Linux Chromium runs with its own sandbox, both layers, as on a Linux desktop
+without the set-uid helper. `--no-sandbox` is no longer in `/etc/chromium/renguin.conf`.
+
+**What is on:**
+
+| Layer | What Chromium does | What Renguin gives it |
+| --- | --- | --- |
+| Namespace sandbox (layer 1) | The browser starts the zygote with `clone(CLONE_NEWUSER \| CLONE_NEWPID \| CLONE_NEWNET)`; the child writes `deny` to `/proc/self/setgroups` and `0 <uid> 1` to its ID maps, then execs. The zygote, pid 1 of its PID namespace, forks an init reaper, then drops file system access (`ChrootToSafeEmptyDir()`: a `clone(CLONE_FS)` child `chroot()`s to `/proc/self/fdinfo/` and ends) and its capabilities. Renderers and other children are forked from it | R2's user namespaces and maps, R4's PID and network namespaces, `clone(CLONE_FS)` (`fsshare.cpp`), `/proc/<pid>/fdinfo`, and `chroot()` to a `/proc` directory as an empty root (section 4.3) |
+| seccomp-bpf (layer 2) | Each sandboxed process installs its policy (renderer, GPU, utility, network) with `SECCOMP_FILTER_FLAG_TSYNC`; forbidden calls are `SECCOMP_RET_ERRNO` or `SECCOMP_RET_TRAP`, whose `SIGSYS` handler either emulates the call through the broker process (file access) or crashes the process with "seccomp-bpf failure in syscall" | R1's filters, TSYNC and `TRAP` with its siginfo (`si_syscall`, `si_arch`, `si_errno`, `rax` rolled back; section 3.5); R7's `ptrace` for the test |
+
+`chrome://sandbox` reports "Layer 1 Sandbox: Namespace", PID and network namespaces "Yes",
+"Seccomp-BPF sandbox: Yes", TSYNC "Yes" and "You are adequately sandboxed." (`renguin.chrome.sandbox_layers`,
+read over the DevTools pipe; the same page as on a Linux host). A renderer's forbidden call
+(`reboot()`, made through `ptrace`) gets `SIGSYS` with `SYS_SECCOMP`, the call's number and
+`AUDIT_ARCH_X86_64`, and Chromium's handler ends the renderer (`renguin.chrome.sandbox_sigsys`).
+
+**The switch.** "chromium_no_sandbox" in the Renguin Manager (off by default, with a warning in its
+label) puts `--no-sandbox` back, for troubleshooting; the launcher then says so once in the
+terminal. The Manager's Settings tab says in one line whether Linux Chromium's sandbox is on, and,
+when there is no GPU driver, that the GPU process runs unsandboxed (review of PR #109, finding 6).
+
+**The empty root.** `/proc` directories have no vnode to be a root position. `chroot()` to one
+(in the first table or in a mount namespace; `CAP_SYS_CHROOT` in the caller's user namespace as
+usual) gives the caller what Chromium's root becomes once the child is gone: a new mount namespace
+whose only mount is an empty, read-only, locked `mqueue` instance (nothing can be made in it,
+`EPERM`), owned by the owner of the namespace the caller was in, so it gives the caller no new
+`mount()` right (`renguin_ns_chroot_empty()`, `mountns.cpp`). The working directory stays where it
+was until the program moves it, as on Linux.
+
+**`clone(CLONE_FS)`.** Haiku keeps the root and the working directory per team, so the share is a
+record the teams hold (`fsshare.cpp`): `chroot()`, `chdir()`, `fchdir()` and `umask()` of one team
+put the state into it; the others take it over at the entry of their next system call. A team in a
+system call meanwhile (the zygote waits in `wait4()`) sees it when the call returns. The working
+directory is handed over by vnode (`vfs_set_cwd_vnode()`), so a directory of mode 0111 is no
+obstacle and no descriptor slot is used. A team moves into another mount namespace this way only
+while it is single-threaded, as `unshare()` and `setns()` require (its other threads read the
+team's namespace without a lock; review of PR #109, finding 1, a use-after-free reproduced as a
+panic). A team that cannot take the change over (multi-threaded and offered another namespace; in
+a namespace and offered the first table's state) is killed, and the call that found the change
+does not run (fail closed, rule 2.1; findings 3 and 4). Exec, the team's end, `unshare()` with
+`CLONE_FS` (asked for, or implied by `CLONE_NEWUSER` or `CLONE_NEWNS`, as Linux's `unshare_fs()`),
+and `setns()` into a mount namespace or back to the first table leave the share; `setns()` into a
+user namespace is `EINVAL` while the share has another member, as Linux's `userns_install()`
+(finding 2: otherwise a partner with every capability in a user namespace of its own could move
+this team's root or working directory, the CVE-2013-1858 class). `pivot_root()` publishes its
+result, so an older pending change cannot bring the old root back (finding 4).
+
+**Deviations that remain** (also in section 7):
+
+| Linux | Renguin | Why |
+| --- | --- | --- |
+| `chroot()` to a `/proc` directory roots the caller in that live directory | An empty, read-only directory at once, in a mount namespace of its own (`/proc/<pid>/ns/mnt` differs from the parent's) | `/proc` entries have no vnode; Chromium only needs the empty root it gets once the child ends |
+| `clone(CLONE_FS)` shares one `fs_struct` at every moment | The others take a change over at their next system call | Haiku keeps the root and working directory per team; no system call of a sharing team runs in between |
+| `fs_struct` stays shared across exec; `setns()` into a mount namespace refuses a shared one (`EINVAL`) | Exec and `setns()` into a mount namespace leave the share | Nothing in the targets shares across exec; leaving is the stricter side |
+| A multi-threaded process sharing an `fs_struct` follows its partner into another mount namespace | It is killed instead | Haiku's teams keep one namespace for all threads, read without a lock (finding 1) |
+| `/proc/<pid>/fdinfo/<fd>` has `mnt_id:` and the position of any process | No `mnt_id:` line; another team's position reads as 0 | Mount IDs belong to a namespace's table; Haiku does not give another team's position |
+| The network namespace has a loopback of its own | Section 4.4: no route off the host, the host's loopback tagged per namespace | R5's per-namespace loopback |
+| GPU process | Without a DRM render node: `--disable-gpu` (software compositing) and `--disable-gpu-sandbox`: the GPU process runs without its seccomp-bpf policy and broker | Alpine's Chromium 158 with musl 1.2.6 loses its software GPU process to its own policy on Linux too (checked on a Linux host: the shared memory's `/proc/self/fd` reopen is refused by the broker, the `/dev/shm` fallback's `fallocate()` by the policy, and `pwrite()` is musl's `pwritev2(RWF_NOAPPEND)`, which the policy traps). Web content, the network service and the utility processes keep both layers. Goes with the GPU item of batch 20 (a render node), or with a fixed Chromium package |
+
+**Gaps found and fixed in R6** (each with a regression test):
+
+- `clone()` with `CLONE_FS` for a new process was `ENOSYS` (the zygote's `ChrootToSafeEmptyDir()`):
+  `fsshare.cpp`, `libc-chromens` share;
+- `/proc/<pid>/fdinfo` did not exist (`ENOENT`, so the `chroot()` failed): `procfs.cpp`, with
+  the ptrace read check for another team's (Linux's `proc_fdinfo_access_allowed()`),
+  `libc-chromens` fdinfo;
+- `chroot()` to a `/proc` directory was `EINVAL` in both kinds of table: the empty root,
+  `libc-chromens` empty;
+- a `/proc` directory descriptor opened before the move into a table without a `/proc` mount found
+  nothing (`ENOENT`; the zygote's `ProcUtil::HasOpenDirectory(proc_fd)` CHECKs it): it reaches
+  `/proc` again, inside `/proc` and `/sys` only (`renguin_proc_path()` accepts a joined path that
+  normalises into `/sys`, review of PR #109, finding 7; Linux's `..` from an outside descriptor
+  reaches the whole tree), a link at the end followed by vnode, one inside the path not found
+  (`mountns.cpp`), `libc-chromens` empty;
+- windowed Chromium quit after three GPU process crashes ("seccomp-bpf failure in syscall
+  nr=0x148"); the same happens on a Linux host with the same package and flags (row "GPU process"
+  above), so `renguin.conf` adds `--disable-gpu-sandbox` where it adds `--disable-gpu`
+  (`linux_apps.chromium_flags`);
+- there was no `/dev/shm`, which Linux always has and Chromium uses for shared memory files
+  (`base::GetShmemTempDir()`; its GPU broker allows it and refuses `/tmp`). `/dev/shm` is now a
+  Renguin tmpfs, mode 1777, in the one budget of every Renguin tmpfs (half the memory, as Linux's
+  `/dev/shm`), mounted at `/boot/system/var/renguin/shm` (`path.cpp`), `libc-chromens` shm.
+  Review of PR #109, finding 5, and re-review N2: the kernel makes the mount point and the
+  directory above it (0755, root's) in `/boot/system/var`, which only root may change, so no
+  other user can swap a name for a link between the check and the mount (the first place, in
+  the 0777 `/var/shared_memory`, allowed that); it takes each only if `lstat()` shows a directory
+  owned by root, never changes the mode of what it finds, checks after the mount that the name
+  itself (not followed) is the new volume (else unmounts it), unmounts a volume that has moved
+  away before making a new one (none is leaked), and otherwise leaves `/dev/shm` absent.
+  Renguin's `unlink()`, `rmdir()` and `rename()` keep the sticky bit there, in the first table
+  and through a mount namespace's walk (re-review N3): only the owner or root removes or replaces
+  an entry, `libc-chromens sticky` (as root, `RENGUIN_ROOT=1`, against uid 65534). In a mount
+  namespace whose `/dev` comes from the first table it is not there unless bound (a deviation).
+
+**Review of PR #109** (the section 8 end-to-end review): findings 1-7 fixed as above, with
+`libc-chromens` leave, cwd0111, pivot, `libc-chromens uaf 300` (run on `--smp 2`; the old code
+panicked in `get_table()`), `libc-chromens sticky` and `renguin_manager.chromium_sandbox`.
+The re-review's N1 (the same use-after-free through `chroot()` to a `/proc` directory by a
+multi-threaded team, without `CLONE_FS`) is closed in `enter()` itself, which every route into a
+mount namespace takes: a multi-threaded team is refused there (`chroot()` returns `EINVAL`),
+`libc-chromens uaf2 300`; N2 and N3 as above.
+
+**Checked and found working** (no change): `SIGSYS` delivery with `si_syscall`, `si_arch`,
+`si_errno` and the rolled-back `rax`, through Chromium's own handler; TSYNC; the ID maps and
+`setgroups`; capabilities kept by an exec as root of a user namespace; `getrandom`, `madvise`,
+`statx`, `faccessat2`, `sched_*` (crashpad's "sched_getscheduler: Function not implemented" is
+musl's own stub, not a system call); `prlimit64` (see below).
+
+**Deviations found on the way** (also in section 7): `RLIMIT_AS` and `RLIMIT_DATA`, which Chromium's
+renderers lower as a defence in depth, are accepted and read back but not enforced (Haiku enforces
+`RLIMIT_NOFILE` only); `get_mempolicy` is `ENOSYS` (Chromium falls back).
+
+**Tests.** `libc-chromens` (Chromium's namespace steps, expectations checked on a Linux host),
+`renguin.chrome.sandbox_layers`, `chrome.sandbox_sigsys`, `chrome.sandbox_page`, and the existing
+`chrome.dump_dom_multi`, `chrome.window_multi` and `chrome.usable_*`, which now run sandboxed
+(`chrome.dump_dom`, `--single-process`, keeps `--no-sandbox`: one process has no zygote);
+`linux_apps.chromium_flags`, `chromium_launcher` and `renguin_manager.chromium_sandbox` for the
+flags, the switch and the Manager's line.
+
+**Not tested in QEMU** (hardware, on the R6 PR's list): a day of browsing, video, downloads.

@@ -111,6 +111,8 @@ enum proc_kind {
 	KIND_PID_ROOT,
 	KIND_PID_FD_DIR,
 	KIND_PID_FD,		// fd in node.fd
+	KIND_PID_FDINFO_DIR,	// R6: /proc/<pid>/fdinfo
+	KIND_PID_FDINFO,	// R6: /proc/<pid>/fdinfo/<fd>, fd in node.fd
 	KIND_PID_TASK_DIR,
 	KIND_TASK_DIR,		// tid in node.tid
 	KIND_TASK_FILE,		// name in node.name
@@ -633,6 +635,8 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 			node->type = PROC_DIR;
 			if (strcmp(second, "fd") == 0)
 				node->kind = KIND_PID_FD_DIR;
+			else if (strcmp(second, "fdinfo") == 0)
+				node->kind = KIND_PID_FDINFO_DIR;
 			else if (strcmp(second, "task") == 0)
 				node->kind = KIND_PID_TASK_DIR;
 			else if (strcmp(second, "ns") == 0)
@@ -643,7 +647,8 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 		return true;
 	}
 
-	if (strcmp(second, "fd") == 0 && expandedCount == 3) {
+	if ((strcmp(second, "fd") == 0 || strcmp(second, "fdinfo") == 0)
+		&& expandedCount == 3) {
 		int32 fd;
 		if (!parse_id(expanded[2], &fd))
 			return false;
@@ -667,8 +672,11 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 			if (!found)
 				return false;
 		}
-		node->type = PROC_LINK;
-		node->kind = KIND_PID_FD;
+		// R6: fdinfo/<fd> is a file (Chromium's sandbox chroot()s to
+		// /proc/self/fdinfo/; Linux tools read it)
+		bool info = strcmp(second, "fdinfo") == 0;
+		node->type = info ? PROC_FILE : PROC_LINK;
+		node->kind = info ? KIND_PID_FDINFO : KIND_PID_FD;
 		node->fd = fd;
 		return true;
 	}
@@ -1672,6 +1680,54 @@ generate_sys(proc_buffer& out, const char* name)
 }
 
 
+/*!	R6: /proc/<pid>/fdinfo/<fd> (Linux's seq_show() in fs/proc/fd.c):
+	the position, the open flags (Linux's octal O_* bits, O_CLOEXEC
+	included) and the inode. **Deviations:** no "mnt_id:" line (Renguin's
+	mount IDs belong to a namespace's table, not to the open file), and
+	another team's position reads as 0 (Haiku does not give it).
+*/
+static void
+generate_fdinfo(proc_buffer& out, team_id pid, int fd)
+{
+	off_t position = 0;
+	int haikuFlags = -1;
+	bool closeOnExec = false;
+	ino_t inode = 0;
+	if (pid == thread_get_current_thread()->team->id) {
+		off_t at = _user_seek(fd, 0, SEEK_CUR);
+		if (at >= 0)
+			position = at;
+		haikuFlags = _user_fcntl(fd, F_GETFL, 0);
+		closeOnExec = _user_fcntl(fd, F_GETFD, 0) > 0;
+		struct stat st;
+		if (vfs_read_stat(fd, NULL, false, &st, false) == B_OK)
+			inode = st.st_ino;
+	} else {
+		uint32 cookie = 0;
+		fd_info info;
+		while (_kern_get_next_fd_info(pid, &cookie, &info, sizeof(info))
+				== B_OK) {
+			if (info.number == fd) {
+				haikuFlags = info.open_mode;
+				inode = info.node;
+				break;
+			}
+		}
+	}
+	if (haikuFlags < 0)
+		haikuFlags = 0;
+	uint32 flags = haikuFlags & O_ACCMODE;		// the same values on Linux
+	if ((haikuFlags & O_APPEND) != 0)
+		flags |= LX_O_APPEND;
+	if ((haikuFlags & O_NONBLOCK) != 0)
+		flags |= LX_O_NONBLOCK;
+	if (closeOnExec)
+		flags |= LX_O_CLOEXEC;
+	out.Printf("pos:\t%" B_PRIdOFF "\nflags:\t0%" B_PRIo32 "\nino:\t%"
+		B_PRIdINO "\n", position, flags, inode);
+}
+
+
 static void
 generate(const proc_node& node, proc_buffer& out)
 {
@@ -1771,6 +1827,9 @@ generate(const proc_node& node, proc_buffer& out)
 				out.Printf("0\n");
 			break;
 		}
+		case KIND_PID_FDINFO:
+			generate_fdinfo(out, node.pid, node.fd);
+			break;
 		default:
 			break;
 	}
@@ -1892,6 +1951,7 @@ list_directory(const proc_node& node, entry_list& list)
 			list.Add("cwd", LX_DT_LNK);
 			list.Add("root", LX_DT_LNK);
 			list.Add("fd", LX_DT_DIR);
+			list.Add("fdinfo", LX_DT_DIR);
 			list.Add("task", LX_DT_DIR);
 			list.Add("ns", LX_DT_DIR);
 			break;
@@ -1906,13 +1966,15 @@ list_directory(const proc_node& node, entry_list& list)
 			list.Add("uts", LX_DT_LNK);
 			break;
 		case KIND_PID_FD_DIR:
+		case KIND_PID_FDINFO_DIR:
 		{
 			uint32 cookie = 0;
 			fd_info info;
 			while (_kern_get_next_fd_info(node.pid, &cookie, &info,
 					sizeof(info)) == B_OK) {
 				snprintf(number, sizeof(number), "%d", info.number);
-				list.Add(number, LX_DT_LNK);
+				list.Add(number, node.kind == KIND_PID_FD_DIR ? LX_DT_LNK
+					: LX_DT_REG);
 			}
 			break;
 		}
@@ -2967,6 +3029,13 @@ renguin_proc_open(const char* procPath, uint64 flags)
 	if (node.kind == KIND_PID_FILE && is_userns_file(node.name)) {
 		return renguin_userns_proc_open(node.pid, node.name, flags, &st,
 			node.path);
+	}
+	// R6: another team's fdinfo, behind the ptrace read check (Linux's
+	// proc_fdinfo_access_allowed())
+	if (node.kind == KIND_PID_FDINFO
+		&& node.pid != thread_get_current_thread()->team->id
+		&& !renguin_may_read_team(node.pid)) {
+		return -LX_EACCES;
 	}
 	// R7: the team's memory, as a debugger reads and writes it
 	if ((node.kind == KIND_PID_FILE || node.kind == KIND_TASK_FILE)
