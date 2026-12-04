@@ -4,13 +4,13 @@ What the renguin personality (`src/add-ons/kernel/personalities/renguin`)
 does with each x86-64 Linux system call, as of 2026-11-21 (batch 10;
 counts and `chroot` corrected 2026-11-28; `seccomp` added 2026-11-29; `unshare` and `setns` added
 2026-11-29, batch 17 R2; `pivot_root` added 2026-12-03, R3b; the pidfd calls added 2026-12-04,
-R4). The numbers and names are
+R4; `sethostname`, `setdomainname` 2026-12-04, R4 PR B). The numbers and names are
 those of `abi/linux_syscall_names.h` (FreeBSD's `syscalls.master`,
 350 named entries, up to `map_shadow_stack`); the table comes from the dispatch in
 `syscall.cpp`. Roadmap F-27 keeps the plan; the harness's `renguin` suite
 tests what is listed as implemented (3rdparty/ce/README.md).
 
-- **Implemented** (249): handled, mostly on Haiku's own calls with Linux
+- **Implemented** (251): handled, mostly on Haiku's own calls with Linux
   structures, flags and errno values translated; event and memory
   descriptors (epoll, eventfd, timerfd, signalfd, inotify, memfd with
   seals) are Renga's own implementations (`fds.cpp`); sockets are Haiku's
@@ -21,7 +21,7 @@ tests what is listed as implemented (3rdparty/ce/README.md).
   attributes (`xattr.cpp`).
 - **Stubbed** (7): accepted without effect, or refused with a fixed error
   that Linux programs handle (in brackets).
-- **Missing** (94): -ENOSYS, logged once per program in the syslog
+- **Missing** (92): -ENOSYS, logged once per program in the syslog
   ("unimplemented Linux syscall").
 
 ## Implemented
@@ -103,6 +103,9 @@ R3b: `tmpfs`, `proc`, `devpts`, `mqueue`, `MS_MOVE`)
 `424 pidfd_send_signal`, `434 pidfd_open`, `438 pidfd_getfd` (R4, on the kernel's pidfd object
 shared with native programs; also `waitid(P_PIDFD)` and `CLONE_PIDFD`); `unshare`, `clone` and
 `setns` with `CLONE_NEWPID` (R4: PID namespaces, security model sections 4.4 and 4.5)
+`170 sethostname`, `171 setdomainname` (R4 PR B: the caller's UTS namespace; `EPERM` in the
+first); `unshare`, `clone` and `setns` with `CLONE_NEWUTS`, `CLONE_NEWIPC`, `CLONE_NEWNET`,
+`CLONE_NEWCGROUP` (R4 PR B)
 
 ## Stubbed
 
@@ -115,7 +118,7 @@ shared with native programs; also `waitid(P_PIDFD)` and `CLONE_PIDFD`); `unshare
 `78 getdents`, `101 ptrace`, `103 syslog`, `136 ustat`, `139 sysfs`, `153 vhangup`, `154 modify_ldt`
 `156 sysctl`, `159 adjtimex`, `163 acct`
 `164 settimeofday`, `167 swapon`, `168 swapoff`
-`169 reboot`, `170 sethostname`, `171 setdomainname`, `172 iopl`
+`169 reboot`, `172 iopl`
 `173 ioperm`, `175 init_module`, `176 delete_module`, `179 quotactl`
 `206 io_setup`, `207 io_destroy`, `208 io_getevents`, `209 io_submit`
 `210 io_cancel`, `212 lookup_dcookie`, `216 remap_file_pages`
@@ -144,9 +147,7 @@ shared with native programs; also `waitid(P_PIDFD)` and `CLONE_PIDFD`); `unshare
 Next, by use in the application ladder (F-27): `execveat`, `restart_syscall`; the POSIX
 message queues (`mq_*`), which Renga has natively and only need mapping; `copy_file_range` and
 `splice`/`tee` (coreutils, cat and cp fall back today); `getdents` (old ABI);
-`ptrace` (gdb, strace; a kernel addition); the network, UTS, IPC and cgroup namespace kinds for
-`unshare`/`setns` (R4 PR B; docs/design/renguin-security-model.md); `io_uring` only if F-52
-adds it.
+`ptrace` (gdb, strace; a kernel addition); `io_uring` only if F-52 adds it.
 
 ## Beyond system calls
 
