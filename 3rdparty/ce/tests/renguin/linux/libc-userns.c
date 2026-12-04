@@ -81,6 +81,10 @@
  *  proc_budget  a large /proc/self/maps opened again and again: ENOMEM once
  *               the team's 8 MiB are spent (Linux: no limit), another team
  *               still opens /proc files, and opens work after the close
+ *  maxns        (R5) bubblewrap's --disable-userns: root of a user namespace
+ *               writes 1 to /proc/sys/user/max_user_namespaces (read back
+ *               as 1); one namespace below it may be made, one more below
+ *               that is ENOSPC (the limit counts at every level up)
  */
 
 #define _GNU_SOURCE
@@ -2067,6 +2071,22 @@ child_proc_budget(void* argument)
 // #pragma mark -
 
 
+static int
+child_maxns(void* argument)
+{
+	cexpect(become_root(), 0, "a user namespace");
+	cexpect(write_file("/proc/sys/user/max_user_namespaces", "1"), 1,
+		"write 1 to max_user_namespaces");
+	char text[32];
+	read_file("/proc/sys/user/max_user_namespaces", text, sizeof(text));
+	cexpect_text(text, "1\n", "max_user_namespaces read back");
+	cexpect(do_unshare(CLONE_NEWUSER), 0, "one namespace below");
+	cexpect(do_unshare(CLONE_NEWUSER), -ENOSPC,
+		"one more below that (the limit of 1 above)");
+	return sChildFailures > 0 ? 1 : 0;
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -2206,6 +2226,10 @@ main(int argc, char** argv)
 
 	begin_part("proc_budget");
 	expect_exit(in_child(child_proc_budget, NULL), 0, "the checks");
+	end_part();
+
+	begin_part("maxns");
+	expect_exit(in_child(child_maxns, NULL), 0, "the checks");
 	end_part();
 
 	if (sFailures == 0)

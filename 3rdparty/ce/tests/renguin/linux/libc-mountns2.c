@@ -64,6 +64,19 @@
  *              with ptmx, the old root detached, pivot_root(".", "."),
  *              umount2(".", MNT_DETACH), exec of a program inside, which
  *              checks its world
+ *  bwrapreal   (R5) bubblewrap 0.12 as Flatpak and real sandboxes run it:
+ *              --ro-bind / / (the whole old root, "/oldroot/" onto
+ *              "/newroot/") and --ro-bind /bin /usr/bin over it, each bind
+ *              found as bubblewrap finds it: readlink() of
+ *              /oldroot/proc/self/fd/N for the destination, that path in
+ *              /oldroot/proc/self/mountinfo, then a read-only remount; the
+ *              old root detached, the second pivot; then /bin/sh and this
+ *              test's directory must be there, and read-only
+ *  bwrapsys    (R5) what Flatpak asks bubblewrap for /sys: a tmpfs new root
+ *              with --ro-bind /sys/block, /sys/bus, /sys/class, /sys/dev and
+ *              /sys/devices from the old root (each found through the fd
+ *              link and mountinfo, as bwrapreal), then after the pivot each
+ *              is a directory that can be read
  *  predesc     descriptors opened before unshare(): after pivot_root() and
  *              the old root's detach they still read, write and walk down
  *              (Linux's semantics; "..": Renguin-only, stays); one opened
@@ -164,11 +177,33 @@ end_part(void)
 }
 
 
+/*!	R5: a failure line also to the kernel's log (renguin_test keeps only
+	the start of a program's output), as libc-ns does
+*/
+static int sLogFd = -1;
+	// /dev/dprintf, opened at the start: after a pivot_root() there is no
+	// /dev to open it from
+
+
+static void
+log_failure(const char* text)
+{
+	if (sHost || sLogFd < 0)
+		return;
+	if (write(sLogFd, text, strlen(text)) < 0)
+		;
+}
+
+
 //! In a child: one check
 static void
 cexpect(long result, long want, const char* what)
 {
 	if (result != want) {
+		char text[700];
+		snprintf(text, sizeof(text), "libc-mountns2 FAIL %s: %s gave %ld, "
+			"want %ld\n", sPart, what, result, want);
+		log_failure(text);
 		printf("FAIL %s: %s gave %ld, want %ld\n", sPart, what, result,
 			want);
 		fflush(stdout);
@@ -1301,6 +1336,243 @@ bwrap_inside(void)
 }
 
 
+// #pragma mark - bwrapreal
+
+
+/*!	bubblewrap 0.12's readlink of /proc/self/fd/<n> (\a fd): the path as the
+	kernel names it, into \a out
+*/
+static int
+bwrap_fd_path(int fd, char* out, size_t size)
+{
+	char link[64];
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+	ssize_t length = readlink(link, out, size - 1);
+	if (length < 0)
+		return -errno;
+	out[length] = '\0';
+	return 0;
+}
+
+
+/*!	Whether /proc/self/mountinfo has a mount at \a point; the paths of the
+	mounts below it (bubblewrap's parse_mountinfo()) go to \a below (at most
+	\a maxBelow), their count to *_belowCount
+*/
+static int
+bwrap_mountinfo(const char* point, char below[][512], int maxBelow,
+	int* _belowCount)
+{
+	*_belowCount = 0;
+	FILE* file = fopen("/proc/self/mountinfo", "re");
+	if (file == NULL)
+		return -errno;
+	char line[1024];
+	int found = 0;
+	size_t length = strlen(point);
+	while (fgets(line, sizeof(line), file) != NULL) {
+		char mountPoint[512];
+		if (sscanf(line, "%*d %*d %*s %*s %511s", mountPoint) != 1)
+			continue;
+		if (strcmp(mountPoint, point) == 0)
+			found = 1;
+		else if (strncmp(mountPoint, point, length) == 0
+			&& (mountPoint[length] == '/' || strcmp(point, "/") == 0)
+			&& *_belowCount < maxBelow) {
+			snprintf(below[(*_belowCount)++], 512, "%s", mountPoint);
+		}
+	}
+	fclose(file);
+	return found;
+}
+
+
+/*!	One bind as bubblewrap 0.12's bind_mount() makes it: the destination's
+	path read from its descriptor first, the bind through the two
+	descriptors' /proc/self/fd links, the destination found in mountinfo
+	by that path, a read-only remount of it and of every mount below it (an
+	error but EACCES fails, as bubblewrap's)
+*/
+static void
+bwrap_bind(const char* source, const char* destination, const char* want)
+{
+	char what[600];
+	int destinationFd = open(destination, O_PATH | O_CLOEXEC);
+	int sourceFd = open(source, O_PATH | O_CLOEXEC);
+	snprintf(what, sizeof(what), "open(O_PATH) of %s and %s", source,
+		destination);
+	cexpect(sourceFd >= 0 && destinationFd >= 0, 1, what);
+	if (sourceFd < 0 || destinationFd < 0)
+		return;
+	char resolved[1024];
+	resolved[0] = '\0';
+	snprintf(what, sizeof(what), "readlink of the fd of %s", destination);
+	cexpect(bwrap_fd_path(destinationFd, resolved, sizeof(resolved)), 0,
+		what);
+	if (strcmp(resolved, want) != 0) {
+		char text[1200];
+		snprintf(text, sizeof(text), "libc-mountns2 FAIL %s: %s resolved to "
+			"\"%s\", want \"%s\"\n", sPart, destination, resolved, want);
+		log_failure(text);
+		printf("%s", text + strlen("libc-mountns2 "));
+		fflush(stdout);
+		sChildFailures++;
+	}
+	char sourceLink[64], destinationLink[64];
+	snprintf(sourceLink, sizeof(sourceLink), "/proc/self/fd/%d", sourceFd);
+	snprintf(destinationLink, sizeof(destinationLink), "/proc/self/fd/%d",
+		destinationFd);
+	snprintf(what, sizeof(what), "bind %s on %s by their descriptors",
+		source, destination);
+	cexpect(bind_mount(sourceLink, destinationLink, MS_REC), 0, what);
+	close(sourceFd);
+	close(destinationFd);
+
+	static char below[256][512];
+	int belowCount = 0;
+	snprintf(what, sizeof(what), "%s in mountinfo", resolved);
+	cexpect(bwrap_mountinfo(resolved, below, 256, &belowCount), 1, what);
+	snprintf(what, sizeof(what), "%s read-only", resolved);
+	cexpect(remount_keep(resolved, MS_RDONLY | MS_NOSUID), 0, what);
+	for (int i = 0; i < belowCount; i++) {
+		long result = remount_keep(below[i], MS_RDONLY | MS_NOSUID);
+		if (result != 0 && result != -EACCES) {
+			snprintf(what, sizeof(what), "%s (below) read-only", below[i]);
+			cexpect(result, 0, what);
+		}
+	}
+}
+
+
+static const char* sBwrapBase;	// bwrapreal: the base directory
+
+
+static void
+bwrapreal_inside(void)
+{
+	// bubblewrap 0.12's main() and setup_newroot(), in its order, without
+	// the PID and network namespaces (those have their own tests)
+	cexpect(enter_namespace(), 0, "unshare user and mount");
+	cexpect(call(mount(NULL, "/", NULL, MS_SILENT | MS_SLAVE | MS_REC, NULL)),
+		0, "MS_SLAVE /");
+	cexpect(call(mount("tmpfs", sBwrapBase, "tmpfs", MS_NODEV | MS_NOSUID,
+		NULL)), 0, "tmpfs base");
+	cexpect(call(chdir(sBwrapBase)), 0, "chdir base");
+	cexpect(call(mkdir("newroot", 0755)), 0, "mkdir newroot");
+	cexpect(bind_mount("newroot", "newroot", MS_MGC_VAL | MS_REC), 0,
+		"newroot a mount point");
+	cexpect(call(mkdir("oldroot", 0755)), 0, "mkdir oldroot");
+	cexpect(pivot_root_(sBwrapBase, "oldroot"), 0,
+		"pivot_root(base, oldroot)");
+	cexpect(call(chdir("/")), 0, "chdir /");
+	cexpect(call(mkdir("proc", 0755)), 0, "mkdir proc");
+	cexpect(bind_mount("oldroot/proc", "proc", MS_REC), 0, "bind proc");
+
+	// --ro-bind / /, then --ro-bind /bin /usr/bin over it
+	bwrap_bind("/oldroot/", "/newroot/", "/newroot");
+	bwrap_bind("/oldroot/bin", "/newroot/usr/bin", "/newroot/usr/bin");
+	// --dev /dev: a tmpfs, and the device files bound one by one (files
+	// through their descriptors' links)
+	cexpect(call(mount("tmpfs", "/newroot/dev", "tmpfs", MS_NOSUID | MS_NODEV,
+		"mode=0755")), 0, "tmpfs dev");
+	cexpect(write_file("/newroot/dev/null", ""), 0, "create dev/null");
+	bwrap_bind("/oldroot/dev/null", "/newroot/dev/null", "/newroot/dev/null");
+	// /dev/tty: no controlling terminal here, so an open of it fails; an
+	// O_PATH descriptor does not open it (Linux's, and R5's Renguin)
+	cexpect(write_file("/newroot/dev/tty", ""), 0, "create dev/tty");
+	bwrap_bind("/oldroot/dev/tty", "/newroot/dev/tty", "/newroot/dev/tty");
+	// Flatpak's --ro-bind /etc/hosts /etc/hosts, onto a file of a tmpfs
+	if (access("/oldroot/etc/hosts", F_OK) == 0) {
+		cexpect(call(mount("tmpfs", "/newroot/etc", "tmpfs", MS_NOSUID
+			| MS_NODEV, "mode=0755")), 0, "tmpfs etc");
+		cexpect(write_file("/newroot/etc/hosts", ""), 0, "create etc/hosts");
+		bwrap_bind("/oldroot/etc/hosts", "/newroot/etc/hosts",
+			"/newroot/etc/hosts");
+	}
+
+	// the old root goes, the second pivot
+	cexpect(call(mount("oldroot", "oldroot", NULL, MS_SILENT | MS_REC
+		| MS_PRIVATE, NULL)), 0, "oldroot private");
+	cexpect(call(umount2("oldroot", MNT_DETACH)), 0, "detach oldroot");
+	int oldRoot = open("/", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+	cexpect(oldRoot >= 0, 1, "open /");
+	cexpect(call(chdir("/newroot")), 0, "chdir newroot");
+	cexpect(pivot_root_(".", "."), 0, "pivot_root(., .)");
+	cexpect(call(fchdir(oldRoot)), 0, "fchdir old root");
+	cexpect(call(umount2(".", MNT_DETACH)), 0, "umount2(., MNT_DETACH)");
+	cexpect(call(chdir("/")), 0, "chdir /");
+	close(oldRoot);
+
+	// the whole old root, read-only, with /bin also at /usr/bin
+	cexpect(access("/bin/sh", X_OK) == 0 ? 0 : -errno, 0, "/bin/sh inside");
+	cexpect(access("/usr/bin/sh", X_OK) == 0 ? 0 : -errno, 0,
+		"/usr/bin/sh (the /bin bind) inside");
+	cexpect(access(sBase, F_OK) == 0 ? 0 : -errno, 0,
+		"this test's directory inside");
+	cexpect(write_file(P("bwrapreal-ro"), "x"), -EROFS,
+		"a write below the read-only root");
+	cexpect(access("/sys/block", F_OK) == 0 ? 0 : -errno, 0,
+		"/sys/block inside (R5: /sys in the namespace)");
+	struct stat nullStat;
+	cexpect(stat("/dev/null", &nullStat) == 0 && S_ISCHR(nullStat.st_mode), 1,
+		"/dev/null a device (the file bind)");
+	cexpect(write_file("/dev/null", "x"), 0, "a write to /dev/null");
+}
+
+
+static void
+bwrapsys_inside(void)
+{
+	cexpect(enter_namespace(), 0, "unshare user and mount");
+	cexpect(call(mount(NULL, "/", NULL, MS_SILENT | MS_SLAVE | MS_REC, NULL)),
+		0, "MS_SLAVE /");
+	cexpect(access("/sys/block", F_OK) == 0 ? 0 : -errno, 0,
+		"/sys/block in the namespace");
+	cexpect(call(mount("tmpfs", P("base"), "tmpfs", MS_NODEV | MS_NOSUID,
+		NULL)), 0, "tmpfs base");
+	cexpect(call(chdir(P("base"))), 0, "chdir base");
+	cexpect(call(mkdir("newroot", 0755)), 0, "mkdir newroot");
+	cexpect(call(mkdir("oldroot", 0755)), 0, "mkdir oldroot");
+	cexpect(pivot_root_(P("base"), "oldroot"), 0, "pivot_root(base, oldroot)");
+	cexpect(call(chdir("/")), 0, "chdir /");
+	cexpect(bind_mount("newroot", "newroot", MS_MGC_VAL | MS_REC), 0,
+		"newroot a mount point");
+	cexpect(call(mkdir("proc", 0755)), 0, "mkdir proc");
+	cexpect(bind_mount("oldroot/proc", "proc", MS_REC), 0, "bind proc");
+	cexpect(call(mkdir("/newroot/sys", 0755)), 0, "mkdir sys");
+	static const char* const kSysDirs[] = { "block", "bus", "class", "dev",
+		"devices", NULL };
+	for (int i = 0; kSysDirs[i] != NULL; i++) {
+		char source[64], destination[64];
+		snprintf(source, sizeof(source), "/oldroot/sys/%s", kSysDirs[i]);
+		snprintf(destination, sizeof(destination), "/newroot/sys/%s",
+			kSysDirs[i]);
+		cexpect(call(mkdir(destination, 0755)), 0, "mkdir a sys directory");
+		bwrap_bind(source, destination, destination);
+	}
+	cexpect(call(mount("oldroot", "oldroot", NULL, MS_SILENT | MS_REC
+		| MS_PRIVATE, NULL)), 0, "oldroot private");
+	cexpect(call(umount2("oldroot", MNT_DETACH)), 0, "detach oldroot");
+	int oldRoot = open("/", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+	cexpect(call(chdir("/newroot")), 0, "chdir newroot");
+	cexpect(pivot_root_(".", "."), 0, "pivot_root(., .)");
+	cexpect(call(fchdir(oldRoot)), 0, "fchdir old root");
+	cexpect(call(umount2(".", MNT_DETACH)), 0, "umount2(., MNT_DETACH)");
+	cexpect(call(chdir("/")), 0, "chdir /");
+	close(oldRoot);
+	for (int i = 0; kSysDirs[i] != NULL; i++) {
+		char path[64];
+		snprintf(path, sizeof(path), "/sys/%s", kSysDirs[i]);
+		DIR* dir = opendir(path);
+		char what[96];
+		snprintf(what, sizeof(what), "%s readable after the pivot", path);
+		cexpect(dir != NULL ? 0 : -errno, 0, what);
+		if (dir != NULL)
+			closedir(dir);
+	}
+}
+
+
 // #pragma mark - predesc
 
 
@@ -1762,6 +2034,8 @@ main(int argc, char** argv)
 		return bwrap_probe();
 	}
 	sHost = argc >= 2 && strcmp(argv[1], "--host") == 0;
+	if (!sHost)
+		sLogFd = open("/dev/dprintf", O_WRONLY | O_CLOEXEC);
 	for (int i = 1; i + 1 < argc; i++) {
 		if (strcmp(argv[i], "--only") == 0)
 			sOnly = argv[i + 1];
@@ -1802,6 +2076,13 @@ main(int argc, char** argv)
 		run_part("revealing", revealing_inside);
 	if (wanted("bwrap"))
 		run_part("bwrap", bwrap_inside);
+	if (wanted("bwrapreal")) {
+		sBwrapBase = P("base");
+		run_part("bwrapreal", bwrapreal_inside);
+	}
+
+	if (wanted("bwrapsys"))
+		run_part("bwrapsys", bwrapsys_inside);
 	if (wanted("predesc"))
 		run_part("predesc", predesc_inside);
 	if (wanted("noexec"))

@@ -9,9 +9,9 @@
 # in every harness image (about 12 MB to download once, 30 MB in the image).
 # It has:
 #  - Alpine's flatpak and ostree with the libraries they load (flatpak.pins,
-#    pinned by version and SHA-256 like alpine.pins). Not bubblewrap: the
-#    "linux" command puts Renga's bwrap at /usr/bin/bwrap (switch
-#    "flatpak"). /var/lib/flatpak/repo/config is written as the package's
+#    pinned by version and SHA-256 like alpine.pins), and bubblewrap (R5:
+#    Flatpak's sandbox; with the setting "flatpak_sandbox" off the "linux"
+#    command puts Renga's shim at /usr/bin/bwrap instead). /var/lib/flatpak/repo/config is written as the package's
 #    post-install script does (apk does not run here).
 #  - A local Flatpak repository at /opt/renguin-data/flatpak/repo, built here
 #    on the build host because the harness has no network:
