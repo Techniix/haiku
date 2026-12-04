@@ -830,7 +830,7 @@ describe_fd(team_id pid, int fd, char* path, size_t size)
 		}
 	}
 	// R5: a file opened with O_PATH inside a mount namespace: the path the
-	// open() resolved (renguin_ns_note_fd_path())
+	// open() resolved (renguin_install_kernel_fd_marked())
 	if (!S_ISDIR(st.st_mode) && pid == thread_get_current_thread()->team->id
 		&& renguin_ns_active() && renguin_ns_fd_path(fd, path, size)) {
 		return;
@@ -2761,7 +2761,7 @@ renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode,
 			return B_BAD_TYPE;
 		*_vnode = vnode;
 		// the flags of the mount it was opened through, when the
-		// namespace's walk opened it (renguin_mark_fd())
+		// namespace's walk opened it (renguin_install_kernel_fd_marked())
 		uint32 mountFlags = renguin_fd_mount_flags(node.fd);
 		if ((mountFlags & RENGUIN_MNT_KNOWN) != 0) {
 			*_mountFlags = mountFlags & ~(uint32)RENGUIN_MNT_KNOWN;
@@ -2976,9 +2976,14 @@ renguin_proc_open(const char* procPath, uint64 flags)
 					| ((flags & LX_O_TRUNC) != 0 ? O_TRUNC : 0)
 					| ((flags & LX_O_APPEND) != 0 ? O_APPEND : 0)
 					| ((flags & LX_O_NONBLOCK) != 0 ? O_NONBLOCK : 0);
-				fd = vfs_reopen_fd(node.fd, mode, false);
-				if (fd >= 0)
-					renguin_mark_fd(fd, mountFlags);
+				// PR #108 review, second round: the new descriptor is a
+				// kernel one, marked before it is published in the team's
+				// table (a sibling thread could otherwise give its number to
+				// another open in between)
+				int kernelFD = vfs_reopen_fd_kernel(node.fd, mode);
+				fd = kernelFD >= 0 ? renguin_install_kernel_fd_marked(
+						kernelFD, closeOnExec, mountFlags, false, NULL, -1)
+					: kernelFD;
 			}
 			if (fd == ENXIO) {
 				fd = _user_dup(node.fd);
@@ -2995,11 +3000,13 @@ renguin_proc_open(const char* procPath, uint64 flags)
 			int64 result = ns_link_object(procPath, &object, &mountFlags);
 			if (result != 0)
 				return result;
-			int fd = vfs_open_vnode_any(object,
-				O_RDONLY | (closeOnExec ? O_CLOEXEC : 0), false);
+			// PR #108 review, second round: marked before it is published
+			int kernelFD = vfs_open_vnode_any(object,
+				O_RDONLY | (closeOnExec ? O_CLOEXEC : 0), true);
 			vfs_put_vnode(object);
-			if (fd >= 0)
-				renguin_mark_fd(fd, mountFlags);
+			int fd = kernelFD >= 0 ? renguin_install_kernel_fd_marked(kernelFD,
+					closeOnExec, mountFlags, false, NULL, -1)
+				: kernelFD;
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
 		if (leads_out(node)) {

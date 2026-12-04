@@ -897,9 +897,13 @@ off).
   with no such record (opened before the namespace, or its mount gone) cannot be bound through:
   `EINVAL`, as Linux's `check_mnt()`. A bind never takes fewer restrictions than its source as it
   was reached, and a restrictive flag the source has beyond its mount's is locked in the new mount
-  (PR #108 review: before, a guessed mount could drop `MNT_LOCK_*`). **Deviation:** the recorded
-  path is the name at the open; a rename afterwards is not followed (the mount and the vnode stay
-  right).
+  (PR #108 review: before, a guessed mount could drop `MNT_LOCK_*`). The mount's flags and this
+  record go on the description while it is still a kernel descriptor, before its number is in the
+  team's table (second round of the review: marked by number afterwards, a sibling thread could
+  close that number and `dup2()` another description onto it in between, and the bind of that one
+  then used a read-write mount; `libc-mountns2 fdrace`). The same holds for a reopen through
+  `/proc/self/fd/<n>` and a devpts pty's registration. **Deviation:** the recorded path is the name
+  at the open; a rename afterwards is not followed (the mount and the vnode stay right).
 - **O_PATH.** Inside a namespace, `O_PATH` of a device, FIFO or socket is a descriptor that does not
   open it (Haiku's path-only descriptor, `vfs_open_vnode_path()`), as on Linux: opening `/dev/tty`
   with no controlling terminal is `EPERM`, a FIFO's open blocks. Only `stat` works on it; `read`,
@@ -1091,8 +1095,11 @@ Linux programs (native programs are not filtered: below).
   `connect()` succeeds; Renguin refuses both at once, which only tells the caller earlier. Two
   namespaces cannot bind the same port (one stack: `EADDRINUSE`), nor a namespace a port the host
   uses. When the table is full a new port is not entered, so the namespace's own peers cannot reach
-  it (fails closed, a syslog line); a namespace has at most 128 entries of the 512, and a namespace
-  that ends takes its entries with it, so that one later given its inode number finds none. An
+  it (fails closed, a syslog line); a namespace has at most 1024 entries of the 4096 (room for
+  browsers and servers), and a namespace that ends takes its entries with it, so that one later
+  given its inode number finds none. A port is entered from one lookup of the descriptor (taken
+  into the kernel's table), so a sibling's `dup2()` cannot pair one socket's port with another's
+  lifetime. An
   entry is (namespace, address family, protocol, port): Haiku's stack keeps a port space per family
   (PR #108 review: without the family, binding `[::1]:P` inside opened the host's `127.0.0.1:P`).
   Native programs are not filtered.

@@ -127,6 +127,8 @@ bool		vfs_vnode_is_write_sealed(struct vnode *vnode);
 int			vfs_reopen_fd(int fd, int openMode, bool kernel);
 				// Renga: Linux's open("/proc/self/fd/N"): a new open file
 				// description for the file or directory behind FD "fd"
+int			vfs_reopen_fd_kernel(int fd, int openMode);
+				// Renga: the same, the new descriptor in the kernel's table
 status_t	vfs_native_proc_open(const char* path, int openMode,
 				int* _fd);
 				// Renga: /dev/fd/N and /proc for native teams; B_OK if
@@ -337,6 +339,11 @@ status_t	socket_getsockname_kernel(int socket, struct sockaddr *address,
 				socklen_t *_addressLength);
 status_t	socket_getsockopt_kernel(int socket, int level, int option,
 				void *value, socklen_t *_length);
+status_t	socket_getsockname_kernel_fd(int socket,
+				struct sockaddr *address, socklen_t *_addressLength);
+status_t	socket_getsockopt_kernel_fd(int socket, int level, int option,
+				void *value, socklen_t *_length);
+				// Renga: the same, of a kernel descriptor
 status_t	_user_getsockopt(int socket, int level, int option, void *value,
 				socklen_t *_length);
 status_t	_user_setsockopt(int socket, int level, int option,

@@ -2727,7 +2727,7 @@ proc_object(ns_table* table, const char* procPath, struct vnode** _vnode,
 		// R5: a file through /proc/self/fd/<n> (bubblewrap's binds of
 		// /dev/null and the like): a file has no ".." to find its mount
 		// by; the mount its open() resolved through, kept with the open
-		// file description (renguin_ns_note_fd_path()). Its flags come
+		// file description (renguin_install_kernel_fd_marked()). Its flags come
 		// from the descriptor (exact), and bind_mount() keeps, and locks,
 		// any restrictive flag the source has beyond its mount's.
 		int fd = renguin_proc_fd_of(procPath);
@@ -3078,6 +3078,49 @@ renguin_install_kernel_fd(int kernelFD, bool closeOnExec)
 }
 
 
+/*!	PR #108 review, second round: renguin_install_kernel_fd() with the
+	open's marks applied to the descriptor before it is published in the
+	team's table: its mount's flags (renguin_fd_mount_flags()) and, with
+	\a record, the mount and the namespace path (\a path, NULL: none) its
+	open resolved. The kernel's table is the calling thread's team's too,
+	but only this call knows \a kernelFD's number before it is closed.
+*/
+static void mark_descriptor(file_descriptor* descriptor,
+	uint32 mountFlags);
+static void note_descriptor(file_descriptor* descriptor, const char* path,
+	int32 mountID);
+
+
+static status_t
+mark_kernel_fd(int kernelFD, uint32 mountFlags, bool record,
+	const char* path, int32 mountID)
+{
+	file_descriptor* descriptor = get_fd(get_current_io_context(true),
+		kernelFD);
+	if (descriptor == NULL)
+		return B_FILE_ERROR;
+	mark_descriptor(descriptor, mountFlags);
+	if (record)
+		note_descriptor(descriptor, path, mountID);
+	put_fd(descriptor);
+	return B_OK;
+}
+
+
+int
+renguin_install_kernel_fd_marked(int kernelFD, bool closeOnExec,
+	uint32 mountFlags, bool record, const char* path, int32 mountID)
+{
+	status_t status = mark_kernel_fd(kernelFD, mountFlags, record, path,
+		mountID);
+	if (status != B_OK) {
+		_kern_close(kernelFD);
+		return status;
+	}
+	return renguin_install_kernel_fd(kernelFD, closeOnExec);
+}
+
+
 // #pragma mark - R5: the mounts and paths of descriptors of files
 
 
@@ -3097,8 +3140,14 @@ struct fd_record {
 };
 
 
-void
-renguin_ns_note_fd_path(int fd, const char* path, int32 mountID)
+/*!	PR #108 review, second round: on \a descriptor itself, before it is
+	published in the team's table (renguin_install_kernel_fd_marked()):
+	once a descriptor number is in the table, sibling threads can close it
+	and give the number to another open, so a note made by number could
+	land on another open file description.
+*/
+static void
+note_descriptor(file_descriptor* descriptor, const char* path, int32 mountID)
 {
 	size_t length = path != NULL && path[0] == '/' ? strlen(path) : 0;
 	fd_record* record = (fd_record*)malloc(sizeof(fd_record) + length);
@@ -3107,16 +3156,10 @@ renguin_ns_note_fd_path(int fd, const char* path, int32 mountID)
 	record->mount_id = mountID;
 	memcpy(record->path, path != NULL ? path : "", length);
 	record->path[length] = '\0';
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
-	if (descriptor == NULL) {
-		free(record);
-		return;
-	}
 	if (atomic_pointer_test_and_set(&descriptor->personality_record,
 			(void*)record, (void*)NULL) != NULL) {
-		free(record);		// noted already (another thread's dup)
+		free(record);
 	}
-	put_fd(descriptor);
 }
 
 
@@ -3174,9 +3217,9 @@ renguin_fd_mount_flags(int fd)
 }
 
 
-//! Marks the calling team's descriptor \a fd with the mount's flags.
-void
-renguin_mark_fd(int fd, uint32 mountFlags)
+//! Marks \a descriptor (not yet published) with the mount's flags.
+static void
+mark_descriptor(file_descriptor* descriptor, uint32 mountFlags)
 {
 	int32 bits = 0;
 	if ((mountFlags & (RENGUIN_MNT_RDONLY | RENGUIN_MNT_NOCREATE))
@@ -3193,11 +3236,7 @@ renguin_mark_fd(int fd, uint32 mountFlags)
 		bits |= RENGUIN_FD_MNT_NODEV;
 	// R3b: opened through a namespace's walk, even with none of the flags
 	bits |= RENGUIN_FD_MNT_KNOWN;
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
-	if (descriptor == NULL)
-		return;
 	atomic_or(&descriptor->open_mode, bits);
-	put_fd(descriptor);
 }
 
 
@@ -3448,7 +3487,8 @@ renguin_ns_getcwd(char* buffer, size_t size)
 	table (its view, first_table()). \a resolve is RENGUIN_NS_* walk
 	flags from RESOLVE_*. Read-only mounts refuse writing opens of files,
 	O_TRUNC and the creation of a name (EROFS); nodev ones the opening of
-	devices (EACCES). The descriptor keeps the mount's flags (renguin_mark_fd()).
+	devices (EACCES). The descriptor keeps the mount's flags
+	(renguin_install_kernel_fd_marked(), before it is published).
 */
 int64
 renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
@@ -3466,7 +3506,7 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 	if (create)
 		walkFlags |= RENGUIN_NS_CREATE;
 	if (pathOnly)
-		walkFlags |= RENGUIN_NS_PATH;	// R5: renguin_ns_note_fd_path()
+		walkFlags |= RENGUIN_NS_PATH;	// R5: the descriptor's record
 	if ((flags & LX_O_NOFOLLOW) == 0 && !exclusive)
 		walkFlags |= RENGUIN_NS_FOLLOW;
 
@@ -3525,12 +3565,10 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 				continue;		// made meanwhile: open what is there now
 			if (kernelFD < 0)
 				return renguin_encode(kernelFD);
-			int fd = renguin_install_kernel_fd(kernelFD, closeOnExec);
-			if (fd >= 0) {
-				renguin_mark_fd(fd, found.dir_flags);
-				// PR #108 review: a new file's mount is its directory's
-				renguin_ns_note_fd_path(fd, NULL, found.dir_mount_id);
-			}
+			// PR #108 review: a new file's mount is its directory's; the
+			// marks go on the descriptor before it is published
+			int fd = renguin_install_kernel_fd_marked(kernelFD, closeOnExec,
+				found.dir_flags, true, NULL, found.dir_mount_id);
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
 
@@ -3574,26 +3612,33 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 		// /dev/tty through such a descriptor). A regular file's O_PATH stays
 		// the read-only open it was (programs read through it; Linux would
 		// say EBADF).
-		int fd = pathOnly && special
-			? vfs_open_vnode_path(found.vnode, haikuFlags, false)
-			: vfs_open_vnode_any(found.vnode, haikuFlags, false);
-		if (fd < 0)
-			return renguin_encode(fd);
-		renguin_mark_fd(fd, found.flags);
-		// R5, PR #108 review: every file's mount, and an O_PATH one's path
-		if (!S_ISDIR(st.st_mode)) {
-			renguin_ns_note_fd_path(fd, pathOnly ? found.path : NULL,
-				found.mount_id);
-		}
-		if (found.devpts != NULL && !pathOnly) {
-			// R3b: a pty of this devpts instance (its ptmx)
-			int64 number = renguin_devpts_register(found.devpts, fd);
+		// PR #108 review, second round: a kernel descriptor, marked (its
+		// mount's flags; for a file, R5: its mount and, for O_PATH, its
+		// path) before it is published in the team's table
+		int kernelFD = pathOnly && special
+			? vfs_open_vnode_path(found.vnode, haikuFlags, true)
+			: vfs_open_vnode_any(found.vnode, haikuFlags, true);
+		if (kernelFD < 0)
+			return renguin_encode(kernelFD);
+		status_t marked = mark_kernel_fd(kernelFD, found.flags,
+			!S_ISDIR(st.st_mode), pathOnly ? found.path : NULL,
+			found.mount_id);
+		if (marked == B_OK && found.devpts != NULL && !pathOnly) {
+			// R3b: a pty of this devpts instance (its ptmx); also before
+			// the descriptor is published (second round of the review)
+			int64 number = renguin_devpts_register(found.devpts, kernelFD,
+				true);
 			if (number < 0) {
-				_user_close(fd);
+				_kern_close(kernelFD);
 				return number;
 			}
 		}
-		return fd;
+		if (marked != B_OK) {
+			_kern_close(kernelFD);
+			return renguin_encode(marked);
+		}
+		int fd = renguin_install_kernel_fd(kernelFD, closeOnExec);
+		return fd >= 0 ? fd : renguin_encode(fd);
 	}
 	return -LX_EEXIST;
 }

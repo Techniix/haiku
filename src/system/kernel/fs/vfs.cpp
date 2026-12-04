@@ -2384,7 +2384,10 @@ disconnect_mount_or_vnode_fds(struct fs_mount* mount,
 
 			// if this descriptor points at this mount, we
 			// need to disconnect it to be able to unmount
-			struct vnode* vnode = fd_vnode(descriptor);
+			// (Renga, PR #108 review: a path descriptor's vnode too, which
+			// fd_vnode() keeps to itself; its u.mount is not a mount)
+			struct vnode* vnode = descriptor->ops == &sPathOps
+				? descriptor->u.vnode : fd_vnode(descriptor);
 			if (vnodeToDisconnect != NULL) {
 				if (vnode == vnodeToDisconnect)
 					disconnect_fd(descriptor);
@@ -9861,8 +9864,8 @@ _user_open_entry_ref(dev_t device, ino_t inode, const char* userName,
 	them), as on Linux; seals stay with the file. Only file and directory
 	descriptors can be reopened (sockets and others: ENXIO, as Linux).
 */
-int
-vfs_reopen_fd(int fd, int openMode, bool kernel)
+static int
+reopen_fd(int fd, int openMode, bool kernel, bool newKernel)
 {
 	struct file_descriptor* descriptor
 		= get_fd(get_current_io_context(kernel), fd);
@@ -9890,10 +9893,10 @@ vfs_reopen_fd(int fd, int openMode, bool kernel)
 	inc_vnode_ref_count(vnode);
 	int newFD;
 	if (isDirectory || S_ISDIR(vnode->Type())) {
-		newFD = open_dir_vnode(vnode, kernel);
+		newFD = open_dir_vnode(vnode, newKernel);
 		if (newFD >= 0 && (openMode & O_CLOEXEC) == 0) {
 			// open_dir_vnode() always sets close-on-exec
-			io_context* context = get_current_io_context(kernel);
+			io_context* context = get_current_io_context(newKernel);
 			rw_lock_write_lock(&context->lock);
 			fd_set_close_on_exec(context, newFD, false);
 			rw_lock_write_unlock(&context->lock);
@@ -9901,11 +9904,30 @@ vfs_reopen_fd(int fd, int openMode, bool kernel)
 	} else {
 		newFD = open_vnode(vnode,
 			openMode & ~(O_CREAT | O_EXCL | O_NOFOLLOW | O_NOTRAVERSE),
-			kernel);
+			newKernel);
 	}
 	if (newFD < 0)
 		put_vnode(vnode);
 	return newFD;
+}
+
+
+int
+vfs_reopen_fd(int fd, int openMode, bool kernel)
+{
+	return reopen_fd(fd, openMode, kernel, kernel);
+}
+
+
+/*!	vfs_reopen_fd() of the calling team's \a fd, the new descriptor in the
+	kernel's table: a personality marks it before it publishes it in the
+	team's (Renguin, PR #108 review: a number in the team's table can be
+	given to another open by a sibling thread at any time).
+*/
+int
+vfs_reopen_fd_kernel(int fd, int openMode)
+{
+	return reopen_fd(fd, openMode, false, true);
 }
 
 

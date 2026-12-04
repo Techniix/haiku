@@ -807,7 +807,10 @@ int			renguin_ns_dir_fd(const struct renguin_ns_path* result);
 int			renguin_ns_node_fd(struct vnode* vnode);
 	// a kernel descriptor of a file or directory (read-only)
 uint32		renguin_fd_mount_flags(int fd);
-void		renguin_mark_fd(int fd, uint32 mountFlags);
+int			renguin_install_kernel_fd_marked(int kernelFD, bool closeOnExec,
+				uint32 mountFlags, bool record, const char* path,
+				int32 mountID);
+	// PR #108 review: marks put on the descriptor before it is published
 	// keeps RENGUIN_MNT_* in the descriptor (RENGUIN_FD_MNT_*)
 	// RENGUIN_MNT_* of the mount a descriptor of the calling team was
 	// opened through (0: none known)
@@ -985,8 +988,6 @@ status_t	renguin_ns_set_cwd(int fd, uint32 mountFlags);
 	// directory (_user_setcwd()), with \a mountFlags recorded beside it
 int64		renguin_ns_getcwd(char* buffer, size_t size);
 	// getcwd() inside a namespace: the length with the NUL, or -errno
-void		renguin_ns_note_fd_path(int fd, const char* path,
-				int32 mountID);
 bool		renguin_ns_fd_path(int fd, char* buffer, size_t size);
 int			renguin_proc_fd_of(const char* procPath);
 void		renguin_netns_ports_purge(uint32 namespaceInode);
@@ -1048,11 +1049,12 @@ status_t	renguin_devpts_lookup(struct renguin_fs_instance* instance,
 				const char* name, struct vnode** _vnode, bool* _isPtmx);
 	// "ptmx" or a pty number of the instance: Haiku's device vnode
 int64		renguin_devpts_register(struct renguin_fs_instance* instance,
-				int fd);
+				int fd, bool kernel);
 	// the master \a fd, just opened through the instance's ptmx: its number
 bool		renguin_devpts_number(int32 haikuIndex, uint32* _number);
 	// TIOCGPTN: the number a devpts instance gave Haiku's pty
 status_t	renguin_tty_index(int fd, int32* _index);
+status_t	renguin_tty_index_kernel(int kernelFD, int32* _index);
 	// tty.cpp: Haiku's pty index of a pty descriptor
 
 // syscall.cpp

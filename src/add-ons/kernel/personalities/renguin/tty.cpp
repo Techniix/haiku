@@ -245,6 +245,15 @@ renguin_tty_index(int fd, int32* _index)
 }
 
 
+//! renguin_tty_index() of a kernel descriptor (PR #108 review)
+status_t
+renguin_tty_index_kernel(int kernelFD, int32* _index)
+{
+	return _kern_ioctl(kernelFD, B_IOCTL_GET_TTY_INDEX, _index,
+		sizeof(int32));
+}
+
+
 static int64
 tty_status(status_t status)
 {
