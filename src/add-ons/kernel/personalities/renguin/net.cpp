@@ -354,6 +354,10 @@ struct linux_ifconf {
 // Netlink (linux/netlink.h, linux/rtnetlink.h, linux/if_link.h,
 // linux/if_addr.h).
 #define LX_NETLINK_ROUTE	0
+#define LX_NETLINK_KOBJECT_UEVENT	15
+#define LX_SOL_NETLINK		270
+#define LX_NETLINK_ADD_MEMBERSHIP	1
+#define LX_NETLINK_DROP_MEMBERSHIP	2
 
 struct linux_nlmsghdr {
 	uint32	nlmsg_len;
@@ -795,6 +799,7 @@ struct NetlinkSocket {
 	int					kernelFD;
 	uint32				portID;
 	int					protocol;
+	uint32				groups;		// R8: NETLINK_KOBJECT_UEVENT groups
 };
 
 static const int kMaxNetlinkSockets = 64;
@@ -855,7 +860,7 @@ is_netlink(int fd)
 static int64
 netlink_socket(int protocol, uint64 flags)
 {
-	if (protocol != LX_NETLINK_ROUTE)
+	if (protocol != LX_NETLINK_ROUTE && protocol != LX_NETLINK_KOBJECT_UEVENT)
 		return -LX_EPROTONOSUPPORT;
 
 	int fds[2];
@@ -906,6 +911,7 @@ netlink_socket(int protocol, uint64 flags)
 		socket.kernelFD = fds[1];
 		socket.portID = 0;
 		socket.protocol = protocol;
+		socket.groups = 0;
 		TRACE("netlink socket %d (kernel %d)\n", fd, fds[1]);
 		return fd;
 	}
@@ -1540,6 +1546,11 @@ netlink_routes(NetlinkWriter& writer, const linux_nlmsghdr* request,
 static void
 netlink_handle(NetlinkSocket* socket, const uint8* data, size_t length)
 {
+	if (socket->protocol == LX_NETLINK_KOBJECT_UEVENT) {
+		// R8: what a program sends on a uevent socket (a device manager's
+		// rebroadcast) goes nowhere; only Renguin's own uevents are sent
+		return;
+	}
 	while (length >= sizeof(linux_nlmsghdr)) {
 		const linux_nlmsghdr* request = (const linux_nlmsghdr*)data;
 		if (request->nlmsg_len < sizeof(linux_nlmsghdr)
@@ -1707,6 +1718,60 @@ netlink_name_out(NetlinkSocket* socket, uint64 userAddress, uint64 userLength,
 		return -LX_EFAULT;
 	}
 	return 0;
+}
+
+
+// #pragma mark - uevents (R8)
+
+
+/*!	Sends one uevent datagram to every NETLINK_KOBJECT_UEVENT socket in
+	\a group (a bit, 1 << (n - 1)). Called from sysfs.cpp's uevent thread,
+	a kernel thread: the kernel ends are the kernel team's descriptors, and
+	the credentials a receiver gets (SO_PASSCRED) are the kernel's, uid 0.
+	A socket whose queue is full loses the message (Linux: ENOBUFS).
+*/
+void
+renguin_uevent_broadcast(uint32 group, const void* data, size_t length)
+{
+	if (atomic_get(&sNetlinkCount) == 0)
+		return;
+	MutexLocker locker(sNetlinkLock);
+	netlink_collect_locked();
+	for (int i = 0; i < kMaxNetlinkSockets; i++) {
+		NetlinkSocket& socket = sNetlinkSockets[i];
+		if (socket.user == NULL
+			|| socket.protocol != LX_NETLINK_KOBJECT_UEVENT
+			|| (socket.groups & group) == 0) {
+			continue;
+		}
+		kernel_send(socket.kernelFD, data, length);
+	}
+}
+
+
+/*!	R8: the interfaces as Linux programs see them, for /sys/class/net. */
+int32
+renguin_net_interface_list(renguin_net_interface* list, int32 maxCount)
+{
+	NetInterface interfaces[kMaxInterfaces];
+	int count = collect_interfaces(interfaces, kMaxInterfaces);
+	if (count < 0)
+		return 0;
+	int32 result = 0;
+	for (int i = 0; i < count && result < maxCount; i++) {
+		renguin_net_interface& out = list[result++];
+		memset(&out, 0, sizeof(out));
+		out.index = interfaces[i].index;
+		strlcpy(out.name, interfaces[i].name, sizeof(out.name));
+		out.flags = interfaces[i].flags;
+		out.mtu = interfaces[i].mtu;
+		out.type = interfaces[i].type;
+		out.address_length = min_c(interfaces[i].hardwareLength,
+			sizeof(out.address));
+		memcpy(out.address, interfaces[i].hardwareAddress,
+			out.address_length);
+	}
+	return result;
 }
 
 
@@ -2043,6 +2108,11 @@ renguin_sys_bind(int fd, uint64 address, uint64 length)
 		else {
 			netlink->portID = local.nl_pid != 0 ? local.nl_pid
 				: (uint32)thread_get_current_thread()->team->id;
+			if (netlink->protocol == LX_NETLINK_KOBJECT_UEVENT) {
+				netlink->groups = local.nl_groups;
+				if (netlink->groups != 0)
+					renguin_uevent_start();
+			}
 		}
 		mutex_unlock(&sNetlinkLock);
 		return result;
@@ -2684,6 +2754,15 @@ do_recvmsg(int fd, uint64 userLinuxMessage, linux_msghdr& message,
 			linux_sockaddr_nl kernel;
 			memset(&kernel, 0, sizeof(kernel));
 			kernel.nl_family = LX_AF_NETLINK;
+			// R8: a uevent comes from the kernel (port 0) to a group:
+			// libudev-zero and systemd's libudev drop messages that name
+			// none. A socket in several groups is told the lowest one.
+			NetlinkSocket* socket = netlink_lookup(fd);
+			if (socket != NULL) {
+				if (socket->protocol == LX_NETLINK_KOBJECT_UEVENT)
+					kernel.nl_groups = socket->groups & (~socket->groups + 1);
+				mutex_unlock(&sNetlinkLock);
+			}
 			uint32 copy = min_c(message.msg_namelen, sizeof(kernel));
 			if (renguin_copy_out(message.msg_name, &kernel, copy) != B_OK)
 				return -LX_EFAULT;
@@ -3082,10 +3161,39 @@ renguin_sys_setsockopt(int fd, int64 level, int64 option, uint64 value,
 {
 	TRACE("setsockopt(%d, %" B_PRId64 ", %" B_PRId64 ")\n", fd, level,
 		option);
-	if (is_netlink(fd)) {
-		// SO_RCVBUF, NETLINK_EXT_ACK, NETLINK_GET_STRICT_CHK, group
-		// membership...: accepted.
-		return 0;
+	NetlinkSocket* netlink = netlink_lookup(fd);
+	if (netlink != NULL) {
+		// SO_RCVBUF, NETLINK_EXT_ACK, NETLINK_GET_STRICT_CHK, socket
+		// filters...: accepted. R8: group membership of uevent sockets,
+		// and SO_PASSCRED (systemd's libudev wants the sender's
+		// credentials with every uevent: uid 0, the kernel).
+		bool uevent = netlink->protocol == LX_NETLINK_KOBJECT_UEVENT;
+		int64 result = 0;
+		if (uevent && level == LX_SOL_NETLINK
+			&& (option == LX_NETLINK_ADD_MEMBERSHIP
+				|| option == LX_NETLINK_DROP_MEMBERSHIP)) {
+			uint32 group;
+			if (length < sizeof(group)
+				|| renguin_copy_in(&group, value, sizeof(group)) != B_OK) {
+				result = -LX_EINVAL;
+			} else if (group >= 1 && group <= 32) {
+				if (option == LX_NETLINK_ADD_MEMBERSHIP)
+					netlink->groups |= 1u << (group - 1);
+				else
+					netlink->groups &= ~(1u << (group - 1));
+			}
+		}
+		bool start = uevent && netlink->groups != 0;
+		mutex_unlock(&sNetlinkLock);
+		if (start)
+			renguin_uevent_start();
+		if (result == 0 && level == LX_SOL_SOCKET && option == LX_SO_PASSCRED
+			&& length >= sizeof(int32)) {
+			result = renguin_encode(_user_setsockopt(fd, SOL_SOCKET,
+				SO_PASSCRED_PRIVATE, (const void*)(addr_t)value,
+				sizeof(int32)));
+		}
+		return result;
 	}
 
 	if (level == LX_SOL_SOCKET && option == LX_SO_PASSCRED) {

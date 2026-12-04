@@ -155,11 +155,14 @@ resolve_walk(const char* linuxPath, uint32 flags, char* hostPath,
 		// /proc is generated (procfs.cpp), not looked up on disk: hand the
 		// rest of the path back for the caller to pass there. This is how
 		// a link such as /etc/mtab -> ../proc/self/mounts reaches it.
-		if (resolvedLength == 0 && componentLength == 4
-			&& memcmp(component, "proc", 4) == 0) {
+		// R8: so is /sys (sysfs.cpp, through procfs.cpp's hooks).
+		if (resolvedLength == 0 && ((componentLength == 4
+				&& memcmp(component, "proc", 4) == 0)
+			|| (componentLength == 3 && memcmp(component, "sys", 3) == 0))) {
+			const char* top = componentLength == 4 ? "/proc" : "/sys";
 			int written = *rest != '\0'
-				? snprintf(hostPath, hostPathSize, "/proc/%s", rest)
-				: snprintf(hostPath, hostPathSize, "/proc");
+				? snprintf(hostPath, hostPathSize, "%s/%s", top, rest)
+				: snprintf(hostPath, hostPathSize, "%s", top);
 			if (written < 0 || (size_t)written >= hostPathSize)
 				return B_NAME_TOO_LONG;
 			return RENGUIN_STATUS_IN_PROC;

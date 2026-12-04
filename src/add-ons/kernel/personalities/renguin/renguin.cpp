@@ -36,6 +36,7 @@ std_ops(int32 op, ...)
 			return B_OK;
 		}
 		case B_MODULE_UNINIT:
+			renguin_sysfs_uninit();
 			renguin_fs_instances_uninit();
 			renguin_futex_uninit();
 			return B_OK;
