@@ -291,6 +291,24 @@ shm_fits(int32 id, int flags, void* cookie)
 }
 
 
+//! The size of shared memory segment \a id (IPC_STAT), or 0
+static uint64
+shm_segment_size(int32 id)
+{
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	uint64 user = renguin_scratch_alloc(&scratch, sizeof(shmid_ds));
+	if (user == 0 || _user_xsi_shmctl(id, IPC_STAT, (shmid_ds*)(addr_t)user)
+			!= B_OK) {
+		return 0;
+	}
+	shmid_ds stat;
+	if (user_memcpy(&stat, (void*)(addr_t)user, sizeof(stat)) != B_OK)
+		return 0;
+	return stat.shm_segsz;
+}
+
+
 static int64
 sem_fits(int32 id, int flags, void* cookie)
 {
@@ -349,6 +367,18 @@ renguin_sys_shmat(uint64 id, uint64 address, uint64 flags)
 	if ((flags & LX_SHM_REMAP) != 0 && address == 0)
 		return -LX_EINVAL;
 	CHECK_IPC_ID(RENGUIN_IPC_SHM, id, NULL);
+	// fix/scratch-window-hardening: not into the kernel-only window (an
+	// exact address may land in its reservation); EINVAL, as Linux for an
+	// address it cannot attach at. PR #102 review, finding 4: the whole
+	// segment, not only its first page (its size from IPC_STAT; a page if
+	// that fails, and the attach then fails too)
+	if (address != 0) {
+		uint64 size = shm_segment_size((int32)id);
+		if (renguin_in_scratch_window(ROUNDDOWN(address, B_PAGE_SIZE),
+				size != 0 ? PAGE_ALIGN(size) : B_PAGE_SIZE)) {
+			return -LX_EINVAL;
+		}
+	}
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
 	uint64 userAddress = renguin_scratch_alloc(&scratch, sizeof(void*));

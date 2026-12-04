@@ -2888,6 +2888,53 @@ control_to_linux(uint64 haikuControl, socklen_t haikuLength, uint64 control,
 }
 
 
+/*!	fix/scratch-window-hardening: a program's message names memory in the
+	kernel-only window (its name, control data, iovec array or a buffer of
+	it): EFAULT. The kernel reads the iovec array and fills the buffers
+	itself, during a call that uses scratch space.
+	PR #102 review, finding 2: the array is read once, checked, and put
+	into \a scratch (at most IOV_MAX entries, 16 KiB); msg_iov points at
+	that copy, so that another thread cannot change an entry between the
+	check and the kernel's read. do_sendmsg()/do_recvmsg() continue below
+	it in the same scratch space.
+*/
+static int64
+prepare_message(linux_msghdr& message, renguin_scratch* scratch)
+{
+	if ((message.msg_name != 0
+			&& renguin_in_scratch_window(message.msg_name,
+				message.msg_namelen))
+		|| (message.msg_control != 0
+			&& renguin_in_scratch_window(message.msg_control,
+				message.msg_controllen))) {
+		return -LX_EFAULT;
+	}
+	if (message.msg_iovlen == 0 || message.msg_iovlen > IOV_MAX)
+		return 0;		// none, or EMSGSIZE from do_sendmsg()/do_recvmsg()
+	const size_t size = message.msg_iovlen * sizeof(linux_iovec);
+	if (renguin_in_scratch_window(message.msg_iov, size))
+		return -LX_EFAULT;
+	linux_iovec* vectors = (linux_iovec*)malloc(size);
+	if (vectors == NULL)
+		return -LX_ENOMEM;
+	MemoryDeleter vectorsDeleter(vectors);
+	if (renguin_copy_in(vectors, message.msg_iov, size) != B_OK)
+		return -LX_EFAULT;
+	for (uint64 i = 0; i < message.msg_iovlen; i++) {
+		if (vectors[i].iov_len != 0
+			&& renguin_in_scratch_window(vectors[i].iov_base,
+				vectors[i].iov_len)) {
+			return -LX_EFAULT;
+		}
+	}
+	uint64 copy = renguin_scratch_put(scratch, vectors, size);
+	if (copy == 0)
+		return -LX_EFAULT;
+	message.msg_iov = copy;
+	return 0;
+}
+
+
 static int64
 do_sendmsg(int fd, const linux_msghdr& message, uint64 flags,
 	renguin_scratch* callerScratch)
@@ -3154,7 +3201,12 @@ renguin_sys_sendmsg(int fd, uint64 userMessage, uint64 flags)
 	linux_msghdr message;
 	if (renguin_copy_in(&message, userMessage, sizeof(message)) != B_OK)
 		return -LX_EFAULT;
-	return do_sendmsg(fd, message, flags, NULL);
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	int64 windowError = prepare_message(message, &scratch);
+	if (windowError != 0)
+		return windowError;
+	return do_sendmsg(fd, message, flags, &scratch);
 }
 
 
@@ -3164,7 +3216,12 @@ renguin_sys_recvmsg(int fd, uint64 userMessage, uint64 flags)
 	linux_msghdr message;
 	if (renguin_copy_in(&message, userMessage, sizeof(message)) != B_OK)
 		return -LX_EFAULT;
-	return do_recvmsg(fd, userMessage, message, flags, NULL);
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	int64 windowError = prepare_message(message, &scratch);
+	if (windowError != 0)
+		return windowError;
+	return do_recvmsg(fd, userMessage, message, flags, &scratch);
 }
 
 
@@ -3266,7 +3323,11 @@ renguin_sys_sendmmsg(int fd, uint64 vector, uint64 count, uint64 flags)
 		linux_msghdr message;
 		if (renguin_copy_in(&message, entry, sizeof(message)) != B_OK)
 			return sent > 0 ? (int64)sent : -LX_EFAULT;
-		int64 result = do_sendmsg(fd, message, flags, NULL);
+		renguin_scratch scratch;
+		renguin_scratch_init(&scratch);
+		int64 result = prepare_message(message, &scratch);
+		if (result == 0)
+			result = do_sendmsg(fd, message, flags, &scratch);
 		if (result < 0)
 			return sent > 0 ? (int64)sent : result;
 		uint32 length = (uint32)result;
@@ -3302,7 +3363,13 @@ renguin_sys_recvmmsg(int fd, uint64 vector, uint64 count, uint64 flags,
 		uint64 messageFlags = flags & ~(uint64)LX_MSG_WAITFORONE;
 		if (received > 0 && (flags & LX_MSG_WAITFORONE) != 0)
 			messageFlags |= LX_MSG_DONTWAIT;
-		int64 result = do_recvmsg(fd, entry, message, messageFlags, NULL);
+		renguin_scratch scratch;
+		renguin_scratch_init(&scratch);
+		int64 result = prepare_message(message, &scratch);
+		if (result == 0) {
+			result = do_recvmsg(fd, entry, message, messageFlags,
+				&scratch);
+		}
 		if (result < 0)
 			return received > 0 ? (int64)received : result;
 		uint32 length = (uint32)result;
