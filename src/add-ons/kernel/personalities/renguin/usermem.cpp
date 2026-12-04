@@ -76,9 +76,9 @@ static const size_t kScratchAreaSize = 128 * 1024;
 static const size_t kScratchWindowSize = 4UL * 1024 * 1024 * 1024;
 static const addr_t kScratchWindowBase = 0x7a0000000000UL;
 static const int32 kScratchSlots = kScratchWindowSize / kScratchAreaSize - 1;
-	// the last slot stays reserved and empty: its last page is the address
-	// renguin_syscall() puts in place of a program argument that points into
-	// the window (renguin_scratch_window_poison())
+	// the last slot stays reserved, never an area: its last page is the
+	// address renguin_syscall() puts in place of a program argument that
+	// points into the window (renguin_scratch_window_poison())
 const char* const kRenguinScratchName = "renguin scratch";
 
 static mutex sScratchLock = MUTEX_INITIALIZER("renguin scratch");
@@ -132,10 +132,35 @@ renguin_in_scratch_window(uint64 address, uint64 size)
 }
 
 
-/*!	An address of the calling team's window that nothing is ever mapped at
-	(the last page of the last slot, never used): any copy to or from it
-	fails (vm.cpp refuses the window outside the thread's own area), so a
-	call given it fails with EFAULT, as with any unmapped user address.
+static addr_t scratch_window(Team* team);
+
+
+/*!	PR #102 review, finding 1: the calling Linux team's window, reserved
+	now if it has none yet (once per program: exec clears it). Called by
+	renguin_syscall() before it rewrites the arguments: the window used to
+	be reserved inside the first call that needed scratch space, after the
+	arguments were looked at, so that call's pointers into the new window
+	(predictable without ASLR) were not rewritten. False if there is no
+	window (no team data, or no address space left).
+*/
+bool
+renguin_scratch_window_ensure(void)
+{
+	Thread* thread = thread_get_current_thread();
+	if (thread->team->kernel_only_base != 0)
+		return true;
+	if (renguin_current_team() == NULL)
+		return false;
+	MutexLocker locker(sScratchLock);
+	return scratch_window(thread->team) != 0;
+}
+
+
+/*!	An address of the calling team's window where Renguin never puts an
+	area and the program cannot map anything (the last page of the last
+	slot, which stays reserved): any copy to or from it fails (vm.cpp
+	refuses the window outside the thread's own area), so a call given it
+	fails with EFAULT, as with any address the program has no memory at.
 */
 uint64
 renguin_scratch_window_poison(void)

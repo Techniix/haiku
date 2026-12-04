@@ -1075,6 +1075,7 @@ void		renguin_scratch_forked(Team* child, struct renguin_team* childData);
 void		renguin_scratch_team_free(struct renguin_team* teamData);
 bool		renguin_in_scratch_window(uint64 address, uint64 size);
 uint64		renguin_scratch_window_poison(void);
+bool		renguin_scratch_window_ensure(void);
 	// fix/scratch-window-hardening: the team's kernel-only window
 extern const char* const kRenguinScratchName;
 

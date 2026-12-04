@@ -682,26 +682,62 @@ translate_pid_arguments(int number, uint64* a1, uint64* a2)
 
 /*!	fix/scratch-window-hardening: an argument of the call that points into
 	the team's kernel-only window (the scratch areas, usermem.cpp) is
-	replaced by an address of the window that nothing is ever mapped at.
-	The program has no memory in the window, so no pointer it passes may
-	name it: during a call that uses scratch space the thread may copy to
-	and from its own area (its permit, vm.cpp), and the call must not write
-	the program's bytes there. Replaced, not refused: the call's unused
-	argument registers hold whatever the program left in them, and only the
-	arguments a handler uses matter. A pointer so replaced fails with
-	EFAULT; a length, offset or count in the window's randomised 4 GiB range
-	from 0x7a0000000000 (none in practice) would be refused as invalid. The
-	memory calls' addresses are left as given: those calls do not copy
-	through them and refuse the window themselves (mem.cpp, ipc.cpp,
-	B_KERNEL_AREA).
+	replaced by an address of the window where Renguin never puts an area
+	and the program cannot map anything. The program has no memory in the
+	window, so no pointer it passes may name it: during a call that uses
+	scratch space the thread may copy to and from its own area (its permit,
+	vm.cpp), and the call must not write the program's bytes there.
+	Replaced, not refused: the call's unused argument registers hold
+	whatever the program left in them, and only the arguments a handler
+	uses matter.
+	Kept as given: the arguments that are not pointers but may be large
+	numbers (offsets, lengths, counts; PR #102 review, finding 3), and the
+	memory calls' addresses, which those calls do not copy through and
+	check against the window themselves (mem.cpp, ipc.cpp, B_KERNEL_AREA).
+	Any other integer argument in the window's randomised 4 GiB range from
+	0x7a0000000000 would be replaced, and the call would see a different
+	number: a correctness limit (no call takes such a value in practice),
+	not a security one. A full table of each call's pointer arguments is a
+	follow-up (strace's tables would be the source, but they are LGPL:
+	M-6, not for the MIT core).
 */
 static void
 replace_window_arguments(int number, uint64* arguments)
 {
 	uint32 keep = 0;
-		// bit i: argument i + 1 is an address the call does not copy through
+		// bit i: argument i + 1 is kept as given
 	switch (number) {
+		case LINUX_lseek:
+		case LINUX_truncate:
+		case LINUX_ftruncate:
+		case LINUX_shmget:
+			keep = 1 << 1;
+			break;
+		case LINUX_pread64:
+		case LINUX_pwrite64:
+		case LINUX_sendfile:
+			keep = 1 << 3;
+			break;
+		case LINUX_preadv:
+		case LINUX_pwritev:
+		case LINUX_preadv2:
+		case LINUX_pwritev2:
+			keep = (1 << 3) | (1 << 4);		// the position's two halves
+			break;
+		case LINUX_fallocate:
+			keep = (1 << 2) | (1 << 3);
+			break;
+		case LINUX_fadvise64:
+		case LINUX_readahead:
+		case LINUX_sync_file_range:
+			keep = (1 << 1) | (1 << 2);
+			break;
+		case LINUX_copy_file_range:
+			keep = 1 << 4;
+			break;
 		case LINUX_mmap:
+			keep = (1 << 0) | (1 << 1) | (1 << 5);
+			break;
 		case LINUX_munmap:
 		case LINUX_mprotect:
 		case LINUX_madvise:
@@ -710,12 +746,14 @@ replace_window_arguments(int number, uint64* arguments)
 		case LINUX_mlock:
 		case LINUX_munlock:
 		case LINUX_mlock2:
+			keep = (1 << 0) | (1 << 1);
+			break;
 		case LINUX_brk:
 		case LINUX_shmdt:
 			keep = 1 << 0;
 			break;
 		case LINUX_mremap:
-			keep = (1 << 0) | (1 << 4);
+			keep = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 4);
 			break;
 		case LINUX_shmat:
 			keep = 1 << 1;
@@ -799,7 +837,12 @@ renguin_syscall(struct iframe* frame)
 	int64 pidError = pidNamespace ? translate_pid_arguments(number, &a1, &a2)
 		: 0;
 	// fix/scratch-window-hardening: no argument names the kernel-only
-	// window (a load and a branch for a team without one)
+	// window. PR #102 review, finding 1: the window is reserved before the
+	// arguments are looked at, so that the program's first call that needs
+	// scratch space cannot aim a pointer at the window it makes (a load and
+	// a branch once the window exists)
+	if (thread->team->kernel_only_base == 0)
+		renguin_scratch_window_ensure();
 	if (thread->team->kernel_only_base != 0) {
 		uint64 arguments[6] = { a1, a2, a3, a4, a5, a6 };
 		replace_window_arguments(number, arguments);

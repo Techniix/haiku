@@ -108,6 +108,15 @@ renguin_sys_brk(uint64 addr)
 		}
 	}
 
+	// PR #102 review, finding 4: the heap does not grow into the team's
+	// kernel-only window (an area may grow into a reservation): the old
+	// break stays, as when another mapping is in the way
+	if (newMappedEnd > data->brk_mapped_end
+		&& renguin_in_scratch_window(data->brk_mapped_end,
+			newMappedEnd - data->brk_mapped_end)) {
+		return data->brk_current;
+	}
+
 	if (newMappedEnd == data->brk_mapped_end) {
 		// Nothing to map or unmap.
 	} else if (newMappedEnd == data->brk_start) {
