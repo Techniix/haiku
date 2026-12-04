@@ -397,15 +397,16 @@ statfs_device(dev_t device, uint64 buffer, uint64 mountFlags = 0)
 
 
 static int64
-statfs_proc(uint64 buffer)
+statfs_proc(uint64 buffer, uint64 mountFlags = 0, bool sysfs = false)
 {
 	linux_statfs out;
 	memset(&out, 0, sizeof(out));
-	out.f_type = renguin_proc_super_magic();
+	// R5: /sys is Linux's sysfs (SYSFS_MAGIC)
+	out.f_type = sysfs ? 0x62656572 : renguin_proc_super_magic();
 	out.f_bsize = B_PAGE_SIZE;
 	out.f_frsize = B_PAGE_SIZE;
 	out.f_namelen = 255;
-	out.f_flags = LX_ST_VALID;
+	out.f_flags = LX_ST_VALID | mountFlags;
 	if (renguin_copy_out(buffer, &out, sizeof(out)) != B_OK)
 		return -LX_EFAULT;
 	return 0;
@@ -450,9 +451,16 @@ renguin_sys_statfs(uint64 path, uint64 buffer)
 		int64 result;
 		struct stat st;
 		if (found.in_proc) {
+			// R5: with the flags of the mount (bubblewrap's read-only
+			// remounts keep the locked nosuid, nodev and noexec of /proc
+			// and /sys mounts only if it sees them)
 			result = renguin_proc_stat(found.proc_path, true, &st);
-			if (result == 0)
-				result = statfs_proc(buffer);
+			if (result == 0) {
+				result = statfs_proc(buffer, statfs_flags(found.flags, true),
+					strncmp(found.proc_path, "/sys", 4) == 0
+						&& (found.proc_path[4] == '/'
+							|| found.proc_path[4] == '\0'));
+			}
 		} else if ((status = vfs_stat_vnode(found.vnode, &st)) != B_OK)
 			result = renguin_encode(status);
 		else {

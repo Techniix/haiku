@@ -502,6 +502,12 @@ except the single-threaded one.
   what one team can pin: about 150 bytes each plus their maps, kept at their written size (about
   130 MiB in the worst case of two 340-line maps each, which only a privileged writer can make).
   Namespace inode numbers are never reused while a namespace with that number is alive.
+- **Limit per namespace (R5).** `/proc/sys/user/max_user_namespaces` is the calling team's user
+  namespace's own limit (16384 by default), writable with `CAP_SYS_RESOURCE` over that namespace, as
+  Linux's per-namespace sysctl. Making a namespace counts it in every enclosing one, and one over
+  any of their limits is `ENOSPC` (Linux's `inc_ucount()`). bubblewrap's `--disable-userns`, which
+  Flatpak uses, writes 1 there and then makes one more level, so that the sandbox cannot make user
+  namespaces.
 - **Open `/proc` files are budgeted (R2 review).** Each keeps its snapshot in kernel memory until
   its descriptor is freed, and descriptors outlive their opener (`fork()`, `SCM_RIGHTS`), so the
   bytes count against the opening team (8 MiB) and all teams together (64 MiB). An `open()` past
@@ -858,7 +864,8 @@ the old root (security review of R3a: until R3b the shim had to mask `/boot` its
 reaches `/boot` or the old `/dev` (`libc-mountns2`'s `pivot` and `bwrap` parts). Devices bound in
 from the old `/dev` are not yet checked against R5's allowlist (section 6.2): a sandbox that binds a
 raw disk can open it until then. Renga's bwrap shim (batch 14) does not use namespaces at all; R5
-replaces it with bubblewrap.
+replaces it with bubblewrap (the "flatpak_sandbox" setting, on by default; the shim stays for it
+off).
 
 **The chroot privilege rule.**
 
@@ -868,6 +875,35 @@ replaces it with bubblewrap.
 - Inside a user namespace, `chroot()` needs that namespace's `CAP_SYS_CHROOT`, as on Linux (R3b: in
   the first table too, and inside a mount namespace, where the root is a position by vnode).
 - `no_new_privs` does not prevent `chroot()`, as on Linux.
+
+**For bubblewrap (R5).**
+
+- **/sys in a namespace.** Renguin's generated /sys (R8) is a mount of every mount table, as /proc
+  is (a sysfs mount; mountinfo shows it as `sysfs`), so a namespace sees it and binds of its
+  directories work (Flatpak binds `/sys/block`, `/sys/bus`, `/sys/class`, `/sys/dev` and
+  `/sys/devices`). `statfs()` of a /proc or /sys place reports the mount's flags, as for any other
+  mount.
+- **Binds through /proc/self/fd/<n>.** bubblewrap 0.12 opens each source and destination with
+  `O_PATH`, names the destination by `readlink()` of its descriptor's link, and mounts through the
+  two links. Inside a mount namespace, the team's own `/proc/self/fd/<n>` now leads to the
+  descriptor's object, as `exe`, `cwd` and `root` did: a file or directory by vnode, a generated
+  /proc or /sys directory by its path. A directory's descriptor is named by its namespace path, and
+  a generated directory's through the most specific generated mount over it (**deviation:** through
+  the newest of those, not necessarily the one it was opened through).
+- **Files.** A file has no `..` to name it or find its mount by. Inside a namespace an `O_PATH`
+  `open()` of a file keeps, for its descriptor while it is open, the namespace path and the mount
+  the walk resolved (at most 256 descriptors at a time, the oldest dropped). The descriptor's link
+  reads that path, and a bind through it uses that mount; a descriptor not opened so is named
+  `(unreachable)` and its mount is the newest on its device. A bind never takes fewer restrictions
+  than its source as it was reached (read-only, nosuid, nodev, noexec), so that guess cannot widen
+  access.
+- **O_PATH.** Inside a namespace, `O_PATH` of a device, FIFO or socket is a descriptor that does not
+  open it (Haiku's new path-only descriptor, `vfs_open_vnode_path()`: stat only), as on Linux:
+  opening `/dev/tty` with no controlling terminal is `EPERM`, a FIFO's open blocks. A regular file's
+  `O_PATH` stays a read-only open (**deviation:** programs can read through it; Linux says `EBADF`).
+- **Mount paths.** On a tmpfs (whose volume root's own path is `/`), a directory at the mount's root
+  was named `<mount>/`, so names made relative to it got a double slash, which `pivot_root()` kept
+  (`//newroot`); fixed.
 
 ### 4.4 PID, network, UTS, IPC and cgroup namespaces (R4)
 
@@ -1014,11 +1050,12 @@ replaces it with bubblewrap.
   - If Haiku's stack cannot keep two loopbacks apart, the namespace gets `AF_UNIX` and `AF_NETLINK`
     only, and `AF_INET` fails with `EAFNOSUPPORT`.
 
-**As implemented for network namespaces (R4 PR B, `simplens.cpp`, `net.cpp`).** The model is
-"loopback only", enforced on addresses, not by a second stack. **Said plainly: network
-namespaces have no route off the host. They are not isolated from services on the host's
-loopback, or from each other over it. Not equivalent to Linux `--unshare-net`.** Loopback-port
-isolation per namespace is R5's (bubblewrap and Flatpak).
+**As implemented for network namespaces (R4 PR B, `simplens.cpp`, `net.cpp`; loopback ports
+R5).** The model is "loopback only", enforced on addresses, not by a second stack: network
+namespaces have no route off the host, and since R5 each has its own loopback ports. A program in
+a namespace reaches over loopback only the TCP and UDP ports its own namespace bound, and a program
+outside reaches none of a namespace's, so bubblewrap's `--unshare-net` gets Linux's answer for
+Linux programs (native programs are not filtered: below).
 
 - Interface lists (`SIOCGIFCONF`, the `SIOCGIF*` requests, netlink `RTM_GETLINK`, `RTM_GETADDR`,
   `RTM_GETROUTE`, hence `if_nameindex()` and `getifaddrs()`) show `lo` only.
@@ -1038,19 +1075,36 @@ isolation per namespace is R5's (bubblewrap and Flatpak).
   type and local address into kernel memory (`socket_getsockopt_kernel()`) and disconnects through
   `socket_connect_kernel()` (review fix round 3: before, a sibling thread could fake an unroutable
   socket and plant an off-host address as the disconnect's).
+- **Loopback ports (R5).** Renguin keeps the (protocol, port) pairs each namespace's sockets bound
+  on loopback: an explicit `bind()`, or loopback port 0 from the automatic bind before
+  `listen()`, `connect()`, `sendto()` and `sendmsg()` (a table of 512, `net.cpp`). An entry holds
+  a reference to the socket's descriptor and lives while it is open. Inside a namespace,
+  `connect()`, `sendto()` and `sendmsg()` to a loopback port the namespace did not bind are
+  `ECONNREFUSED`; outside, the same for a port a namespace bound. **Deviations:** Linux's
+  `sendto()` of a datagram to a port nobody bound succeeds (the datagram is lost) and a UDP
+  `connect()` succeeds; Renguin refuses both at once, which only tells the caller earlier. Two
+  namespaces cannot bind the same port (one stack: `EADDRINUSE`), nor a namespace a port the host
+  uses. When the table is full a new port is not entered, so the namespace's own peers cannot reach
+  it (fails closed, a syslog line). Native programs are not filtered.
+- **bubblewrap's loopback (R5).** Inside a network namespace, netlink `RTM_NEWADDR` of loopback's
+  own address (127.0.0.1/8, ::1/128) and `RTM_NEWLINK` that only brings `lo` up are acknowledged:
+  that is what `lo` already is. Any other change stays `EPERM`. A netlink socket's port ID is the
+  caller's process ID as the caller sees it (Linux's `netlink_autobind()`), inside a PID namespace
+  too.
 - Abstract `AF_UNIX` names carry the namespace's tag (`"\x01rn"`, the nsfs inode in hex, `":"`)
   after their null byte, so each namespace has its own abstract names; the tag is taken off again
   for the namespace's own names in `getsockname()`, `getpeername()`, `accept()` and
   `recvfrom()`. Every `bind()` is tagged, the autobind form (a null byte and five hex digits)
   included; outside a namespace, binding a name under the tag prefix is `EINVAL`. **Residual:** a
   destination in the autobind form is not tagged, so a socket the stack autobound (no tag) can be
-  reached from any namespace by its random name; and a team in the first namespace can connect to
-  a namespace's abstract name if it knows the tag.
+  reached from any namespace by its random name. (Until R5, a team in the first namespace could
+  also connect to a namespace's abstract name if it knew the tag; since R5, outside a namespace a
+  destination under the tag prefix is `ECONNREFUSED`, as a `bind()` there is `EINVAL`.)
 - **Limits, said plainly (deviations):**
 
   | Area | Renguin | Linux |
   | --- | --- | --- |
-  | Loopback | The host's: a service listening on the host's `127.0.0.1` or `::1` is reachable from inside, and one bound inside from the host and from other namespaces. Not equivalent to `--unshare-net`; per-namespace loopback ports are R5's | A loopback of the namespace's own |
+  | Loopback | One stack: per namespace ports by Renguin's table (R5); a port another namespace or the host bound is `ECONNREFUSED`, also for UDP `sendto()` and `connect()`; a port can be bound by one namespace at a time; native programs not filtered | A loopback of the namespace's own |
   | `lo` | Up from the start; `SIOCSIFFLAGS` not needed | Down until brought up |
   | Which namespace a rule follows | The calling team's | The socket's (a socket made before `unshare()` keeps the old one) |
   | Native programs | Not filtered | No native programs |
@@ -1058,9 +1112,9 @@ isolation per namespace is R5's (bubblewrap and Flatpak).
   | Raw sockets | `EPERM` | The owner holds `CAP_NET_RAW` |
 
   The loopback row is the one that matters for a sandbox: bubblewrap's `--unshare-net` keeps a
-  sandboxed program from the network and from the host's abstract sockets (X11, D-Bus), but not
-  from TCP services on the host's loopback. Separate loopbacks need the stack to tag sockets by
-  namespace; that is left for a later step (R6's Chromium sandbox does not depend on it).
+  sandboxed program from the network, from the host's abstract sockets (X11, D-Bus) and, since R5,
+  from TCP and UDP services on the host's loopback. What R5 does not give is a second stack: ports
+  are shared out, not duplicated (the row above).
 
 **UTS.** The host name and domain name belong to the namespace. `sethostname()` inside it never
 changes Haiku's.

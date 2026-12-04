@@ -464,6 +464,42 @@ static struct fd_ops sFileOps = {
 	common_write_stat,
 };
 
+// Renga (R5): a descriptor that refers to a vnode without opening it, as
+// Linux's O_PATH: no read, write, seek or ioctl; stat works. For a foreign
+// personality's O_PATH open of a file whose open would act (a device: the
+// tty driver refuses /dev/tty without a controlling terminal). See
+// vfs_open_vnode_path().
+static status_t
+path_close(struct file_descriptor* descriptor)
+{
+	return B_OK;
+}
+
+
+static void
+path_free_fd(struct file_descriptor* descriptor)
+{
+	if (descriptor->u.vnode != NULL)
+		put_vnode(descriptor->u.vnode);
+}
+
+
+static struct fd_ops sPathOps = {
+	path_close,
+	path_free_fd,
+	NULL, NULL,	// read(), write()
+	NULL, NULL,	// readv(), writev()
+	NULL,		// seek()
+	NULL,		// ioctl()
+	NULL,		// set_flags()
+	NULL,		// select()
+	NULL,		// deselect()
+	NULL,		// read_dir()
+	NULL,		// rewind_dir()
+	common_read_stat,
+	NULL,		// write_stat()
+};
+
 static struct fd_ops sDirectoryOps = {
 	dir_close,
 	dir_free_fd,
@@ -3135,7 +3171,8 @@ fd_vnode(struct file_descriptor* descriptor)
 	if (descriptor->ops == &sFileOps
 			|| descriptor->ops == &sDirectoryOps
 			|| descriptor->ops == &sAttributeOps
-			|| descriptor->ops == &sAttributeDirectoryOps)
+			|| descriptor->ops == &sAttributeDirectoryOps
+			|| descriptor->ops == &sPathOps)
 		return descriptor->u.vnode;
 
 	return NULL;
@@ -9918,6 +9955,22 @@ vfs_open_vnode_any(struct vnode* vnode, int openMode, bool kernel)
 
 
 //!	readlink() of  vnode itself.
+/*!	Renga (R5): a descriptor of \a vnode that does not open it (Linux's
+	O_PATH; sPathOps). Only O_CLOEXEC of \a openMode is used. Returns the
+	descriptor or an error.
+*/
+int
+vfs_open_vnode_path(struct vnode* vnode, int openMode, bool kernel)
+{
+	inc_vnode_ref_count(vnode);
+	int newFD = get_new_fd(&sPathOps, NULL, vnode, NULL,
+		O_RDONLY | (openMode & O_CLOEXEC), kernel);
+	if (newFD < 0)
+		put_vnode(vnode);
+	return newFD;
+}
+
+
 status_t
 vfs_read_symlink_vnode(struct vnode* vnode, char* buffer, size_t* _bufferSize)
 {

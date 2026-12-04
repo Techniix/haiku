@@ -644,6 +644,10 @@ bool		renguin_userns_setgroups_allowed();
 	// setgroups() inside the calling team's namespace (may_setgroups())
 int64		renguin_sys_unshare(uint64 flags);
 int64		renguin_sys_setns(int fd, int type);
+int32		renguin_userns_max_namespaces();
+int64		renguin_userns_max_open(uint64 flags, const struct stat* fileStat,
+				const char* procPath);
+	// R5: /proc/sys/user/max_user_namespaces
 int64		renguin_userns_proc_open(team_id pid, const char* name,
 				uint64 flags, const struct stat* st, const char* procPath);
 	// /proc/<pid>/uid_map, gid_map, setgroups (name; \a st and \a procPath
@@ -936,6 +940,14 @@ status_t	renguin_ns_set_cwd(int fd, uint32 mountFlags);
 	// directory (_user_setcwd()), with \a mountFlags recorded beside it
 int64		renguin_ns_getcwd(char* buffer, size_t size);
 	// getcwd() inside a namespace: the length with the NUL, or -errno
+void		renguin_ns_note_fd_path(int fd, const char* path,
+				int32 mountID);
+bool		renguin_ns_fd_path(int fd, char* buffer, size_t size);
+int			renguin_proc_fd_of(const char* procPath);
+bool		renguin_proc_fd_generated(const char* procPath, char* generated,
+				size_t size);
+status_t	renguin_ns_proc_path(const char* procPath, char* buffer,
+				size_t size);
 status_t	renguin_ns_vnode_path(struct vnode* vnode, char* buffer,
 				size_t size);
 	// the namespace path of a directory (or "(unreachable)...")

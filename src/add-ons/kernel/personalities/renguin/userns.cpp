@@ -128,12 +128,17 @@ struct renguin_userns {
 	id_map*			gid_map;	// ordering; NULL until then
 	renguin_userns*	live_next;	// sLiveList, under sCountLock
 	renguin_userns*	live_previous;
+	int32			max_namespaces;	// R5: user.max_user_namespaces in it
+	int32			descendants;	// R5: live namespaces below it
+		// (both under sCountLock): Linux's ucounts of UCOUNT_USER_NAMESPACES,
+		// checked at every level up when a namespace is made
 };
 
 // The first namespace: its maps are the identity ("0 0 4294967295"), seen
 // through the reader's batch 11 view.
 static renguin_userns sInitUserNS = {
-	1, NULL, 0, 0, 0, kInitInode, true, 1, NULL, NULL, NULL, NULL
+	1, NULL, 0, 0, 0, kInitInode, true, 1, NULL, NULL, NULL, NULL,
+	16384, 0		// kMaxUserNamespaces, below
 };
 
 // Linux's userns_state_mutex: map writes and setgroups.
@@ -174,15 +179,29 @@ inode_in_use_locked(uint32 inode)
 }
 
 
-/*!	Counts \a ns against the limit and gives it an inode number: B_OK, or
-	ENOSPC.
+/*!	Counts \a ns, made in \a parent, against the limit and gives it an
+	inode number: B_OK, or ENOSPC. R5: also against each enclosing
+	namespace's own max_user_namespaces (Linux's inc_ucount() walks up the
+	chain), which bubblewrap's --disable-userns sets to 1.
 */
 static status_t
-account_ns(renguin_userns* ns)
+account_ns(renguin_userns* ns, renguin_userns* parent)
 {
 	MutexLocker locker(sCountLock);
 	if (sNamespaceCount >= kMaxUserNamespaces)
 		return ENOSPC;
+	for (renguin_userns* level = parent; level != NULL;
+			level = level->parent != NULL ? level->parent
+				: (level == &sInitUserNS ? NULL : &sInitUserNS)) {
+		if (level->descendants + 1 > level->max_namespaces)
+			return ENOSPC;
+	}
+	for (renguin_userns* level = parent; level != NULL;
+			level = level->parent != NULL ? level->parent
+				: (level == &sInitUserNS ? NULL : &sInitUserNS)) {
+		level->descendants++;
+	}
+	ns->max_namespaces = kMaxUserNamespaces;
 	sNamespaceCount++;
 
 	uint32 inode;
@@ -206,10 +225,15 @@ account_ns(renguin_userns* ns)
 
 
 static void
-unaccount_ns(renguin_userns* ns)
+unaccount_ns(renguin_userns* ns, renguin_userns* parent)
 {
 	MutexLocker locker(sCountLock);
 	sNamespaceCount--;
+	for (renguin_userns* level = parent; level != NULL;
+			level = level->parent != NULL ? level->parent
+				: (level == &sInitUserNS ? NULL : &sInitUserNS)) {
+		level->descendants--;
+	}
 	if (ns->live_previous != NULL)
 		ns->live_previous->live_next = ns->live_next;
 	else
@@ -254,7 +278,7 @@ renguin_userns_put(renguin_userns* ns)
 		if (atomic_add(&ns->refs, -1) != 1)
 			return;
 		renguin_userns* parent = ns->parent;
-		unaccount_ns(ns);
+		unaccount_ns(ns, parent != NULL ? parent : &sInitUserNS);
 		free(ns->uid_map);
 		free(ns->gid_map);
 		free(ns);
@@ -634,7 +658,7 @@ create_ns(const ns_creds& c, renguin_userns** _ns)
 	ns->owner = c.euid;
 	ns->group = c.egid;
 	// inc_user_namespaces(): ENOSPC over the limit
-	if (account_ns(ns) != B_OK) {
+	if (account_ns(ns, c.ns) != B_OK) {
 		free(ns);
 		return -LX_ENOSPC;
 	}
@@ -642,7 +666,7 @@ create_ns(const ns_creds& c, renguin_userns** _ns)
 	uint32 id;
 	if (!view(c.ns, c.as_user, false, c.euid, &id)
 		|| !view(c.ns, c.as_user, true, c.egid, &id)) {
-		unaccount_ns(ns);
+		unaccount_ns(ns, c.ns);
 		free(ns);
 		return -LX_EPERM;
 	}
@@ -880,7 +904,8 @@ enum handle_kind {
 	HANDLE_NS_USER,
 	HANDLE_NS_MNT,		// R3a: /proc/<pid>/ns/mnt
 	HANDLE_NS_PID,		// R4: /proc/<pid>/ns/pid and pid_for_children
-	HANDLE_NS_SIMPLE	// R4 PR B: ns/uts, ns/ipc, ns/net, ns/cgroup
+	HANDLE_NS_SIMPLE,	// R4 PR B: ns/uts, ns/ipc, ns/net, ns/cgroup
+	HANDLE_MAX_USERNS	// R5: /proc/sys/user/max_user_namespaces
 };
 
 /*!	What Linux keeps with an open map, setgroups or ns/user file: the
@@ -905,6 +930,8 @@ struct renguin_userns_handle {
 };
 
 typedef renguin_userns_handle proc_handle;
+
+static int64 write_max_namespaces(proc_handle* handle, const char* text);
 
 
 static proc_handle*
@@ -1533,7 +1560,11 @@ renguin_userns_handle_write(proc_handle* handle, uint64 buffer, size_t count,
 			text[count] = '\0';
 			if (handle->kind == HANDLE_SETGROUPS)
 				result = write_setgroups(handle, text, count, position);
-			else {
+			else if (handle->kind == HANDLE_MAX_USERNS) {
+				result = write_max_namespaces(handle, text);
+				if (result == 0)
+					result = count;
+			} else {
 				result = write_map(handle, handle->kind == HANDLE_GID_MAP,
 					text, count, position);
 			}
@@ -1541,6 +1572,77 @@ renguin_userns_handle_write(proc_handle* handle, uint64 buffer, size_t count,
 		free(text);
 	}
 	return result;
+}
+
+
+// #pragma mark - R5: user.max_user_namespaces
+
+
+//! The calling team's user namespace's max_user_namespaces
+int32
+renguin_userns_max_namespaces()
+{
+	ns_creds c;
+	current_creds(&c);
+	MutexLocker locker(sCountLock);
+	int32 value = c.ns->max_namespaces;
+	locker.Unlock();
+	put_creds(&c);
+	return value;
+}
+
+
+/*!	R5: /proc/sys/user/max_user_namespaces, Linux's per user namespace
+	sysctl: it reads and sets the calling team's user namespace's limit.
+	Writable with CAP_SYS_RESOURCE over that namespace (Linux's
+	set_permissions() for the user.* table: 0644 then, 0444 otherwise).
+*/
+int64
+renguin_userns_max_open(uint64 flags, const struct stat* fileStat,
+	const char* procPath)
+{
+	bool closeOnExec = (flags & LX_O_CLOEXEC) != 0;
+	uint64 access = flags & LX_O_ACCMODE;
+	ns_creds opener;
+	current_creds(&opener);
+	if (access != LX_O_RDONLY && !capable(opener, opener.ns, 24)) {
+		// CAP_SYS_RESOURCE
+		put_creds(&opener);
+		return -LX_EACCES;
+	}
+	char text[16];
+	int length;
+	{
+		MutexLocker locker(sCountLock);
+		length = snprintf(text, sizeof(text), "%" B_PRId32 "\n",
+			opener.ns->max_namespaces);
+	}
+	proc_handle* handle = new_handle(HANDLE_MAX_USERNS,
+		opener.ns == &sInitUserNS ? NULL : opener.ns, opener);
+	put_creds(&opener);
+	if (handle == NULL)
+		return -LX_ENOMEM;
+	int64 result = renguin_proc_content_fd(text, length, access, closeOnExec,
+		fileStat, procPath, NULL, handle);
+	if (result < 0)
+		renguin_userns_handle_free(handle);
+	return result;
+}
+
+
+static int64
+write_max_namespaces(proc_handle* handle, const char* text)
+{
+	char* end;
+	long value = strtol(text, &end, 10);
+	while (*end == '\n' || *end == ' ')
+		end++;
+	if (end == text || *end != '\0' || value < 0 || value > 0x7fffffff)
+		return -LX_EINVAL;
+	renguin_userns* ns = real_ns(handle->ns);
+	MutexLocker locker(sCountLock);
+	ns->max_namespaces = (int32)value;
+	return 0;
 }
 
 

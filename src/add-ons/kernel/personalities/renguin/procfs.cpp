@@ -793,6 +793,14 @@ describe_fd(team_id pid, int fd, char* path, size_t size)
 	if (pid == thread_get_current_thread()->team->id) {
 		if (content_names(fd, path, size, NULL, 0))
 			return;
+		// R5: a generated directory (/proc, /sys) inside a mount namespace:
+		// its path there (bubblewrap finds its binds by this name)
+		char procPath[kMaxProcPath];
+		if (renguin_ns_active()
+			&& proc_dir_for_fd(fd, procPath, sizeof(procPath))
+			&& renguin_ns_proc_path(procPath, path, size) == B_OK) {
+			return;
+		}
 		status = vfs_read_stat(fd, NULL, false, &st, false);
 	} else {
 		uint32 cookie = 0;
@@ -819,6 +827,12 @@ describe_fd(team_id pid, int fd, char* path, size_t size)
 			if (status == B_OK)
 				return;
 		}
+	}
+	// R5: a file opened with O_PATH inside a mount namespace: the path the
+	// open() resolved (renguin_ns_note_fd_path())
+	if (!S_ISDIR(st.st_mode) && pid == thread_get_current_thread()->team->id
+		&& renguin_ns_active() && renguin_ns_fd_path(fd, path, size)) {
+		return;
 	}
 	if (S_ISDIR(st.st_mode)
 		&& vfs_entry_ref_to_path(st.st_dev, st.st_ino, NULL, false, path,
@@ -1651,9 +1665,12 @@ generate_sys(proc_buffer& out, const char* name)
 		// R5: the ID unmapped IDs show as in a user namespace (Linux's
 		// default; bubblewrap reads both before it makes one)
 		out.Printf("65534\n");
+	} else if (strcmp(name, "user/max_user_namespaces") == 0) {
+		// R5: the caller's user namespace's (userns.cpp)
+		out.Printf("%" B_PRId32 "\n", renguin_userns_max_namespaces());
 	} else if (strncmp(name, "user/max_", 9) == 0) {
-		// R5: the system-wide limit of each namespace kind (pidns.cpp,
-		// mountns.cpp, simplens.cpp, userns.cpp: 16384 each)
+		// R5: the system-wide limit of each other namespace kind
+		// (pidns.cpp, mountns.cpp, simplens.cpp: 16384 each)
 		out.Printf("16384\n");
 	}
 	else if (strcmp(name, "kernel/random/uuid") == 0) {
@@ -2647,9 +2664,12 @@ fill_stat(const proc_node& node, struct stat* st)
 			break;
 		default:
 			st->st_mode = S_IFREG
-				| (node.kind == KIND_PID_FILE
+				| ((node.kind == KIND_PID_FILE
 					&& (strcmp(node.name, "oom_score_adj") == 0
-						|| is_userns_file(node.name)) ? 0644 : 0444);
+						|| is_userns_file(node.name)))
+					|| (node.kind == KIND_SYS
+						&& strcmp(node.name, "user/max_user_namespaces")
+							== 0) ? 0644 : 0444);
 			st->st_nlink = 1;
 			break;
 	}
@@ -2717,10 +2737,33 @@ renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode,
 	proc_node node;
 	if (!lookup(procPath, false, &node))
 		return B_BAD_TYPE;
-	if (node.type != PROC_LINK || !leads_out(node))
+	if (node.type != PROC_LINK
+		|| (!leads_out(node) && node.kind != KIND_PID_FD)) {
 		return B_BAD_TYPE;
+	}
 	if (node.pid != thread_get_current_thread()->team->id)
 		return B_PERMISSION_DENIED;
+	if (node.kind == KIND_PID_FD) {
+		// R5: /proc/self/fd/<n> of a file or directory leads to it, by
+		// vnode (bubblewrap 0.12 mounts through these links); a generated
+		// directory is renguin_proc_fd_generated()'s, anything else
+		// (sockets, pipes) procfs's
+		char generated[kMaxProcPath];
+		if (proc_dir_for_fd(node.fd, generated, sizeof(generated)))
+			return B_BAD_TYPE;
+		struct vnode* vnode;
+		if (vfs_get_vnode_from_fd(node.fd, false, &vnode) != B_OK)
+			return B_BAD_TYPE;
+		*_vnode = vnode;
+		// the flags of the mount it was opened through, when the
+		// namespace's walk opened it (renguin_mark_fd())
+		uint32 mountFlags = renguin_fd_mount_flags(node.fd);
+		if ((mountFlags & RENGUIN_MNT_KNOWN) != 0) {
+			*_mountFlags = mountFlags & ~(uint32)RENGUIN_MNT_KNOWN;
+			*_exact = true;
+		}
+		return B_OK;
+	}
 	renguin_team* data = renguin_current_team();
 	switch (node.kind) {
 		case KIND_PID_EXE:
@@ -2736,6 +2779,37 @@ renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode,
 		default:
 			return renguin_ns_root_vnode(_vnode);
 	}
+}
+
+
+//! R5: the descriptor \a procPath (/proc/<pid>/fd/<n>) names, if the
+//! calling team's own; -1 otherwise
+int
+renguin_proc_fd_of(const char* procPath)
+{
+	proc_node node;
+	if (!lookup(procPath, false, &node) || node.type != PROC_LINK
+		|| node.kind != KIND_PID_FD
+		|| node.pid != thread_get_current_thread()->team->id) {
+		return -1;
+	}
+	return node.fd;
+}
+
+
+/*!	R5: whether \a procPath is the calling team's own /proc/<pid>/fd/<n> of a
+	generated directory (one of /proc or /sys); its path in \a generated
+*/
+bool
+renguin_proc_fd_generated(const char* procPath, char* generated, size_t size)
+{
+	proc_node node;
+	if (!lookup(procPath, false, &node) || node.type != PROC_LINK
+		|| node.kind != KIND_PID_FD
+		|| node.pid != thread_get_current_thread()->team->id) {
+		return false;
+	}
+	return proc_dir_for_fd(node.fd, generated, size);
 }
 
 
@@ -2978,6 +3052,11 @@ renguin_proc_open(const char* procPath, uint64 flags)
 		return renguin_userns_proc_open(node.pid, node.name, flags, &st,
 			node.path);
 	}
+	if (node.kind == KIND_SYS
+		&& strcmp(node.name, "user/max_user_namespaces") == 0) {
+		// R5: writable (bubblewrap's --disable-userns)
+		return renguin_userns_max_open(flags, &st, node.path);
+	}
 	bool writable = node.kind == KIND_PID_FILE
 		&& strcmp(node.name, "oom_score_adj") == 0;
 	if (access != LX_O_RDONLY && !writable)
@@ -3036,7 +3115,9 @@ renguin_proc_access(const char* procPath, int mode, bool followLeaf)
 	}
 	if ((mode & 2) != 0 && !(node.kind == KIND_PID_FILE
 			&& (strcmp(node.name, "oom_score_adj") == 0
-				|| is_userns_file(node.name)))) {
+				|| is_userns_file(node.name)))
+		&& !(node.kind == KIND_SYS
+			&& strcmp(node.name, "user/max_user_namespaces") == 0)) {
 		return -LX_EACCES;
 	}
 	if ((mode & 1) != 0 && node.type != PROC_DIR)

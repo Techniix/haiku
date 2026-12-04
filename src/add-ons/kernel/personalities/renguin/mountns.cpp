@@ -238,7 +238,10 @@ struct ns_mount {
 	char*			point_proc;		// R3b: "/proc/..." in a MOUNT_PROC parent
 	char*			path;			// where it was mounted (mountinfo)
 	char*			fs_root;		// its root inside its volume (mountinfo);
-									// for MOUNT_PROC, inside /proc ("/sys")
+									// for MOUNT_PROC, inside /proc ("/sys"),
+									// or inside /sys for a sysfs one
+	bool			sysfs;			// R5: a MOUNT_PROC mount of Renguin's
+									// /sys (sysfs.cpp), not of /proc
 	renguin_fs_instance* instance;	// R3b: the tmpfs, devpts or mqueue
 									// volume the root is on (a reference)
 };
@@ -480,15 +483,30 @@ root_index(const ns_table* table)
 
 
 /*!	R3b: the /proc path of a MOUNT_PROC mount's root: "/proc", or below it
-	for a bind of a /proc directory.
+	for a bind of a /proc directory. R5: "/sys", or below it, for a sysfs
+	one (procfs.cpp hands /sys paths to sysfs.cpp).
 */
 static void
 proc_base(const ns_mount& mount, char* out, size_t size)
 {
+	const char* top = mount.sysfs ? "/sys" : "/proc";
 	if (mount.fs_root == NULL || strcmp(mount.fs_root, "/") == 0)
-		strlcpy(out, "/proc", size);
+		strlcpy(out, top, size);
 	else
-		snprintf(out, size, "/proc%s", mount.fs_root);
+		snprintf(out, size, "%s%s", top, mount.fs_root);
+}
+
+
+/*!	R5: whether the generated path \a procPath is below /sys (a sysfs
+	path) rather than /proc; its length of that top in *_topLength.
+*/
+static bool
+is_sys_path(const char* procPath, size_t* _topLength)
+{
+	bool sys = strncmp(procPath, "/sys", 4) == 0
+		&& (procPath[4] == '/' || procPath[4] == '\0');
+	*_topLength = sys ? 4 : 5;
+	return sys;
 }
 
 
@@ -1293,7 +1311,9 @@ first_table(ns_table** _table)
 	if (!haveRoot)
 		strcpy(root, "/");
 
-	ns_table* table = table_new(4);
+	// one mount per entry below (R5: five, with /sys; the table's size is
+	// fixed when it is made)
+	ns_table* table = table_new(5);
 	if (table == NULL)
 		return B_NO_MEMORY;
 
@@ -1307,8 +1327,14 @@ first_table(ns_table** _table)
 		{ "/boot", "boot", MOUNT_BIND, MNT_RELATIME },
 		{ "/dev", "dev", MOUNT_DEV, RENGUIN_MNT_NOSUID | MNT_RELATIME },
 		{ NULL, "proc", MOUNT_PROC, RENGUIN_MNT_NOSUID | RENGUIN_MNT_NODEV
+			| RENGUIN_MNT_NOEXEC | MNT_RELATIME },
+		// R5: Renguin's /sys (sysfs.cpp), so that a namespace sees it, and
+		// binds of its directories (Flatpak's /sys/block, /sys/bus, ...)
+		// work, as they do of /proc's
+		{ NULL, "sys", MOUNT_PROC, RENGUIN_MNT_NOSUID | RENGUIN_MNT_NODEV
 			| RENGUIN_MNT_NOEXEC | MNT_RELATIME }
 	};
+	STATIC_ASSERT(B_COUNT_OF(entries) == 5);
 	int32 rootID = -1;
 	for (size_t i = 0; i < B_COUNT_OF(entries); i++) {
 		if (!haveRoot && (i == 1 || i == 2))
@@ -1335,8 +1361,10 @@ first_table(ns_table** _table)
 			mount.root_node = st.st_ino;
 			mount.root_is_dir = S_ISDIR(st.st_mode);
 			mount.fs_root = fs_root_of(mount.root, true, NULL);
-		} else
+		} else {
 			mount.fs_root = strdup("/");
+			mount.sysfs = strcmp(entries[i].name, "sys") == 0;
+		}
 		if (entries[i].name != NULL) {
 			strlcpy(mount.point_name, entries[i].name,
 				sizeof(mount.point_name));
@@ -1936,6 +1964,8 @@ path_pop(char* path)
 
 static status_t proc_object(ns_table* table, const char* procPath,
 	struct vnode** _vnode, uint32* _flags, int32* _index);
+static int32 ns_fd_mount(int fd);
+static int32 find_mount(const ns_table* table, int32 id);
 
 
 /*!	R3b: \a procPath (just extended by a name) is the calling team's own
@@ -2155,7 +2185,8 @@ walk(walk_context& context, walk_pos pos, const char* path,
 				break;
 			if (pos.vnode == NULL && context.confined
 				&& (!isLast || (flags & RENGUIN_NS_FOLLOW) != 0)) {
-				// R3b: through the team's own exe, cwd or root
+				// R3b: through the team's own exe, cwd or root; R5: and
+				// fd/<n>
 				status = follow_proc_link(context, pos, procPath, isLast);
 				if (status == B_BAD_TYPE) {
 					status = B_OK;
@@ -2163,9 +2194,23 @@ walk(walk_context& context, walk_pos pos, const char* path,
 				}
 				if (status != B_OK)
 					break;
+				const int linkFd = renguin_proc_fd_of(procPath);
 				procPath[0] = '\0';
 				pos_put(dir);
-				if (pos.vnode != NULL && renguin_ns_vnode_path(pos.vnode,
+				struct stat linkStat;
+				if (pos.vnode != NULL && node_stat(pos.vnode, &linkStat) == B_OK
+					&& !S_ISDIR(linkStat.st_mode)) {
+					// R5: a file through fd/<n>: the path its O_PATH open()
+					// resolved (a file has no ".." to name it by), and its
+					// name, for a bind's root inside its volume
+					if (linkFd < 0 || !renguin_ns_fd_path(linkFd, nsPath,
+							B_PATH_NAME_LENGTH)) {
+						strcpy(nsPath, "(unreachable)");
+					}
+					const char* slash = strrchr(nsPath, '/');
+					strlcpy(result->name, slash != NULL ? slash + 1 : nsPath,
+						sizeof(result->name));
+				} else if (pos.vnode != NULL && renguin_ns_vnode_path(pos.vnode,
 						nsPath, B_PATH_NAME_LENGTH) != B_OK) {
 					strcpy(nsPath, "/");
 				}
@@ -2616,6 +2661,9 @@ static void
 proc_links(const char* procPath, bool follow, bool* _plain, bool* _magic)
 {
 	*_plain = *_magic = false;
+	size_t topLength;
+	if (is_sys_path(procPath, &topLength))
+		return;		// R5: /sys has no magic links
 	const char* components[4] = { NULL, NULL, NULL, NULL };
 	size_t lengths[4] = { 0, 0, 0, 0 };
 	int count = 0;
@@ -2674,6 +2722,29 @@ proc_object(ns_table* table, const char* procPath, struct vnode** _vnode,
 	struct stat st;
 	if (node_stat(object, &st) == B_OK && S_ISDIR(st.st_mode))
 		index = containing_mount(table, object);
+	else if (status == B_OK) {
+		// R5: a file through /proc/self/fd/<n> (bubblewrap's binds of
+		// /dev/null and the like): a file has no ".." to find its mount
+		// by; the mount its O_PATH open() resolved through
+		// (renguin_ns_note_fd_path()), or else the newest mount on its
+		// device (**deviation**: a descriptor not opened so does not
+		// remember its mount). Its flags come from the descriptor (exact),
+		// and bind_mount() keeps the source's restrictive flags whatever
+		// the mount's are.
+		int fd = renguin_proc_fd_of(procPath);
+		int32 recorded = fd >= 0 ? ns_fd_mount(fd) : -1;
+		if (recorded >= 0)
+			index = find_mount(table, recorded);
+		dev_t device;
+		ino_t node;
+		node_ref_of(object, &device, &node);
+		for (int32 i = table->count - 1; i >= 0 && index < 0; i--) {
+			if (table->mounts[i].root != NULL
+				&& table->mounts[i].root_device == device) {
+				index = i;
+			}
+		}
+	}
 	if (!exact) {
 		flags |= index >= 0 ? public_flags(table->mounts[index].flags)
 			: UNDER_NO_MOUNT_FLAGS;
@@ -2709,6 +2780,15 @@ proc_result(renguin_mntns* ns, ns_table* table, uint32 flags,
 	}
 	if (ns == NULL || !follow)
 		return B_OK;
+
+	// R5: the team's own /proc/self/fd/<n> of a generated directory is
+	// that directory (a bind through the link binds it)
+	char generated[RENGUIN_PROC_PATH_MAX];
+	if (magic && renguin_proc_fd_generated(result->proc_path, generated,
+			sizeof(generated))) {
+		strlcpy(result->proc_path, generated, sizeof(result->proc_path));
+		return B_OK;
+	}
 
 	struct vnode* object;
 	uint32 objectFlags;
@@ -2784,10 +2864,14 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 		&& dirfd != LX_AT_FDCWD
 		&& renguin_proc_dir_path(dirfd, procBase, sizeof(procBase))) {
 		// the newest whole /proc mount (R3b: binds of /proc directories
-		// have other roots)
+		// have other roots); R5: the newest whole /sys one for a /sys
+		// directory
+		size_t topLength;
+		const bool sysDir = is_sys_path(procBase, &topLength);
 		int32 procMount = -1;
 		for (int32 i = table->count - 1; i >= 0 && procMount < 0; i--) {
 			if (table->mounts[i].type == MOUNT_PROC
+				&& table->mounts[i].sysfs == sysDir
 				&& (table->mounts[i].fs_root == NULL
 					|| strcmp(table->mounts[i].fs_root, "/") == 0)) {
 				procMount = i;
@@ -2889,8 +2973,35 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 	status = walk(context, start, path, result, buffers);
 	pos_put(context.start);
 	pos_put(context.root);
-	if (status == B_OK && result->in_proc)
+	if (status == B_OK && result->in_proc) {
+		char linkPath[RENGUIN_PROC_PATH_MAX];
+		strlcpy(linkPath, result->proc_path, sizeof(linkPath));
 		status = proc_result(ns, table, flags, result);
+		if (status == B_OK && (flags & RENGUIN_NS_PATH) != 0) {
+			// R5: a magic link followed: the path is its object's (a new
+			// mount through /proc/self/fd/<n> shows in mountinfo where its
+			// object is, not as /proc/self/fd/<n>)
+			struct stat st;
+			if (result->in_proc) {
+				if (strcmp(linkPath, result->proc_path) != 0) {
+					renguin_ns_proc_path(result->proc_path, buffers->path,
+						sizeof(buffers->path));
+				}
+			} else if (result->vnode != NULL
+				&& node_stat(result->vnode, &st) == B_OK) {
+				int fd = renguin_proc_fd_of(linkPath);
+				if (S_ISDIR(st.st_mode)) {
+					renguin_ns_vnode_path(result->vnode, buffers->path,
+						sizeof(buffers->path));
+				} else if (fd < 0 || !renguin_ns_fd_path(fd, buffers->path,
+						sizeof(buffers->path))) {
+					// no name known (fail closed: an unreachable name)
+					strlcpy(buffers->path, "(unreachable)",
+						sizeof(buffers->path));
+				}
+			}
+		}
+	}
 	if (status == B_OK && (flags & RENGUIN_NS_PATH) != 0) {
 		result->path = strdup(buffers->path);
 		if (result->path == NULL) {
@@ -2971,6 +3082,120 @@ renguin_install_kernel_fd(int kernelFD, bool closeOnExec)
 		put_fd(descriptor);
 	_kern_close(kernelFD);
 	return fd;
+}
+
+
+// #pragma mark - R5: the paths of descriptors of files
+
+
+/*!	R5: a descriptor of a file (not a directory) cannot be named from its
+	vnode (a file has no ".." to walk up by), but bubblewrap names each
+	place it binds by readlink() of /proc/self/fd/<n> and mounts through
+	those links. The namespace path an O_PATH open() resolved is kept for
+	the descriptor, while it is open (a reference, as the netlink table
+	keeps; open_count > 0), at most kMaxFdPaths of them (the oldest goes).
+*/
+struct fd_path_entry {
+	file_descriptor*	descriptor;
+	char*				path;
+	int32				mount_id;	// the mount the open() resolved through
+};
+
+static const int kMaxFdPaths = 256;
+static fd_path_entry sFdPaths[kMaxFdPaths];
+static mutex sFdPathLock = MUTEX_INITIALIZER("renguin fd paths");
+static int32 sFdPathNext = 0;		// the slot to take when all are used
+
+
+static void
+fd_path_clear(fd_path_entry& entry)
+{
+	put_fd(entry.descriptor);
+	free(entry.path);
+	entry.descriptor = NULL;
+	entry.path = NULL;
+}
+
+
+void
+renguin_ns_note_fd_path(int fd, const char* path, int32 mountID)
+{
+	if (path == NULL || path[0] != '/')
+		return;
+	char* copy = strdup(path);
+	if (copy == NULL)
+		return;
+	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	if (descriptor == NULL) {
+		free(copy);
+		return;
+	}
+	MutexLocker locker(sFdPathLock);
+	fd_path_entry* slot = NULL;
+	for (int i = 0; i < kMaxFdPaths; i++) {
+		fd_path_entry& entry = sFdPaths[i];
+		if (entry.descriptor != NULL
+			&& atomic_get(&entry.descriptor->open_count) <= 0) {
+			fd_path_clear(entry);
+		}
+		if (entry.descriptor == descriptor) {
+			fd_path_clear(entry);
+			slot = &entry;
+		} else if (entry.descriptor == NULL && slot == NULL)
+			slot = &entry;
+	}
+	if (slot == NULL) {
+		slot = &sFdPaths[sFdPathNext];
+		sFdPathNext = (sFdPathNext + 1) % kMaxFdPaths;
+		fd_path_clear(*slot);
+	}
+	slot->descriptor = descriptor;
+	slot->path = copy;
+	slot->mount_id = mountID;
+}
+
+
+//! The mount the O_PATH open() of \a fd resolved through (-1: unknown)
+static int32
+ns_fd_mount(int fd)
+{
+	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	if (descriptor == NULL)
+		return -1;
+	int32 mountID = -1;
+	{
+		MutexLocker locker(sFdPathLock);
+		for (int i = 0; i < kMaxFdPaths; i++) {
+			if (sFdPaths[i].descriptor == descriptor) {
+				mountID = sFdPaths[i].mount_id;
+				break;
+			}
+		}
+	}
+	put_fd(descriptor);
+	return mountID;
+}
+
+
+bool
+renguin_ns_fd_path(int fd, char* buffer, size_t size)
+{
+	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	if (descriptor == NULL)
+		return false;
+	bool found = false;
+	{
+		MutexLocker locker(sFdPathLock);
+		for (int i = 0; i < kMaxFdPaths && !found; i++) {
+			if (sFdPaths[i].descriptor == descriptor
+				&& sFdPaths[i].path != NULL) {
+				strlcpy(buffer, sFdPaths[i].path, size);
+				found = true;
+			}
+		}
+	}
+	put_fd(descriptor);
+	return found;
 }
 
 
@@ -3067,6 +3292,13 @@ ns_path_of(ns_table* table, struct vnode* vnode, char* buffer, size_t size)
 		rootLength = 0;
 	if (strncmp(host, rootHost, rootLength) == 0)
 		below = host + rootLength;
+	if (strcmp(below, "/") == 0) {
+		// R5: the mount's root itself, on a volume whose root's path is
+		// "/" (Renguin's tmpfs): no "<mount>/" with a trailing slash
+		// (relative names below it became "<mount>//name", and pivot_root()
+		// made them "//name": bubblewrap could not find its binds)
+		below = "";
+	}
 	const char* mountPath = mount.path != NULL ? mount.path : "/";
 	if (below[0] == '\0')
 		strlcpy(buffer, mountPath, size);
@@ -3127,6 +3359,90 @@ renguin_ns_vnode_path(struct vnode* vnode, char* buffer, size_t size)
 		snprintf(buffer, size, "(unreachable)%s", copy);
 		free(copy);
 	}
+	return B_OK;
+}
+
+
+/*!	R5: the path, as the calling team sees it, of the generated directory
+	\a procPath ("/proc/..." or "/sys/..."): below the generated mount that
+	shows the longest part of it (the newest of those). bubblewrap names
+	the destination of each bind it makes by readlink() of
+	/proc/self/fd/<n>, and finds that path in mountinfo; its covers of
+	/proc/sys and Flatpak's binds of /sys directories are such places.
+	**Deviation:** a descriptor of a generated directory remembers no
+	mount, so one opened through an older mount of the same place is
+	named through the newest.
+*/
+status_t
+renguin_ns_proc_path(const char* procPath, char* buffer, size_t size)
+{
+	renguin_mntns* ns = current_ns();
+	if (ns == NULL)
+		return B_BAD_VALUE;
+	ns_table* table = get_table(ns);
+	struct TablePutter {
+		ns_table* table;
+		~TablePutter() { table_put(table); }
+	} tablePutter = { table };
+	size_t topLength;
+	const bool sys = is_sys_path(procPath, &topLength);
+	int32 best = -1;
+	size_t bestLength = 0;
+	char base[RENGUIN_PROC_PATH_MAX];
+	for (int32 i = table->count - 1; i >= 0; i--) {
+		const ns_mount& mount = table->mounts[i];
+		if (mount.type != MOUNT_PROC || mount.sysfs != sys)
+			continue;
+		proc_base(mount, base, sizeof(base));
+		size_t length = strlen(base);
+		if (strncmp(procPath, base, length) == 0
+			&& (procPath[length] == '/' || procPath[length] == '\0')
+			&& length > bestLength) {
+			best = i;
+			bestLength = length;
+		}
+	}
+	if (best < 0)
+		return B_ENTRY_NOT_FOUND;
+	const char* mountPath = table->mounts[best].path != NULL
+		? table->mounts[best].path : "/";
+	const char* rest = procPath + bestLength;
+	if (strcmp(mountPath, "/") == 0)
+		strlcpy(buffer, rest[0] != '\0' ? rest : "/", size);
+	else
+		snprintf(buffer, size, "%s%s", mountPath, rest);
+
+	// from the team's root, as renguin_ns_vnode_path()
+	struct vnode* root;
+	int32 rootMount;
+	if (!team_root(&root, &rootMount))
+		return B_OK;
+	char* rootPath = (char*)malloc(B_PATH_NAME_LENGTH);
+	if (rootPath == NULL) {
+		vfs_put_vnode(root);
+		return B_NO_MEMORY;
+	}
+	MemoryDeleter rootPathDeleter(rootPath);
+	status_t status = ns_path_of(table, root, rootPath, B_PATH_NAME_LENGTH);
+	vfs_put_vnode(root);
+	if (status != B_OK)
+		return status;
+	size_t length = strlen(rootPath);
+	if (strcmp(rootPath, "/") == 0)
+		return B_OK;
+	if (strncmp(buffer, rootPath, length) == 0
+		&& (buffer[length] == '/' || buffer[length] == '\0')) {
+		if (buffer[length] == '\0')
+			strlcpy(buffer, "/", size);
+		else
+			memmove(buffer, buffer + length, strlen(buffer + length) + 1);
+		return B_OK;
+	}
+	char* copy = strdup(buffer);
+	if (copy == NULL)
+		return B_NO_MEMORY;
+	snprintf(buffer, size, "(unreachable)%s", copy);
+	free(copy);
 	return B_OK;
 }
 
@@ -3197,6 +3513,8 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 	uint32 walkFlags = resolve;
 	if (create)
 		walkFlags |= RENGUIN_NS_CREATE;
+	if (pathOnly)
+		walkFlags |= RENGUIN_NS_PATH;	// R5: renguin_ns_note_fd_path()
 	if ((flags & LX_O_NOFOLLOW) == 0 && !exclusive)
 		walkFlags |= RENGUIN_NS_FOLLOW;
 
@@ -3295,10 +3613,20 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 			// its directory stands in, as before (path.cpp's first table)
 			return -LX_ELOOP;
 		}
-		int fd = vfs_open_vnode_any(found.vnode, haikuFlags, false);
+		// R5: O_PATH of a device, FIFO or socket is a descriptor that does
+		// not open it, as on Linux (their open acts: /dev/tty without a
+		// controlling terminal is EPERM, a FIFO's blocks; bubblewrap binds
+		// /dev/tty through such a descriptor). A regular file's O_PATH stays
+		// the read-only open it was (programs read through it; Linux would
+		// say EBADF).
+		int fd = pathOnly && special
+			? vfs_open_vnode_path(found.vnode, haikuFlags, false)
+			: vfs_open_vnode_any(found.vnode, haikuFlags, false);
 		if (fd < 0)
 			return renguin_encode(fd);
 		renguin_mark_fd(fd, found.flags);
+		if (pathOnly && !S_ISDIR(st.st_mode))
+			renguin_ns_note_fd_path(fd, found.path, found.mount_id);	// R5
 		if (found.devpts != NULL && !pathOnly) {
 			// R3b: a pty of this devpts instance (its ptmx)
 			int64 number = renguin_devpts_register(found.devpts, fd);
@@ -3791,13 +4119,21 @@ bind_mount(renguin_mntns* ns, uint64 userSource, const renguin_ns_path& target,
 	memset(&mount, 0, sizeof(mount));
 	mount.id = new_mount_id();
 	mount.flags = from.flags & ~MNT_LOCKED;
+	// R5: never less restricted than the source as it was reached (a file
+	// through /proc/self/fd/<n> names its mount by device only)
+	mount.flags |= source.flags & (RENGUIN_MNT_RDONLY | RENGUIN_MNT_NOSUID
+		| RENGUIN_MNT_NODEV | RENGUIN_MNT_NOEXEC);
 	fresh->count++;
 	if (source.in_proc) {
 		mount.type = MOUNT_PROC;
 		mount.root_is_dir = sourceIsDir;
 		char* place = proc_place(source.proc_path);
 		if (place != NULL) {
-			mount.fs_root = strdup(strlen(place) > 5 ? place + 5 : "/");
+			// R5: a /sys directory makes a sysfs mount
+			size_t topLength;
+			mount.sysfs = is_sys_path(place, &topLength);
+			mount.fs_root = strdup(strlen(place) > topLength
+				? place + topLength : "/");
 			free(place);
 		}
 	} else {
@@ -3883,7 +4219,7 @@ mount_too_revealing(const ns_table* table, renguin_mntns* ns, uint32* _flags)
 	uint32 wanted = *_flags;
 	for (int32 i = 0; i < table->count; i++) {
 		const ns_mount& mount = table->mounts[i];
-		if (mount.type != MOUNT_PROC)
+		if (mount.type != MOUNT_PROC || mount.sysfs)
 			continue;
 		if (mount.fs_root != NULL && strcmp(mount.fs_root, "/") != 0)
 			continue;
@@ -4820,8 +5156,9 @@ renguin_mntns_generate(team_id pid, char* buffer, size_t size, size_t* _used,
 			bool fsReadOnly = false;
 			int32 kind = mount_kind(mount);
 			if (mount.type == MOUNT_PROC) {
-				fsType = "proc";
-				fsSource = "proc";
+				// R5: /sys shows as Linux's sysfs
+				fsType = mount.sysfs ? "sysfs" : "proc";
+				fsSource = fsType;
 				device = renguin_proc_super_magic();
 				escape_into(mount.fs_root != NULL ? mount.fs_root : "/", root,
 					B_PATH_NAME_LENGTH);
