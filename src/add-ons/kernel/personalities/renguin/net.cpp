@@ -87,6 +87,7 @@
 #include <team.h>
 #include <thread.h>
 #include <vfs.h>
+#include <util/iovec_support.h>
 #include <unix_credentials.h>
 
 
@@ -744,8 +745,13 @@ netns_filter(sockaddr_storage* address, socklen_t* _length, bool create)
 			sockaddr_un* un = (sockaddr_un*)address;
 			size_t nameLength = un->sun_len > offsetof(sockaddr_un, sun_path)
 				? un->sun_len - offsetof(sockaddr_un, sun_path) : 0;
+			// review fix round 2 (PR B finding 5): a bind() is always
+			// tagged, the autobind form included; a destination in the
+			// autobind form is left alone (it names a socket the stack
+			// autobound, which has no tag: the connect residual, section
+			// 4.4)
 			if (nameLength < 2 || un->sun_path[0] != '\0'
-				|| is_autobind_name(un->sun_path, nameLength)) {
+				|| (!create && is_autobind_name(un->sun_path, nameLength))) {
 				return 0;
 			}
 			if (nameLength + kAbstractTagLength > LX_UNIX_PATH_MAX
@@ -773,8 +779,23 @@ address_from_linux(uint64 userAddress, uint32 length,
 {
 	int64 result = address_from_linux_plain(userAddress, length, address,
 		_length, create);
-	if (result != 0 || !renguin_netns_active())
+	if (result != 0)
 		return result;
+	if (!renguin_netns_active()) {
+		// review fix round 2 (PR B finding 5): outside a network namespace
+		// no abstract name may be bound under a namespace's tag
+		if (create && address->ss_family == AF_UNIX) {
+			const sockaddr_un* un = (const sockaddr_un*)address;
+			size_t nameLength = un->sun_len
+					> offsetof(sockaddr_un, sun_path)
+				? un->sun_len - offsetof(sockaddr_un, sun_path) : 0;
+			if (nameLength >= 4 && un->sun_path[0] == '\0'
+				&& memcmp(un->sun_path + 1, "\x01rn", 3) == 0) {
+				return -LX_EINVAL;
+			}
+		}
+		return 0;
+	}
 	return netns_filter(address, _length, create);
 }
 
@@ -2189,6 +2210,49 @@ renguin_sys_socketpair(int64 family, uint64 type, int64 protocol, uint64 fds)
 }
 
 
+/*!	R4 PR B review, finding 1: in a network namespace, an IPv4 or IPv6
+	socket that has no local address yet (unspecified, port 0) is bound to
+	loopback port 0 before listen(), connect(), sendto() and sendmsg(): the
+	stack would otherwise bind the unspecified address, reachable from off
+	the host. The local address is read into kernel memory
+	(socket_getsockname_kernel()), not through user memory.
+*/
+static int64
+netns_bind_unbound(int fd)
+{
+	if (!renguin_netns_active())
+		return 0;
+	sockaddr_storage local;
+	memset(&local, 0, sizeof(local));
+	socklen_t length = sizeof(local);
+	if (socket_getsockname_kernel(fd, (sockaddr*)&local, &length) != B_OK)
+		return 0;
+	if (local.ss_family != AF_INET && local.ss_family != AF_INET6)
+		return 0;
+	uint16 port = local.ss_family == AF_INET
+		? ((sockaddr_in&)local).sin_port : ((sockaddr_in6&)local).sin6_port;
+	if (port != 0 || !is_unspecified(local))
+		return 0;
+	sockaddr_storage loopback;
+	memset(&loopback, 0, sizeof(loopback));
+	if (local.ss_family == AF_INET) {
+		sockaddr_in& in = (sockaddr_in&)loopback;
+		in.sin_len = sizeof(sockaddr_in);
+		in.sin_family = AF_INET;
+		in.sin_addr.s_addr = B_HOST_TO_BENDIAN_INT32(INADDR_LOOPBACK);
+	} else {
+		sockaddr_in6& in6 = (sockaddr_in6&)loopback;
+		in6.sin6_len = sizeof(sockaddr_in6);
+		in6.sin6_family = AF_INET6;
+		in6.sin6_addr.s6_addr[15] = 1;
+	}
+	status_t status = socket_bind_kernel(fd, (sockaddr*)&loopback,
+		loopback.ss_len);
+	// EINVAL: bound in between by another thread; that bind was filtered
+	return status == B_OK || status == B_BAD_VALUE ? 0 : renguin_encode(status);
+}
+
+
 int64
 renguin_sys_bind(int fd, uint64 address, uint64 length)
 {
@@ -2219,13 +2283,19 @@ renguin_sys_bind(int fd, uint64 address, uint64 length)
 	result = prepare_mapped(fd, haiku, haikuLength);
 	if (result != 0)
 		return result;
-	renguin_scratch scratch;
-	renguin_scratch_init(&scratch);
-	uint64 user = renguin_scratch_put(&scratch, &haiku, haikuLength);
-	if (user == 0)
-		return -LX_EFAULT;
-	status_t bindStatus = _user_bind(fd, (sockaddr*)(addr_t)user,
-		haikuLength);
+	status_t bindStatus;
+	if (renguin_netns_active()) {
+		// R4 PR B review, finding 2: the checked address from kernel
+		// memory, never through the user stack
+		bindStatus = socket_bind_kernel(fd, (sockaddr*)&haiku, haikuLength);
+	} else {
+		renguin_scratch scratch;
+		renguin_scratch_init(&scratch);
+		uint64 user = renguin_scratch_put(&scratch, &haiku, haikuLength);
+		if (user == 0)
+			return -LX_EFAULT;
+		bindStatus = _user_bind(fd, (sockaddr*)(addr_t)user, haikuLength);
+	}
 	TRACE("bind(%d, family %d len %d) -> %#" B_PRIx32 "\n", fd,
 		haiku.ss_family, (int)haikuLength, bindStatus);
 	return renguin_encode(bindStatus);
@@ -2299,11 +2369,23 @@ renguin_sys_connect(int fd, uint64 address, uint64 length)
 		return result;
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
-	uint64 user = renguin_scratch_put(&scratch, &haiku, haikuLength);
-	if (user == 0)
-		return -LX_EFAULT;
-	status_t connectStatus = _user_connect(fd, (sockaddr*)(addr_t)user,
-		haikuLength);
+	uint64 user = 0;
+	status_t connectStatus;
+	if (renguin_netns_active()) {
+		// R4 PR B review, findings 1 and 2: loopback as the local address,
+		// and the checked destination from kernel memory
+		result = netns_bind_unbound(fd);
+		if (result != 0)
+			return result;
+		connectStatus = socket_connect_kernel(fd, (sockaddr*)&haiku,
+			haikuLength);
+	} else {
+		user = renguin_scratch_put(&scratch, &haiku, haikuLength);
+		if (user == 0)
+			return -LX_EFAULT;
+		connectStatus = _user_connect(fd, (sockaddr*)(addr_t)user,
+			haikuLength);
+	}
 	TRACE("connect(%d, family %d len %d) -> %#" B_PRIx32 "\n", fd,
 		haiku.ss_family, (int)haikuLength, connectStatus);
 	result = renguin_encode(connectStatus);
@@ -2336,6 +2418,11 @@ renguin_sys_listen(int fd, int64 backlog)
 {
 	if (backlog < 0)
 		backlog = 0;
+	// R4 PR B review, finding 1: a listening socket in a network namespace
+	// that was never bound listens on loopback, not on every interface
+	int64 bound = netns_bind_unbound(fd);
+	if (bound != 0)
+		return bound;
 	status_t status = _user_listen(fd, (int)min_c(backlog, SOMAXCONN));
 	TRACE("listen(%d) -> %#" B_PRIx32 "\n", fd, status);
 	return renguin_encode(status);
@@ -2758,6 +2845,50 @@ do_sendmsg(int fd, const linux_msghdr& message, uint64 flags,
 	if (result != 0)
 		return result;
 
+	if (renguin_netns_active() && addressLength != 0) {
+		// R4 PR B review, findings 1 and 2: loopback as the local address,
+		// and the checked destination, the iovec array and the control
+		// data from kernel memory
+		result = netns_bind_unbound(fd);
+		if (result != 0)
+			return result;
+		iovec* vecs = NULL;
+		MemoryDeleter vecsDeleter;
+		if (message.msg_iovlen > 0) {
+			vecs = (iovec*)malloc(sizeof(iovec) * message.msg_iovlen);
+			if (vecs == NULL)
+				return -LX_ENOMEM;
+			vecsDeleter.SetTo(vecs);
+			if (get_iovecs_from_user((const iovec*)(addr_t)message.msg_iov,
+					message.msg_iovlen, vecs) != B_OK) {
+				return -LX_EFAULT;
+			}
+		}
+		void* kernelControl = NULL;
+		MemoryDeleter controlDeleter;
+		if (control != 0 && controlLength > 0) {
+			kernelControl = malloc(controlLength);
+			if (kernelControl == NULL)
+				return -LX_ENOMEM;
+			controlDeleter.SetTo(kernelControl);
+			if (user_memcpy(kernelControl, (void*)(addr_t)control,
+					controlLength) != B_OK) {
+				return -LX_EFAULT;
+			}
+		}
+		msghdr kernelMessage;
+		memset(&kernelMessage, 0, sizeof(kernelMessage));
+		kernelMessage.msg_name = &address;
+		kernelMessage.msg_namelen = addressLength;
+		kernelMessage.msg_iov = vecs;
+		kernelMessage.msg_iovlen = (int)message.msg_iovlen;
+		kernelMessage.msg_control = kernelControl;
+		kernelMessage.msg_controllen = kernelControl != NULL ? controlLength : 0;
+		ssize_t sent = socket_sendmsg_kernel(fd, &kernelMessage,
+			msg_flags_to_haiku(flags));
+		return sent == B_TIMED_OUT ? -LX_EAGAIN : renguin_encode(sent);
+	}
+
 	msghdr haiku;
 	memset(&haiku, 0, sizeof(haiku));
 	haiku.msg_name = (void*)(addr_t)userAddress;
@@ -2949,6 +3080,16 @@ renguin_sys_sendto(int fd, uint64 buffer, uint64 length, uint64 flags,
 	result = prepare_mapped(fd, haiku, haikuLength);
 	if (result != 0)
 		return result;
+	if (renguin_netns_active()) {
+		// R4 PR B review, findings 1 and 2
+		result = netns_bind_unbound(fd);
+		if (result != 0)
+			return result;
+		ssize_t sent = socket_sendto_kernel(fd, (const void*)(addr_t)buffer,
+			length, msg_flags_to_haiku(flags), (sockaddr*)&haiku,
+			haikuLength);
+		return sent == B_TIMED_OUT ? -LX_EAGAIN : renguin_encode(sent);
+	}
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
 	uint64 user = renguin_scratch_put(&scratch, &haiku, haikuLength);
