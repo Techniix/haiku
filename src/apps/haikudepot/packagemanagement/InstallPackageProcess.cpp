@@ -28,6 +28,8 @@
 #include <package/hpkg/PackageEntry.h>
 #include <package/hpkg/PackageEntryAttribute.h>
 #include <package/hpkg/PackageReader.h>
+#include <package/PackageInfoSet.h>
+#include <package/PackageRoster.h>
 #include <package/manager/Exceptions.h>
 #include <package/manager/RengaBoundary.h>
 #include <package/solver/Solver.h>
@@ -143,14 +145,18 @@ InstallPackageProcess::RunInternal()
 	BStringList rengaOverride;
 	BStringList rengaShownPairs;
 	bool canceled = false;
-	_RengaPreflight(package, rengaOverride, rengaShownPairs, canceled);
+	bool refreshed = false;
+	_RengaPreflight(package, rengaOverride, rengaShownPairs, canceled,
+		refreshed);
 	if (canceled) {
 		_SetInstallingPackagesState(NONE, true);
 		SetPackageState(fPackageName, state);
 		RengaBoundaryChoices::RecordDone();
 		return B_OK;
 	}
-	bool rengaRerun = !rengaShownPairs.IsEmpty();
+	bool rengaRerun = !rengaOverride.IsEmpty();
+		// PR #97 review: with names allowed, only the shown pairs are
+		// confirmed, also when no pair could be built (then none is)
 
 	for (int32 attempt = 0; attempt < 2; attempt++) {
 		PackageManager* packageManager = new(std::nothrow)
@@ -166,8 +172,10 @@ InstallPackageProcess::RunInternal()
 
 		try {
 			packageManager->Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES
-				| BPackageManager::B_ADD_REMOTE_REPOSITORIES);
-				// the preflight refreshed the repositories
+				| BPackageManager::B_ADD_REMOTE_REPOSITORIES
+				| (attempt == 0 && !refreshed
+					? BPackageManager::B_REFRESH_REPOSITORIES : 0));
+				// the preflight refreshed them, unless it failed
 
 			packageManager->SetCurrentActionPackage(package, true);
 			packageManager->AddProgressListener(this);
@@ -264,11 +272,13 @@ InstallPackageProcess::RunInternal()
 */
 void
 InstallPackageProcess::_RengaPreflight(const PackageInfoRef& package,
-	BStringList& _names, BStringList& _pairs, bool& _canceled)
+	BStringList& _names, BStringList& _pairs, bool& _canceled,
+	bool& _refreshed)
 {
 	using BPackageKit::BPrivate::RengaBoundary;
 
 	_canceled = false;
+	_refreshed = false;
 	BStringList names;
 	BStringList pairs;
 	BString lines;
@@ -281,6 +291,7 @@ InstallPackageProcess::_RengaPreflight(const PackageInfoRef& package,
 			manager.Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES
 				| BPackageManager::B_ADD_REMOTE_REPOSITORIES
 				| (round == 0 ? BPackageManager::B_REFRESH_REPOSITORIES : 0));
+			_refreshed = true;
 			bool found = false;
 			const BPackageManager::HiddenForeignCandidateList& hidden
 				= manager.HiddenForeignCandidates();
@@ -296,21 +307,16 @@ InstallPackageProcess::_RengaPreflight(const PackageInfoRef& package,
 				BString pair;
 				if (candidate->rule == RengaBoundary::RULE_LISTED_SYSTEM_NAME
 					|| candidate->rengaVersion.IsEmpty()) {
+					// the name RengaBoundary::ConfirmationPair() uses: the
+					// foreign package's own (PR #97 review)
 					pair = RengaBoundary::SystemNameConfirmationPair(
-						candidate->rengaName, foreignFile);
+						candidate->package->Info().Name(), foreignFile);
 				} else {
-					BObjectList<BSolverPackage> installed;
-					manager.Solver()->FindPackages(candidate->rengaName,
-						BSolver::B_FIND_IN_NAME
-							| BSolver::B_FIND_INSTALLED_ONLY, installed);
-					for (int32 j = 0; BSolverPackage* renga
-							= installed.ItemAt(j); j++) {
-						if (renga->Name() == candidate->rengaName) {
-							pair = RengaBoundary::ConfirmationPair(
-								renga->Info().CanonicalFileName(),
-								foreignFile);
-							break;
-						}
+					BString rengaFile = _RengaFileName(manager,
+						candidate->rengaName, candidate->rengaVersion);
+					if (!rengaFile.IsEmpty()) {
+						pair = RengaBoundary::ConfirmationPair(rengaFile,
+							foreignFile);
 					}
 				}
 				names.Add(candidate->rengaName);
@@ -325,8 +331,9 @@ InstallPackageProcess::_RengaPreflight(const PackageInfoRef& package,
 	} catch (BException& ex) {
 		HDERROR("renga boundary preflight for [%s] failed: %s",
 			package->Name().String(), ex.Message().String());
+		_refreshed = false;
 		return;
-			// the install itself refuses what it must
+			// the install refreshes and refuses what it must
 	}
 	if (names.IsEmpty())
 		return;
@@ -346,6 +353,48 @@ InstallPackageProcess::_RengaPreflight(const PackageInfoRef& package,
 	}
 	_names = names;
 	_pairs = pairs;
+}
+
+
+/*!	Renga (PR #97 review): the file name of the Renga package \a name at
+	\a version, as the confirmation pairs name it: from the manager's
+	installed packages, else from the packages active in any location
+	(BPackageRoster), which also covers a Renga package outside the target
+	location. Empty if none matches.
+*/
+/*static*/ BString
+InstallPackageProcess::_RengaFileName(PackageManager& manager,
+	const BString& name, const BString& version)
+{
+	BObjectList<BSolverPackage> installed;
+	if (manager.Solver()->FindPackages(name,
+			BSolver::B_FIND_IN_NAME | BSolver::B_FIND_INSTALLED_ONLY,
+			installed) == B_OK) {
+		for (int32 i = 0; BSolverPackage* renga = installed.ItemAt(i); i++) {
+			if (renga->Name() == name
+				&& renga->Info().Version().ToString() == version) {
+				return renga->Info().CanonicalFileName();
+			}
+		}
+	}
+	BPackageInstallationLocation locations[] = {
+		B_PACKAGE_INSTALLATION_LOCATION_SYSTEM,
+		B_PACKAGE_INSTALLATION_LOCATION_HOME };
+	for (size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); i++) {
+		BPackageInfoSet packages;
+		if (BPackageRoster().GetActivePackages(locations[i], packages)
+				!= B_OK) {
+			continue;
+		}
+		BPackageInfoSet::Iterator it = packages.GetIterator();
+		while (const BPackageInfo* info = it.Next()) {
+			if (info->Name() == name
+				&& info->Version().ToString() == version) {
+				return info->CanonicalFileName();
+			}
+		}
+	}
+	return BString();
 }
 
 

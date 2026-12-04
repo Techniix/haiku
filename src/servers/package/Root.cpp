@@ -583,20 +583,19 @@ Root::_ShowError(const char* errorMessage)
 /*static*/ bool
 Root::_AskRengaReplacement(const char* message)
 {
-	// Renga (M-4 PR 6): harness images only, the answer from a file
-	// (daemon.dropin.kept_inactive), so a headless run is not held by the
-	// window
+	// Renga (M-4 PR 6): harness images only, an answer file
+	// (daemon.dropin.*) refuses without the window, so a headless run is
+	// not held by it
 	if (access("/boot/system/non-packaged/data/ce-harness", F_OK) == 0) {
 		FILE* file = fopen("/boot/system/non-packaged/data/ce-harness/"
 			"renga-dropin-answer", "r");
 		if (file != NULL) {
-			char answer[32] = "";
-			fgets(answer, sizeof(answer), file);
 			fclose(file);
-			bool replace = strncmp(answer, "replace", 7) == 0;
-			INFORM("Root::_AskRengaReplacement(): harness answer %s: %s\n",
-				replace ? "replace" : "cancel", message);
-			return replace;
+			// it can only refuse: no file approves a replacement (PR #97
+			// review)
+			INFORM("Root::_AskRengaReplacement(): harness answer file, "
+				"refused: %s\n", message);
+			return false;
 		}
 	}
 

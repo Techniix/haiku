@@ -518,6 +518,16 @@ the daemon's own user-change handling.**
     `-v` output lists the kept Renga packages as its window does (`softwareupdater.renga_kept`).
   - package_daemon's drop-in question takes a harness answer file on harness images, so
     `KeepPendingPackagesInactive()` is tested (`daemon.dropin.kept_inactive`).
+- **PR #97 review.**
+  - Once names are allowed, only the shown pairs are confirmed, even when no pair could be built. The
+    Renga file of a pair comes from the installed packages, else from the roster, so it covers a
+    Renga package outside the target location.
+  - A failed preflight leaves the repository refresh to the install.
+  - System-name pairs use the foreign package's name, as `ConfirmationPair()` does.
+  - The drop-in answer file can only refuse.
+  - `test_dropin` restores what it moved at the start of the next run.
+- **Follow-up (after M-4):** the badge lookup keeps the names in a list, and every row checks it under
+  a lock; a set or a per-load cache would be cheaper with large repositories.
 - **Harness hook:** Depot's `'Trdb'`, on harness images only, answers the question, confirms the
   result window without showing it, and records the question, the lines and the restore point for
   `renga_depot_test`. The dialogs' text and buttons are therefore not harness-tested as windows.
