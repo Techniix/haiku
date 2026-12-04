@@ -66,7 +66,8 @@ public:
 									// Renga (M-4): the pairs of every
 									// crossing of the transaction, also
 									// with the switch off (the restore
-									// point's label, PR 4)
+									// point's label and the
+									// "renga-replaced" file, PR 4)
 
 private:
 			typedef BObjectList<Package> PackageList;
@@ -83,6 +84,8 @@ private:
 									const BActivationTransaction& transaction);
 			void				_ApplyChanges();
 			void				_CreateOldStateDirectory();
+			void				_WriteRengaRestorePointNote();
+									// throws Exception
 			void				_RecordRestorePoint();
 			void				_RemovePackagesToDeactivate();
 			void				_AddPackagesToActivate();

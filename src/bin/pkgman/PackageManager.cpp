@@ -15,7 +15,10 @@
 
 #include "PackageManager.h"
 
+#include <Directory.h>
+#include <File.h>
 #include <InterfaceDefs.h>
+#include <Path.h>
 
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -26,11 +29,14 @@
 #include <package/DownloadFileRequest.h>
 #include <package/PackageInfo.h>
 #include <package/PackageResolvableExpression.h>
+#include <package/PackagesDirectoryDefs.h>
 #include <package/RefreshRepositoryRequest.h>
 #include <package/manager/RengaBoundary.h>
 #include <package/solver/SolverPackage.h>
 #include <package/solver/SolverProblem.h>
 #include <package/solver/SolverProblemSolution.h>
+
+#include <boot_state.h>
 
 #include "pkgman.h"
 
@@ -427,7 +433,60 @@ PackageManager::ProgressTransactionCommitted(InstalledRepository& repository,
 
 	printf("[%s] Changes applied. Old activation state backed up in \"%s\"\n",
 		repositoryName, result.OldStateDirectory().String());
+	_PrintRengaRestorePoint(repository, result.OldStateDirectory());
 	printf("[%s] Cleaning up ...\n", repositoryName);
+}
+
+
+/*!	Renga (M-4, docs/design/renga-package-boundary.md, section 3): when
+	package_daemon labelled the old state as saved before Renga packages
+	were replaced (its restore point note has the reason line), say so. The
+	boot menu and Control Panel start only system states, so for home only
+	the old state's path is given, not "restore point".
+*/
+void
+PackageManager::_PrintRengaRestorePoint(InstalledRepository& repository,
+	const BString& stateName)
+{
+	if (stateName.IsEmpty())
+		return;
+	BInstallationLocationInfo info;
+	if (BPackageRoster().GetInstallationLocationInfo(repository.Location(),
+			info) != B_OK) {
+		return;
+	}
+	BDirectory packagesDirectory(&info.PackagesDirectoryRef());
+	BPath statePath(&packagesDirectory, PACKAGES_DIRECTORY_ADMIN_DIRECTORY);
+	if (statePath.InitCheck() != B_OK
+		|| statePath.Append(stateName) != B_OK) {
+		return;
+	}
+	BPath notePath(statePath);
+	if (notePath.Append(BootState::kRestorePointFile) != B_OK)
+		return;
+	BFile noteFile(notePath.Path(), B_READ_ONLY);
+	if (noteFile.InitCheck() != B_OK)
+		return;
+	char note[BootState::kRestorePointNoteSize];
+	ssize_t bytes = noteFile.Read(note, sizeof(note) - 1);
+	note[bytes > 0 ? bytes : 0] = '\0';
+	if (!BootState::is_renga_replacement(note))
+		return;
+
+	const char* repositoryName = repository.Name().String();
+	if (repository.Location() != B_PACKAGE_INSTALLATION_LOCATION_SYSTEM) {
+		printf("[%s] The replaced Renga packages are kept in \"%s\".\n",
+			repositoryName, statePath.Path());
+		return;
+	}
+	char label[160];
+	if (!BootState::format_state_label(stateName.String(), note, label,
+			sizeof(label))) {
+		strlcpy(label, stateName.String(), sizeof(label));
+	}
+	printf("[%s] Restore point: %s\n", repositoryName, label);
+	printf("[%s] To go back, start it from \"Boot and recovery\" in Control "
+		"Panel or from the boot menu.\n", repositoryName);
 }
 
 
