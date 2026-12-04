@@ -127,8 +127,8 @@ programs += [ RenguinLinuxProgram libc-mountns : libc-mountns.c : libc
 # (docs/design/renguin-security-model.md section 4.3).
 programs += [ RenguinLinuxProgram libc-mountns2 : libc-mountns2.c : libc
 	: -static -pthread ] ;
-# batch 17 (R4): PID namespaces (one part per check, setns() through
-# /proc/<pid>/ns/pid); the other kinds of R4 add their parts here
+# batch 17 (R4): PID, UTS, IPC, network and cgroup namespaces, one part per
+# kind, setns() through /proc/<pid>/ns/<kind>
 # (docs/design/renguin-security-model.md section 4.4).
 programs += [ RenguinLinuxProgram libc-ns : libc-ns.c : libc
 	: -static -pthread ] ;
