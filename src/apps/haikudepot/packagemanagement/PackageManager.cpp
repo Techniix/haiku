@@ -360,6 +360,7 @@ PackageManager::ConfirmChanges(bool fromMostSpecific)
 	if (RengaBoundaryChoices::HasHarnessAnswer()) {
 		// harness images only: confirmed without the window
 		RengaBoundaryChoices::RecordResultLines(window->Lines());
+		RengaBoundaryChoices::RecordPairs(RengaConfirmations());
 		_NotifyChangesConfirmed();
 		return;
 	}

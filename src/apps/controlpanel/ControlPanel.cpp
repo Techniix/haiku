@@ -45,6 +45,7 @@
 #include <GroupView.h>
 #include <LayoutBuilder.h>
 #include <ListView.h>
+#include <MessageRunner.h>
 #include <OutlineListView.h>
 #include <Path.h>
 #include <Roster.h>
@@ -66,6 +67,7 @@
 #include <strings.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <algorithm>
 #include <map>
@@ -104,6 +106,7 @@ static const uint32 kMsgRecoveryOption = 'rcvo';
 static const uint32 kMsgRestorePointSelected = 'rpsl';
 static const uint32 kMsgRemoveRestorePoint = 'rprm';
 static const uint32 kMsgKeepRengaRestorePoints = 'rpkn';
+static const uint32 kMsgKeepRengaRestorePointsWrite = 'rpkw';
 // from other programs (tests)
 static const uint32 kMsgSearch = 'cpSr';
 static const uint32 kMsgShowPage = 'cpPg';
@@ -129,6 +132,45 @@ run(const char* command, std::string* output = NULL)
 			output->append(buffer, length);
 	}
 	return pclose(pipe);
+}
+
+
+/*!	Renga (M-4 PR 5, PR #95 review): runs \a argv[0] with \a argv, without
+	a shell (a name read from a directory never reaches one), its
+	standard output and error in \a output. Returns its exit status, or -1.
+*/
+static int
+run_argv(const char* const* argv, std::string* output = NULL)
+{
+	int fds[2];
+	if (pipe(fds) != 0)
+		return -1;
+	pid_t child = fork();
+	if (child < 0) {
+		close(fds[0]);
+		close(fds[1]);
+		return -1;
+	}
+	if (child == 0) {
+		dup2(fds[1], STDOUT_FILENO);
+		dup2(fds[1], STDERR_FILENO);
+		close(fds[0]);
+		close(fds[1]);
+		execv(argv[0], (char* const*)argv);
+		_exit(127);
+	}
+	close(fds[1]);
+	char buffer[1024];
+	ssize_t length;
+	while ((length = read(fds[0], buffer, sizeof(buffer))) > 0) {
+		if (output != NULL)
+			output->append(buffer, length);
+	}
+	close(fds[0]);
+	int status;
+	if (waitpid(child, &status, 0) != child)
+		return -1;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 
@@ -439,6 +481,12 @@ public:
 			"Renga packages:"), new BMessage(kMsgKeepRengaRestorePoints));
 		fKeepRenga->SetRange(0,
 			BPackageKit::BPrivate::RengaBoundary::kMaxKeepRestorePoints);
+		fKeepRenga->SetToolTip(B_TRANSLATE("The clean-up of old states "
+			"keeps this many of the newest restore points made before Renga "
+			"packages were replaced, and removes older ones. 0 removes them "
+			"all at the next clean-up. The last working system is never "
+			"removed."));
+		fKeepRengaRunner = NULL;
 		BMessage* open = new BMessage(kMsgOpenPreference);
 		open->AddString("id", "boot");
 		BLayoutBuilder::Group<>(this)
@@ -480,6 +528,17 @@ public:
 		_Show();
 	}
 
+	virtual void DetachedFromWindow()
+	{
+		if (fKeepRengaRunner != NULL) {
+			delete fKeepRengaRunner;
+			fKeepRengaRunner = NULL;
+			BPackageKit::BPrivate::RengaBoundary::WriteKeepRestorePoints(
+				fKeepRenga->Value());
+		}
+		BGroupView::DetachedFromWindow();
+	}
+
 	virtual void MessageReceived(BMessage* message)
 	{
 		switch (message->what) {
@@ -490,8 +549,18 @@ public:
 				_RemoveSelected();
 				return;
 			case kMsgKeepRengaRestorePoints:
-				BPackageKit::BPrivate::RengaBoundary::WriteSettings(
-					BPackageKit::BPrivate::RengaBoundary::IsGuardEnabled(),
+			{
+				// written once the value stops changing (PR #95 review)
+				delete fKeepRengaRunner;
+				BMessage write(kMsgKeepRengaRestorePointsWrite);
+				fKeepRengaRunner = new BMessageRunner(BMessenger(this),
+					&write, 500000, 1);
+				return;
+			}
+			case kMsgKeepRengaRestorePointsWrite:
+				delete fKeepRengaRunner;
+				fKeepRengaRunner = NULL;
+				BPackageKit::BPrivate::RengaBoundary::WriteKeepRestorePoints(
 					fKeepRenga->Value());
 				return;
 		}
@@ -593,12 +662,14 @@ private:
 		if (alert->Go() != 0)
 			return;
 
-		std::string command = "/bin/bootstate remove ";
+		const char* argv[5] = { "/bin/bootstate", "remove", NULL, NULL,
+			NULL };
+		int argc = 2;
 		if (item->IsHome())
-			command += "--home ";
-		command += "'" + item->Name() + "' 2>&1";
+			argv[argc++] = "--home";
+		argv[argc++] = item->Name().c_str();
 		std::string output;
-		if (run(command.c_str(), &output) != 0) {
+		if (run_argv(argv, &output) != 0) {
 			BAlert* failed = new BAlert(B_TRANSLATE("Remove restore point"),
 				output.c_str(), B_TRANSLATE("OK"), NULL, NULL,
 				B_WIDTH_AS_USUAL, B_STOP_ALERT);
@@ -613,6 +684,7 @@ private:
 	BListView*	fPoints;
 	BButton*	fRemove;
 	BSpinner*	fKeepRenga;
+	BMessageRunner* fKeepRengaRunner;
 };
 
 

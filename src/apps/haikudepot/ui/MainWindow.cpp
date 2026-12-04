@@ -1621,8 +1621,6 @@ MainWindow::_QuickPreflightForPkgInstall(const BString& packageName)
 		return false;
 	}
 
-	if (!_RengaBoundaryPreflight(package))
-		return false;
 
 	// The package may already be downloaded and stored in a different package kit transaction on
 	// disk as a file. However if this is the case, the data is copied again so there's no need to
@@ -1700,25 +1698,41 @@ MainWindow::_QuickPreflightForPkgInstall(const BString& packageName)
 bool
 MainWindow::_RengaBoundaryPreflight(const PackageInfoRef& package)
 {
+	if (!package.IsSet())
+		return false;
 	BString packageName = package->Name();
+	RengaBoundaryChoices::TakeAllowed(packageName);
+		// nothing left over from an install that never ran
 	BStringList rengaNames;
 	BString lines;
 	try {
-		PackageManager manager(
-			PackageKitUtils::DeriveInstallLocation(package.Get()));
-		manager.Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES
-			| BPackageManager::B_ADD_REMOTE_REPOSITORIES);
-		const BPackageManager::HiddenForeignCandidateList& hidden
-			= manager.HiddenForeignCandidates();
-		for (int32 i = 0; const BPackageManager::HiddenForeignCandidate*
-				candidate = hidden.ItemAt(i); i++) {
-			if (candidate->package == NULL
-				|| candidate->package->Name() != packageName) {
-				continue;
-			}
-			if (!rengaNames.HasString(candidate->rengaName))
+		// A candidate is hidden for the first Renga package it crosses that
+		// is not allowed: allow that one and look again, until the package
+		// is no longer hidden, so the answer covers every Renga package it
+		// would replace (PR #95 review).
+		for (int32 round = 0; round < 8; round++) {
+			PackageManager manager(
+				PackageKitUtils::DeriveInstallLocation(package.Get()));
+			if (!rengaNames.IsEmpty())
+				manager.SetRengaBoundaryOverride(rengaNames);
+			manager.Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES
+				| BPackageManager::B_ADD_REMOTE_REPOSITORIES);
+			const BPackageManager::HiddenForeignCandidateList& hidden
+				= manager.HiddenForeignCandidates();
+			bool found = false;
+			for (int32 i = 0; const BPackageManager::HiddenForeignCandidate*
+					candidate = hidden.ItemAt(i); i++) {
+				if (candidate->package == NULL
+					|| candidate->package->Name() != packageName
+					|| rengaNames.HasString(candidate->rengaName)) {
+					continue;
+				}
 				rengaNames.Add(candidate->rengaName);
-			lines << "  " << candidate->ToString() << "\n";
+				lines << "  " << candidate->ToString() << "\n";
+				found = true;
+			}
+			if (!found)
+				break;
 		}
 	} catch (BPackageKit::BManager::BPrivate::BException& ex) {
 		HDERROR("renga boundary preflight for [%s] failed: %s",
@@ -1753,6 +1767,17 @@ MainWindow::_RengaBoundaryPreflight(const PackageInfoRef& package)
 	boundary questions answered \a answer ("cancel" or "replace") and the
 	result window confirmed without being shown (RengaBoundaryChoices).
 */
+/*!	Renga (M-4 PR 5), harness images only: the Source column's text for the
+	package \a name ("" if it is not in the model).
+*/
+BString
+MainWindow::HarnessPackageSource(const BString& name)
+{
+	PackageInfoRef package = fModel.PackageForName(name);
+	return package.IsSet() ? renga_package_source_label(package) : BString();
+}
+
+
 bool
 MainWindow::HarnessInstall(const BString& name, const BString& answer)
 {
@@ -1772,7 +1797,11 @@ MainWindow::_HandlePkgInstallMessageReceived(const BMessage* message)
 {
 	const InstallPackageAction action(message);
 
-	if (_QuickPreflightForPkgInstall(action.PackageName())) {
+	// Renga (M-4 PR 5): the boundary question comes last, so that nothing
+	// after it can turn the install down and leave its allowance behind
+	// (PR #95 review)
+	if (_QuickPreflightForPkgInstall(action.PackageName())
+		&& _RengaBoundaryPreflight(fModel.PackageForName(action.PackageName()))) {
 		ProcessCoordinator* coordinator
 			= ProcessCoordinatorFactory::CreateInstallPackageActionCoordinator(&fModel, action);
 		_AddProcessCoordinator(coordinator);

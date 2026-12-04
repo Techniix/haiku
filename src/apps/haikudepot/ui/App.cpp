@@ -145,6 +145,11 @@ App::MessageReceived(BMessage* message)
 				BMessage reply(B_REPLY);
 				if (fMainWindow->LockLooperWithTimeout(2000000) == B_OK) {
 					fMainWindow->HarnessReport(reply);
+					const char* package;
+					if (message->FindString("package", &package) == B_OK) {
+						reply.AddString("package_source",
+							fMainWindow->HarnessPackageSource(package));
+					}
 					fMainWindow->UnlockLooper();
 				} else
 					reply.AddBool("window_busy", true);

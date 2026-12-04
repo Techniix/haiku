@@ -30,6 +30,7 @@ static std::map<std::string, BStringList> sAllowed;
 static BString sHarnessAnswer;
 static BString sQuestion;
 static BStringList sResultLines;
+static BStringList sPairs;
 static BString sRestorePoint;
 static bool sDone = false;
 
@@ -119,6 +120,7 @@ RengaBoundaryChoices::SetHarnessAnswer(const BString& answer)
 	sHarnessAnswer = answer;
 	sQuestion = "";
 	sResultLines.MakeEmpty();
+	sPairs.MakeEmpty();
 	sRestorePoint = "";
 	sDone = false;
 }
@@ -137,6 +139,14 @@ RengaBoundaryChoices::RecordResultLines(const BStringList& lines)
 {
 	BAutolock locker(sLock);
 	sResultLines = lines;
+}
+
+
+/*static*/ void
+RengaBoundaryChoices::RecordPairs(const BStringList& pairs)
+{
+	BAutolock locker(sLock);
+	sPairs = pairs;
 }
 
 
@@ -165,5 +175,7 @@ RengaBoundaryChoices::HarnessReport(BMessage& reply)
 	reply.AddString("boundary_question", sQuestion);
 	for (int32 i = 0; i < sResultLines.CountStrings(); i++)
 		reply.AddString("boundary_result_line", sResultLines.StringAt(i));
+	for (int32 i = 0; i < sPairs.CountStrings(); i++)
+		reply.AddString("boundary_pair", sPairs.StringAt(i));
 	reply.AddString("boundary_restore_point", sRestorePoint);
 }

@@ -6,8 +6,11 @@
 
 #include <package/manager/RengaBoundary.h>
 
+#include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <new>
 
@@ -716,34 +719,49 @@ RengaBoundary::WriteSettings(bool guardEnabled, int32 keepRestorePoints)
 
 	BPath path;
 	status_t error = find_directory(B_SYSTEM_SETTINGS_DIRECTORY, &path);
-	if (error != B_OK)
+	if (error != B_OK || (error = path.Append(kSettingsFileName)) != B_OK)
 		return error;
-	BPath temporary(path);
-	if ((error = path.Append(kSettingsFileName)) != B_OK
-		|| (error = temporary.Append(BString(kSettingsFileName)
-			.Append(".new").String())) != B_OK) {
-		return error;
-	}
 
 	BString text;
 	text << "# Renga package boundary (docs/design/renga-package-boundary.md, "
 		"section 5)\n"
 		"guard " << (guardEnabled ? "on" : "off") << "\n"
 		"keep_restore_points " << keepRestorePoints << "\n";
-	BFile file(temporary.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
-	if ((error = file.InitCheck()) != B_OK)
-		return error;
-	ssize_t written = file.Write(text.String(), text.Length());
+
+	// a temporary file of its own beside the settings file (PR #95 review:
+	// two writers never share one)
+	BString temporary(path.Path());
+	temporary << ".XXXXXX";
+	char* temporaryPath = temporary.LockBuffer(0);
+	int fd = mkstemp(temporaryPath);
+	temporary.UnlockBuffer();
+	if (fd < 0)
+		return errno;
+	ssize_t written = write(fd, text.String(), text.Length());
 	if (written != text.Length())
-		error = written < 0 ? (status_t)written : B_IO_ERROR;
-	if (error == B_OK)
-		error = file.Sync();
-	file.Unset();
-	if (error == B_OK)
-		error = BEntry(temporary.Path()).Rename(path.Leaf(), true);
+		error = written < 0 ? errno : B_IO_ERROR;
+	if (error == B_OK && fsync(fd) != 0)
+		error = errno;
+	close(fd);
+	if (error == B_OK && rename(temporary.String(), path.Path()) != 0)
+		error = errno;
 	if (error != B_OK)
-		BEntry(temporary.Path()).Remove();
+		unlink(temporary.String());
 	return error;
+}
+
+
+/*static*/ status_t
+RengaBoundary::WriteGuardSetting(bool guardEnabled)
+{
+	return WriteSettings(guardEnabled, KeepRestorePoints());
+}
+
+
+/*static*/ status_t
+RengaBoundary::WriteKeepRestorePoints(int32 keepRestorePoints)
+{
+	return WriteSettings(IsGuardEnabled(), keepRestorePoints);
 }
 
 

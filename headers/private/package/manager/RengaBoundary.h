@@ -180,9 +180,15 @@ public:
 	static	const int32			kMaxKeepRestorePoints = 99;
 	static	int32				ParseKeepRestorePoints(const char* text);
 	static	int32				KeepRestorePoints();
-	// Writes both keys (temporary file, then rename), as the Repositories
-	// preference, Renga Depot and Control Panel do.
+	// Writes both keys (a unique temporary file beside it, synced, then
+	// renamed over it).
 	static	status_t			WriteSettings(bool guardEnabled,
+									int32 keepRestorePoints);
+	// Change one key: the file is read again just before it is written, so
+	// the other key stays as it is (the Repositories preference and Renga
+	// Depot write the switch, Control Panel the number).
+	static	status_t			WriteGuardSetting(bool guardEnabled);
+	static	status_t			WriteKeepRestorePoints(
 									int32 keepRestorePoints);
 
 	// PR 4/5: whether the old state stateName of location was saved before

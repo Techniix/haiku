@@ -49,6 +49,7 @@ public:
 									// "cancel", "replace"; "" for none
 	static	bool				HasHarnessAnswer();
 	static	void				RecordResultLines(const BStringList& lines);
+	static	void				RecordPairs(const BStringList& pairs);
 	static	void				RecordRestorePoint(const BString& text);
 	static	void				RecordDone();
 	static	void				HarnessReport(BMessage& reply);

@@ -797,8 +797,7 @@ RepositoriesView::_RengaGuardChanged()
 			return;
 		}
 	}
-	status_t error = RengaBoundary::WriteSettings(enabled,
-		RengaBoundary::KeepRestorePoints());
+	status_t error = RengaBoundary::WriteGuardSetting(enabled);
 	if (error != B_OK) {
 		BString text(B_TRANSLATE("The setting could not be saved: %error%"));
 		text.ReplaceFirst("%error%", strerror(error));

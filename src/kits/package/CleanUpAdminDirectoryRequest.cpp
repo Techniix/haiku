@@ -16,7 +16,7 @@
 #include <StringFormat.h>
 
 #include <StringForSize.h>
-#include <boot_state.h>
+#include <boot_state_file.h>
 
 #include <package/PackagesDirectoryDefs.h>
 #include <package/manager/RengaBoundary.h>
@@ -157,6 +157,17 @@ CleanUpAdminDirectoryJob::_GetOldStateDirectories(BStringList& directories)
 	if (administrative.InitCheck() != B_OK)
 		return administrative.InitCheck();
 
+	// Renga (PR #95 review): on the system location the state the boot
+	// loader started and the last working one (the recovery menu starts
+	// it) are never removed, labelled or not
+	BootState::Record bootRecord;
+	bool haveBootRecord = false;
+	if (fLocationInfo.Location() == B_PACKAGE_INSTALLATION_LOCATION_SYSTEM) {
+		char bootStatePath[B_PATH_NAME_LENGTH];
+		BootState::file_path(bootStatePath, sizeof(bootStatePath));
+		haveBootRecord = BootState::read_file(bootStatePath, bootRecord) >= 0;
+	}
+
 	BStringList states, transactions, rengaStates;
 	BEntry entry;
 	int32 skippedStates = 0;
@@ -176,6 +187,11 @@ CleanUpAdminDirectoryJob::_GetOldStateDirectories(BStringList& directories)
 
 			list = &transactions;
 		} else if (name.StartsWith("state_")) {
+			if (haveBootRecord && (name == bootRecord.booting
+					|| (bootRecord.lastGoodValid
+						&& name == bootRecord.lastGood))) {
+				continue;
+			}
 			if (is_renga_replacement_state(administrative, name)) {
 				// Renga (M-4): kept apart, not counted as one of the
 				// states to keep; the newest KeepRestorePoints() of them

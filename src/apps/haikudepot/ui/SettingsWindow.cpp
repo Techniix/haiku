@@ -122,8 +122,7 @@ SettingsWindow::_UpdateModelFromUi()
 		if (alert->Go() != 0)
 			return;
 	}
-	status_t error = RengaBoundary::WriteSettings(enabled,
-		RengaBoundary::KeepRestorePoints());
+	status_t error = RengaBoundary::WriteGuardSetting(enabled);
 	if (error != B_OK) {
 		HDERROR("unable to write the renga package boundary switch: %s",
 			strerror(error));

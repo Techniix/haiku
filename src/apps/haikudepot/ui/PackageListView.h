@@ -34,6 +34,12 @@ BString renga_source_label(const BString& depotName);
 bool renga_replaces_renga_package(const BString& packageName,
 	const BString& depotName);
 
+/*!	Renga (M-4 PR 5): the Source column's text for \a package: "Renga" for
+	an installed Renga package, the badge for a foreign candidate, else
+	renga_source_label() of its repository.
+*/
+BString renga_package_source_label(const PackageInfoRef& package);
+
 
 class PackageListView : public BColumnListView {
 public:

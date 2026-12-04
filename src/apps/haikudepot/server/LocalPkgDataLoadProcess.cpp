@@ -28,8 +28,8 @@
 #include "PackageInfo.h"
 #include "PackageKitUtils.h"
 #include "PackageManager.h"
-#include "RengaBoundaryChoices.h"
 #include "PackageUtils.h"
+#include "RengaBoundaryChoices.h"
 #include "StorageUtils.h"
 
 #include "package/RepositoryCache.h"
@@ -37,6 +37,7 @@
 #include <package/PackageRoster.h>
 #include <package/RefreshRepositoryRequest.h>
 #include <package/manager/Exceptions.h>
+#include <package/manager/RengaBoundary.h>
 #include <package/manager/RepositoryBuilder.h>
 #include <package/solver/SolverPackage.h>
 #include <package/solver/SolverResult.h>
@@ -48,6 +49,7 @@
 
 using namespace BPackageKit;
 using namespace BPackageKit::BManager::BPrivate;
+using BPackageKit::BPrivate::RengaBoundary;
 
 
 class LocalPkgDataLoadProcessUtilsData {
@@ -90,6 +92,10 @@ public:
 		// is available in. The above map is used to ensure that in such
 		// cases we consolidate the information, rather than displaying
 		// duplicates.
+
+			BStringList			fRengaNames;
+		// Renga (M-4 PR 5): the installed Renga packages' and the image's
+		// system packages' names (RengaBoundaryChoices::RengaPackageNames())
 
 			std::set<BString>	fRemotePackageNames;
 		// any package that we find in a remote repository goes in this map.
@@ -224,6 +230,7 @@ LocalPkgDataLoadProcess::RunInternal()
 	// application.
 
 	if (result == B_OK) {
+		data.fRengaNames = RengaBoundaryChoices::RengaPackageNames();
 		result = LocalPkgDataLoadProcessUtils::_CollatePackagesData(manager, data);
 		if (result == B_OK)
 			HDINFO("[%s] did collate %" B_PRIi32 " packages", Name(), data.CountPackages());
@@ -392,6 +399,13 @@ LocalPkgDataLoadProcessUtils::_CollatePackageData(PackageManager& manager,
 
 	PackageInfoRef preexistingPackageInfo = data.PackageByName(packageName);
 
+	// Renga (M-4 PR 5, PR #95 review): an entry with the name of a Renga
+	// package keeps the Renga package's source and version; another
+	// source's build of that name only adds that it is offered
+	bool rengaName = data.fRengaNames.HasString(packageName);
+	bool rengaPackage = RengaBoundary::IsRengaPackage(solverPackageInfo);
+	bool foreignOfRengaName = rengaName && !rengaPackage;
+
 	// If there is an existing package found then build off the data from that package and add to
 	// it; otherwise create new data off the package.
 
@@ -413,7 +427,14 @@ LocalPkgDataLoadProcessUtils::_CollatePackageData(PackageManager& manager,
 
 		BString preexistingPackageDepotName = PackageUtils::DepotName(preexistingPackageInfo);
 
-		if (preexistingPackageDepotName.IsEmpty()
+		if (foreignOfRengaName) {
+			// keep the Renga entry's source
+		} else if (rengaName && rengaPackage) {
+			// the Renga package replaces whatever another source's build of
+			// its name put there first
+			coreInfoBuilder.WithDepotName(repositoryName)
+				.WithVersion(new PackageVersion(solverPackageInfo.Version()));
+		} else if (preexistingPackageDepotName.IsEmpty()
 			|| preexistingPackageDepotName == REPOSITORY_NAME_SYSTEM
 			|| preexistingPackageDepotName == REPOSITORY_NAME_INSTALLED) {
 			coreInfoBuilder.WithDepotName(repositoryName);
@@ -448,7 +469,8 @@ LocalPkgDataLoadProcessUtils::_CollatePackageData(PackageManager& manager,
 		DepotInfoRef depotInfoForSolverRemoteRepository
 			= data.DepotByName(solverRemoteRepositoryName);
 
-		if (depotInfoForSolverRemoteRepository.IsSet()) {
+		if (depotInfoForSolverRemoteRepository.IsSet()
+			&& !(foreignOfRengaName && preexistingPackageInfo.IsSet())) {
 			coreInfoBuilder.WithDepotName(solverRemoteRepositoryName);
 			HDTRACE("pkg [%s]; assigned to [%s]", packageName.String(), repositoryName.String());
 		} else {

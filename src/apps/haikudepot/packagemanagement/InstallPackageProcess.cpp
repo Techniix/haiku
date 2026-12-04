@@ -168,8 +168,20 @@ InstallPackageProcess::RunInternal()
 					"anyway? A restore point is made first.");
 				if (RengaBoundaryChoices::Ask(B_TRANSLATE("Renga packages"),
 						text, B_TRANSLATE("Replace anyway"))) {
-					rengaOverride = ex.OverrideNames();
+					// PR #95 review: what the preflight's "Install anyway"
+					// allowed stays allowed; the rerun confirms the pairs
+					// shown here and those already allowed on this attempt
+					const BStringList& names = ex.OverrideNames();
+					for (int32 i = 0; i < names.CountStrings(); i++) {
+						if (!rengaOverride.HasString(names.StringAt(i)))
+							rengaOverride.Add(names.StringAt(i));
+					}
 					rengaShownPairs = ex.ConfirmationPairs();
+					BStringList allowed = packageManager->RengaConfirmations();
+					for (int32 i = 0; i < allowed.CountStrings(); i++) {
+						if (!rengaShownPairs.HasString(allowed.StringAt(i)))
+							rengaShownPairs.Add(allowed.StringAt(i));
+					}
 					rengaRerun = true;
 					packageManager->RemoveProgressListener(this);
 					continue;

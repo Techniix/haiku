@@ -20,6 +20,7 @@
 #include <StringFormat.h>
 #include <Window.h>
 
+#include "HaikuDepotConstants.h"
 #include "LocaleUtils.h"
 #include "Logger.h"
 #include "PackageUtils.h"
@@ -928,6 +929,31 @@ renga_replaces_renga_package(const BString& packageName,
 }
 
 
+BString
+renga_package_source_label(const PackageInfoRef& package)
+{
+	BString depotName = PackageUtils::DepotName(package);
+	BString label = renga_source_label(depotName);
+	PackageState state = PackageUtils::State(package);
+	bool installed = state == ACTIVATED || state == INSTALLED;
+	if (installed && renga_package_names().HasString(package->Name())
+		&& (depotName.IsEmpty() || depotName == REPOSITORY_NAME_SYSTEM
+			|| depotName == REPOSITORY_NAME_INSTALLED)) {
+		// an installed Renga package from no Renga repository (the image,
+		// a file)
+		return "Renga";
+	}
+	if (!installed && renga_replaces_renga_package(package->Name(),
+			depotName)) {
+		// the badge of a foreign candidate
+		label << " " << B_TRANSLATE_COMMENT("\xE2\x9A\xA0 replaces Renga's",
+			"badge in the Source column: installing this package would "
+			"replace one of Renga's packages");
+	}
+	return label;
+}
+
+
 void
 PackageRow::UpdateRepository()
 {
@@ -935,16 +961,7 @@ PackageRow::UpdateRepository()
 		return;
 
 	BStringField* existingDepotNameField = static_cast<BStringField*>(GetField(kRepositoryColumn));
-	BString depotName = PackageUtils::DepotName(fPackage);
-	BString label = renga_source_label(depotName);
-	PackageState state = PackageUtils::State(fPackage);
-	if ((state == NONE || state == UNINSTALLED)
-		&& renga_replaces_renga_package(fPackage->Name(), depotName)) {
-		// Renga (M-4 PR 5): the badge of a foreign candidate
-		label << " " << B_TRANSLATE_COMMENT("\xE2\x9A\xA0 replaces Renga's",
-			"badge in the Source column: installing this package would "
-			"replace one of Renga's packages");
-	}
+	BString label = renga_package_source_label(fPackage);
 
 	if (existingDepotNameField != NULL
 		&& existingDepotNameField->String() == label)
