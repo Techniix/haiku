@@ -15,6 +15,15 @@
 */
 #define F_RENGA_SET_SEALABLE	0x40000000
 
+/*!	Private open() flag (batch 17, R3a), with O_CREAT: the new file gets no
+	name. ramfs creates it and removes its entry before it releases the
+	volume lock, so no lookup by another team can ever find it, as Linux's
+	memfd files have none. Renguin's memfd_create() uses it on
+	/var/shared_memory. Other file systems ignore it: the caller checks
+	that the file's link count is 0.
+*/
+#define O_RENGA_ANONYMOUS		0x08000000
+
 #define F_SEAL_ALL_KNOWN \
 	(F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE \
 		| F_SEAL_FUTURE_WRITE | F_SEAL_EXEC)

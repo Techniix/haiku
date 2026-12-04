@@ -41,6 +41,9 @@ inotify_node_event(dev_t device, ino_t node, bool isDirectory, uint32 events)
 
 extern int		_user_inotify_init(int openFlags);
 extern int		_user_inotify_add_watch(int fd, const char* path, uint32 mask);
+extern int		inotify_add_watch_node(int fd, const struct stat* st,
+					uint32 mask);
+	/* Renga (batch 17, R3a): a node a foreign personality resolved */
 extern status_t	_user_inotify_rm_watch(int fd, int wd);
 
 

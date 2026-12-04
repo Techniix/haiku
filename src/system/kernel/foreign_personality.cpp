@@ -171,14 +171,30 @@ foreign_personality_exec(Team* team, Thread* thread, const char* path,
 	if (normalizedPath == NULL)
 		return leave_personality(team, thread);
 	MemoryDeleter normalizedPathDeleter(normalizedPath);
-	if (vfs_normalize_path(path, normalizedPath, B_PATH_NAME_LENGTH, true,
-			false) != B_OK) {
-		return leave_personality(team, thread);
-	}
 
-	int fd = _kern_open(-1, normalizedPath, O_RDONLY, 0);
-	if (fd < 0)
-		return leave_personality(team, thread);
+	// Renga (batch 17, R3a): the team's personality may have resolved the
+	// program itself (Renguin's mount namespaces resolve paths by vnode).
+	// Its descriptor is the file loaded; the path is only the program's
+	// name then. A failure here fails the exec: falling back to a lookup by
+	// name could load another file than the one the exec checked.
+	int fd = B_NOT_SUPPORTED;
+	const foreign_personality_module_info* current = team->personality;
+	if (current != NULL && current->open_executable != NULL)
+		fd = current->open_executable(team, path);
+	if (fd >= 0) {
+		strlcpy(normalizedPath, path, B_PATH_NAME_LENGTH);
+	} else if (fd != B_NOT_SUPPORTED) {
+		return fd;
+	} else {
+		if (vfs_normalize_path(path, normalizedPath, B_PATH_NAME_LENGTH, true,
+				false) != B_OK) {
+			return leave_personality(team, thread);
+		}
+
+		fd = _kern_open(-1, normalizedPath, O_RDONLY, 0);
+		if (fd < 0)
+			return leave_personality(team, thread);
+	}
 	FileDescriptorCloser fdCloser(fd);
 
 	uint8 header[FOREIGN_PERSONALITY_HEADER_SIZE];
@@ -568,4 +584,22 @@ foreign_personality_native_proc_open(const char* path, int openMode)
 			return result;
 	}
 	return B_ENTRY_NOT_FOUND;
+}
+
+
+/*!	Renga (batch 17, R3a): see foreign_personality.h. Called by the AF_UNIX
+	protocol from bind() and connect() system calls.
+*/
+status_t
+foreign_personality_socket_node(const char* path, bool create, mode_t mode,
+	struct vnode** _vnode)
+{
+	Thread* thread = thread_get_current_thread();
+	if ((thread->flags & THREAD_FLAGS_FOREIGN_ABI) == 0)
+		return B_NOT_SUPPORTED;
+	const foreign_personality_module_info* personality
+		= thread->team->personality;
+	if (personality == NULL || personality->socket_node == NULL)
+		return B_NOT_SUPPORTED;
+	return personality->socket_node(path, create, mode, _vnode);
 }

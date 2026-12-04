@@ -263,6 +263,8 @@ public:
 			size_t				QueuedBytes();
 
 			// syscalls
+			status_t			AddWatchNode(const struct stat& st,
+									uint32 mask, int32* _wd);
 			status_t			AddWatch(const char* userPath, uint32 mask,
 									int32* _wd);
 			status_t			RemoveWatch(int32 wd);
@@ -834,6 +836,25 @@ InotifyInstance::AddWatch(const char* userPath, uint32 mask, int32* _wd)
 	if (status != B_OK)
 		return status;
 
+	return AddWatchNode(st, mask, _wd);
+}
+
+
+/*!	Renga (batch 17, R3a): the watch on the node \a st describes, found
+	and checked (IN_ONLYDIR, read permission) by the caller.
+*/
+status_t
+InotifyInstance::AddWatchNode(const struct stat& st, uint32 mask,
+	int32* _wd)
+{
+	if ((mask & ~kWatchFlags) != 0 || (mask & IN_ALL_EVENTS) == 0)
+		return B_BAD_VALUE;
+	if ((mask & (IN_MASK_ADD | IN_MASK_CREATE))
+			== (IN_MASK_ADD | IN_MASK_CREATE)) {
+		return B_BAD_VALUE;
+	}
+	status_t status;
+
 	MutexLocker controlLocker(fControlLock);
 	if (fClosing)
 		return B_FILE_ERROR;
@@ -1149,6 +1170,31 @@ _user_inotify_add_watch(int fd, const char* userPath, uint32 mask)
 
 	int32 wd;
 	status = instance->AddWatch(userPath, mask, &wd);
+	if (status != B_OK)
+		return status;
+	return wd;
+}
+
+
+/*!	Renga (batch 17, R3a): inotify_add_watch() for a node a foreign
+	personality found itself (Renguin's mount namespaces resolve paths by
+	vnode): \a st is the node's stat(); IN_ONLYDIR and the read permission
+	are the caller's to check. \a fd is a descriptor of the current team.
+*/
+int
+inotify_add_watch_node(int fd, const struct stat* st, uint32 mask)
+{
+	file_descriptor* descriptor;
+	InotifyInstance* instance;
+	status_t status = get_instance(fd, descriptor, instance);
+	if (status != B_OK)
+		return status;
+	FileDescriptorPutter putter(descriptor);
+
+	instance->ReapWatches();
+
+	int32 wd;
+	status = instance->AddWatchNode(*st, mask, &wd);
 	if (status != B_OK)
 		return status;
 	return wd;

@@ -45,6 +45,11 @@
 #define LX_ENAMETOOLONG	36
 #define LX_ENOSYS		38
 #define LX_ELOOP		40
+#define LX_EROFS		30
+#define LX_EXDEV		18
+#define LX_EBUSY		16
+#define LX_ENXIO		6
+#define LX_ENOSPC		28
 #define LX_EOPNOTSUPP	95
 #define LX_ETIMEDOUT	110
 

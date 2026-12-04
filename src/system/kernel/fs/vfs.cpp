@@ -9724,6 +9724,9 @@ _user_open_entry_ref(dev_t device, ino_t inode, const char* userName,
 {
 	char name[B_FILE_NAME_LENGTH];
 
+	// Renga: O_RENGA_ANONYMOUS is the kernel's own (memfd_create())
+	openMode &= ~O_RENGA_ANONYMOUS;
+
 	if (userName == NULL || device < 0 || inode < 0)
 		return B_BAD_VALUE;
 	if (!IS_USER_ADDRESS(userName))
@@ -9797,6 +9800,152 @@ vfs_reopen_fd(int fd, int openMode, bool kernel)
 	if (newFD < 0)
 		put_vnode(vnode);
 	return newFD;
+}
+
+
+//	#pragma mark - Renga: Renguin's mount namespaces (batch 17, R3a)
+
+
+/*!	Renguin's mount namespaces (src/add-ons/kernel/personalities/renguin/
+	mountns.cpp; docs/design/renguin-security-model.md section 4.3) walk
+	every path themselves, one lookup relative to a vnode at a time
+	(vfs_entry_ref_to_vnode() with a single name), and then act on the
+	vnode they found: nothing is turned back into a path and walked again.
+	These are the vnode-level operations that walk needs and Haiku had only
+	behind a path. Each takes the caller's reference and leaves it with
+	the caller.
+*/
+
+
+/*!	Opens  vnode, a file or a directory, as a new descriptor of the
+	current team ( kernel false) or of the kernel. As vfs_reopen_fd():
+	a directory only for reading; close-on-exec as  openMode says.
+*/
+int
+vfs_open_vnode_any(struct vnode* vnode, int openMode, bool kernel)
+{
+	if (S_ISDIR(vnode->Type()) && (openMode & O_RWMASK) != O_RDONLY)
+		return B_IS_A_DIRECTORY;
+	if ((openMode & O_TRUNC) != 0 && vnode->IsSealable()
+		&& (vnode_seals(vnode) & (F_SEAL_SHRINK | F_SEAL_WRITE
+			| F_SEAL_FUTURE_WRITE)) != 0) {
+		return B_NOT_ALLOWED;
+	}
+
+	inc_vnode_ref_count(vnode);
+	int newFD;
+	if (S_ISDIR(vnode->Type())) {
+		newFD = open_dir_vnode(vnode, kernel);
+		if (newFD >= 0 && (openMode & O_CLOEXEC) == 0) {
+			io_context* context = get_current_io_context(kernel);
+			rw_lock_write_lock(&context->lock);
+			fd_set_close_on_exec(context, newFD, false);
+			rw_lock_write_unlock(&context->lock);
+		}
+	} else {
+		newFD = open_vnode(vnode,
+			openMode & ~(O_CREAT | O_EXCL | O_NOFOLLOW | O_NOTRAVERSE),
+			kernel);
+	}
+	if (newFD < 0)
+		put_vnode(vnode);
+	return newFD;
+}
+
+
+//!	readlink() of  vnode itself.
+status_t
+vfs_read_symlink_vnode(struct vnode* vnode, char* buffer, size_t* _bufferSize)
+{
+	if (!S_ISLNK(vnode->Type()))
+		return B_BAD_VALUE;
+	if (!HAS_FS_CALL(vnode, read_symlink))
+		return B_BAD_VALUE;
+	return FS_CALL(vnode, read_symlink, buffer, _bufferSize);
+}
+
+
+//!	access() of  vnode itself (the file system's check).
+status_t
+vfs_access_vnode(struct vnode* vnode, int mode)
+{
+	if (!HAS_FS_CALL(vnode, access))
+		return B_OK;
+	return FS_CALL(vnode, access, mode);
+}
+
+
+//!	write_stat() of  vnode itself, with the seals checked.
+status_t
+vfs_write_stat_vnode(struct vnode* vnode, const struct stat* stat,
+	int statMask)
+{
+	if (!HAS_FS_CALL(vnode, write_stat))
+		return B_READ_ONLY_DEVICE;
+	if (vnode->IsSealable()) {
+		status_t status = seals_check_write_stat(vnode, stat, statMask);
+		if (status != B_OK)
+			return status;
+	}
+	status_t status = FS_CALL(vnode, write_stat, stat, statMask);
+	if (status == B_OK)
+		notify_inotify_write_stat(vnode, statMask);
+	return status;
+}
+
+
+/*!	Makes  vnode the current team's root (its I/O context's): Renguin
+	sets a mount namespace's root there as defence in depth.
+*/
+status_t
+vfs_set_root_vnode(struct vnode* vnode)
+{
+	if (!S_ISDIR(vnode->Type()))
+		return B_NOT_A_DIRECTORY;
+	inc_vnode_ref_count(vnode);
+	struct io_context* context = get_current_io_context(false);
+	rw_lock_write_lock(&sIOContextRootLock);
+	struct vnode* oldRoot = context->root;
+	context->root = vnode;
+	rw_lock_write_unlock(&sIOContextRootLock);
+	put_vnode(oldRoot);
+	return B_OK;
+}
+
+
+/*!	vfs_create_special_node() in the directory  directory, as  name
+	(a single component): AF_UNIX sockets bound inside a mount namespace.
+*/
+status_t
+vfs_create_special_node_at(struct vnode* directory, const char* name,
+	fs_vnode* subVnode, mode_t mode, uint32 flags, fs_vnode* _superVnode,
+	struct vnode** _createdVnode)
+{
+	if (name == NULL || name[0] == '\0' || strchr(name, '/') != NULL
+		|| strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+		return B_BAD_VALUE;
+	}
+	if (!S_ISDIR(directory->Type()))
+		return B_NOT_A_DIRECTORY;
+	if (!HAS_FS_CALL(directory, create_special_node))
+		return B_UNSUPPORTED;
+
+	fs_vnode superVnode;
+	ino_t nodeID;
+	status_t status = FS_CALL(directory, create_special_node, name, subVnode,
+		mode, flags, _superVnode != NULL ? _superVnode : &superVnode,
+		&nodeID);
+	if (status != B_OK)
+		return status;
+
+	rw_lock_read_lock(&sVnodeLock);
+	*_createdVnode = lookup_vnode(directory->mount->id, nodeID);
+	rw_lock_read_unlock(&sVnodeLock);
+	if (*_createdVnode == NULL) {
+		panic("vfs_create_special_node_at(): lookup of node failed");
+		return B_ERROR;
+	}
+	return B_OK;
 }
 
 
@@ -9911,6 +10060,9 @@ native_proc_stat(const char* path, struct stat* stat)
 int
 _user_open(int fd, const char* userPath, int openMode, int perms)
 {
+	// Renga: O_RENGA_ANONYMOUS is the kernel's own (memfd_create())
+	openMode &= ~O_RENGA_ANONYMOUS;
+
 	KPath path;
 	if (path.InitCheck() != B_OK)
 		return B_NO_MEMORY;

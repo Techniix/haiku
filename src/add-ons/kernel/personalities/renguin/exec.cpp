@@ -108,6 +108,8 @@ struct renguin_fork_request {
 	uint64	child_tid;
 	struct renguin_userns* userns;
 		// R2: clone(CLONE_NEWUSER)'s new namespace for the child, or NULL
+	struct renguin_mntns* mntns;
+		// R3a: clone(CLONE_NEWNS)'s new mount namespace, or NULL
 };
 
 
@@ -163,6 +165,20 @@ renguin_team_forked(Team* parent, Team* child)
 		data->userns = ns;
 		if (request != NULL && request->userns != NULL)
 			renguin_userns_enter_new(data, child);
+
+		// R3a: and its mount namespace, the same way
+		renguin_mntns* mntns = request != NULL && request->mntns != NULL
+			? request->mntns : parentData->mntns;
+		if (renguin_mntns_forked(child->id, mntns) != B_OK) {
+			renguin_userns_team_gone(child->id);
+			renguin_confinement_put(&data->initial_confinement);
+			free(data);
+			return B_NO_MEMORY;
+		}
+		data->mntns = mntns;
+		data->start_generation = 0;
+		if (request != NULL && request->mntns != NULL)
+			data->initial_confinement.namespaced = true;
 	}
 
 	// Area and image IDs differ in the child. The heap area is at the same
@@ -194,6 +210,11 @@ renguin_team_forked(Team* parent, Team* child)
 
 	data->fork_gs_base = thread_get_current_thread()->arch_info.user_gs_base;
 
+	// the executable: the child holds a reference of its own (the memcpy()
+	// copied the pointer)
+	if (data->exe_vnode != NULL)
+		vfs_acquire_vnode(data->exe_vnode);
+
 	child->personality_data = data;
 	return B_OK;
 }
@@ -220,7 +241,7 @@ renguin_clone_namespace_check(uint64 flags, bool clone3)
 		&& (flags & (LX_CLONE_NEWUSER | LX_CLONE_NEWPID)) != 0) {
 		return -LX_EINVAL;
 	}
-	uint64 later = LX_CLONE_NEWNS | LX_CLONE_NEWCGROUP | LX_CLONE_NEWUTS
+	uint64 later = LX_CLONE_NEWCGROUP | LX_CLONE_NEWUTS
 		| LX_CLONE_NEWIPC | LX_CLONE_NEWPID | LX_CLONE_NEWNET;
 	if (clone3)
 		later |= LX_CLONE_NEWTIME;
@@ -260,7 +281,8 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 		== (LX_CLONE_VM | LX_CLONE_VFORK);
 	uint64 supported = LX_CLONE_VFORK | LX_CLONE_PARENT_SETTID
 		| LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID | LX_CLONE_DETACHED
-		| LX_CLONE_UNTRACED | LX_CLONE_PTRACE | LX_CLONE_NEWUSER;
+		| LX_CLONE_UNTRACED | LX_CLONE_PTRACE | LX_CLONE_NEWUSER
+		| LX_CLONE_NEWNS;
 	if (vforkSpawn)
 		supported |= LX_CLONE_VM;
 	if ((cloneFlags & ~supported) != 0) {
@@ -291,13 +313,33 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 		~NamespacePutter() { renguin_userns_put(ns); }
 	} namespacePutter = { newNamespace };
 
+	// R3a: CLONE_NEWNS makes the child's mount namespace now: a copy of
+	// the caller's table owned by the child's user namespace (the new one
+	// with CLONE_NEWUSER, whose creator may make it; otherwise the
+	// caller's, where CAP_SYS_ADMIN is needed)
+	renguin_mntns* newMountNamespace = NULL;
+	if ((cloneFlags & LX_CLONE_NEWNS) != 0) {
+		renguin_team* data = renguin_current_team();
+		status_t created = renguin_mntns_create_for_clone(
+			newNamespace != NULL ? newNamespace
+				: data != NULL ? data->userns : NULL,
+			&newMountNamespace);
+		if (created != 0)
+			return created;
+	}
+	struct MountNamespacePutter {
+		renguin_mntns* ns;
+		~MountNamespacePutter() { renguin_mntns_put(ns); }
+	} mountNamespacePutter = { newMountNamespace };
+
 	// The child resumes from a copy of this syscall frame
 	// (arch_store_fork_frame()). Give it the new stack, if any, and tell the
 	// fork hook what was asked for.
-	renguin_fork_request request = { cloneFlags, childTid, newNamespace };
+	renguin_fork_request request = { cloneFlags, childTid, newNamespace,
+		newMountNamespace };
 	renguin_thread* threadData = NULL;
 	if ((cloneFlags & (LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID
-			| LX_CLONE_NEWUSER)) != 0) {
+			| LX_CLONE_NEWUSER | LX_CLONE_NEWNS)) != 0) {
 		threadData = renguin_current_thread_data(true);
 		if (threadData == NULL)
 			return -LX_ENOMEM;
@@ -893,23 +935,57 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 	if (argv.count == 0 && (status = argv.Add("")) != B_OK)
 		return exec_error(status);
 
+	// R3a: inside a mount namespace each step is the walk by vnode
+	// (mountns.cpp): the program the walk found is the file the kernel
+	// loads (renguin_open_executable()), never looked up by name again.
+	const bool inNamespace = renguin_ns_active();
+	struct vnode* program = NULL;
+	uint32 programMountFlags = 0;
+	struct ProgramPutter {
+		struct vnode** vnode;
+		~ProgramPutter() { if (*vnode != NULL) vfs_put_vnode(*vnode); }
+	} programPutter = { &program };
+
 	// Find the program, following "#!" interpreters as Linux does
 	// (binfmt_script): argv becomes interpreter [argument] path argv[1...].
 	// Everything that can fail is checked here, before the point of no
 	// return in _user_exec().
 	for (int depth = 0; ; depth++) {
-		status = resolve_exec_path(linuxPath, hostPath, B_PATH_NAME_LENGTH);
-		if (status != B_OK)
-			return renguin_encode(status);
-
 		struct stat st;
-		status = vfs_read_stat(-1, hostPath, true, &st, true);
-		if (status != B_OK)
-			return renguin_encode(status);
-		if (!S_ISREG(st.st_mode) || (st.st_mode & 0111) == 0)
-			return -LX_EACCES;
+		ssize_t bytes;
+		if (inNamespace) {
+			if (program != NULL) {
+				vfs_put_vnode(program);
+				program = NULL;
+			}
+			status = renguin_ns_exec_resolve(linuxPath, &program,
+				&programMountFlags, hostPath, B_PATH_NAME_LENGTH);
+			if (status != B_OK)
+				return renguin_encode(status);
+			status = vfs_stat_vnode(program, &st);
+			if (status != B_OK)
+				return renguin_encode(status);
+			if (!S_ISREG(st.st_mode) || (st.st_mode & 0111) == 0)
+				return -LX_EACCES;
+			int fd = renguin_ns_node_fd(program);
+			if (fd < 0)
+				return renguin_encode(fd);
+			bytes = _kern_read(fd, 0, fileStart, kShebangMax);
+			_kern_close(fd);
+		} else {
+			status = resolve_exec_path(linuxPath, hostPath,
+				B_PATH_NAME_LENGTH);
+			if (status != B_OK)
+				return renguin_encode(status);
 
-		ssize_t bytes = read_file_start(hostPath, fileStart, kShebangMax);
+			status = vfs_read_stat(-1, hostPath, true, &st, true);
+			if (status != B_OK)
+				return renguin_encode(status);
+			if (!S_ISREG(st.st_mode) || (st.st_mode & 0111) == 0)
+				return -LX_EACCES;
+
+			bytes = read_file_start(hostPath, fileStart, kShebangMax);
+		}
 		if (bytes < 0)
 			return renguin_encode(bytes);
 		if (bytes >= 4 && memcmp(fileStart, "\177ELF", 4) == 0)
@@ -958,8 +1034,12 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 		renguin_confinement* confinement;
 		~ConfinementPutter() { renguin_confinement_put(confinement); }
 	} confinementPutter = { &confinement };
+	// inside a namespace, hostPath is the program's absolute namespace path
+	// (renguin_ns_exec_resolve()), its name for the kernel and for
+	// /proc/self/exe; the file itself is the vnode
 	if (renguin_confined(confinement)) {
-		int fd = _kern_open(-1, hostPath, O_RDONLY, 0);
+		int fd = inNamespace ? renguin_ns_node_fd(program)
+			: _kern_open(-1, hostPath, O_RDONLY, 0);
 		if (fd < 0)
 			return renguin_encode(fd);
 		uint8 header[FOREIGN_PERSONALITY_HEADER_SIZE];
@@ -1051,11 +1131,16 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 		creds.inheritable = data->cap_inheritable;
 		creds.permitted = permitted;
 		creds.securebits = data->securebits;
+		creds.nosuid = (programMountFlags & RENGUIN_MNT_NOSUID) != 0;
+		creds.mount_flags = programMountFlags;
 	}
-	if (renguin_exec_keep(team, root, &confinement, &creds) != B_OK) {
+	// R3a: the record takes the program's vnode over
+	if (renguin_exec_keep(team, root, &confinement, &creds, program)
+			!= B_OK) {
 		vm_delete_area(team, area, true);
 		return -LX_ENOMEM;
 	}
+	program = NULL;
 	renguin_confinement_put(&confinement);
 
 	// _user_exec() does not return on success, so nothing on this stack

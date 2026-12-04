@@ -59,6 +59,8 @@
 #include "Node.h"
 #include "Query.h"
 #include "ramfs_ioctl.h"
+
+#include <file_seals_defs.h>
 #include "SpecialNode.h"
 #include "SymLink.h"
 #include "Volume.h"
@@ -795,6 +797,7 @@ ramfs_create(fs_volume* _volume, fs_vnode* _dir, const char *name, int openMode,
 
 	NodeStatChangeNotifier statNotifier(dir);
 	status_t error = B_OK;
+	bool anonymous = false;
 
 	// directory deleted?
 	bool removed;
@@ -850,6 +853,23 @@ ramfs_create(fs_volume* _volume, fs_vnode* _dir, const char *name, int openMode,
 				if (vfs_lookup_vnode(_volume->id, node->GetID(), &vnode) == B_OK) {
 					vfs_set_vnode_cache(vnode, file->GetCache(vnode));
 				}
+
+				// Renga (batch 17, R3a): a file without a name (memfd):
+				// its entry goes before the volume lock is released, so
+				// no lookup ever sees it
+				if ((openMode & O_RENGA_ANONYMOUS) != 0) {
+					anonymous = true;
+					Entry* entry = NULL;
+					error = dir->FindEntry(name, &entry);
+					if (error == B_OK)
+						error = dir->DeleteEntry(entry);
+					if (error != B_OK) {
+						// the create fails: the reference the new vnode was
+						// published with is not handed to the VFS (its
+						// entry is still there, so the node stays)
+						volume->PutVNode(node);
+					}
+				}
 			}
 		}
 		// set result / cleanup on failure
@@ -860,7 +880,7 @@ ramfs_create(fs_volume* _volume, fs_vnode* _dir, const char *name, int openMode,
 	}
 	NodeStatChangeNotifier statNotifier2(node);
 	// notify listeners
-	if (error == B_OK)
+	if (error == B_OK && !anonymous)
 		notify_entry_created(volume->GetID(), dir->GetID(), name, *vnid);
 
 	RETURN_ERROR(error);

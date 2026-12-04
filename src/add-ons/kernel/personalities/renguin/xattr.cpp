@@ -107,6 +107,17 @@ struct xattr_call {
 	int				traverse;	// 0 or O_NOTRAVERSE
 	char			name[B_ATTR_NAME_LENGTH];
 	uint64			userName;	// user copy of name
+	int				owned;		// R3a: a descriptor of the node the walk
+								// found inside a namespace (closed here)
+	bool			no_node;	// R3a: a link or special file there: no
+								// attributes of its own
+
+	xattr_call() : owned(-1), no_node(false) {}
+	~xattr_call()
+	{
+		if (owned >= 0)
+			_user_close(owned);
+	}
 };
 
 
@@ -114,7 +125,8 @@ struct xattr_call {
 	path in user memory. Returns 0 or a negative Linux errno.
 */
 static int64
-prepare_target(xattr_call& call, xattr_target target, uint64 file)
+prepare_target(xattr_call& call, xattr_target target, uint64 file,
+	bool write)
 {
 	renguin_scratch_init(&call.scratch);
 	call.fd = -1;
@@ -122,7 +134,40 @@ prepare_target(xattr_call& call, xattr_target target, uint64 file)
 	call.traverse = target == XATTR_LINK ? O_NOTRAVERSE : 0;
 	if (target == XATTR_FD) {
 		call.fd = (int)file;
+		// R3a: a descriptor opened through a read-only mount
+		if (write && (renguin_fd_mount_flags(call.fd) & RENGUIN_MNT_RDONLY)
+				!= 0) {
+			return -LX_EROFS;
+		}
 		return 0;
+	}
+	if (renguin_ns_active()) {
+		// R3a: the node the walk found, through a descriptor of it (Haiku's
+		// attribute calls want one); a read-only mount refuses changes
+		renguin_ns_path found;
+		status_t status = renguin_ns_user_lookup(LX_AT_FDCWD, file,
+			target == XATTR_LINK ? 0 : RENGUIN_NS_FOLLOW, &found);
+		if (status != B_OK)
+			return renguin_encode(status);
+		int64 result = 0;
+		struct stat st;
+		if (found.in_proc)
+			result = -LX_EOPNOTSUPP;
+		else if ((status = vfs_stat_vnode(found.vnode, &st)) != B_OK)
+			result = renguin_encode(status);
+		else if (write && (found.flags & RENGUIN_MNT_RDONLY) != 0)
+			result = -LX_EROFS;
+		else if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+			call.no_node = true;
+		else {
+			call.owned = vfs_open_vnode_any(found.vnode,
+				O_RDONLY | O_CLOEXEC, false);
+			if (call.owned < 0)
+				result = renguin_encode(call.owned);
+			call.fd = call.owned;
+		}
+		renguin_ns_path_put(&found);
+		return result;
 	}
 	status_t status;
 	call.path = renguin_user_path(&call.scratch, file,
@@ -205,11 +250,13 @@ renguin_sys_getxattr(xattr_target target, uint64 file, uint64 userName,
 	if (!sXattrsEnabled)
 		return -LX_EOPNOTSUPP;
 	xattr_call call;
-	int64 error = prepare_target(call, target, file);
+	int64 error = prepare_target(call, target, file, false);
 	if (error == 0)
 		error = prepare_name(call, userName);
 	if (error != 0)
 		return error;
+	if (call.no_node)
+		return -LX_ENODATA;		// R3a: a link or special file
 
 	int attribute = open_attribute(call, 0, O_RDONLY);
 	if (attribute < 0)
@@ -248,11 +295,13 @@ renguin_sys_setxattr(xattr_target target, uint64 file, uint64 userName,
 	if (size > LX_XATTR_SIZE_MAX)
 		return -LX_E2BIG_XATTR;
 	xattr_call call;
-	int64 error = prepare_target(call, target, file);
+	int64 error = prepare_target(call, target, file, true);
 	if (error == 0)
 		error = prepare_name(call, userName);
 	if (error != 0)
 		return error;
+	if (call.no_node)
+		return -LX_EPERM;		// R3a: a link or special file
 
 	// keep the type of an attribute that exists
 	uint32 type = new_attribute_type(call.name);
@@ -300,11 +349,13 @@ renguin_sys_removexattr(xattr_target target, uint64 file, uint64 userName)
 	if (!sXattrsEnabled)
 		return -LX_EOPNOTSUPP;
 	xattr_call call;
-	int64 error = prepare_target(call, target, file);
+	int64 error = prepare_target(call, target, file, true);
 	if (error == 0)
 		error = prepare_name(call, userName);
 	if (error != 0)
 		return error;
+	if (call.no_node)
+		return -LX_EPERM;		// R3a: a link or special file
 
 	int fd = call.fd;
 	bool opened = false;
@@ -334,9 +385,11 @@ renguin_sys_listxattr(xattr_target target, uint64 file, uint64 list,
 	if (!sXattrsEnabled)
 		return -LX_EOPNOTSUPP;
 	xattr_call call;
-	int64 error = prepare_target(call, target, file);
+	int64 error = prepare_target(call, target, file, false);
 	if (error != 0)
 		return error;
+	if (call.no_node)
+		return 0;		// R3a: a link or special file
 
 	int directory = _user_open_attr_dir(call.fd,
 		(const char*)(addr_t)call.path, call.traverse == 0);

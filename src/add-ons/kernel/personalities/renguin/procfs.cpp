@@ -9,12 +9,18 @@
  * calls that take paths instead, which needs no file system add-on and no
  * mount:
  *
- * - Files: open() generates the content and returns an FD for an unlinked
- *   temporary file holding it, so reads, seeks and fstat() behave as for a
- *   regular file. Linux /proc files are snapshots taken at open time too.
- * - Directories: open() returns an FD for an empty placeholder directory and
- *   records which /proc directory it stands for (renguin_team::proc_dirs);
- *   getdents64 on that FD lists the /proc directory.
+ * - Files: open() generates the content and returns a descriptor of
+ *   Renguin's own holding it (open_content(): no name, no node), so reads,
+ *   seeks and fstat() behave as for a regular file. Linux /proc files are
+ *   snapshots taken at open time too.
+ * - Directories: open() returns a descriptor of Renguin's own too
+ *   (open_dir(), R3a): the /proc directory's path and the read position
+ *   are in it, and its read_dir hook and getdents64 list the directory.
+ *   Before R3a it was a descriptor of one fixed placeholder directory in
+ *   Haiku's world-writable temporary directory, tracked by descriptor
+ *   number in a table per team; another team could replace the
+ *   placeholder, and a descriptor number reused behind the table's back
+ *   could stand for the wrong directory.
  * - Symbolic links (self, <pid>/exe, <pid>/fd/<n>, ...): readlink() answers,
  *   stat() and open() follow them.
  * - stat()/access() of any /proc path are answered from the same table.
@@ -71,17 +77,13 @@
 #define PROC_SUPER_MAGIC		0x9fa0
 #define PROC_DEVICE				((dev_t)0x70726f63)	// "proc"
 
-// Where the directory placeholder lives: Haiku's system temporary directory
-// (/tmp is a link to it). Generated files have no name (open_content()).
-#define PROC_TEMP_DIR			"/boot/system/cache/tmp"
-#define PROC_PLACEHOLDER		PROC_TEMP_DIR "/.renguin-proc-dir"
-
 static const size_t kMaxProcPath = RENGUIN_PROC_PATH_MAX;
 static const size_t kMaxContent = 1024 * 1024;
 static const char* const kInvalidPath = "/proc/\x01";	// never exists
 
 static bool content_names(int fd, char* path, size_t size, char* reopen,
 	size_t reopenSize);
+static bool proc_dir_for_fd(int fd, char* path, size_t pathSize);
 static char sBootID[37];
 
 
@@ -111,7 +113,7 @@ enum proc_kind {
 	KIND_TASK_DIR,		// tid in node.tid
 	KIND_TASK_FILE,		// name in node.name
 	KIND_PID_NS_DIR,	// R2: /proc/<pid>/ns
-	KIND_PID_NS			// R2: /proc/<pid>/ns/user
+	KIND_PID_NS			// R2: /proc/<pid>/ns/user; R3a: and ns/mnt (name)
 };
 
 struct proc_node {
@@ -289,48 +291,6 @@ normalize(const char* path, char* out, size_t outSize)
 		strcpy(out, "/");
 	}
 	return true;
-}
-
-
-static int
-find_proc_dir_slot(renguin_team* data, int fd)
-{
-	for (int i = 0; i < (int)B_COUNT_OF(data->proc_dirs); i++) {
-		if (data->proc_dirs[i].fd == fd)
-			return i;
-	}
-	return -1;
-}
-
-
-/*!	The /proc directory an FD stands for, if any: it must be in the team's
-	table and still be open on the placeholder directory (the number may
-	have been reused).
-*/
-static bool
-proc_dir_for_fd(int fd, char* path, size_t pathSize)
-{
-	renguin_team* data = renguin_current_team();
-	if (data == NULL || fd < 0)
-		return false;
-
-	// Cheap check first: this runs for every *at() call with a directory
-	// FD, and most programs never open a /proc directory.
-	ino_t node;
-	dev_t device;
-	{
-		MutexLocker locker(data->lock);
-		int slot = find_proc_dir_slot(data, fd);
-		if (slot < 0)
-			return false;
-		node = data->proc_dirs[slot].node;
-		device = data->proc_dirs[slot].device;
-		strlcpy(path, data->proc_dirs[slot].path, pathSize);
-	}
-
-	struct stat st;
-	return vfs_read_stat(fd, NULL, false, &st, false) == B_OK
-		&& st.st_ino == node && st.st_dev == device;
 }
 
 
@@ -661,13 +621,16 @@ lookup(const char* procPath, bool followLeaf, proc_node* node)
 		return true;
 	}
 
-	// R2: the user namespace's link; the other kinds come with R3 and R4
+	// R2: the user namespace's link; R3a: the mount namespace's; the other
+	// kinds come with R4
 	if (strcmp(second, "ns") == 0 && expandedCount == 3) {
-		if (strcmp(expanded[2], "user") != 0)
+		if (strcmp(expanded[2], "user") != 0
+			&& strcmp(expanded[2], "mnt") != 0) {
 			return false;
+		}
 		node->type = PROC_LINK;
 		node->kind = KIND_PID_NS;
-		strlcpy(node->name, "user", sizeof(node->name));
+		strlcpy(node->name, expanded[2], sizeof(node->name));
 		return true;
 	}
 
@@ -786,6 +749,16 @@ describe_fd(team_id pid, int fd, char* path, size_t size)
 		return;
 	}
 
+	if (S_ISDIR(st.st_mode) && renguin_ns_active()) {
+		// R3a: the path inside the namespace
+		struct vnode* vnode;
+		if (vfs_get_vnode(st.st_dev, st.st_ino, true, &vnode) == B_OK) {
+			status_t status = renguin_ns_vnode_path(vnode, path, size);
+			vfs_put_vnode(vnode);
+			if (status == B_OK)
+				return;
+		}
+	}
 	if (S_ISDIR(st.st_mode)
 		&& vfs_entry_ref_to_path(st.st_dev, st.st_ino, NULL, false, path,
 			size) == B_OK) {
@@ -828,14 +801,26 @@ link_target(const proc_node& node, char* target, size_t size)
 			strlcpy(target, "self/mounts", size);
 			return 0;
 		case KIND_PID_EXE:
+			// security review of R3a (section 4.3): inside a namespace,
+			// another team's exe, cwd and root are EACCES until R7's
+			// ptrace check (they would name its host paths)
+			if (node.pid != thread->team->id && renguin_ns_active())
+				return -LX_EACCES;
 			return team_executable(node.pid, target, size) ? 0 : -LX_ENOENT;
 		case KIND_PID_ROOT:
+			if (node.pid != thread->team->id && renguin_ns_active())
+				return -LX_EACCES;
 			strlcpy(target, "/", size);
 			return 0;
 		case KIND_PID_CWD:
 		{
 			if (node.pid != thread->team->id)
 				return -LX_EACCES;
+			if (renguin_ns_active()) {
+				// R3a: the path inside the namespace
+				int64 length = renguin_ns_getcwd(target, size);
+				return length < 0 ? length : 0;
+			}
 			dev_t device;
 			ino_t inode;
 			if (vfs_get_cwd(&device, &inode) != B_OK
@@ -850,8 +835,9 @@ link_target(const proc_node& node, char* target, size_t size)
 			describe_fd(node.pid, node.fd, target, size);
 			return 0;
 		case KIND_PID_NS:
-			// R2: "user:[inode]", behind the ptrace read check
-			return renguin_userns_ns_link(node.pid, target, size);
+			// R2: "user:[inode]", R3a: "mnt:[inode]", behind the ptrace
+			// read check
+			return renguin_userns_ns_link(node.pid, node.name, target, size);
 		default:
 			return -LX_EINVAL;
 	}
@@ -1112,9 +1098,41 @@ escape_field(const char* in, char* out, size_t outSize)
 	first, as "/", on the volume it lives on; then every Haiku volume at its
 	Haiku mount point (paths outside the Linux root resolve to Haiku's own).
 */
-static void
-generate_mounts(proc_buffer& out, bool mountinfo)
+/*!	R3a: a team in a mount namespace sees its table (mountns.cpp); the
+	first table lists the Linux root and Haiku's volumes.
+*/
+static bool
+generate_namespace_mounts(proc_buffer& out, team_id pid, bool mountinfo)
 {
+	for (size_t size = 4096; size <= kMaxContent; size *= 4) {
+		char* text = (char*)malloc(size);
+		if (text == NULL) {
+			out.failed = true;
+			return true;
+		}
+		size_t used;
+		if (!renguin_mntns_generate(pid, text, size, &used, mountinfo)) {
+			free(text);
+			return false;
+		}
+		if (used < size) {
+			out.Append(text, used);
+			free(text);
+			return true;
+		}
+		free(text);
+	}
+	out.failed = true;
+	return true;
+}
+
+
+static void
+generate_mounts(proc_buffer& out, team_id pid, bool mountinfo)
+{
+	if (generate_namespace_mounts(out, pid, mountinfo))
+		return;
+
 	// mount point, escaped mount point, escaped source
 	char* buffers = (char*)malloc(B_PATH_NAME_LENGTH * 6);
 	if (buffers == NULL) {
@@ -1654,9 +1672,9 @@ generate(const proc_node& node, proc_buffer& out)
 			else if (strcmp(name, "maps") == 0)
 				generate_maps(out, node.pid);
 			else if (strcmp(name, "mounts") == 0)
-				generate_mounts(out, false);
+				generate_mounts(out, node.pid, false);
 			else if (strcmp(name, "mountinfo") == 0)
-				generate_mounts(out, true);
+				generate_mounts(out, node.pid, true);
 			else if (strcmp(name, "cgroup") == 0)
 				out.Printf("0::/\n");
 			else if (strcmp(name, "oom_score_adj") == 0)
@@ -1764,6 +1782,7 @@ list_directory(const proc_node& node, entry_list& list)
 			list.Add("ns", LX_DT_DIR);
 			break;
 		case KIND_PID_NS_DIR:
+			list.Add("mnt", LX_DT_LNK);
 			list.Add("user", LX_DT_LNK);
 			break;
 		case KIND_PID_FD_DIR:
@@ -2190,58 +2209,235 @@ get_content(int fd)
 }
 
 
-static int64
-open_placeholder_dir(const char* procPath, bool closeOnExec)
+/*!	R3a: an open /proc directory. A descriptor of Renguin's own, like an
+	open /proc file (open_content()): the directory's path and the read
+	position (an entry index, shared by dup()s, as Linux's f_pos) are in
+	it. getdents64 (renguin_proc_getdents()) and the read_dir hook list the
+	directory as it is at each read; the *at() calls take the path as their
+	base (proc_dir_for_fd()).
+*/
+static void fill_stat(const proc_node& node, struct stat* st);
+
+
+struct proc_dir {
+	mutex		lock;
+	uint32		position;
+	char		path[kMaxProcPath];
+};
+
+
+static status_t
+dir_close(struct file_descriptor* descriptor)
 {
-	renguin_team* data = renguin_current_team();
-	if (data == NULL)
-		return -LX_ENOENT;
+	return B_OK;
+}
 
-	renguin_scratch scratch;
-	renguin_scratch_init(&scratch);
-	uint64 userPath = renguin_scratch_put(&scratch, PROC_PLACEHOLDER,
-		sizeof(PROC_PLACEHOLDER));
-	if (userPath == 0)
-		return -LX_EFAULT;
-	_user_create_dir(-1, (const char*)(addr_t)userPath, 0555);
-		// fails harmlessly once it exists
-	int fd = _user_open_dir(-1, (const char*)(addr_t)userPath);
+
+static void
+dir_free(struct file_descriptor* descriptor)
+{
+	proc_dir* dir = (proc_dir*)descriptor->cookie;
+	if (dir == NULL)
+		return;
+	mutex_destroy(&dir->lock);
+	free(dir);
+}
+
+
+static status_t
+dir_read(struct file_descriptor* descriptor, off_t pos, void* buffer,
+	size_t* _length)
+{
+	return B_IS_A_DIRECTORY;
+}
+
+
+static off_t
+dir_seek(struct file_descriptor* descriptor, off_t pos, int seekType)
+{
+	proc_dir* dir = (proc_dir*)descriptor->cookie;
+	MutexLocker locker(dir->lock);
+	int64 position;
+	if (seekType == SEEK_SET)
+		position = pos;
+	else if (seekType == SEEK_CUR)
+		position = dir->position + pos;
+	else
+		return B_BAD_VALUE;
+	if (position < 0 || position > INT32_MAX)
+		return B_BAD_VALUE;
+	dir->position = (uint32)position;
+	return position;
+}
+
+
+static status_t
+dir_set_flags(struct file_descriptor* descriptor, int flags)
+{
+	return B_OK;
+}
+
+
+static void
+dir_stat(const char* procPath, struct stat* st)
+{
+	proc_node node;
+	if (!lookup(procPath, true, &node)) {
+		// The process is gone; still a directory.
+		memset(&node, 0, sizeof(node));
+		node.type = PROC_DIR;
+		strlcpy(node.path, procPath, sizeof(node.path));
+	}
+	fill_stat(node, st);
+}
+
+
+static status_t
+dir_read_stat(struct file_descriptor* descriptor, struct stat* st)
+{
+	proc_dir* dir = (proc_dir*)descriptor->cookie;
+	dir_stat(dir->path, st);
+	return B_OK;
+}
+
+
+static uint64 entry_inode(const char* dirPath, const char* name);
+
+
+/*!	Haiku's read_dir: one entry at a time, as Haiku's dirent (readdir() of
+	a native program handed such a descriptor; Linux programs go through
+	getdents64).
+*/
+static status_t
+dir_read_dir(struct io_context* ioContext, struct file_descriptor* descriptor,
+	struct dirent* buffer, size_t bufferSize, uint32* _count)
+{
+	proc_dir* dir = (proc_dir*)descriptor->cookie;
+	proc_node node;
+	entry_list list;
+	if (lookup(dir->path, true, &node) && node.type == PROC_DIR)
+		list_directory(node, list);
+	MutexLocker locker(dir->lock);
+	if ((int32)dir->position >= list.count || *_count == 0) {
+		*_count = 0;
+		return B_OK;
+	}
+	const proc_entry& entry = list.entries[dir->position];
+	size_t nameLength = strlen(entry.name);
+	size_t length = offsetof(struct dirent, d_name) + nameLength + 1;
+	if (length > bufferSize)
+		return B_BUFFER_OVERFLOW;
+	struct dirent kernelEntry;
+	memset(&kernelEntry, 0, sizeof(kernelEntry));
+	kernelEntry.d_dev = PROC_DEVICE;
+	kernelEntry.d_pdev = PROC_DEVICE;
+	kernelEntry.d_ino = entry_inode(dir->path, entry.name);
+	kernelEntry.d_pino = 1;
+	kernelEntry.d_reclen = (unsigned short)length;
+	if (user_memcpy(buffer, &kernelEntry, offsetof(struct dirent, d_name))
+			!= B_OK
+		|| user_memcpy(buffer->d_name, entry.name, nameLength + 1) != B_OK) {
+		return B_BAD_ADDRESS;
+	}
+	dir->position++;
+	*_count = 1;
+	return B_OK;
+}
+
+
+static status_t
+dir_rewind_dir(struct file_descriptor* descriptor)
+{
+	proc_dir* dir = (proc_dir*)descriptor->cookie;
+	MutexLocker locker(dir->lock);
+	dir->position = 0;
+	return B_OK;
+}
+
+
+static struct fd_ops sDirOps = {
+	&dir_close,
+	&dir_free,
+	&dir_read,
+	NULL,	// write
+	NULL,	// readv
+	NULL,	// writev
+	&dir_seek,
+	NULL,	// ioctl
+	&dir_set_flags,
+	NULL,	// select
+	NULL,	// deselect
+	&dir_read_dir,
+	&dir_rewind_dir,
+	&dir_read_stat,
+	NULL,	// write_stat
+};
+
+
+/*!	The open /proc directory \a fd of the calling team, with a reference
+	the caller puts (put_fd()), or NULL.
+*/
+static file_descriptor*
+get_dir(int fd)
+{
 	if (fd < 0)
+		return NULL;
+	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	if (descriptor == NULL)
+		return NULL;
+	if (descriptor->ops != &sDirOps) {
+		put_fd(descriptor);
+		return NULL;
+	}
+	return descriptor;
+}
+
+
+//!	The /proc directory an FD stands for, if any.
+static bool
+proc_dir_for_fd(int fd, char* path, size_t pathSize)
+{
+	file_descriptor* descriptor = get_dir(fd);
+	if (descriptor == NULL)
+		return false;
+	proc_dir* dir = (proc_dir*)descriptor->cookie;
+	strlcpy(path, dir->path, pathSize);
+	put_fd(descriptor);
+	return true;
+}
+
+
+//!	A new descriptor of the /proc directory \a procPath.
+static int64
+open_dir(const char* procPath, bool closeOnExec)
+{
+	proc_dir* dir = (proc_dir*)calloc(1, sizeof(proc_dir));
+	if (dir == NULL)
+		return -LX_ENOMEM;
+	mutex_init(&dir->lock, "renguin /proc directory");
+	strlcpy(dir->path, procPath, sizeof(dir->path));
+
+	file_descriptor* descriptor = alloc_fd();
+	if (descriptor == NULL) {
+		mutex_destroy(&dir->lock);
+		free(dir);
+		return -LX_ENOMEM;
+	}
+	descriptor->ops = &sDirOps;
+	descriptor->cookie = dir;
+	descriptor->open_mode = O_RDONLY;
+
+	io_context* context = get_current_io_context(false);
+	rw_lock_write_lock(&context->lock);
+	int fd = new_fd(context, descriptor);
+	if (fd < 0) {
+		rw_lock_write_unlock(&context->lock);
+		put_fd(descriptor);
 		return renguin_encode(fd);
-	if (closeOnExec)
-		_user_fcntl(fd, F_SETFD, FD_CLOEXEC);
-
-	struct stat st;
-	if (vfs_read_stat(fd, NULL, false, &st, false) != B_OK) {
-		_user_close(fd);
-		return -LX_EIO;
 	}
-
-	MutexLocker locker(data->lock);
-	int slot = find_proc_dir_slot(data, fd);
-	if (slot < 0)
-		slot = find_proc_dir_slot(data, -1);
-	for (int i = 0; slot < 0 && i < (int)B_COUNT_OF(data->proc_dirs); i++) {
-		// Table full: reuse an entry whose FD was closed behind our back
-		// (close-on-exec, close_range()).
-		struct stat entryStat;
-		if (vfs_read_stat(data->proc_dirs[i].fd, NULL, false, &entryStat,
-				false) != B_OK
-			|| entryStat.st_ino != data->proc_dirs[i].node
-			|| entryStat.st_dev != data->proc_dirs[i].device) {
-			slot = i;
-		}
-	}
-	if (slot < 0) {
-		_user_close(fd);
-		return -LX_EMFILE;
-	}
-	data->proc_dirs[slot].fd = fd;
-	data->proc_dirs[slot].node = st.st_ino;
-	data->proc_dirs[slot].device = st.st_dev;
-	data->proc_dirs[slot].position = 0;
-	strlcpy(data->proc_dirs[slot].path, procPath,
-		sizeof(data->proc_dirs[slot].path));
+	fd_set_close_on_exec(context, fd, closeOnExec);
+	fd_set_close_on_fork(context, fd, false);
+	rw_lock_write_unlock(&context->lock);
 	return fd;
 }
 
@@ -2259,8 +2455,7 @@ renguin_procfs_init()
 void
 renguin_proc_init_team(renguin_team* data)
 {
-	for (size_t i = 0; i < B_COUNT_OF(data->proc_dirs); i++)
-		data->proc_dirs[i].fd = -1;
+	(void)data;
 }
 
 
@@ -2349,6 +2544,61 @@ leads_out(const proc_node& node)
 }
 
 
+/*!	R3a (security model section 4.3, "/proc magic links"): the object
+	/proc/<pid>/exe, cwd or root leads to, by vnode, for a team in a mount
+	namespace: never by a host path walked again. B_BAD_TYPE when
+	\a procPath names something else (or nothing: procfs answers then).
+	**Deviation:** only the calling team's own (EACCES for another's; R7's
+	ptrace check opens them). The executable is the vnode the team keeps
+	a reference to (security review: never looked up by its node again),
+	with the flags of the mount it was executed from.
+*/
+status_t
+renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode,
+	uint32* _mountFlags, bool* _exact)
+{
+	*_mountFlags = 0;
+	*_exact = false;
+	proc_node node;
+	if (!lookup(procPath, false, &node))
+		return B_BAD_TYPE;
+	if (node.type != PROC_LINK || !leads_out(node))
+		return B_BAD_TYPE;
+	if (node.pid != thread_get_current_thread()->team->id)
+		return B_PERMISSION_DENIED;
+	renguin_team* data = renguin_current_team();
+	switch (node.kind) {
+		case KIND_PID_EXE:
+			if (data == NULL || data->exe_vnode == NULL)
+				return B_ENTRY_NOT_FOUND;
+			vfs_acquire_vnode(data->exe_vnode);
+			*_vnode = data->exe_vnode;
+			*_mountFlags = data->exe_mount_flags;
+			*_exact = true;
+			return B_OK;
+		case KIND_PID_CWD:
+			return renguin_ns_cwd_vnode(_vnode, _mountFlags);
+		default:
+			return renguin_ns_root_vnode(_vnode);
+	}
+}
+
+
+/*!	Security review of R3a: what a namespace's team does with exe, cwd or
+	root, by the object's vnode (renguin_ns_proc_object(): its own team's
+	only, EACCES for another's). Never a host path. Returns a negative
+	Linux errno, or 0 with the object (and its mount's flags).
+*/
+static int64
+ns_link_object(const char* procPath, struct vnode** _vnode, uint32* _flags)
+{
+	status_t status = renguin_ns_proc_object(procPath, _vnode, _flags);
+	if (status == B_BAD_TYPE)
+		return -LX_ENOENT;
+	return status == B_OK ? 0 : renguin_encode(status);
+}
+
+
 //! stat() of what /proc/<pid>/fd/<n> refers to.
 static status_t
 stat_fd_target(const proc_node& node, struct stat* st)
@@ -2379,6 +2629,16 @@ renguin_proc_stat(const char* procPath, bool followLeaf, struct stat* st)
 			status_t status = stat_fd_target(node, st);
 			return status == B_OK ? 0 : renguin_encode(status);
 		}
+		if (leads_out(node) && renguin_ns_active()) {
+			struct vnode* object;
+			uint32 flags;
+			int64 result = ns_link_object(procPath, &object, &flags);
+			if (result != 0)
+				return result;
+			status_t status = vfs_stat_vnode(object, st);
+			vfs_put_vnode(object);
+			return status == B_OK ? 0 : renguin_encode(status);
+		}
 		if (leads_out(node)) {
 			char* host;
 			int64 result = link_host_path(node, &host);
@@ -2392,7 +2652,7 @@ renguin_proc_stat(const char* procPath, bool followLeaf, struct stat* st)
 			// R2: the namespace's nsfs inode (the number in the link)
 			if (!renguin_may_read_team(node.pid))
 				return -LX_EACCES;
-			renguin_userns_proc_stat(node.pid, st);
+			renguin_userns_proc_stat(node.pid, node.name, st);
 			return 0;
 		}
 	}
@@ -2447,6 +2707,20 @@ renguin_proc_open(const char* procPath, uint64 flags)
 				return renguin_proc_open(reopen, flags);
 			}
 			int fd = ENXIO;
+			// R3a: the reopened file is still under the mount it was
+			// opened through: a read-only one refuses writing (Linux walks
+			// the magic link to the same mount), and the new descriptor
+			// keeps its flags
+			uint32 mountFlags = renguin_fd_mount_flags(node.fd);
+			if ((mountFlags & RENGUIN_MNT_RDONLY) != 0
+				&& (access != LX_O_RDONLY || (flags & LX_O_TRUNC) != 0)) {
+				struct stat st;
+				if (vfs_read_stat(node.fd, NULL, false, &st, false) == B_OK
+					&& (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)
+						|| S_ISLNK(st.st_mode))) {
+					return -LX_EROFS;
+				}
+			}
 			if (!renguin_proc_is_dir_fd(node.fd)) {
 				int mode = (int)access
 					| (closeOnExec ? O_CLOEXEC : 0)
@@ -2454,14 +2728,29 @@ renguin_proc_open(const char* procPath, uint64 flags)
 					| ((flags & LX_O_APPEND) != 0 ? O_APPEND : 0)
 					| ((flags & LX_O_NONBLOCK) != 0 ? O_NONBLOCK : 0);
 				fd = vfs_reopen_fd(node.fd, mode, false);
+				if (fd >= 0)
+					renguin_mark_fd(fd, mountFlags);
 			}
 			if (fd == ENXIO) {
 				fd = _user_dup(node.fd);
 				if (fd >= 0 && closeOnExec)
 					_user_fcntl(fd, F_SETFD, FD_CLOEXEC);
-				if (fd >= 0)
-					renguin_proc_dup(node.fd, fd);
 			}
+			return fd >= 0 ? fd : renguin_encode(fd);
+		}
+		if (leads_out(node) && renguin_ns_active()) {
+			if (access != LX_O_RDONLY)
+				return node.kind == KIND_PID_EXE ? -LX_EACCES : -LX_EISDIR;
+			struct vnode* object;
+			uint32 mountFlags;
+			int64 result = ns_link_object(procPath, &object, &mountFlags);
+			if (result != 0)
+				return result;
+			int fd = vfs_open_vnode_any(object,
+				O_RDONLY | (closeOnExec ? O_CLOEXEC : 0), false);
+			vfs_put_vnode(object);
+			if (fd >= 0)
+				renguin_mark_fd(fd, mountFlags);
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
 		if (leads_out(node)) {
@@ -2486,15 +2775,18 @@ renguin_proc_open(const char* procPath, uint64 flags)
 				_user_fcntl(fd, F_SETFD, FD_CLOEXEC);
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
-		if (node.kind == KIND_PID_NS)
-			return renguin_userns_proc_open(node.pid, "ns", flags, NULL, NULL);
+		if (node.kind == KIND_PID_NS) {
+			return renguin_userns_proc_open(node.pid,
+				strcmp(node.name, "mnt") == 0 ? "ns/mnt" : "ns", flags, NULL,
+				NULL);
+		}
 		return -LX_ENOENT;
 	}
 
 	if (node.type == PROC_DIR) {
 		if (access != LX_O_RDONLY)
 			return -LX_EISDIR;
-		return open_placeholder_dir(node.path, closeOnExec);
+		return open_dir(node.path, closeOnExec);
 	}
 
 	if ((flags & LX_O_DIRECTORY) != 0)
@@ -2521,14 +2813,34 @@ renguin_proc_open(const char* procPath, uint64 flags)
 
 
 int64
-renguin_proc_access(const char* procPath, int mode)
+renguin_proc_access(const char* procPath, int mode, bool followLeaf)
 {
 	proc_node node;
-	if (!lookup(procPath, true, &node))
+	if (!lookup(procPath, followLeaf, &node))
 		return -LX_ENOENT;
 
+	if (node.type == PROC_LINK && !followLeaf) {
+		// AT_SYMLINK_NOFOLLOW: the link itself (lrwxrwxrwx), as Linux
+		return 0;
+	}
 	if (node.type == PROC_LINK) {
-		// exe, cwd, root: the target's permissions decide.
+		// exe, cwd, root: the target's permissions decide; inside a
+		// namespace by the object's vnode (security review of R3a)
+		if (leads_out(node) && renguin_ns_active()) {
+			struct vnode* object;
+			uint32 flags;
+			int64 result = ns_link_object(procPath, &object, &flags);
+			if (result != 0)
+				return result;
+			if ((mode & W_OK) != 0 && (flags & RENGUIN_MNT_RDONLY) != 0) {
+				vfs_put_vnode(object);
+				return -LX_EROFS;
+			}
+			status_t status = mode != F_OK
+				? vfs_access_vnode(object, mode) : B_OK;
+			vfs_put_vnode(object);
+			return renguin_encode(status);
+		}
 		if (leads_out(node)) {
 			char* host;
 			int64 result = link_host_path(node, &host);
@@ -2552,15 +2864,32 @@ renguin_proc_access(const char* procPath, int mode)
 }
 
 
+static uint64
+entry_inode(const char* dirPath, const char* name)
+{
+	char childPath[kMaxProcPath];
+	snprintf(childPath, sizeof(childPath), "%s/%s", dirPath, name);
+	uint64 hash = 1469598103934665603ULL;
+	for (const char* p = childPath; *p != '\0'; p++)
+		hash = (hash ^ (uint8)*p) * 1099511628211ULL;
+	return hash & 0x7fffffffffffffffULL;
+}
+
+
 bool
 renguin_proc_getdents(int fd, uint64 buffer, uint64 count, int64* _result)
 {
-	char procPath[kMaxProcPath];
-	if (!proc_dir_for_fd(fd, procPath, sizeof(procPath)))
+	file_descriptor* descriptor = get_dir(fd);
+	if (descriptor == NULL)
 		return false;
+	struct Putter {
+		file_descriptor* descriptor;
+		~Putter() { put_fd(descriptor); }
+	} putter = { descriptor };
+	proc_dir* dir = (proc_dir*)descriptor->cookie;
 
 	proc_node node;
-	if (!lookup(procPath, true, &node) || node.type != PROC_DIR) {
+	if (!lookup(dir->path, true, &node) || node.type != PROC_DIR) {
 		*_result = 0;		// gone (the process exited): empty
 		return true;
 	}
@@ -2568,14 +2897,8 @@ renguin_proc_getdents(int fd, uint64 buffer, uint64 count, int64* _result)
 	entry_list list;
 	list_directory(node, list);
 
-	renguin_team* data = renguin_current_team();
-	uint32 position;
-	{
-		MutexLocker locker(data->lock);
-		int slot = find_proc_dir_slot(data, fd);
-		position = slot >= 0 ? data->proc_dirs[slot].position : 0;
-	}
-
+	MutexLocker locker(dir->lock);
+	uint32 position = dir->position;
 	uint8 record[sizeof(linux_dirent64) + 48];
 	uint64 written = 0;
 	while ((int32)position < list.count) {
@@ -2587,14 +2910,7 @@ renguin_proc_getdents(int fd, uint64 buffer, uint64 count, int64* _result)
 			break;
 		memset(record, 0, sizeof(record));
 		linux_dirent64* dirent = (linux_dirent64*)record;
-		proc_node child;
-		char childPath[kMaxProcPath];
-		snprintf(childPath, sizeof(childPath), "%s/%s", procPath, entry.name);
-		uint64 hash = 1469598103934665603ULL;
-		for (const char* p = childPath; *p != '\0'; p++)
-			hash = (hash ^ (uint8)*p) * 1099511628211ULL;
-		(void)child;
-		dirent->d_ino = hash & 0x7fffffffffffffffULL;
+		dirent->d_ino = entry_inode(dir->path, entry.name);
 		dirent->d_off = position + 1;
 		dirent->d_reclen = (uint16)length;
 		dirent->d_type = entry.type;
@@ -2610,13 +2926,7 @@ renguin_proc_getdents(int fd, uint64 buffer, uint64 count, int64* _result)
 		*_result = -LX_EINVAL;		// buffer too small for one entry
 		return true;
 	}
-
-	{
-		MutexLocker locker(data->lock);
-		int slot = find_proc_dir_slot(data, fd);
-		if (slot >= 0)
-			data->proc_dirs[slot].position = position;
-	}
+	dir->position = position;
 	*_result = written;
 	return true;
 }
@@ -2625,45 +2935,15 @@ renguin_proc_getdents(int fd, uint64 buffer, uint64 count, int64* _result)
 bool
 renguin_proc_lseek(int fd, int64 offset, int whence, int64* _result)
 {
-	char procPath[kMaxProcPath];
-	if (!proc_dir_for_fd(fd, procPath, sizeof(procPath)))
-		return false;
 	// Positions are entry indexes: rewinddir(), and seekdir() to a d_off
 	// we handed out.
-	renguin_team* data = renguin_current_team();
-	MutexLocker locker(data->lock);
-	int slot = find_proc_dir_slot(data, fd);
-	if (slot < 0) {
-		*_result = -LX_EBADF;
-		return true;
-	}
-	int64 position;
-	if (whence == SEEK_SET)
-		position = offset;
-	else if (whence == SEEK_CUR)
-		position = data->proc_dirs[slot].position + offset;
-	else
-		position = -1;
-	if (position < 0 || position > INT32_MAX) {
-		*_result = -LX_EINVAL;
-		return true;
-	}
-	data->proc_dirs[slot].position = (uint32)position;
-	*_result = position;
+	file_descriptor* descriptor = get_dir(fd);
+	if (descriptor == NULL)
+		return false;
+	off_t position = dir_seek(descriptor, offset, whence);
+	put_fd(descriptor);
+	*_result = position < 0 ? -LX_EINVAL : position;
 	return true;
-}
-
-
-void
-renguin_proc_closed(int fd)
-{
-	renguin_team* data = renguin_current_team();
-	if (data == NULL)
-		return;
-	MutexLocker locker(data->lock);
-	int slot = find_proc_dir_slot(data, fd);
-	if (slot >= 0)
-		data->proc_dirs[slot].fd = -1;
 }
 
 
@@ -2721,39 +3001,15 @@ renguin_proc_fstat(int fd, struct stat* st)
 	char procPath[kMaxProcPath];
 	if (!proc_dir_for_fd(fd, procPath, sizeof(procPath)))
 		return false;
-	proc_node node;
-	if (!lookup(procPath, true, &node)) {
-		// The process is gone; still a directory.
-		memset(&node, 0, sizeof(node));
-		node.type = PROC_DIR;
-		strlcpy(node.path, procPath, sizeof(node.path));
-	}
-	fill_stat(node, st);
+	dir_stat(procPath, st);
 	return true;
 }
 
 
-void
-renguin_proc_dup(int oldfd, int newfd)
+bool
+renguin_proc_dir_path(int fd, char* path, size_t size)
 {
-	renguin_team* data = renguin_current_team();
-	if (data == NULL || newfd < 0 || oldfd == newfd)
-		return;
-	char procPath[kMaxProcPath];
-	bool isProcDir = proc_dir_for_fd(oldfd, procPath, sizeof(procPath));
-
-	MutexLocker locker(data->lock);
-	int slot = find_proc_dir_slot(data, newfd);
-	if (slot >= 0)
-		data->proc_dirs[slot].fd = -1;		// newfd was closed by the dup
-	if (!isProcDir)
-		return;
-	int from = find_proc_dir_slot(data, oldfd);
-	int to = find_proc_dir_slot(data, -1);
-	if (from < 0 || to < 0)
-		return;
-	data->proc_dirs[to] = data->proc_dirs[from];
-	data->proc_dirs[to].fd = newfd;
+	return proc_dir_for_fd(fd, path, size);
 }
 
 

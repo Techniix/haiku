@@ -822,8 +822,23 @@ build_stack(Thread* thread, const foreign_exec_args* args,
 */
 static int
 open_interpreter(const char* interpreter, bool haveLinuxRoot,
-	const char* root, char* hostPath, size_t hostPathSize)
+	const char* root, char* hostPath, size_t hostPathSize,
+	renguin_mntns* mntns)
 {
+	if (mntns != NULL) {
+		// R3a: inside a mount namespace, the walk by vnode (a noexec
+		// mount refuses it, as Linux's open_exec())
+		struct vnode* vnode;
+		uint32 mountFlags;
+		status_t status = renguin_ns_exec_resolve_in(mntns, interpreter,
+			&vnode, &mountFlags);
+		if (status != B_OK)
+			return status;
+		strlcpy(hostPath, interpreter, hostPathSize);
+		int fd = renguin_ns_node_fd(vnode);
+		vfs_put_vnode(vnode);
+		return fd;
+	}
 	if (haveLinuxRoot
 		&& renguin_resolve_in_root_of(root, interpreter,
 			RENGUIN_PATH_FOLLOW_LEAF, hostPath, hostPathSize) == B_OK) {
@@ -891,6 +906,11 @@ renguin_load(foreign_exec_args* args)
 	// exec (userns.cpp's membership); set-uid and set-gid bits and the
 	// capabilities are decided on the image the kernel opened.
 	data->userns = renguin_userns_member(team->id);
+	// R3a: and so does the mount namespace; /proc/self/exe is the image's
+	// vnode there (taken when the load succeeds, below)
+	data->mntns = renguin_mntns_member(team->id);
+	data->exe_vnode = NULL;
+	data->exe_mount_flags = creds.mount_flags;
 	renguin_exec_apply_creds(team, data, &creds, args->fd);
 	struct stat rootStat;
 	data->have_linux_root = vfs_read_stat(-1, data->root[0] != '\0'
@@ -921,7 +941,8 @@ renguin_load(foreign_exec_args* args)
 		MemoryDeleter hostPathDeleter(hostPath);
 
 		int fd = open_interpreter(executable.interpreter,
-			data->have_linux_root, data->root, hostPath, B_PATH_NAME_LENGTH);
+			data->have_linux_root, data->root, hostPath, B_PATH_NAME_LENGTH,
+			data->mntns);
 		if (fd < 0) {
 			ERROR("\"%s\" needs the Linux interpreter %s, which is missing. "
 				"Install a Linux userland in " RENGUIN_LINUX_ROOT "\n",
@@ -965,6 +986,12 @@ renguin_load(foreign_exec_args* args)
 		B_APP_IMAGE, &executable);
 
 	renguin_team_threads_init(data);
+	// security review of R3a: /proc/self/exe keeps the image's vnode with
+	// a reference, as Linux's mm->exe_file does, so that it is never
+	// looked up again by a (device, inode) pair that may name another file
+	// by then
+	if (vfs_get_vnode_from_fd(args->fd, true, &data->exe_vnode) != B_OK)
+		data->exe_vnode = NULL;
 	confinementPutter.data = NULL;
 	team->personality_data = dataDeleter.Detach();
 	TRACE("loaded \"%s\": entry %#" B_PRIxADDR ", sp %#" B_PRIxADDR
@@ -1030,14 +1057,18 @@ renguin_team_released(Team* team)
 		team->state >= TEAM_STATE_SHUTDOWN);
 	// R2: the user namespace membership goes with the team, or when it
 	// leaves the personality; a Linux program's exec keeps it
-	if (!loading)
+	if (!loading) {
 		renguin_userns_team_gone(team->id);
+		renguin_mntns_team_gone(team->id);
+	}
 
 	renguin_team* data = (renguin_team*)team->personality_data;
 	if (data != NULL) {
 		renguin_trace_team_released(data);
 		renguin_team_threads_free(data);
 		renguin_confinement_put(&data->initial_confinement);
+		if (data->exe_vnode != NULL)
+			vfs_put_vnode(data->exe_vnode);
 		free(data);
 		team->personality_data = NULL;
 	}

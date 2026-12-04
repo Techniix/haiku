@@ -11,6 +11,7 @@
 
 #include <AutoDeleter.h>
 
+#include <foreign_personality.h>
 #include <vfs.h>
 
 #include "UnixAddressManager.h"
@@ -252,9 +253,22 @@ UnixStreamEndpoint::Connect(const struct sockaddr* _address)
 		if (pathLen == 0 || pathLen == sizeof(address->sun_path))
 			RETURN_ERROR(B_BAD_VALUE);
 
+		// Renga (batch 17, R3a): as in UnixEndpoint::_Bind()
 		struct stat st;
-		status_t error = vfs_read_stat(-1, address->sun_path, true, &st,
-			!gStackModule->is_syscall());
+		status_t error = B_NOT_SUPPORTED;
+		if (gStackModule->is_syscall()) {
+			struct vnode* vnode;
+			error = foreign_personality_socket_node(address->sun_path, false,
+				0, &vnode);
+			if (error == B_OK) {
+				error = vfs_stat_vnode(vnode, &st);
+				vfs_put_vnode(vnode);
+			}
+		}
+		if (error == B_NOT_SUPPORTED) {
+			error = vfs_read_stat(-1, address->sun_path, true, &st,
+				!gStackModule->is_syscall());
+		}
 		if (error != B_OK)
 			RETURN_ERROR(error);
 

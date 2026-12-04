@@ -673,6 +673,8 @@ struct exec_root {
 	bool		refused;		// a confined exec of a non-Linux image
 	renguin_confinement confinement;
 	renguin_exec_creds creds;	// R2: capabilities and IDs before the exec
+	struct vnode* program;		// R3a: the file to load, inside a mount
+								// namespace (a reference), or NULL
 	char		root[B_PATH_NAME_LENGTH];
 };
 
@@ -688,6 +690,8 @@ free_exec_root(exec_root* entry)
 	if (entry == NULL)
 		return;
 	renguin_confinement_put(&entry->confinement);
+	if (entry->program != NULL)
+		vfs_put_vnode(entry->program);
 	free(entry);
 }
 
@@ -736,20 +740,24 @@ prune_exec_roots_locked()
 */
 status_t
 renguin_exec_keep(team_id team, const char* root,
-	const renguin_confinement* confinement, const renguin_exec_creds* creds)
+	const renguin_confinement* confinement, const renguin_exec_creds* creds,
+	struct vnode* program)
 {
 	bool confined = confinement != NULL && renguin_confined(*confinement);
 	bool special = creds != NULL && creds->valid
 		&& (creds->bounding != RENGUIN_ALL_CAPABILITIES
-			|| creds->inheritable != 0 || creds->securebits != 0);
+			|| creds->inheritable != 0 || creds->securebits != 0
+			|| creds->nosuid);
 	exec_root* entry = NULL;
-	if ((root != NULL && root[0] != '\0') || confined || special) {
+	if ((root != NULL && root[0] != '\0') || confined || special
+		|| program != NULL) {
 		entry = (exec_root*)malloc(sizeof(exec_root));
 		if (entry == NULL)
 			return B_NO_MEMORY;
 		entry->team = team;
 		entry->claimed = false;
 		entry->refused = false;
+		entry->program = program;
 		entry->confinement.seccomp_mode = RENGUIN_SECCOMP_MODE_DISABLED;
 		entry->confinement.no_new_privs = false;
 		entry->confinement.namespaced = false;
@@ -804,6 +812,7 @@ renguin_exec_refresh(team_id team, const renguin_confinement* confinement)
 		fresh->team = team;
 		fresh->claimed = false;
 		fresh->refused = false;
+		fresh->program = NULL;
 		fresh->root[0] = '\0';
 		memset(&fresh->creds, 0, sizeof(fresh->creds));
 			// not valid: the IDs and capabilities execve() saw are not
@@ -885,6 +894,8 @@ renguin_exec_take(team_id team, char* root, size_t size,
 	*confinement = entry->confinement;
 		// with the entry's chain reference (R1b)
 	*creds = entry->creds;
+	if (entry->program != NULL)
+		vfs_put_vnode(entry->program);
 	free(entry);
 	return refused ? B_NOT_ALLOWED : B_OK;
 }
@@ -915,6 +926,25 @@ renguin_exec_release_root(team_id team, bool dying)
 	}
 	free_exec_root(entry);
 	return kept;
+}
+
+
+/*!	R3a: the file \a team's exec loads (renguin_open_executable()), with a
+	reference, or NULL when the exec named it by path.
+*/
+struct vnode*
+renguin_exec_program(team_id team)
+{
+	MutexLocker locker(sExecRootLock);
+	for (exec_root* entry = sExecRoots; entry != NULL; entry = entry->next) {
+		if (entry->team == team) {
+			if (entry->program == NULL)
+				return NULL;
+			vfs_acquire_vnode(entry->program);
+			return entry->program;
+		}
+	}
+	return NULL;
 }
 
 
@@ -960,6 +990,11 @@ renguin_sys_chroot(uint64 userPath)
 {
 	renguin_team* data = renguin_current_team();
 	if (data == NULL)
+		return -LX_EPERM;
+	// R3a: inside a mount namespace, chroot() needs the namespace's
+	// CAP_SYS_CHROOT and a root by vnode: R3b's chroot rule (section 4.3).
+	// Refused until then rather than done by host path.
+	if (renguin_ns_active())
 		return -LX_EPERM;
 	char* buffers = (char*)malloc(B_PATH_NAME_LENGTH * 2);
 	if (buffers == NULL)

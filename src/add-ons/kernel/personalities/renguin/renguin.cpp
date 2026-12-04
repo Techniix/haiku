@@ -60,7 +60,9 @@ static foreign_personality_module_info sRenguinModule = {
 	renguin_thread_entering_userspace,
 	renguin_setup_signal_frame,
 	renguin_native_proc_open,
-	renguin_native_exec_allowed
+	renguin_native_exec_allowed,
+	renguin_open_executable,
+	renguin_socket_node
 };
 
 

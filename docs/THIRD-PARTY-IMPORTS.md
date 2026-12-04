@@ -67,6 +67,14 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
   models the same in user space and cannot go into a kernel module. Linux's
   `kernel/user_namespace.c`, `kernel/nsproxy.c`, `security/commoncap.c` and `fs/exec.c` (GPL-2.0) were
   used for semantics only.
+- Batch 17 R3a (mount namespaces, `mountns.cpp`): nothing imported. FreeBSD's nullfs
+  (`sys/fs/nullfs`, BSD-2-Clause) and Haiku's own bindfs are stacking file systems with one global
+  mount each, not per-process tables; FreeBSD's Linuxulator `linux_mount()`
+  (`sys/compat/linux/linux_file.c`) maps mount(2) onto the host's global mounts and has no
+  namespaces (`unshare` is a stub in `linux_dummy.c`); NetBSD's compat_linux is the same. gVisor's
+  `pkg/sentry/vfs` (Apache-2.0, Go, user space) is the model of a mount as (parent mount, mount
+  point) and of the walk, but no code of it fits a kernel module. Linux's `fs/namespace.c`,
+  `fs/namei.c`, `fs/proc_namespace.c` and `fs/fhandle.c` (GPL-2.0) were used for semantics only.
 
 - `src/libs/wayland/protocols/renga-server-decoration.xml` (decision A-10, 2026-11-29) is an independent MIT
   description, in Renga's own words, of the wire interface `org_kde_kwin_server_decoration_manager` /
