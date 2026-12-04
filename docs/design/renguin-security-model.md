@@ -1952,9 +1952,11 @@ result, so an older pending change cannot bring the old root back (finding 4).
   directory above it (0755, root's) in `/boot/system/var`, which only root may change, so no
   other user can swap a name for a link between the check and the mount (the first place, in
   the 0777 `/var/shared_memory`, allowed that); it takes each only if `lstat()` shows a directory
-  owned by root, never changes the mode of what it finds, checks after the mount that the name
-  itself (not followed) is the new volume (else unmounts it), unmounts a volume that has moved
-  away before making a new one (none is leaked), and otherwise leaves `/dev/shm` absent.
+  owned by root and writable by no one else (mode & 022 clear), never changes the mode of what
+  it finds, checks after the mount that the name itself (not followed) is the new volume (else
+  unmounts it), unmounts a volume only when the name is known to lead to another one (none is
+  leaked; a check that merely fails, such as `ENOMEM`, leaves the live `/dev/shm` mounted and
+  fails that one call), and otherwise leaves `/dev/shm` absent.
   Renguin's `unlink()`, `rmdir()` and `rename()` keep the sticky bit there, in the first table
   and through a mount namespace's walk (re-review N3): only the owner or root removes or replaces
   an entry, `libc-chromens sticky` (as root, `RENGUIN_ROOT=1`, against uid 65534). In a mount

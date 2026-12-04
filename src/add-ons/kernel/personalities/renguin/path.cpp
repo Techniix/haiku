@@ -459,12 +459,17 @@ renguin_get_user_path(uint64 userPath, uint32 flags, char* path,
 	/boot/system/var, which only root may change, so no other user can
 	swap either name for a link between the check and the mount (the
 	first place, in /var/shared_memory, was mode 0777). Each is taken
-	only if lstat() shows a directory owned by root; the kernel never
+	only if lstat() shows a directory owned by root and writable by no
+	one else (fix/devshm-hardening: mode & 022 clear); the kernel never
 	changes the mode of what it finds (the tmpfs gets its mode at the
 	mount). After the mount, the name itself (not followed) must lead to
 	the new volume, else it is unmounted and /dev/shm stays absent (fail
-	closed). If the volume has moved away since (only root could), it is
-	unmounted before a new one is made, so none is leaked. The sticky bit
+	closed). If the name has since come to lead to another volume (only
+	root could move it), the old one is unmounted before a new one is
+	made, so none is leaked. A check that fails (ENOMEM, an I/O error, or
+	the name gone) changes nothing and fails that one use of /dev/shm
+	(fix/devshm-hardening; it used to force-unmount the live volume under
+	its users). The sticky bit
 	is kept by Renguin's unlink and rename
 	(renguin_dev_shm_sticky_denied()), which the ramfs does not do.
 */
@@ -499,7 +504,8 @@ root_directory(const char* path)
 	}
 	if (status != B_OK)
 		return status;
-	if (!S_ISDIR(st.st_mode) || st.st_uid != 0)
+	// fix/devshm-hardening: and nobody else may change it
+	if (!S_ISDIR(st.st_mode) || st.st_uid != 0 || (st.st_mode & 022) != 0)
 		return B_NOT_ALLOWED;
 	return B_OK;
 }
@@ -509,10 +515,18 @@ static status_t
 dev_shm_ready()
 {
 	MutexLocker locker(sShmLock);
-	if (shm_mounted(sShmDevice))
-		return B_OK;
 	if (sShmDevice >= 0) {
-		// moved away, or covered: not leaked
+		// fix/devshm-hardening: the live /dev/shm is replaced only when
+		// the name (not followed) is known to lead elsewhere: moved away
+		// or covered (not leaked). A check that merely failed (ENOMEM, an
+		// I/O error) leaves the mount and its users alone and fails this
+		// one call; before, it force-unmounted the volume under its users.
+		struct stat st;
+		status_t status = vfs_read_stat(-1, kShmDir, false, &st, true);
+		if (status != B_OK)
+			return status;
+		if (st.st_dev == sShmDevice && S_ISDIR(st.st_mode))
+			return B_OK;
 		vfs_unmount(sShmDevice, B_FORCE_UNMOUNT);
 		sShmDevice = -1;
 	}
