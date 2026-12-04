@@ -35,6 +35,9 @@
  *  nlcap    (PR #99 review) one team cannot take every netlink socket: it
  *           is refused before the table is full, and another team can then
  *           still open NETLINK_ROUTE
+ *  nlreuse  (fix/unix-dgram-free) a closed netlink socket gives its slot
+ *           back: 600 sockets opened and closed one after another, well
+ *           past the table and the team's share
  */
 
 #define _GNU_SOURCE
@@ -585,6 +588,19 @@ test_netlink_cap(void)
 }
 
 
+static void
+test_netlink_reuse(void)
+{
+	for (int i = 0; i < 600; i++) {
+		int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+		CHECK(fd >= 0, "netlink socket %d of 600 after closing the others",
+			i + 1);
+		CHECK(close(fd) == 0, "close");
+	}
+	printf("nlreuse\n");
+}
+
+
 int
 main(void)
 {
@@ -596,6 +612,7 @@ main(void)
 	test_readonly();
 	test_inject();
 	test_netlink_cap();
+	test_netlink_reuse();
 	test_chase();
 	printf("ok\n");
 	return 0;

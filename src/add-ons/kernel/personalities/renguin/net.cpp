@@ -919,16 +919,18 @@ netlink_socket(int protocol, uint64 flags)
 	io_context* kernelContext = get_current_io_context(true);
 	io_context* userContext = get_current_io_context(false);
 
-	// Move fds[0] into the caller's table.
+	// Move fds[0] into the caller's table. new_fd() counts the open
+	// itself (fix/unix-dgram-free: an extra inc_fd_open_count() here left
+	// the user's end one open too many, so closing it never ran the
+	// socket's close hook, its netlink entry was never collected, and on
+	// the table-full path the last put_fd() freed an endpoint that had not
+	// been closed: UnixDatagramEndpoint::Free()'s KDEBUG assertion).
 	file_descriptor* descriptor = get_fd(kernelContext, fds[0]);
 	int fd = -1;
 	if (descriptor != NULL) {
-		inc_fd_open_count(descriptor);
 		fd = new_fd(userContext, descriptor);
-		if (fd < 0) {
-			close_fd(kernelContext, descriptor);
-			put_fd(descriptor);
-		}
+		if (fd < 0)
+			put_fd(descriptor);		// the reference get_fd() took
 	}
 	if (fd < 0) {
 		// the user's end first, then the kernel's (the order the normal
@@ -941,7 +943,7 @@ netlink_socket(int protocol, uint64 flags)
 	}
 	_kern_close(fds[0]);
 		// the caller's slot now holds the reference get_fd() took and the
-		// open count added above
+		// open new_fd() counted
 
 	if ((flags & LX_SOCK_CLOEXEC) != 0)
 		_user_fcntl(fd, F_SETFD, FD_CLOEXEC);
