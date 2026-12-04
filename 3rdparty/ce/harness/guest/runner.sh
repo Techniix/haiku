@@ -93,6 +93,32 @@ run_watched() {
 }
 # watchdog: end
 
+# A test program that fails leaves the guest's syslog behind in the run's
+# serial log: the last 200 lines between two marker lines, each line
+# prefixed with "| " (ce-test.py takes the block out of the serial log, writes
+# it to guest-syslog.log and counts no marker inside it). $1: the program's
+# name, $2: its exit status. Only tools of the minimum image are used; the
+# 1000 lines read before the filter leave 200 of the userland ones.
+# syslog: begin
+dump_guest_syslog() {
+	echo "CE-SYSLOG-BEGIN $1 status=$2"
+	if [ -f /var/log/syslog ]; then
+		# Without the "KERN: " lines: the kernel log holds the serial
+		# output again (the runner's lines, the earlier dumps).
+		tail -n 1000 /var/log/syslog 2>&1 | while IFS= read -r syslog_line \
+				|| [ -n "$syslog_line" ]; do
+			case "$syslog_line" in
+				"KERN: "*) continue ;;
+			esac
+			echo "| $syslog_line"
+		done | tail -n 200
+	else
+		echo "| (no /var/log/syslog)"
+	fi
+	echo "CE-SYSLOG-END $1"
+}
+# syslog: end
+
 # Every test program installed by 3rdparty/ce/tests runs, one after the other.
 # A copy of the image made by "ce-test.py --only" carries a selection file
 # (one program name per line); then only those run, and the host labels the
@@ -130,7 +156,9 @@ for test in /boot/system/non-packaged/bin/ce-tests/*; do
 	if [ -x "$test" ]; then
 		echo "CE-INFO running $(basename "$test")"
 		run_watched "$test"
-		echo "CE-INFO $(basename "$test") exited with $?"
+		test_status=$?
+		echo "CE-INFO $(basename "$test") exited with $test_status"
+		[ "$test_status" -eq 0 ] || dump_guest_syslog "$(basename "$test")" "$test_status"
 	fi
 done
 
@@ -162,7 +190,9 @@ for test in "$media_tests"/*; do
 	fi
 	echo "CE-INFO running $(basename "$test")"
 	run_watched "$test"
-	echo "CE-INFO $(basename "$test") exited with $?"
+	test_status=$?
+	echo "CE-INFO $(basename "$test") exited with $test_status"
+	[ "$test_status" -eq 0 ] || dump_guest_syslog "$(basename "$test")" "$test_status"
 done
 
 # Last: the tests that end the boot (ce-tests-final). crashlog_test --crash
