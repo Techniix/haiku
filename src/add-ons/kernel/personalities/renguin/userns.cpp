@@ -1782,8 +1782,10 @@ renguin_exec_apply_creds(Team* team, renguin_team* data,
 	// this looked in the team's table, where the same number may be any
 	// file the team kept open across the exec, a set-uid one included.)
 	bool haveStat = vfs_read_stat(fd, NULL, false, &st, true) == B_OK;
-	// R3a: and on a nosuid mount (Linux's mnt_may_suid())
-	bool ignore = noNewPrivs || !haveStat || creds->nosuid;
+	// R3a: and on a nosuid mount (Linux's mnt_may_suid()); R7: and for a
+	// traced team (Linux's LSM_UNSAFE_PTRACE without CAP_SYS_PTRACE)
+	bool ignore = noNewPrivs || !haveStat || creds->nosuid
+		|| renguin_ptrace_team_traced(team->id);
 	if (!ignore && data->userns != NULL) {
 		uint32 id;
 		ignore = !view(data->userns, false, false, st.st_uid, &id)
@@ -1848,43 +1850,15 @@ renguin_exec_apply_creds(Team* team, renguin_team* data,
 // #pragma mark - /proc access
 
 
-/*!	Until R7 brings Linux's ptrace_may_access(), /proc/<pid>/ns/user of
-	another team is allowed as its PTRACE_MODE_READ_FSCREDS check allows it
-	to the same user: the caller's effective IDs (fsuid and fsgid follow
-	them on Haiku) are the target's real, effective and saved ones, or the
-	caller holds CAP_SYS_PTRACE over the target's namespace. A native team
-	never matches (section 5.1). Dumpability (PR_SET_DUMPABLE) is not kept
-	yet, so every Linux team counts as dumpable.
+/*!	Whether the caller may read another team's /proc files that Linux
+	guards with PTRACE_MODE_READ_FSCREDS (/proc/<pid>/ns/user, ...): R7's
+	one check (ptrace.cpp, renguin_ptrace_may_access()): the same user of
+	all of the target's IDs and a dumpable target, or CAP_SYS_PTRACE over
+	its namespace; never a native team (section 5.1).
 */
 bool
 renguin_may_read_team(team_id pid)
 {
-	Thread* thread = thread_get_current_thread();
-	if (pid == thread->team->id)
-		return true;
-	Team* target = Team::Get(pid);
-	if (target == NULL)
-		return false;
-	BReference<Team> targetReference(target, true);
-	if (!renguin_is_linux_team(target))
-		return false;
-	uint32 uid, gid;
-	{
-		TeamLocker teamLocker(thread->team);
-		uid = thread->team->effective_uid;
-		gid = thread->team->effective_gid;
-	}
-	bool same;
-	{
-		TeamLocker teamLocker(target);
-		same = target->real_uid == uid && target->effective_uid == uid
-			&& target->saved_set_uid == uid && target->real_gid == gid
-			&& target->effective_gid == gid && target->saved_set_gid == gid;
-	}
-	if (same)
-		return true;
-	renguin_userns* ns = renguin_team_userns(pid);
-	bool result = renguin_userns_capable(LX_CAP_SYS_PTRACE, ns);
-	renguin_userns_put(ns);
-	return result;
+	return renguin_ptrace_may_access(pid,
+		RENGUIN_PTRACE_MODE_READ | RENGUIN_PTRACE_MODE_FSCREDS) == 0;
 }

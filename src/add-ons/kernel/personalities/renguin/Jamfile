@@ -55,6 +55,7 @@ if $(TARGET_ARCH) = x86_64 {
 		threads.cpp
 		futex.cpp
 		signal.cpp
+		ptrace.cpp
 		procfs.cpp
 		fsops.cpp
 		poll.cpp

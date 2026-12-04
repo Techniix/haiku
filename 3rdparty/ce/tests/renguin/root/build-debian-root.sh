@@ -13,7 +13,8 @@
 # SDL2 with the libraries it links; 17.6 MB to download, 44 MB unpacked) or
 # "base gl" (also Mesa's EGL, GLES and desktop GL through libglvnd with
 # llvmpipe and LLVM; 47.7 MB more to download, 240 MB unpacked in all: the
-# renga-* harness images only). The "dev" layer (11.4 MB to download) is
+# renga-* harness images only), and "debug" (batch 17, R7: gdb and strace,
+# 25.6 MB to download; renga-* harness images). The "dev" layer (11.4 MB to download) is
 # only used to build the test programs. Downloads are kept in the cache
 # directory. Measured on the 300 MiB minimum image: 129 MiB free without
 # the base layer, 95 MiB with it, which is why harness minimum images are
@@ -205,6 +206,14 @@ cc -o "$tests/sdl-gamepad" "$sources/sdl-gamepad.c" -lSDL2
 case " $layers " in
 	*" gl "*)
 		cc -o "$tests/gl-check" "$sources/gl-check.c" -lEGL -lGLESv2 ;;
+esac
+# batch 17 (R7): the programs gdb and strace work on (renguin_test's
+# ladder.gdb and ladder.strace); gdb's static and not PIE (see the source)
+case " $layers " in
+	*" debug "*)
+		cc -O0 -g -static -no-pie -o "$tests/gdb-target" \
+			"$sources/gdb-target.c"
+		cc -o "$tests/strace-target" "$sources/strace-target.c" ;;
 esac
 
 # Nothing may need a newer glibc or libstdc++ than the root's: each

@@ -1186,6 +1186,8 @@ void _kern_pidfd_get_pid() {}
 void _kern_pidfd_getfd() {}
 void _kern_pidfd_open() {}
 void _kern_pidfd_send_signal() {}
+void _kern_process_vm_readv() {}
+void _kern_process_vm_writev() {}
 void _kern_poll() {}
 void _kern_port_buffer_size_etc() {}
 void _kern_port_count() {}

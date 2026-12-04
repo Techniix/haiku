@@ -722,6 +722,17 @@ extern status_t		_kern_pidfd_send_signal(int fd, int signal,
 extern int			_kern_pidfd_getfd(int pidfd, int targetFD, uint32 flags);
 extern pid_t		_kern_pidfd_get_pid(int fd);
 
+/* process_vm_readv() and process_vm_writev() (Renga, F-69 and R7; user API
+   in libroot, <sys/uio.h>). Appended at the end, add-only. */
+extern ssize_t		_kern_process_vm_readv(pid_t pid,
+						const struct iovec* localVectors, size_t localCount,
+						const struct iovec* remoteVectors, size_t remoteCount,
+						uint32 flags);
+extern ssize_t		_kern_process_vm_writev(pid_t pid,
+						const struct iovec* localVectors, size_t localCount,
+						const struct iovec* remoteVectors, size_t remoteCount,
+						uint32 flags);
+
 // The end mark for gensyscallinfos.
 #ifdef GEN_SYSCALL_INFOS_PROCESSING
 #pragma syscalls end

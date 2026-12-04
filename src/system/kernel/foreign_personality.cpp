@@ -354,6 +354,18 @@ foreign_personality_setup_signal_frame(Thread* thread,
 }
 
 
+bool
+foreign_personality_signal_delivery(Thread* thread, const siginfo_t* info,
+	const struct sigaction* handler)
+{
+	const foreign_personality_module_info* personality
+		= thread->team->personality;
+	if (personality == NULL || personality->signal_delivery == NULL)
+		return true;
+	return personality->signal_delivery(thread, info, handler);
+}
+
+
 void
 foreign_personality_fault_signal(Thread* thread, int number, int32 code,
 	int32 error, void* address)

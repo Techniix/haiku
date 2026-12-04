@@ -40,7 +40,7 @@ import sys
 import tempfile
 import urllib.request
 
-LAYERS = ("base", "gl", "dev")
+LAYERS = ("base", "gl", "debug", "dev")
 MIRROR = os.environ.get("RENGUIN_DEBIAN_MIRROR", "https://deb.debian.org/debian")
 
 

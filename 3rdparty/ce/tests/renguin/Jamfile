@@ -146,6 +146,11 @@ programs += [ RenguinLinuxProgram libc-pidfd : libc-pidfd.c : libc
 # (docs/design/renguin-security-model.md section 6.4).
 programs += [ RenguinLinuxProgram libc-scratch : libc-scratch.c : libc
 	: -static -pthread ] ;
+# batch 17 (R7): ptrace() (requests, options, stops, events), process_vm_*,
+# /proc/<pid>/mem, SECCOMP_RET_TRACE and who may trace whom
+# (docs/design/renguin-security-model.md section 4.7).
+programs += [ RenguinLinuxProgram libc-ptrace : libc-ptrace.c : libc
+	: -static -pthread ] ;
 # libseccomp's own live tests, run as its tests/regression does (R1c,
 # security model section 8; root/build-libseccomp-tests.sh builds them).
 programs += [ RenguinLinuxProgram libseccomp-live : libseccomp-live.c : libc
@@ -218,11 +223,13 @@ BuildRenguinLinuxRoot $(linuxRoot) : $(rootInputs) <build>wayland_scanner ;
 # programs run in it through Renguin's chroot().
 # The archive is named by its layers: the profiles share the output
 # directory, and jam does not notice a changed variable.
+# batch 17 (R7): and the debug layer, gdb and strace (25.6 MB to download),
+# for renguin_test's ladder.gdb and ladder.strace.
 local debianLayers = base ;
 local debianRoot = <renguin-linux>renguin-debian-root.tar.gz ;
 if $(HAIKU_RENGA_IMAGE) {
-	debianLayers = base gl ;
-	debianRoot = <renguin-linux>renguin-debian-gl-root.tar.gz ;
+	debianLayers = base gl debug ;
+	debianRoot = <renguin-linux>renguin-debian-gl-debug-root.tar.gz ;
 }
 MakeLocate $(debianRoot) : $(outputDir) ;
 local debianInputs = <renguin-root>build-debian-root.sh
@@ -232,7 +239,8 @@ SEARCH on $(debianInputs) = $(rootDir) ;
 local debianDir = [ FDirName $(SUBDIR) debian ] ;
 local debianSources = <renguin-debian>glibc-check.c
 	<renguin-debian>cxx-check.cpp <renguin-debian>sdl-game.c
-	<renguin-debian>sdl-gamepad.c <renguin-debian>gl-check.c ;
+	<renguin-debian>sdl-gamepad.c <renguin-debian>gl-check.c
+	<renguin-debian>gdb-target.c <renguin-debian>strace-target.c ;
 SEARCH on $(debianSources) = $(debianDir) ;
 Depends $(debianRoot) : $(debianInputs) $(debianSources) ;
 RENGUIN_DEBIAN_DIR on $(debianRoot) = $(debianDir) ;

@@ -285,6 +285,11 @@ code_from_haiku(int32 code)
 {
 	if (code < 0)
 		return code;	// already Linux's (SI_TKILL from tgkill())
+	// R7: a breakpoint (int3) is SIGTRAP with SI_KERNEL on Linux x86
+	// (do_int3_user() sends it with force_sig()); debuggers tell a
+	// breakpoint from a single step (TRAP_TRACE) by it
+	if (code == TRAP_BRKPT)
+		return LX_SI_KERNEL;
 	switch (code) {
 		case SI_USER:		return LX_SI_USER;
 		case SI_QUEUE:		return LX_SI_QUEUE;
@@ -298,6 +303,18 @@ code_from_haiku(int32 code)
 	if (code >= ILL_ILLOPC && code <= POLL_HUP && code % 10 <= 7)
 		return code % 10 + 1;
 	return LX_SI_KERNEL;
+}
+
+
+static void siginfo_from_haiku(const siginfo_t& info, int linuxSignal,
+	linux_siginfo* _info);
+
+
+void
+renguin_siginfo_to_linux(const siginfo_t* info, int linuxSignal,
+	void* linuxInfo)
+{
+	siginfo_from_haiku(*info, linuxSignal, (linux_siginfo*)linuxInfo);
 }
 
 

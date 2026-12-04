@@ -22,6 +22,7 @@
 #include <kernel.h>
 #include <real_time_clock.h>
 #include <team.h>
+#include <util/AutoLock.h>
 #include <thread.h>
 #include <UserTimer.h>
 #include <util/Random.h>
@@ -103,10 +104,30 @@ renguin_sys_prctl(int option, uint64 arg2, uint64 arg3, uint64 arg4,
 		}
 
 		case 1:		// PR_SET_PDEATHSIG: accepted, not yet delivered
-		case 4:		// PR_SET_DUMPABLE
 			return 0;
+
+		// R7: dumpable decides whether another team of the same user may
+		// trace this one (ptrace.cpp); SUID_DUMP_ROOT (2) is not for
+		// prctl(), as on Linux
+		case 4:		// PR_SET_DUMPABLE
+		{
+			if (arg2 > 1)
+				return -LX_EINVAL;
+			renguin_team* data = renguin_current_team();
+			if (data == NULL)
+				return -LX_EINVAL;
+			MutexLocker locker(data->lock);
+			data->not_dumpable = arg2 == 0;
+			return 0;
+		}
 		case 3:		// PR_GET_DUMPABLE
-			return 1;
+		{
+			renguin_team* data = renguin_current_team();
+			return data != NULL && data->not_dumpable ? 0 : 1;
+		}
+		// R7: Yama's PR_SET_PTRACER ("Yama"): who else may attach
+		case 0x59616d61:
+			return renguin_ptrace_set_ptracer((int64)arg2);
 
 		// batch 17 (R2): the bounding set and the secure bits (process.cpp)
 		case 23:	// PR_CAPBSET_READ

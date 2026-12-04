@@ -40,6 +40,8 @@
 #include <thread.h>
 #include <user_thread_defs.h>
 #include <util/Random.h>
+#include <util/AutoLock.h>
+#include <util/ThreadAutoLock.h>
 #include <vfs.h>
 #include <vm/vm.h>
 #include <vm/vm_types.h>
@@ -852,6 +854,33 @@ open_interpreter(const char* interpreter, bool haveLinuxRoot,
 }
 
 
+/*!	PR #103 review (finding 6): Linux's would_dump(): whether the team's
+	effective user may read the image it executes (a --x program is not
+	dumpable). Host IDs; uid 0 reads everything.
+*/
+static bool
+image_readable(Team* team, int fd)
+{
+	struct stat st;
+	if (vfs_read_stat(fd, NULL, false, &st, true) != B_OK)
+		return false;
+	uid_t uid;
+	gid_t gid;
+	{
+		TeamLocker teamLocker(team);
+		uid = team->effective_uid;
+		gid = team->effective_gid;
+	}
+	if (uid == 0)
+		return true;
+	if (st.st_uid == uid)
+		return (st.st_mode & S_IRUSR) != 0;
+	if (st.st_gid == gid)
+		return (st.st_mode & S_IRGRP) != 0;
+	return (st.st_mode & S_IROTH) != 0;
+}
+
+
 status_t
 renguin_load(foreign_exec_args* args)
 {
@@ -914,7 +943,16 @@ renguin_load(foreign_exec_args* args)
 	renguin_simplens_entered(data, team->id);
 	data->exe_vnode = NULL;
 	data->exe_mount_flags = creds.mount_flags;
+	// PR #103 review (finding 3): from the decision whether the team is
+	// traced (renguin_exec_apply_creds() ignores set-uid bits then) through
+	// the commit of its credentials and data, no ATTACH or TRACEME
+	MutexLocker credLocker(renguin_exec_cred_lock(team->id));
 	renguin_exec_apply_creds(team, data, &creds, args->fd);
+	// R7: a set-uid or set-gid program is not dumpable (Linux's
+	// suid_dumpable 0): only CAP_SYS_PTRACE may trace it. PR #103 review
+	// (finding 6): nor is one its user may execute but not read (Linux's
+	// would_dump())
+	data->not_dumpable = data->secure_exec || !image_readable(team, args->fd);
 	struct stat rootStat;
 	data->have_linux_root = vfs_read_stat(-1, data->root[0] != '\0'
 			? data->root : RENGUIN_LINUX_ROOT, true, &rootStat, true) == B_OK
@@ -997,6 +1035,18 @@ renguin_load(foreign_exec_args* args)
 		data->exe_vnode = NULL;
 	confinementPutter.data = NULL;
 	team->personality_data = dataDeleter.Detach();
+	// R7: a traced thread reports the exec when it first enters the new
+	// program (PTRACE_EVENT_EXEC or the legacy SIGTRAP)
+	renguin_ptrace_exec(team, thread);
+	// PR #103 review (finding 3), belt and braces: a set-uid program never
+	// runs traced (the lock above should make this impossible)
+	if (data->secure_exec && renguin_ptrace_team_traced(team->id)) {
+		dprintf("renguin: team %" B_PRId32 ": a traced set-uid program; "
+			"killed\n", team->id);
+		Signal signal(SIGKILL, SI_USER, B_OK, team->id);
+		send_signal_to_team_id(team->id, signal, 0);
+	}
+	credLocker.Unlock();
 	TRACE("loaded \"%s\": entry %#" B_PRIxADDR ", sp %#" B_PRIxADDR
 		", interpreter base %#" B_PRIxADDR "\n", args->path, args->entry,
 		args->stack_pointer, data->interpreter_base);
@@ -1074,16 +1124,29 @@ renguin_team_released(Team* team)
 			team->state == TEAM_STATE_BIRTH);
 		renguin_simplens_team_gone(team->id);
 	}
+	// R7: an ending team: as a tracee its end is reported, as a tracer its
+	// tracees are let go (an exec keeps both; a native program's exec
+	// detaches it in renguin_native_exec_allowed())
+	if (team->state >= TEAM_STATE_SHUTDOWN || team->num_threads == 0) {
+		renguin_ptrace_team_gone(team, true,
+			team->state == TEAM_STATE_BIRTH);
+	}
 
 	renguin_team* data = (renguin_team*)team->personality_data;
 	if (data != NULL) {
 		renguin_trace_team_released(data);
 		renguin_team_threads_free(data);
 		renguin_scratch_team_free(data);	// PR #101
+		// R7: taken away under the team's lock, under which another
+		// team's renguin_ptrace_may_access() reads it and its chains (the
+		// steps above still find it through the team)
+		{
+			TeamLocker teamLocker(team);
+			team->personality_data = NULL;
+		}
 		renguin_confinement_put(&data->initial_confinement);
 		if (data->exe_vnode != NULL)
 			vfs_put_vnode(data->exe_vnode);
 		free(data);
-		team->personality_data = NULL;
 	}
 }

@@ -148,6 +148,18 @@ typedef struct foreign_personality_module_info {
 		// a thread of a team using this personality, as the personality
 		// resolves it. B_NOT_SUPPORTED: the kernel's own lookup. On B_OK
 		// *_vnode holds a reference for the caller. May be NULL.
+	bool			(*signal_delivery)(Thread* thread, const siginfo_t* info,
+						const struct sigaction* handler);
+		// Renga (batch 17, R7): asked by handle_signals() in a thread of a
+		// team using this personality, for every signal it has just
+		// dequeued but SIGKILL, SIGKILLTHR and the kernel's own thread
+		// signals (cancel, continue), before the signal's action is taken.
+		// \a info is the signal (Haiku numbers), \a handler the action the
+		// team has for it. No locks are held: the hook may block, for
+		// example in a ptrace signal-delivery stop until its tracer
+		// resumes it (Linux's ptrace_signal()). false: the signal is
+		// discarded (the tracer suppressed it, or the personality queued
+		// another one in its place). May be NULL: always delivered.
 } foreign_personality_module_info;
 
 
@@ -208,6 +220,11 @@ void		foreign_personality_fault(Thread* thread, int number, int32 code,
 	// no debugger installed, no debugger is started: the program's own
 	// ABI decides (a Linux program dies by the signal, as its parent
 	// expects).
+
+bool		foreign_personality_signal_delivery(Thread* thread,
+				const siginfo_t* info, const struct sigaction* handler);
+	// Renga (batch 17, R7): handle_signals()'s call of the thread's
+	// personality's signal_delivery hook (above); true when it has none.
 
 int			foreign_personality_native_proc_open(const char* path,
 				int openMode);

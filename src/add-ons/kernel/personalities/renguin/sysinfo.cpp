@@ -130,17 +130,53 @@ set_ids(bool group, uint64 first, uint64 second, uint64 third, bool setAll)
 }
 
 
+/*!	PR #103 review (finding 6): Linux's commit_creds(): a team whose user
+	or group IDs changed is not dumpable any more (only CAP_SYS_PTRACE may
+	trace it or read its /proc files), so that a daemon that dropped root
+	keeps what it had as root from its new uid's other processes.
+*/
+static int64
+set_ids_and_dumpable(bool group, uint64 first, uint64 second, uint64 third,
+	bool setAll)
+{
+	Team* team = thread_get_current_thread()->team;
+	uint32 before[3];
+	{
+		TeamLocker teamLocker(team);
+		before[0] = group ? team->real_gid : team->real_uid;
+		before[1] = group ? team->effective_gid : team->effective_uid;
+		before[2] = group ? team->saved_set_gid : team->saved_set_uid;
+	}
+	int64 result = set_ids(group, first, second, third, setAll);
+	if (result != 0)
+		return result;
+	bool changed;
+	{
+		TeamLocker teamLocker(team);
+		changed = before[0] != (group ? team->real_gid : team->real_uid)
+			|| before[1] != (group ? team->effective_gid
+				: team->effective_uid)
+			|| before[2] != (group ? team->saved_set_gid
+				: team->saved_set_uid);
+	}
+	renguin_team* data = renguin_current_team();
+	if (changed && data != NULL)
+		__atomic_store_n(&data->not_dumpable, true, __ATOMIC_RELEASE);
+	return 0;
+}
+
+
 int64
 renguin_sys_setresuid(uint64 ruid, uint64 euid, uint64 suid, bool setAll)
 {
-	return set_ids(false, ruid, euid, suid, setAll);
+	return set_ids_and_dumpable(false, ruid, euid, suid, setAll);
 }
 
 
 int64
 renguin_sys_setresgid(uint64 rgid, uint64 egid, uint64 sgid, bool setAll)
 {
-	return set_ids(true, rgid, egid, sgid, setAll);
+	return set_ids_and_dumpable(true, rgid, egid, sgid, setAll);
 }
 
 

@@ -388,6 +388,13 @@ renguin_sys_capget(uint64 userHeader, uint64 userData)
 	}
 	if (header.pid < 0)
 		return -LX_EINVAL;
+	// R7 (R4's list): the pid as the caller's PID namespace numbers it
+	if (header.pid > 0) {
+		int32 host = renguin_pid_host(header.pid);
+		if (host <= 0)
+			return -LX_ESRCH;
+		header.pid = host;
+	}
 	uint64 capabilities;
 	if (capabilities_of(header.pid, &capabilities) != B_OK)
 		return -LX_ESRCH;
