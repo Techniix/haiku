@@ -182,6 +182,9 @@ main()
 		"Display arrangement");
 	search_check("search_two_words", "wifi statistics", "devices",
 		"Wi-Fi statistics");
+	// M-4 PR 5: the Renga package boundary's switch (in Repositories)
+	search_check("search_renga_guard", "protect renga", "software",
+		"Protect Renga's packages from replacement");
 	run("/boot/system/apps/ControlPanel --search zzqqxx", &status);
 	report("search_none", status != 0, "exit %d", status);
 
@@ -245,6 +248,17 @@ main()
 		"page \"%s\", recovery switch %" B_PRId32 ", boot state switch %"
 		B_PRId32, shown.String(), control_value(messenger, "autoRecovery"),
 		control_value(messenger, "bootState"));
+
+	// M-4 PR 5 (PR #94 review, finding 2): the restore points made before
+	// Renga packages were replaced are removed by hand ("Remove" with a
+	// confirmation) and limited by "keep at most N" (default 3)
+	report("restore_point_controls", has_view(messenger, "removeRestorePoint")
+			&& has_view(messenger, "keepRengaRestorePoints")
+			&& control_value(messenger, "keepRengaRestorePoints") == 3,
+		"Remove button %s, keep-N control %s (value %" B_PRId32 ", want 3)",
+		has_view(messenger, "removeRestorePoint") ? "present" : "missing",
+		has_view(messenger, "keepRengaRestorePoints") ? "present" : "missing",
+		control_value(messenger, "keepRengaRestorePoints"));
 
 	// batch 7: the native resolution switch on the Boot page
 	report("native_mode_switch", has_view(messenger, "nativeMode")
