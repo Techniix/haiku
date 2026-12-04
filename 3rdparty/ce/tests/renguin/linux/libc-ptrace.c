@@ -68,6 +68,22 @@
  *              even root (stricter than Linux, where CAP_SYS_PTRACE may)
  *  pidns       inside a new PID namespace a process outside is ESRCH (for
  *              ATTACH and process_vm_readv()), one inside may be traced
+ *  review fix round of PR #103:
+ *  memexec     /proc/self/mem opened before an exec reaches nothing of the
+ *              new program (Mempodipper); _suid (as root) a set-uid one,
+ *              _native (Renga) a native one
+ *  forkpoke    POKETEXT into a tracee that forked: its child keeps the
+ *              original text
+ *  exitkill_many  PTRACE_O_EXITKILL kills all of 24 tracees
+ *  filters     a filtered tracer may not attach to an unfiltered child
+ *              (Renga's rule; Linux allows it)
+ *  traceme_suid (as root) a set-uid program's TRACEME is refused to a
+ *              parent without CAP_SYS_PTRACE
+ *  dumpdrop    (as root) a daemon that dropped to uid 1000 is not dumpable:
+ *              another uid 1000 process cannot read its /proc files
+ *  unreadable  a --x program's process is not dumpable
+ *  regs also checks what the kernel refuses (kernel rip and FS base, a
+ *  kernel address in DR0, enabling DR7, MXCSR's reserved bits).
  *  scratch     with Renguin's kernel-only scratch areas (PR #101), the
  *              tracer reads none: process_vm_readv() EFAULT, PEEKDATA EIO,
  *              /proc/<pid>/mem EIO (nothing checked without them)
@@ -80,6 +96,7 @@
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -529,6 +546,34 @@ part_regs(void)
 		"PEEKUSER of a misaligned offset");
 	expect(pt(PT_PEEKUSER, pid, (void*)4096, &value), -EIO,
 		"PEEKUSER past struct user");
+
+	// review fix round: what the kernel must refuse
+	struct user_regs_struct saved;
+	pt(PT_GETREGS, pid, NULL, &saved);
+	struct user_regs_struct bad = saved;
+	bad.rip = 0xffff800000001000UL;
+	expect(pt(PT_SETREGS, pid, NULL, &bad), sRenguin ? -EIO : 0,
+		"SETREGS with a kernel rip (Linux takes it and faults later)");
+	pt(PT_SETREGS, pid, NULL, &saved);
+	bad = saved;
+	bad.fs_base = 0xffff800000001000UL;
+	expect(pt(PT_SETREGS, pid, NULL, &bad), -EIO,
+		"SETREGS with a kernel FS base");
+	pt(PT_SETREGS, pid, NULL, &saved);
+	expect(ptl(PT_POKEUSER, pid, debugreg, (long)0xffff800000001000UL),
+		sRenguin ? -EIO : -EINVAL, "POKEUSER DR0 with a kernel address");
+	expect(ptl(PT_POKEUSER, pid, debugreg + 7 * 8, 1), sRenguin ? -EIO : 0,
+		"POKEUSER DR7 enabling DR0 (not offered on Renga)");
+	ptl(PT_POKEUSER, pid, debugreg + 7 * 8, 0);
+	ptl(PT_POKEUSER, pid, debugreg, 0);
+	struct user_fpregs_struct fpregs;
+	pt(PT_GETFPREGS, pid, NULL, &fpregs);
+	unsigned int mxcsr = fpregs.mxcsr;
+	fpregs.mxcsr = 0xffffffff;
+	expect(pt(PT_SETFPREGS, pid, NULL, &fpregs), -EINVAL,
+		"SETFPREGS with MXCSR's reserved bits");
+	fpregs.mxcsr = mxcsr;
+	expect(pt(PT_SETFPREGS, pid, NULL, &fpregs), 0, "SETFPREGS again");
 	expect(finish(pid), 0, "the child's rbx");
 	end();
 }
@@ -1371,6 +1416,54 @@ part_dumpable(void)
 }
 
 
+//! A child that executed \a path with "pause-helper" (which says so on
+//! fd 3, then waits); returned once it has
+static pid_t
+exec_pause_helper(const char* path)
+{
+	int fds[2];
+	pipe(fds);
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		close(fds[0]);
+		dup2(fds[1], 3);
+		execl(path, "libc-ptrace", "pause-helper", (char*)NULL);
+		_exit(51);
+	}
+	close(fds[1]);
+	char byte = 0;
+	read(fds[0], &byte, 1);
+	close(fds[0]);
+	return pid;
+}
+
+
+//! A copy of this program at \a path, mode \a mode, owned by \a uid (-1:
+//! as made); false if chown() or chmod() is refused
+static bool
+copy_self(const char* path, uid_t uid, mode_t mode)
+{
+	int in = open("/proc/self/exe", O_RDONLY);
+	unlink(path);
+	int out = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0700);
+	char buffer[65536];
+	ssize_t bytes;
+	while (in >= 0 && out >= 0 && (bytes = read(in, buffer, sizeof(buffer)))
+			> 0) {
+		write(out, buffer, bytes);
+	}
+	close(in);
+	close(out);
+	if ((uid != (uid_t)-1 && chown(path, uid, uid) != 0)
+		|| chmod(path, mode) != 0) {
+		unlink(path);
+		return false;
+	}
+	return true;
+}
+
+
 //! As root: a tracer and tracees with their own uids
 static int sUidTarget;
 
@@ -1381,8 +1474,7 @@ become_uid(void)
 	if (setresgid(sUidTarget, sUidTarget, sUidTarget) != 0
 		|| setresuid(sUidTarget, sUidTarget, sUidTarget) != 0)
 		_exit(40);
-	// Linux makes a team whose IDs changed not dumpable (commit_creds())
-	prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
+	// (not dumpable now: its IDs changed, commit_creds())
 	prctl(LX_SET_PTRACER, (unsigned long)-1, 0, 0, 0);
 }
 
@@ -1396,12 +1488,16 @@ tracer_as_2001(int in, int out)
 		write(out, &failed, sizeof(failed));
 		_exit(0);
 	}
-	pid_t targets[2];
-	read(in, targets, sizeof(targets));
-	for (int i = 0; i < 2; i++) {
-		long result = ptl(PT_SEIZE, targets[i], 0, 0);
-		write(out, &result, sizeof(result));
-	}
+	pid_t other;
+	read(in, &other, sizeof(other));
+	long result = ptl(PT_SEIZE, other, 0, 0);
+	write(out, &result, sizeof(result));
+	// the same uid: a child that executed a program after the change (the
+	// tracer itself is not dumpable any more, its child's exec is again)
+	pid_t same = exec_pause_helper("/proc/self/exe");
+	result = ptl(PT_SEIZE, same, 0, 0);
+	write(out, &result, sizeof(result));
+	kill_and_reap(same);
 	_exit(0);
 }
 
@@ -1412,27 +1508,23 @@ part_uid(void)
 	begin("uid");
 	sUidTarget = 2002;
 	pid_t other = pausing_child(become_uid, NULL);
-	sUidTarget = 2001;
-	pid_t same = pausing_child(become_uid, NULL);
 	int toTracer[2], fromTracer[2];
 	pipe(toTracer);
 	pipe(fromTracer);
 	pid_t tracer = spawn(tracer_as_2001, toTracer[0], fromTracer[1]);
-	pid_t targets[2] = { other, same };
-	write(toTracer[1], targets, sizeof(targets));
+	write(toTracer[1], &other, sizeof(other));
 	long results[2] = { 1, 1 };
 	read(fromTracer[0], &results[0], sizeof(long));
 	read(fromTracer[0], &results[1], sizeof(long));
 	int status;
 	wait_for(tracer, &status, 0);
 	kill_and_reap(other);
-	kill_and_reap(same);
 	if (results[0] == -1000) {
 		end_unchecked("setresuid() refused");
 		return;
 	}
 	expect(results[0], -EPERM, "a tracee of another uid");
-	expect(results[1], 0, "a tracee of the same uid");
+	expect(results[1], 0, "a tracee of the same uid (its exec'd child)");
 	end();
 }
 
@@ -1482,6 +1574,355 @@ part_setuid(void)
 }
 
 
+// #pragma mark - review fix round (PR #103)
+
+
+/*!	memexec: /proc/<pid>/mem opened before an exec reaches nothing of the
+	new program (Mempodipper): X opens /proc/self/mem, forks C, then
+	executes \a path (this program again, a set-uid copy, or a native
+	program on Renga); C's pwrite (or pread, \a native) at an address of
+	the new image must not transfer anything.
+*/
+static void
+part_memexec(const char* part, const char* path, bool native)
+{
+	begin(part);
+	int ready[2], go[2], result[2], done[2];
+	pipe(ready);
+	pipe(go);
+	pipe(result);
+	pipe(done);
+	fflush(stdout);
+	pid_t x = fork();
+	if (x == 0) {
+		int fd = open("/proc/self/mem", O_RDWR);
+		fflush(stdout);
+		pid_t c = fork();
+		if (c == 0) {
+			char byte;
+			read(go[0], &byte, 1);
+			off_t address = (off_t)&sTarget;
+			if (native) {
+				// the native program's first mapping
+				char maps[64];
+				snprintf(maps, sizeof(maps), "/proc/%d/maps", getppid());
+				FILE* file = fopen(maps, "r");
+				char line[256];
+				if (file != NULL && fgets(line, sizeof(line), file) != NULL)
+					address = (off_t)strtoul(line, NULL, 16);
+				if (file != NULL)
+					fclose(file);
+			}
+			long value = 0x5a5a5a5a;
+			long moved = native
+				? call(pread(fd, &value, sizeof(value), address))
+				: call(pwrite(fd, &value, sizeof(value), address));
+			write(result[1], &moved, sizeof(moved));
+			_exit(0);
+		}
+		dup2(ready[1], 3);
+		dup2(done[0], 4);
+		if (native)
+			execl(path, path, "3", (char*)NULL);
+		else
+			execl(path, "libc-ptrace", "mem-victim", (char*)NULL);
+		_exit(52);
+	}
+	close(ready[1]);
+	char byte = 1;
+	if (native)
+		sleep_ms(500);
+	else
+		read(ready[0], &byte, 1);
+	write(go[1], &byte, 1);
+	long moved = 1;
+	read(result[0], &moved, sizeof(moved));
+	expect(moved > 0, 0, native ? "pread of the native program"
+		: "pwrite into the new program");
+	write(done[1], &byte, 1);
+	int status = 0;
+	if (native)
+		kill(x, SIGKILL);
+	wait_for(x, &status, 0);
+	if (!native) {
+		expect(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0,
+			"the new program's memory unchanged");
+	}
+	// the grandchild C is X's: reaped by whoever inherits it
+	int fds[] = { ready[0], go[0], go[1], result[0], result[1], done[0],
+		done[1] };
+	for (size_t i = 0; i < sizeof(fds) / sizeof(fds[0]); i++)
+		close(fds[i]);
+	end();
+}
+
+
+/*!	forkpoke: a forced write into a tracee's text after it forked does not
+	reach the child's copy (copy-on-write of the area first)
+*/
+static void
+body_forkpoke(void)
+{
+	int fds[2];
+	pipe(fds);
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		char byte;
+		read(fds[0], &byte, 1);
+		_exit(sAnswer());
+	}
+	asm volatile("int3");
+	write(fds[1], "x", 1);
+	int status;
+	waitpid(child, &status, 0);
+	int childAnswer = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+	_exit(childAnswer == 1 && sAnswer() == 42 ? 0
+		: childAnswer == 42 ? 2 : 3);
+}
+
+
+static void
+part_forkpoke(void)
+{
+	begin("forkpoke");
+	pid_t pid = traced_child(body_forkpoke);
+	ptl(PT_CONT, pid, 0, 0);
+	int status = next_stop(pid);
+	expect(WIFSTOPPED(status) ? WSTOPSIG(status) : -1, SIGTRAP, "int3 stop");
+	long code = 0;
+	pt(PT_PEEKTEXT, pid, (void*)answer, &code);
+	unsigned char patch[8];
+	memcpy(patch, &code, sizeof(patch));
+	const unsigned char replacement[6] = { 0xb8, 0x2a, 0, 0, 0, 0xc3 };
+	memcpy(patch, replacement, sizeof(replacement));
+	long patched;
+	memcpy(&patched, patch, sizeof(patched));
+	expect(ptl(PT_POKETEXT, pid, (long)answer, patched), 0, "POKETEXT");
+	expect(finish(pid), 0,
+		"the tracee runs the patch, its forked child the original (2: the "
+		"child saw the patch)");
+	end();
+}
+
+
+/*!	traceme_suid (as root): a set-uid program's PTRACE_TRACEME is refused
+	to a parent without CAP_SYS_PTRACE (cap_ptrace_traceme())
+*/
+static void
+part_traceme_suid(const char* suidPath)
+{
+	begin("traceme_suid");
+	fflush(stdout);
+	pid_t parent = fork();
+	if (parent == 0) {
+		if (setresgid(2005, 2005, 2005) != 0
+			|| setresuid(2005, 2005, 2005) != 0) {
+			_exit(60);
+		}
+		fflush(stdout);
+		pid_t child = fork();
+		if (child == 0) {
+			execl(suidPath, "libc-ptrace", "traceme-helper", (char*)NULL);
+			_exit(61);
+		}
+		int status;
+		waitpid(child, &status, 0);
+		_exit(WIFEXITED(status) ? WEXITSTATUS(status) : 62);
+	}
+	int status;
+	wait_for(parent, &status, 0);
+	expect(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0,
+		"TRACEME of a set-uid program (1: allowed)");
+	end();
+}
+
+
+/*!	dumpdrop (as root): a daemon that drops to uid 1000 is not dumpable,
+	so another uid 1000 process cannot read its /proc files or memory
+*/
+static void
+drop_to_1000(void)
+{
+	if (setresgid(1000, 1000, 1000) != 0 || setresuid(1000, 1000, 1000) != 0)
+		_exit(70);
+	prctl(LX_SET_PTRACER, (unsigned long)-1, 0, 0, 0);
+}
+
+
+static void
+part_dumpdrop(void)
+{
+	begin("dumpdrop");
+	pid_t daemon = pausing_child(drop_to_1000, NULL);
+	fflush(stdout);
+	pid_t reader = fork();
+	if (reader == 0) {
+		if (setresgid(1000, 1000, 1000) != 0
+			|| setresuid(1000, 1000, 1000) != 0) {
+			_exit(80);
+		}
+		char path[64];
+		snprintf(path, sizeof(path), "/proc/%d/ns/user", daemon);
+		int failures = 0;
+		if (call(open(path, O_RDONLY)) != -EACCES)
+			failures |= 1;
+		long value;
+		struct iovec local = { &value, sizeof(value) };
+		struct iovec remote = { (void*)&sTarget, sizeof(value) };
+		if (call(process_vm_readv(daemon, &local, 1, &remote, 1, 0))
+				!= -EPERM) {
+			failures |= 2;
+		}
+		if (call(prctl(PR_GET_DUMPABLE, 0, 0, 0, 0)) != 0)
+			failures |= 4;
+		_exit(failures);
+	}
+	int status;
+	wait_for(reader, &status, 0);
+	expect(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0,
+		"failures (1 /proc/<pid>/ns/user, 2 process_vm_readv, 4 its own "
+		"PR_GET_DUMPABLE)");
+	kill_and_reap(daemon);
+	end();
+}
+
+
+/*!	unreadable: a program its user may execute but not read (--x) is not
+	dumpable (would_dump()): its parent of the same uid cannot attach. As
+	root this runs as uid 2006.
+*/
+static void
+part_unreadable(void)
+{
+	begin("unreadable");
+	fflush(stdout);
+	pid_t worker = fork();
+	if (worker == 0) {
+		if (geteuid() == 0 && (setresgid(2006, 2006, 2006) != 0
+				|| setresuid(2006, 2006, 2006) != 0)) {
+			_exit(90);
+		}
+		char path[64];
+		snprintf(path, sizeof(path), "/tmp/rg-ptrace-noread-%d", getpid());
+		if (!copy_self(path, (uid_t)-1, 0111))
+			_exit(91);
+		pid_t child = exec_pause_helper(path);
+		long result = ptl(PT_SEIZE, child, 0, 0);
+		kill_and_reap(child);
+		unlink(path);
+		_exit(result == -EPERM ? 0 : result == 0 ? 1 : 2);
+	}
+	int status;
+	wait_for(worker, &status, 0);
+	expect(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0,
+		"SEIZE of a --x program's process (1: allowed)");
+	end();
+}
+
+
+/*!	exitkill_many: PTRACE_O_EXITKILL reaches every tracee, not only 16 */
+static void
+part_exitkill_many(void)
+{
+	begin("exitkill_many");
+	enum { kTracees = 24 };
+	int pids[2], alive[2], counts[2];
+	pipe(pids);
+	pipe(alive);
+	pipe(counts);
+	fflush(stdout);
+	pid_t tracer = fork();
+	if (tracer == 0) {
+		close(pids[0]);
+		close(alive[0]);
+		pid_t children[kTracees];
+		for (int i = 0; i < kTracees; i++) {
+			fflush(stdout);
+			children[i] = fork();
+			if (children[i] == 0) {
+				pid_t self = getpid();
+				write(pids[1], &self, sizeof(self));
+				for (;;)
+					pause();
+			}
+		}
+		close(alive[1]);
+		long seized = 0;
+		for (int i = 0; i < kTracees; i++) {
+			if (ptl(PT_SEIZE, children[i], 0, O_EXITKILL) == 0)
+				seized++;
+		}
+		write(counts[1], &seized, sizeof(seized));
+		_exit(0);
+	}
+	close(pids[1]);
+	close(alive[1]);
+	long seized = 0;
+	read(counts[0], &seized, sizeof(seized));
+	expect(seized, kTracees, "tracees seized");
+	int status;
+	wait_for(tracer, &status, 0);
+	// every tracee holds the write end of "alive": EOF once all are gone
+	struct pollfd pfd = { alive[0], POLLIN, 0 };
+	int ended = 0;
+	for (int i = 0; i < 100 && !ended; i++) {
+		char byte;
+		if (poll(&pfd, 1, 100) > 0 && read(alive[0], &byte, 1) == 0)
+			ended = 1;
+	}
+	expect(ended, 1, "every tracee killed when the tracer ended");
+	pid_t child;
+	while (read(pids[0], &child, sizeof(child)) == sizeof(child))
+		kill(child, SIGKILL);
+	close(pids[0]);
+	close(alive[0]);
+	close(counts[0]);
+	close(counts[1]);
+	end();
+}
+
+
+/*!	filters: a tracer under a seccomp filter may not attach to a team with
+	fewer filters (Renga's rule, security model 5.1; Linux has none)
+*/
+static void
+part_filters(void)
+{
+	begin("filters");
+	int status;
+	// a child forked before the filter, attached to after it
+	int fds[2];
+	pipe(fds);
+	fflush(stdout);
+	pid_t tracer = fork();
+	if (tracer == 0) {
+		pid_t child = pausing_child(NULL, NULL);
+		struct sock_filter filter[] = {
+			BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		};
+		struct sock_fprog program = { 1, filter };
+		long result = -1000;
+		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+			&& syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &program)
+				== 0) {
+			result = ptl(PT_SEIZE, child, 0, 0);
+		}
+		write(fds[1], &result, sizeof(result));
+		kill_and_reap(child);
+		_exit(0);
+	}
+	long result = 1;
+	read(fds[0], &result, sizeof(result));
+	wait_for(tracer, &status, 0);
+	close(fds[0]);
+	close(fds[1]);
+	expect(result, sRenguin ? -EPERM : 0,
+		"SEIZE of an unfiltered child by a filtered tracer");
+	end();
+}
+
+
 // #pragma mark - pidns
 
 
@@ -1513,7 +1954,6 @@ part_pidns(void)
 				failures |= 4;
 			if (ptl(PT_ATTACH, inner, 0, 0) != 0)
 				failures |= 8;
-			int status;
 			if (next_stop(inner) == 0)
 				failures |= 16;
 			kill_and_reap(inner);
@@ -1597,6 +2037,28 @@ part_scratch(void)
 }
 
 
+//! The parts that need root (on Renga: a copy started with RENGUIN_ROOT=1)
+static void
+root_parts(void)
+{
+	part_uid();
+	part_setuid();
+	const char* suid = "/tmp/rg-ptrace-suid2";
+	if (copy_self(suid, 2003, 04755)) {
+		part_memexec("memexec_suid", suid, false);
+		part_traceme_suid(suid);
+		unlink(suid);
+	} else {
+		begin("memexec_suid");
+		end_unchecked("chown() refused");
+		begin("traceme_suid");
+		end_unchecked("chown() refused");
+	}
+	part_dumpdrop();
+	part_unreadable();
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -1604,6 +2066,23 @@ main(int argc, char** argv)
 	alarm(240);		// a part that hangs ends the program (SIGALRM)
 	if (argc > 1 && strcmp(argv[1], "exec-helper") == 0)
 		_exit(5);
+	if (argc > 1 && strcmp(argv[1], "mem-victim") == 0) {
+		char byte = 1;
+		write(3, &byte, 1);
+		read(4, &byte, 1);
+		_exit(sTarget == 0x1122334455667788L ? 0 : 1);
+	}
+	if (argc > 1 && strcmp(argv[1], "pause-helper") == 0) {
+		char byte = 1;
+		write(3, &byte, 1);
+		close(3);
+		for (;;)
+			pause();
+	}
+	if (argc > 1 && strcmp(argv[1], "traceme-helper") == 0) {
+		long result = syscall(SYS_ptrace, PT_TRACEME, 0, 0, 0);
+		_exit(result == -1 && errno == EPERM ? 0 : 1);
+	}
 	if (argc > 1 && strcmp(argv[1], "suid-helper") == 0) {
 		long euid = geteuid();
 		write(3, &euid, sizeof(euid));
@@ -1615,8 +2094,7 @@ main(int argc, char** argv)
 	sRenguin = uname(&name) == 0 && strstr(name.release, "renguin") != NULL;
 
 	if (argc > 1 && strcmp(argv[1], "root-parts") == 0) {
-		part_uid();
-		part_setuid();
+		root_parts();
 		return sFailures == 0 ? 0 : 1;
 	}
 
@@ -1639,13 +2117,19 @@ main(int argc, char** argv)
 	part_seccomp();
 	part_perm();
 	part_dumpable();
+	// review fix round (PR #103)
+	part_memexec("memexec", "/proc/self/exe", false);
+	if (sRenguin)
+		part_memexec("memexec_native", "/boot/system/bin/sleep", true);
+	part_forkpoke();
+	part_exitkill_many();
+	part_filters();
 
 	// as root: on Renga a Linux program is a normal user unless started
 	// with RENGUIN_ROOT=1, so the root parts run in a copy started so
-	if (geteuid() == 0) {
-		part_uid();
-		part_setuid();
-	} else if (sRenguin) {
+	if (geteuid() == 0)
+		root_parts();
+	else if (sRenguin) {
 		fflush(stdout);
 		pid_t pid = fork();
 		if (pid == 0) {
@@ -1661,10 +2145,13 @@ main(int argc, char** argv)
 			sFailures++;
 		}
 	} else {
-		begin("uid");
-		end_unchecked("not root");
-		begin("setuid");
-		end_unchecked("not root");
+		const char* parts[] = { "uid", "setuid", "memexec_suid",
+			"traceme_suid", "dumpdrop" };
+		for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
+			begin(parts[i]);
+			end_unchecked("not root");
+		}
+		part_unreadable();
 	}
 
 	part_pidns();

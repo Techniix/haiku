@@ -172,6 +172,35 @@ main()
 	report("child_saw_writes", WIFEXITED(status) && WEXITSTATUS(status) == 0,
 		"status %#x", status);
 
+	// review fix round (PR #103): another user may not read root's
+	// memory; root may read another user's
+	int results[2];
+	pipe(results);
+	pid_t parent = getpid();
+	fflush(stdout);
+	pid_t user = fork();
+	if (user == 0) {
+		if (setgid(1000) != 0 || setuid(1000) != 0)
+			_exit(2);
+		long readResult = call(process_vm_readv(parent, &local, 1, remote, 1,
+			0));
+		write(results[1], &readResult, sizeof(readResult));
+		char wait;
+		read(toChild[0], &wait, 1);
+		_exit(0);
+	}
+	long userResult = 1;
+	read(results[0], &userResult, sizeof(userResult));
+	report("other_user", userResult == -EPERM,
+		"uid 1000 reading root's memory: %ld", userResult);
+	long fromUser = 0;
+	struct iovec localUser = { &fromUser, sizeof(fromUser) };
+	result = call(process_vm_readv(user, &localUser, 1, remotePair, 1, 0));
+	report("root_reads_user", result == 8, "root reading uid 1000's memory: "
+		"%ld", result);
+	write(toChild[1], &byte, 1);
+	waitpid(user, &status, 0);
+
 	printf("CE-SUITE " SUITE " DONE failures=%d\n", sFailures);
 	return sFailures == 0 ? 0 : 1;
 }
