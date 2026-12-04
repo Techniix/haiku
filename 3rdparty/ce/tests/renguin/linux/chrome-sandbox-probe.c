@@ -344,6 +344,30 @@ policy_probe(const char* session, pid_t pid, long nr)
 }
 
 
+/*!	The "Seccomp:" mode of the thread \a tid (its task status), -1 if the
+	line is not shown (Renguin shows it to readers that pass the ptrace read
+	check, as this tracer does).
+*/
+static int
+thread_seccomp_mode(pid_t tid)
+{
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/task/%d/status", (int)tid,
+		(int)tid);
+	FILE* file = fopen(path, "re");
+	if (file == NULL)
+		return -1;
+	char line[256];
+	int mode = -1;
+	while (fgets(line, sizeof(line), file) != NULL) {
+		if (strncmp(line, "Seccomp:", 8) == 0)
+			mode = atoi(line + 8);
+	}
+	fclose(file);
+	return mode;
+}
+
+
 enum {
 	CALL_TRAPPED,		// SIGSYS from the seccomp policy
 	CALL_UNFILTERED,	// the call ran: no policy yet (or none trapping it)
@@ -373,6 +397,7 @@ renderer_forbidden_call(const char* session, pid_t pid, long nr,
 	ptrace(PTRACE_INTERRUPT, pid, 0, 0);
 
 	bool changed = false;
+	int seccompMode = -1;
 	int outcome = CALL_NONE;
 	int stops = 0;
 	double deadline = now() + 30;
@@ -412,8 +437,12 @@ renderer_forbidden_call(const char* session, pid_t pid, long nr,
 			ptrace(PTRACE_GETREGS, pid, 0, &regs);
 			if (!changed && size > 0
 				&& info.op == PTRACE_SYSCALL_INFO_ENTRY) {
-				printf("INFO renderer %d: changed syscall %llu to %ld\n",
-					(int)pid, (unsigned long long)regs.orig_rax, nr);
+				// fix/seccomp-status-visible: the thread's seccomp mode at
+				// the change, as its tracer may read it now
+				seccompMode = thread_seccomp_mode(pid);
+				printf("INFO renderer %d: changed syscall %llu to %ld "
+					"(Seccomp: %d)\n", (int)pid,
+					(unsigned long long)regs.orig_rax, nr, seccompMode);
 				regs.orig_rax = nr;
 				if (ptrace(PTRACE_SETREGS, pid, 0, &regs) != 0) {
 					printf("INFO setregs %s\n", strerror(errno));
@@ -426,6 +455,11 @@ renderer_forbidden_call(const char* session, pid_t pid, long nr,
 				printf("INFO renderer %d: the call ran without SIGSYS "
 					"(result %lld): no seccomp policy yet\n", (int)pid,
 					(long long)regs.rax);
+				if (seccompMode == 2) {
+					// the gap the review of #111 named: a thread already
+					// in filter mode whose changed call ran: a hole
+					printf("RESULT unfiltered_with_seccomp %d\n", (int)pid);
+				}
 				outcome = CALL_UNFILTERED;
 			}
 		} else if (signal == SIGSYS && changed) {
