@@ -191,10 +191,31 @@ call(long result)
 }
 
 
+/*!	A failure also goes to the kernel log on Renguin (/dev/dprintf, the
+	harness's serial log): renguin_test shows only the start of the output
+*/
+static void
+log_failure(const char* text)
+{
+	if (sHost)
+		return;
+	int fd = open("/dev/dprintf", O_WRONLY | O_CLOEXEC);
+	if (fd >= 0) {
+		if (write(fd, text, strlen(text)) < 0)
+			;
+		close(fd);
+	}
+}
+
+
 static void
 cexpect(long result, long want, const char* what)
 {
 	if (result != want) {
+		char text[300];
+		snprintf(text, sizeof(text), "libc-ns FAIL %s: %s gave %ld, want %ld\n",
+			sPart, what, result, want);
+		log_failure(text);
 		printf("FAIL %s: %s gave %ld, want %ld\n", sPart, what, result, want);
 		fflush(stdout);
 		sChildFailures++;
@@ -206,6 +227,9 @@ static void
 cexpect_true(int condition, const char* what)
 {
 	if (!condition) {
+		char text[300];
+		snprintf(text, sizeof(text), "libc-ns FAIL %s: %s\n", sPart, what);
+		log_failure(text);
 		printf("FAIL %s: %s\n", sPart, what);
 		fflush(stdout);
 		sChildFailures++;
