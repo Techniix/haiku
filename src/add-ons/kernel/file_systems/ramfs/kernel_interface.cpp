@@ -797,6 +797,13 @@ ramfs_write_stat(fs_volume* _volume, fs_vnode* _node, const struct stat *st,
 	NodeStatChangeNotifier statNotifier(node);
 	status_t error = B_OK;
 
+	// Renga (batch 17, R3b review): a negative size is refused; it reached
+	// DataContainer::Resize(), which gave back charges that were never
+	// taken (size= and the group budget stopped limiting) and resized the
+	// VM cache to a negative size
+	if ((mask & B_STAT_SIZE) != 0 && st->st_size < 0)
+		RETURN_ERROR(B_BAD_VALUE);
+
 	if ((mask & B_STAT_SIZE) != 0)
 		error = node->SetSize(st->st_size);
 

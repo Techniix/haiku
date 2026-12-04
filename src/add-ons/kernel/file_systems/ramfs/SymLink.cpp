@@ -29,6 +29,8 @@ SymLink::~SymLink()
 status_t
 SymLink::SetSize(off_t newSize)
 {
+	// (Renga, R3b review: a negative size is B_BAD_VALUE here, so the refund
+	// below never exceeds fCharged; ramfs_write_stat() refuses it first)
 	status_t error = (newSize >= 0 && newSize < PATH_MAX ? B_OK : B_BAD_VALUE);
 	int32 oldSize = GetLinkedPathLength();
 	if (error == B_OK && newSize < oldSize) {

@@ -144,6 +144,11 @@ DataContainer::Resize(off_t newSize)
 {
 //	PRINT("DataContainer::Resize(%lld), fSize: %lld\n", newSize, fSize);
 
+	// Renga (batch 17, R3b review): never negative (ramfs_write_stat()
+	// refuses it; charged_size() of one would give back what was never
+	// charged)
+	if (newSize < 0)
+		return B_BAD_VALUE;
 	// Renga (batch 17, R3b): the volume's size limit
 	const off_t charge = charged_size(newSize) - charged_size(fSize);
 	if (charge > 0) {

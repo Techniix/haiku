@@ -257,6 +257,9 @@ struct renguin_mntns {
 	uint32			inode;
 	renguin_userns*	owner;			// with a reference; NULL: the first
 	mutex			lock;			// serializes changes of the table
+	mutex			pivot_lock;		// R3b review: one pivot_root() at a time,
+									// member updates included (taken
+									// before lock)
 	ns_table*		table;			// replaced under lock and sTableLock
 	int32			generation;
 	int32			charged_mounts;	// its table's count, charged to owner
@@ -840,6 +843,7 @@ renguin_mntns_put(renguin_mntns* ns)
 	table_put(ns->table);
 	renguin_userns_put(ns->owner);
 	mutex_destroy(&ns->lock);
+	mutex_destroy(&ns->pivot_lock);
 	free(ns);
 }
 
@@ -865,6 +869,7 @@ mntns_new(renguin_userns* owner, ns_table* table, renguin_mntns** _ns)
 	ns->refs = 1;
 	ns->owner = renguin_userns_acquire(owner);
 	mutex_init(&ns->lock, "renguin mount namespace");
+	mutex_init(&ns->pivot_lock, "renguin mount namespace pivot");
 	ns->table = table;
 	ns->generation = atomic_add(&sNextGeneration, 1);
 	*_ns = ns;
@@ -1053,6 +1058,45 @@ set_team_root(struct vnode* vnode, int32 mountID)
 }
 
 
+//! R3b review: what members_pivoted() needs, allocated before pivot_root()
+//! changes anything, so that a lack of memory fails it (ENOMEM) unchanged
+struct pivot_members {
+	team_id*		teams;
+	struct vnode**	released;
+	int32			capacity;
+};
+
+
+static status_t
+pivot_members_init(renguin_mntns* ns, pivot_members& members)
+{
+	team_id self = thread_get_current_thread()->team->id;
+	int32 count = 0;
+	{
+		MutexLocker locker(sMembersLock);
+		for (mntns_member* member = sMembers; member != NULL;
+				member = member->next) {
+			if (member->ns == ns && member->team != self)
+				count++;
+		}
+	}
+	// a few more for teams forked meanwhile (fork() does not wait for the
+	// pivot; see members_pivoted())
+	members.capacity = count + 16;
+	members.teams = (team_id*)malloc(members.capacity * sizeof(team_id));
+	members.released = (struct vnode**)malloc(
+		members.capacity * sizeof(struct vnode*));
+	if (members.teams == NULL || members.released == NULL) {
+		free(members.teams);
+		free(members.released);
+		members.teams = NULL;
+		members.released = NULL;
+		return B_NO_MEMORY;
+	}
+	return B_OK;
+}
+
+
 /*!	R3b (security review): pivot_root()'s chroot_fs_refs() for the other
 	teams of \a ns: a root position that was the old root (\a oldRoot in
 	the mount \a oldMountID) becomes the new root (NULL when the new root
@@ -1061,39 +1105,28 @@ set_team_root(struct vnode* vnode, int32 mountID)
 	becomes \a newRoot, recorded with \a newFlags. Otherwise such a team
 	would keep the old root, detached by bubblewrap right after the pivot,
 	with the flags it was entered with. The calling team does its own.
+	Called with the namespace's pivot_lock held, so two pivots cannot
+	interleave here; \a members (pivot_members_init()) is freed.
+	A team that a member forks while this runs, after the list was read,
+	may copy the old working directory (or root) from its parent before
+	the parent's is moved: Linux's chroot_fs_refs() has the same window (a
+	child in copy_process() is not yet on the task list it walks). More
+	members than \a members has room for are such late children too.
 */
 static void
-members_pivoted(renguin_mntns* ns, struct vnode* oldRoot, int32 oldMountID,
-	bool toNamespaceRoot, struct vnode* newRoot, int32 newMountID,
-	uint32 newFlags)
+members_pivoted(renguin_mntns* ns, pivot_members& members,
+	struct vnode* oldRoot, int32 oldMountID, bool toNamespaceRoot,
+	struct vnode* newRoot, int32 newMountID, uint32 newFlags)
 {
 	team_id self = thread_get_current_thread()->team->id;
-	team_id* teams = NULL;
+	team_id* teams = members.teams;
+	struct vnode** released = members.released;
 	int32 count = 0;
-	struct vnode** released = NULL;
 	int32 releasedCount = 0;
 	{
 		MutexLocker locker(sMembersLock);
-		int32 capacity = 0;
-		for (mntns_member* member = sMembers; member != NULL;
-				member = member->next) {
-			if (member->ns == ns && member->team != self)
-				capacity++;
-		}
-		if (capacity == 0)
-			return;
-		teams = (team_id*)malloc(capacity * sizeof(team_id));
-		released = (struct vnode**)malloc(capacity * sizeof(struct vnode*));
-		if (teams == NULL || released == NULL) {
-			locker.Unlock();
-			free(teams);
-			free(released);
-			dprintf("renguin: pivot_root: the namespace's other teams keep "
-				"their places (no memory)\n");
-			return;
-		}
-		for (mntns_member* member = sMembers; member != NULL;
-				member = member->next) {
+		for (mntns_member* member = sMembers; member != NULL
+				&& count < members.capacity; member = member->next) {
 			if (member->ns != ns || member->team == self)
 				continue;
 			teams[count++] = member->team;
@@ -1133,6 +1166,8 @@ members_pivoted(renguin_mntns* ns, struct vnode* oldRoot, int32 oldMountID,
 		}
 	}
 	free(teams);
+	members.teams = NULL;
+	members.released = NULL;
 }
 
 
@@ -4338,6 +4373,21 @@ renguin_sys_pivot_root(uint64 userNewRoot, uint64 userPutOld)
 	if (newRoot.in_proc || putOld.in_proc)
 		return -LX_EINVAL;
 
+	// R3b review: one pivot at a time in a namespace, through the update
+	// of its teams (pivot_lock, then lock); the arrays for that update are
+	// allocated first, so that ENOMEM leaves everything unchanged
+	MutexLocker pivotLocker(ns->pivot_lock);
+	pivot_members members;
+	if (pivot_members_init(ns, members) != B_OK)
+		return -LX_ENOMEM;
+	struct MembersFreer {
+		pivot_members* members;
+		~MembersFreer()
+		{
+			free(members->teams);
+			free(members->released);
+		}
+	} membersFreer = { &members };
 	MutexLocker locker(ns->lock);
 	ns_table* table = get_table(ns);
 	struct TablePutter {
@@ -4462,7 +4512,7 @@ renguin_sys_pivot_root(uint64 userNewRoot, uint64 userPutOld)
 	// chroot_fs_refs(): the namespace's other teams (security review of
 	// R3b), then the caller: its root, and its working directory if that
 	// was the old root
-	members_pivoted(ns, root.vnode, oldRootID, rootWasNamespaceRoot,
+	members_pivoted(ns, members, root.vnode, oldRootID, rootWasNamespaceRoot,
 		newRoot.vnode, newID, newRoot.flags | RENGUIN_MNT_KNOWN);
 	if (rootWasNamespaceRoot)
 		set_team_root(NULL, -1);
