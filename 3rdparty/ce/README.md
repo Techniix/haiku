@@ -1403,6 +1403,14 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   listed as "Renga (unmarked)". `marker.system_list`: the haiku package's
   `data/package-boundary/system-packages` names `haiku` and `haiku_loader`,
   and every name on it is an installed, marked package.
+  `daemon.backstop.*` (`package_daemon_backstop_test`, M-4 PR 3): a raw
+  client commits transactions straight to package_daemon (no pkgman, no
+  solver). Replacing the Renga test package with a foreign build of its name
+  is refused with `B_TRANSACTION_RENGA_PACKAGE_REPLACEMENT_REFUSED` (1000)
+  and nothing changes, without a confirmation, as an old client's message,
+  with a wrong or reversed pair, and as a shadow from home; the exact pair
+  is committed; foreign back to Renga, an unrelated foreign package and
+  `guard off` are accepted.
 - **background_agents** (`background_agents_test`, renga-* images):
   `gamepad_agent`, `crash_report_notifier` and `audio_device_agent` have
   `B_BACKGROUND_APP` in their app flags; after boot no Renga server or

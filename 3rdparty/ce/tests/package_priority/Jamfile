@@ -41,6 +41,20 @@ if $(CE_HARNESS) {
 		: package_boundary_test ;
 }
 
+# package_daemon's backstop (M-4 PR 3): a raw client commits transactions
+# that would replace or shadow a Renga package, without, with a wrong and
+# with the exact confirmation pair, and as an old client (pkg_boundary
+# suite, daemon.backstop.*, no network).
+Application package_daemon_backstop_test :
+	package_daemon_backstop_test.cpp
+	: be package [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: package_daemon_backstop_test ;
+}
+
 # Renga Depot (batch 12): HaikuDepot shown as Renga Depot, "Update all…",
 # the Source column; the renga-* images (second phase, a GUI test).
 Application renga_depot_test :
