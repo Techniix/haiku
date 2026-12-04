@@ -322,29 +322,70 @@ maybe_traced(thread_id tid)
 }
 
 
-static void
-traced_add_locked(thread_id tid)
+/*!	Puts \a tid into the set; false when the set is full. sTracedUsed
+	counts the slots in use, IDs and freed ones (-1): a freed slot taken
+	again is not counted again.
+*/
+static bool
+traced_insert_locked(thread_id tid)
 {
-	if (sTracedOverflow != 0)
-		return;
 	uint32 slot = traced_slot(tid);
 	int32 freed = -1;
 	for (int32 i = 0; i < kTracedSlots; i++) {
 		int32 value = sTracedTids[slot];
 		if (value == tid)
-			return;
+			return true;
 		if (value == -1 && freed < 0)
 			freed = slot;
 		if (value == 0)
 			break;
 		slot = (slot + 1) % kTracedSlots;
 	}
-	if (sTracedUsed >= kTracedFill) {
-		atomic_set(&sTracedOverflow, 1);
+	if (freed >= 0) {
+		atomic_set(&sTracedTids[freed], tid);
+		return true;
+	}
+	if (sTracedUsed >= kTracedFill)
+		return false;
+	atomic_set(&sTracedTids[slot], tid);
+	sTracedUsed++;
+	return true;
+}
+
+
+/*!	A set whose slots are used up (mostly freed ones) is made again from the
+	records. Hooks take the lock meanwhile (sTracedOverflow); one that
+	looked before that may miss a stop of a thread traced at that moment.
+	Too many records: the set stays dropped until there are fewer.
+*/
+static void
+traced_rebuild_locked()
+{
+	atomic_set(&sTracedOverflow, 1);
+	int32 records = 0;
+	for (tracee* t = sTracees; t != NULL; t = t->next)
+		records++;
+	if (records >= kTracedFill / 2)
+		return;
+	memset(sTracedTids, 0, sizeof(sTracedTids));
+	sTracedUsed = 0;
+	for (tracee* t = sTracees; t != NULL; t = t->next)
+		traced_insert_locked(t->tid);
+	atomic_set(&sTracedOverflow, 0);
+}
+
+
+static void
+traced_add_locked(thread_id tid)
+{
+	if (sTracedOverflow != 0) {
+		// dropped while there were many records: back once there are few
+		if (atomic_get(&sTraceeCount) < kTracedFill / 2)
+			traced_rebuild_locked();
 		return;
 	}
-	atomic_set(&sTracedTids[freed >= 0 ? freed : slot], tid);
-	sTracedUsed++;
+	if (!traced_insert_locked(tid))
+		traced_rebuild_locked();
 }
 
 
@@ -1178,6 +1219,11 @@ renguin_ptrace_team_gone(Team* team, bool dying, bool neverStarted)
 						kill[killCount++] = t->team;
 					if (t->state == STATE_STOPPED
 						|| t->resume != RESUME_NONE) {
+						// (left to its tracee, which removes it when it
+						// wakes; no longer this tracer's, so that the next
+						// round does not queue it again: PR #103 follow-up)
+						t->tracer = -1;
+						t->options &= ~(uint32)PT_O_EXITKILL;
 						t->resume = RESUME_DETACH;
 						t->resume_signal = 0;
 						t->condition.NotifyAll();
