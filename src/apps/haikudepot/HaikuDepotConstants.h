@@ -43,6 +43,9 @@ enum {
 
 //! Harness images only: MainWindow::HarnessReport() (renga_depot_test).
 enum { kMsgRengaHarnessReport = 'Trdp' };
+	// Renga (M-4 PR 5), harness images only: {name, answer} installs the
+	// package with the boundary question answered (renga_depot_test)
+enum { kMsgRengaHarnessInstall = 'Trdb' };
 
 
 enum BitmapSize {

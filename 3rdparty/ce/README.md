@@ -191,7 +191,9 @@ Host checks `restore_points.*` read each boot's `boot state:` and `boot
 menu:` lines: the counts (1, 1, 2 unconfirmed), alternating slots, the
 recovery menu and its choice, the plain-date labels (including
 `restore_points.listed_renga_replacement`), and the pick.
-`bootstate_test` (every run) covers the file format, torn writes and the
+`bootstate_test` (every run; M-4 PR 5 also `list_home`, `remove_state`
+and `remove_refused` for `bootstate list --home` and `bootstate remove`)
+covers the file format, torn writes and the
 labels, and that the boot loader counted and `bootstate boot` confirmed the
 start of the run itself.
 
@@ -854,8 +856,15 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   HaikuDepot's harness hook ('Trdp', harness images only): the window and
   its first menu are "Renga Depot", that menu has "Update all…" next to
   "Check for updates…", the repository column is "Source" with the labels
-  Haiku, HaikuPorts, RengaPorts (others by name), and the Deskbar's
-  Applications entry is "Renga Depot". Screenshot `renga_depot`.
+  Haiku, HaikuPorts, Renga (others by name; "Renga" since M-4 PR 5), and
+  the Deskbar's Applications entry is "Renga Depot". Screenshot
+  `renga_depot`. M-4 PR 5, with a second hook ('Trdb': install a package
+  as the Install button does, the boundary question answered and the
+  result window confirmed by the hook): `boundary_question` (installing a
+  foreign package that would shadow an installed Renga test package asks
+  first; Cancel installs nothing) and `boundary_replace` ("Install
+  anyway": the result window marks "replaces a Renga package", the
+  package is installed, the restore point line is reported).
 - **installer** (`installer_test`): see "Installing over an existing
   installation"; only with `--installer-upgrade`.
 - **pkg_integrity** (renga-* images, `package_integrity_test`, suite
@@ -1426,7 +1435,11 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   `guard off` a crossing is labelled too; with package_daemon's
   fault-injection file `administrative/renga-test-fail-restore-point-note`
   the transaction is refused with nothing changed; a clean-up keeping one
-  state leaves the labelled one.
+  state leaves the labelled one. M-4 PR 5: `cleanup.keep_n_restore_points`
+  (`keep_restore_points 1` in the switch's file keeps only the newest
+  labelled state) and `switch.off` (the switch written with
+  `RengaBoundary::WriteSettings()`, off: the update takes the foreign
+  build and warns).
 - **background_agents** (`background_agents_test`, renga-* images):
   `gamepad_agent`, `crash_report_notifier` and `audio_device_agent` have
   `B_BACKGROUND_APP` in their app flags; after boot no Renga server or

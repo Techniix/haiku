@@ -31,7 +31,10 @@ using namespace BPrivate;
 enum {
 	PACKAGE_UPDATE,
 	PACKAGE_INSTALL,
-	PACKAGE_UNINSTALL
+	PACKAGE_UNINSTALL,
+	PACKAGE_KEPT_RENGA
+		// Renga (M-4 PR 5): a Renga package kept, another source's newer
+		// build not taken (BPackageManager's hidden candidates)
 };
 
 
@@ -134,6 +137,7 @@ private:
 			SuperItem*			fSuperUpdateItem;
 			SuperItem*			fSuperInstallItem;
 			SuperItem*			fSuperUninstallItem;
+			SuperItem*			fSuperKeptItem;
 			bool				fShowMoreDetails;
 			PackageItem*		fLastProgressItem;
 			int16				fLastProgressValue;

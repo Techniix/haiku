@@ -53,6 +53,24 @@ administrative_path(char* path, size_t size)
 }
 
 
+/*!	Renga (M-4 PR 5): the home location's administrative directory,
+	~/config/packages/administrative, into \a path. Its old states are the
+	user's own packages; the boot menu does not start them.
+*/
+static inline void
+home_administrative_path(char* path, size_t size)
+{
+	char packages[B_PATH_NAME_LENGTH];
+	if (find_directory(B_USER_PACKAGES_DIRECTORY, -1, false, packages,
+			sizeof(packages)) != B_OK)
+		strlcpy(packages, "/boot/home/config/packages", sizeof(packages));
+	if (snprintf(path, size, "%s/administrative", packages) >= (int)size
+		&& size > 0) {
+		path[0] = '\0';
+	}
+}
+
+
 /*!	Reads the newest copy of \a path into \a record. Returns its slot, -1
 	if no copy is valid, or -2 if the file is missing or has another size
 	(then it cannot be written in place).
@@ -116,11 +134,9 @@ compare_state_names(const void* a, const void* b)
 	count.
 */
 static inline int
-list_restore_points(char (*names)[kNameLength], int max)
+list_restore_points_in(const char* administrative,
+	char (*names)[kNameLength], int max)
 {
-	char administrative[B_PATH_NAME_LENGTH];
-	administrative_path(administrative, sizeof(administrative));
-
 	DIR* dir = opendir(administrative);
 	if (dir == NULL)
 		return 0;
@@ -136,14 +152,22 @@ list_restore_points(char (*names)[kNameLength], int max)
 }
 
 
+static inline int
+list_restore_points(char (*names)[kNameLength], int max)
+{
+	char administrative[B_PATH_NAME_LENGTH];
+	administrative_path(administrative, sizeof(administrative));
+	return list_restore_points_in(administrative, names, max);
+}
+
+
 /*!	The label of the restore point \a name ("Before the update of ...",
 	see format_state_label()), into \a label.
 */
 static inline void
-restore_point_label(const char* name, char* label, size_t size)
+restore_point_label_in(const char* administrative, const char* name,
+	char* label, size_t size)
 {
-	char administrative[B_PATH_NAME_LENGTH];
-	administrative_path(administrative, sizeof(administrative));
 	char path[B_PATH_NAME_LENGTH];
 	snprintf(path, sizeof(path), "%s/%s/%s", administrative, name,
 		kRestorePointFile);
@@ -156,6 +180,26 @@ restore_point_label(const char* name, char* label, size_t size)
 	}
 	if (!format_state_label(name, note, label, size))
 		strlcpy(label, name, size);
+}
+
+
+static inline void
+restore_point_label(const char* name, char* label, size_t size)
+{
+	char administrative[B_PATH_NAME_LENGTH];
+	administrative_path(administrative, sizeof(administrative));
+	restore_point_label_in(administrative, name, label, size);
+}
+
+
+/*!	Renga (M-4 PR 5): whether \a name may name an old state directory:
+	"state_" and no "/" (so never "latest", ".." or a path).
+*/
+static inline bool
+is_state_name(const char* name)
+{
+	return name != NULL && strncmp(name, "state_", 6) == 0
+		&& strchr(name, '/') == NULL && strlen(name) < kNameLength;
 }
 
 

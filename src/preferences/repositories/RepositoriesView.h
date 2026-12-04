@@ -20,6 +20,9 @@
 #include "TaskLooper.h"
 
 
+class BCheckBox;
+
+
 class RepositoriesListView : public BColumnListView {
 public:
 							RepositoriesListView(const char* name);
@@ -57,6 +60,7 @@ private:
 	void					_FindSiblings();
 	void					_UpdateButtons();
 	void					_UpdateStatusView();
+	void					_RengaGuardChanged();
 	
 	RepositoriesSettings	fSettings;
 	RepositoriesListView*	fListView;
@@ -69,6 +73,7 @@ private:
 	BButton*				fRemoveButton;
 	BButton*				fEnableButton;
 	BButton*				fDisableButton;
+	BCheckBox*				fRengaGuard;
 };
 
 

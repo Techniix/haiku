@@ -1128,6 +1128,7 @@ PackageListView::PackageListView()
 	fSuperUpdateItem(NULL),
 	fSuperInstallItem(NULL),
 	fSuperUninstallItem(NULL),
+	fSuperKeptItem(NULL),
 	fShowMoreDetails(false),
 	fLastProgressItem(NULL),
 	fLastProgressValue(-1)
@@ -1217,6 +1218,26 @@ PackageListView::AddPackage(uint32 install_type, const char* name,
 			break;
 		}
 
+		case PACKAGE_KEPT_RENGA:
+		{
+			if (fSuperKeptItem == NULL) {
+				fSuperKeptItem = new SuperItem(B_TRANSLATE_COMMENT(
+					"Renga packages kept (other sources offer other builds)",
+					"List super item label"));
+				AddItem(fSuperKeptItem);
+			}
+			super = fSuperKeptItem;
+
+			simpleVersion.SetTo(cur_ver);
+			detailedVersion.Append(B_TRANSLATE_COMMENT("Keeping version",
+					"List item text"))
+				.Append(" ").Append(cur_ver)
+				.Append("; ").Append(B_TRANSLATE_COMMENT("not taken:",
+					"List item text: another source's version, not taken"))
+				.Append(" ").Append(new_ver);
+			break;
+		}
+
 		default:
 			return;
 
@@ -1269,6 +1290,8 @@ PackageListView::SortItems()
 		SortItemsUnder(fSuperInstallItem, true, SortPackageItems);
 	if (fSuperUninstallItem != NULL)
 		SortItemsUnder(fSuperUninstallItem, true, SortPackageItems);
+	if (fSuperKeptItem != NULL)
+		SortItemsUnder(fSuperKeptItem, true, SortPackageItems);
 }
 
 
@@ -1281,6 +1304,8 @@ PackageListView::ItemHeight()
 		return fSuperInstallItem->GetPackageItemHeight();
 	if (fSuperUninstallItem != NULL)
 		return fSuperUninstallItem->GetPackageItemHeight();
+	if (fSuperKeptItem != NULL)
+		return fSuperKeptItem->GetPackageItemHeight();
 	return 0;
 }
 
@@ -1354,6 +1379,15 @@ PackageListView::_SetItemHeights()
 		itemCount = CountItemsUnder(fSuperUninstallItem, true);
 		for (int32 i = 0; i < itemCount; i++) {
 			item = ItemUnderAt(fSuperUninstallItem, true, i);
+			item->SetHeight(itemHeight);
+		}
+	}
+	if (fSuperKeptItem != NULL) {
+		fSuperKeptItem->SetDetailLevel(fShowMoreDetails);
+		itemHeight = fSuperKeptItem->GetPackageItemHeight();
+		itemCount = CountItemsUnder(fSuperKeptItem, true);
+		for (int32 i = 0; i < itemCount; i++) {
+			item = ItemUnderAt(fSuperKeptItem, true, i);
 			item->SetHeight(itemHeight);
 		}
 	}

@@ -6,16 +6,25 @@
 
 #include <package/manager/RengaBoundary.h>
 
+#include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <new>
 
 #include <driver_settings.h>
+#include <boot_state.h>
+#include <Directory.h>
+#include <Entry.h>
 #include <File.h>
 #include <FindDirectory.h>
 #include <Path.h>
+#include <package/InstallationLocationInfo.h>
 #include <package/PackageInfo.h>
+#include <package/PackageRoster.h>
+#include <package/PackagesDirectoryDefs.h>
 #include <package/PackageResolvable.h>
 #include <package/PackageResolvableExpression.h>
 
@@ -661,6 +670,134 @@ RengaBoundary::IsGuardEnabled()
 	if (read_text_file(path, text) != B_OK)
 		return true;
 	return ParseGuardSetting(text.String());
+}
+
+
+/*static*/ int32
+RengaBoundary::ParseKeepRestorePoints(const char* text)
+{
+	if (text == NULL)
+		return kDefaultKeepRestorePoints;
+
+	void* handle = parse_driver_settings_string(text);
+	if (handle == NULL)
+		return kDefaultKeepRestorePoints;
+	const char* value = get_driver_parameter(handle, "keep_restore_points",
+		NULL, NULL);
+	int32 keep = kDefaultKeepRestorePoints;
+	if (value != NULL && value[0] >= '0' && value[0] <= '9') {
+		char* end;
+		long number = strtol(value, &end, 10);
+		if (*end == '\0' && number >= 0 && number <= kMaxKeepRestorePoints)
+			keep = (int32)number;
+	}
+	unload_driver_settings(handle);
+	return keep;
+}
+
+
+/*static*/ int32
+RengaBoundary::KeepRestorePoints()
+{
+	BPath path;
+	if (find_directory(B_SYSTEM_SETTINGS_DIRECTORY, &path) != B_OK
+		|| path.Append(kSettingsFileName) != B_OK) {
+		return kDefaultKeepRestorePoints;
+	}
+	BString text;
+	if (read_text_file(path, text) != B_OK)
+		return kDefaultKeepRestorePoints;
+	return ParseKeepRestorePoints(text.String());
+}
+
+
+/*static*/ status_t
+RengaBoundary::WriteSettings(bool guardEnabled, int32 keepRestorePoints)
+{
+	if (keepRestorePoints < 0 || keepRestorePoints > kMaxKeepRestorePoints)
+		keepRestorePoints = kDefaultKeepRestorePoints;
+
+	BPath path;
+	status_t error = find_directory(B_SYSTEM_SETTINGS_DIRECTORY, &path);
+	if (error != B_OK || (error = path.Append(kSettingsFileName)) != B_OK)
+		return error;
+
+	BString text;
+	text << "# Renga package boundary (docs/design/renga-package-boundary.md, "
+		"section 5)\n"
+		"guard " << (guardEnabled ? "on" : "off") << "\n"
+		"keep_restore_points " << keepRestorePoints << "\n";
+
+	// a temporary file of its own beside the settings file (PR #95 review:
+	// two writers never share one)
+	BString temporary(path.Path());
+	temporary << ".XXXXXX";
+	char* temporaryPath = temporary.LockBuffer(0);
+	int fd = mkstemp(temporaryPath);
+	temporary.UnlockBuffer();
+	if (fd < 0)
+		return errno;
+	ssize_t written = write(fd, text.String(), text.Length());
+	if (written != text.Length())
+		error = written < 0 ? errno : B_IO_ERROR;
+	if (error == B_OK && fsync(fd) != 0)
+		error = errno;
+	close(fd);
+	if (error == B_OK && rename(temporary.String(), path.Path()) != 0)
+		error = errno;
+	if (error != B_OK)
+		unlink(temporary.String());
+	return error;
+}
+
+
+/*static*/ status_t
+RengaBoundary::WriteGuardSetting(bool guardEnabled)
+{
+	return WriteSettings(guardEnabled, KeepRestorePoints());
+}
+
+
+/*static*/ status_t
+RengaBoundary::WriteKeepRestorePoints(int32 keepRestorePoints)
+{
+	return WriteSettings(IsGuardEnabled(), keepRestorePoints);
+}
+
+
+/*static*/ bool
+RengaBoundary::DescribeRestorePoint(BPackageInstallationLocation location,
+	const BString& stateName, BString& _label, BString& _statePath)
+{
+	if (stateName.IsEmpty())
+		return false;
+	BInstallationLocationInfo info;
+	if (BPackageRoster().GetInstallationLocationInfo(location, info) != B_OK)
+		return false;
+	BDirectory packagesDirectory(&info.PackagesDirectoryRef());
+	BPath statePath(&packagesDirectory, PACKAGES_DIRECTORY_ADMIN_DIRECTORY);
+	if (statePath.InitCheck() != B_OK || statePath.Append(stateName) != B_OK)
+		return false;
+	BPath notePath(statePath);
+	if (notePath.Append(BootState::kRestorePointFile) != B_OK)
+		return false;
+	BFile noteFile(notePath.Path(), B_READ_ONLY);
+	if (noteFile.InitCheck() != B_OK)
+		return false;
+	char note[BootState::kRestorePointNoteSize];
+	ssize_t bytes = noteFile.Read(note, sizeof(note) - 1);
+	note[bytes > 0 ? bytes : 0] = '\0';
+	if (!BootState::is_renga_replacement(note))
+		return false;
+
+	char label[160];
+	if (!BootState::format_state_label(stateName.String(), note, label,
+			sizeof(label))) {
+		strlcpy(label, stateName.String(), sizeof(label));
+	}
+	_label = label;
+	_statePath = statePath.Path();
+	return true;
 }
 
 

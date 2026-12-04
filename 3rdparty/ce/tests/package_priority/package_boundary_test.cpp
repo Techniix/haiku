@@ -45,7 +45,11 @@
 	prints only the old state's path) and cleanup.keeps_restore_point (a
 	clean-up with keep 1 after more home transactions leaves the labelled
 	state; .note_lost: a labelled state whose note was emptied is still
-	kept for its renga-replaced file). The image's repository
+	kept for its renga-replaced file); PR 5: cleanup.keep_n_restore_points
+	(the settings file's keep_restore_points limits the labelled states
+	kept), switch.off (the switch written as the preferences write it,
+	off: the update takes the foreign build and warns). The image's
+	repository
 	configurations are moved aside while the test runs (and back in
 	clean_up()), so only the test repositories are seen; updates name their
 	packages, so the image's own packages are never touched; full-sync is
@@ -78,6 +82,7 @@
 #include <package/PackageRoster.h>
 
 #include <boot_state.h>
+#include <package/manager/RengaBoundary.h>
 
 
 #define SUITE "pkg_boundary"
@@ -773,6 +778,25 @@ test_restore_point()
 		"after (want the two labelled ones and the newest)",
 		labelled.empty() ? "none" : labelled.c_str(),
 		lostKept ? "kept" : "removed", (int)after.size());
+
+	// cleanup.keep_n_restore_points (M-4 PR 5): with "keep_restore_points
+	// 1" in the switch's settings file (as Control Panel writes it) the
+	// clean-up keeps only the newest labelled state
+	bool written = write_file(kSettingsFile, "guard on\nkeep_restore_points "
+		"1\n");
+	error = clean_up_home_states(1);
+	std::vector<std::string> afterKeep = states(kHomePackages);
+	unlink(kSettingsFile);
+	bool newestKept = !labelled2.empty() && std::find(afterKeep.begin(),
+		afterKeep.end(), labelled2) != afterKeep.end();
+	bool oldestGone = !labelled.empty() && std::find(afterKeep.begin(),
+		afterKeep.end(), labelled) == afterKeep.end();
+	report("cleanup.keep_n_restore_points", written && error == B_OK
+			&& newestKept && oldestGone && afterKeep.size() == 2,
+		"keep_restore_points 1: clean-up %s; newest labelled %s %s, oldest "
+		"%s %s; %d states after (want 2)", strerror(error),
+		labelled2.c_str(), newestKept ? "kept" : "removed", labelled.c_str(),
+		oldestGone ? "removed" : "kept", (int)afterKeep.size());
 }
 
 
@@ -1017,6 +1041,33 @@ test_boundary()
 			&& contains(plan, "! replaces a Renga package") && renga_kept(),
 		"plan line \"%s\" (exit %d, answered no)",
 		plan.empty() ? excerpt(output, 200).c_str() : plan.c_str(), status);
+
+	// switch.off (M-4 PR 5, section 5): the switch as Repositories and
+	// Renga Depot write it (RengaBoundary::WriteSettings()); with it off,
+	// update.renga_kept's plan takes 2-1 and warns
+	status_t written = BPackageKit::BPrivate::RengaBoundary::WriteSettings(
+		false, 3);
+	std::string settings = read_file(kSettingsFile);
+	bool readOff = !BPackageKit::BPrivate::RengaBoundary::IsGuardEnabled();
+	status = run("pkgman update -y -R cetestrenga", output);
+	bool took = active("cetestrenga-2-1-any.hpkg");
+	std::string warning = line_with(output, "! replaces a Renga package");
+	status_t rewritten = BPackageKit::BPrivate::RengaBoundary::WriteSettings(
+		true, 3);
+	bool readOn = BPackageKit::BPrivate::RengaBoundary::IsGuardEnabled();
+	unlink(kSettingsFile);
+	report("switch.off", written == B_OK && readOff && status == 0 && took
+			&& !warning.empty() && contains(settings, "guard off")
+			&& contains(settings, "keep_restore_points 3")
+			&& rewritten == B_OK && readOn,
+		"written %s (\"%s\"), read back %s; pkgman update -y -R "
+		"cetestrenga: exit %d, %s; \"%s\"; on again: %s",
+		strerror(written), settings.c_str(), readOff ? "off" : "on", status,
+		took ? "2-1 taken" : "kept", warning.c_str(), readOn ? "on" : "off");
+	if (took) {
+		run("pkgman install -y -R " + file("cetestrenga-1-100-any.hpkg"),
+			output);
+	}
 
 	// renga_to_renga.allowed
 	made = add_renga_repository(error);

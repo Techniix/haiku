@@ -37,6 +37,7 @@
 #include "Model.h"
 #include "PackageKitUtils.h"
 #include "PackageManager.h"
+#include "RengaBoundaryChoices.h"
 #include "PackageUtils.h"
 
 
@@ -110,10 +111,6 @@ InstallPackageProcess::RunInternal()
 {
 	// TODO: allow configuring the installation location
 
-	PackageManager* packageManager = new(std::nothrow)
-		PackageManager(static_cast<BPackageInstallationLocation>(InstallLocation()));
-	ObjectDeleter<PackageManager> packageManagerDeleter(packageManager);
-
 	PackageInfoRef package = FindPackageByName(fPackageName);
 	PackageState state = PackageUtils::State(package);
 
@@ -125,12 +122,6 @@ InstallPackageProcess::RunInternal()
 
 	SetPackageState(fPackageName, PENDING);
 
-	packageManager->Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES
-		| BPackageManager::B_ADD_REMOTE_REPOSITORIES | BPackageManager::B_REFRESH_REPOSITORIES);
-
-	packageManager->SetCurrentActionPackage(package, true);
-	packageManager->AddProgressListener(this);
-
 	BString packageName = fPackageName;
 	PackageLocalInfoRef localInfo = package->LocalInfo();
 
@@ -139,42 +130,112 @@ InstallPackageProcess::RunInternal()
 
 	const char* packageNameString = packageName.String();
 
-	try {
-		packageManager->Install(&packageNameString, 1);
-	} catch (BFatalErrorException& ex) {
-		BString logExStr = PackageKitUtils::ExceptionToLogString(&ex);
-		HDERROR(logExStr.String());
+	// Renga (M-4 PR 5, docs/design/renga-package-boundary.md, section 3):
+	// the Renga packages the preflight's "Install anyway" allowed to be
+	// replaced; a refused plan is asked about once and rerun with the
+	// override, confirming only the pairs it showed. A new PackageManager
+	// per attempt, so its Init() reads the switch for each transaction.
+	BStringList rengaOverride = RengaBoundaryChoices::TakeAllowed(fPackageName);
+	BStringList rengaShownPairs;
+	bool rengaRerun = false;
 
-		AppUtils::NotifySimpleError(SimpleAlert(B_TRANSLATE("Install failure"),
-			PackageKitUtils::ExceptionToAlertString(&ex), B_STOP_ALERT));
+	for (int32 attempt = 0; attempt < 2; attempt++) {
+		PackageManager* packageManager = new(std::nothrow)
+			PackageManager(static_cast<BPackageInstallationLocation>(InstallLocation()));
+		ObjectDeleter<PackageManager> packageManagerDeleter(packageManager);
+		if (packageManager == NULL)
+			return B_NO_MEMORY;
 
-		_SetInstallingPackagesState(NONE, true);
-		SetPackageState(fPackageName, state);
+		if (!rengaOverride.IsEmpty())
+			packageManager->SetRengaBoundaryOverride(rengaOverride);
+		if (rengaRerun)
+			packageManager->SetRengaShownPairs(rengaShownPairs);
 
-		return ex.Error();
-	} catch (BAbortedByUserException& ex) {
-		HDINFO("Installation of package %s is aborted by user: %s", packageNameString,
-			ex.Message().String());
-		_SetInstallingPackagesState(NONE, true);
-		SetPackageState(fPackageName, state);
-		return B_OK;
-	} catch (BNothingToDoException& ex) {
-		HDINFO("Nothing to do while installing package %s: %s", packageNameString,
-			ex.Message().String());
-		_SetInstallingPackagesState(NONE, true);
-		SetPackageState(fPackageName, state);
-		return B_OK;
-	} catch (BException& ex) {
-		HDERROR("Exception occurred while installing package %s: %s", packageNameString,
-			ex.Message().String());
-		_SetInstallingPackagesState(NONE, true);
-		SetPackageState(fPackageName, state);
-		return B_ERROR;
+		try {
+			packageManager->Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES
+				| BPackageManager::B_ADD_REMOTE_REPOSITORIES
+				| (rengaRerun ? 0 : BPackageManager::B_REFRESH_REPOSITORIES));
+
+			packageManager->SetCurrentActionPackage(package, true);
+			packageManager->AddProgressListener(this);
+
+			packageManager->Install(&packageNameString, 1);
+		} catch (BPackageBoundaryException& ex) {
+			HDINFO("renga boundary: %s", ex.Message().String());
+			if (attempt == 0 && !ex.OverrideNames().IsEmpty()) {
+				BString text(ex.Message());
+				text << "\n\n" << B_TRANSLATE("Replace these Renga packages "
+					"anyway? A restore point is made first.");
+				if (RengaBoundaryChoices::Ask(B_TRANSLATE("Renga packages"),
+						text, B_TRANSLATE("Replace anyway"))) {
+					// PR #95 review: what the preflight's "Install anyway"
+					// allowed stays allowed; the rerun confirms the pairs
+					// shown here and those already allowed on this attempt
+					const BStringList& names = ex.OverrideNames();
+					for (int32 i = 0; i < names.CountStrings(); i++) {
+						if (!rengaOverride.HasString(names.StringAt(i)))
+							rengaOverride.Add(names.StringAt(i));
+					}
+					rengaShownPairs = ex.ConfirmationPairs();
+					BStringList allowed = packageManager->RengaConfirmations();
+					for (int32 i = 0; i < allowed.CountStrings(); i++) {
+						if (!rengaShownPairs.HasString(allowed.StringAt(i)))
+							rengaShownPairs.Add(allowed.StringAt(i));
+					}
+					rengaRerun = true;
+					packageManager->RemoveProgressListener(this);
+					continue;
+				}
+			} else {
+				AppUtils::NotifySimpleError(SimpleAlert(
+					B_TRANSLATE("Install failure"), ex.Message(),
+					B_STOP_ALERT));
+			}
+			_SetInstallingPackagesState(NONE, true);
+			SetPackageState(fPackageName, state);
+			RengaBoundaryChoices::RecordDone();
+			return B_OK;
+		} catch (BFatalErrorException& ex) {
+			BString logExStr = PackageKitUtils::ExceptionToLogString(&ex);
+			HDERROR(logExStr.String());
+
+			AppUtils::NotifySimpleError(SimpleAlert(B_TRANSLATE("Install failure"),
+				PackageKitUtils::ExceptionToAlertString(&ex), B_STOP_ALERT));
+
+			_SetInstallingPackagesState(NONE, true);
+			SetPackageState(fPackageName, state);
+			RengaBoundaryChoices::RecordDone();
+
+			return ex.Error();
+		} catch (BAbortedByUserException& ex) {
+			HDINFO("Installation of package %s is aborted by user: %s", packageNameString,
+				ex.Message().String());
+			_SetInstallingPackagesState(NONE, true);
+			SetPackageState(fPackageName, state);
+			RengaBoundaryChoices::RecordDone();
+			return B_OK;
+		} catch (BNothingToDoException& ex) {
+			HDINFO("Nothing to do while installing package %s: %s", packageNameString,
+				ex.Message().String());
+			_SetInstallingPackagesState(NONE, true);
+			SetPackageState(fPackageName, state);
+			RengaBoundaryChoices::RecordDone();
+			return B_OK;
+		} catch (BException& ex) {
+			HDERROR("Exception occurred while installing package %s: %s", packageNameString,
+				ex.Message().String());
+			_SetInstallingPackagesState(NONE, true);
+			SetPackageState(fPackageName, state);
+			RengaBoundaryChoices::RecordDone();
+			return B_ERROR;
+		}
+
+		packageManager->RemoveProgressListener(this);
+		break;
 	}
 
-	packageManager->RemoveProgressListener(this);
-
 	_SetInstallingPackagesState(ACTIVATED);
+	RengaBoundaryChoices::RecordDone();
 
 	return B_OK;
 }

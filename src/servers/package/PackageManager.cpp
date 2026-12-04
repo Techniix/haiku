@@ -310,6 +310,8 @@ PackageManager::ConfirmChanges(bool fromMostSpecific)
 	_InitGui();
 	ResultWindow* window = new ResultWindow;
 	ObjectDeleter<ResultWindow> windowDeleter(window);
+	window->SetRengaMarks(this);
+		// Renga (M-4 PR 5): replacements marked
 
 	bool hasOtherChanges = false;
 	int32 count = fInstalledRepositories.CountItems();
