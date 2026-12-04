@@ -180,11 +180,17 @@ bootstate_test,restore_point_test`:
    last working system (Before the update of ...)"; the test checks that
    the package is not active and sets `bootstate next menu`.
 4. `picked`: the one-shot choice shows the menu without a countdown; the
-   harness picks the restore point under "System restore points".
+   harness picks the restore point marked "last working" under "System
+   restore points".
+
+In the `update` boot the test also installs a Renga-marked test package
+and replaces it with a foreign one (`pkgman --allow-non-renga`, M-4 PR 4),
+so the menus list a restore point "Before replacing Renga packages, ...".
 
 Host checks `restore_points.*` read each boot's `boot state:` and `boot
 menu:` lines: the counts (1, 1, 2 unconfirmed), alternating slots, the
-recovery menu and its choice, the plain-date labels, and the pick.
+recovery menu and its choice, the plain-date labels (including
+`restore_points.listed_renga_replacement`), and the pick.
 `bootstate_test` (every run) covers the file format, torn writes and the
 labels, and that the boot loader counted and `bootstate boot` confirmed the
 start of the run itself.
@@ -1411,6 +1417,16 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   with a wrong or reversed pair, and as a shadow from home; the exact pair
   is committed; foreign back to Renga, an unrelated foreign package and
   `guard off` are accepted.
+  `override.restore_point*` and `cleanup.keeps_restore_point`
+  (`package_boundary_test`, M-4 PR 4): after an override the new state
+  directory's `restore-point` note has `reason renga-replacement 1` after
+  the activation, `renga-replaced` holds the pair, the directory holds the
+  replaced Renga package, the label reads "Before replacing Renga packages,
+  ..." and pkgman prints it (for home only the old state's path); with
+  `guard off` a crossing is labelled too; with package_daemon's
+  fault-injection file `administrative/renga-test-fail-restore-point-note`
+  the transaction is refused with nothing changed; a clean-up keeping one
+  state leaves the labelled one.
 - **background_agents** (`background_agents_test`, renga-* images):
   `gamepad_agent`, `crash_report_notifier` and `audio_device_agent` have
   `B_BACKGROUND_APP` in their app flags; after boot no Renga server or
