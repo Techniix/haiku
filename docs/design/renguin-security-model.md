@@ -1584,8 +1584,9 @@ not the kernel's: any system call that writes a user buffer (`pread()`, `readlin
 futex operation) could write into another thread's area, whose address is public in
 `/proc/self/maps`, because `user_memcpy()` checked only `USER_TOP`. So:
 
-- One window per team, reserved once (4 GiB, 32768 slots of 128 KiB), holds every thread's area.
-  `Team::kernel_only_base`/`kernel_only_end` record it (0: none; set end first, then base).
+- One window per team, reserved once (4 GiB, 32767 usable slots of 128 KiB and one left empty),
+  holds every thread's area. `Team::kernel_only_base`/`kernel_only_end` record it (0: none; set end
+  first, then base).
 - `user_memcpy()`, `user_strlcpy()` and `user_memset()` (`vm.cpp`), and the personality's atomic
   operation on user memory (`foreign_personality_user_atomic_test_and_set()`, used by futexes),
   refuse any range that touches the window (`B_BAD_ADDRESS`, `EFAULT` for the program), except
@@ -1599,9 +1600,38 @@ futex operation) could write into another thread's area, whose address is public
 - Placement: a randomised address from `0x7a0000000000`, below Haiku's stack region
   (`0x7f0000000000`). That range is application memory for ASan (high memory), TSan (modules and
   main stack) and MSan (app-3) on x86_64, outside their shadow and meta ranges.
-- A program that unreserves part of the window (`_kern_unreserve_address_range()`) and maps memory
-  there harms only itself: the kernel refuses to copy into that memory, and a scratch slot it
-  occupies is skipped.
+- Program mappings (fix/scratch-window-hardening). The window is a reservation, and a mapping at
+  an exact address may land in a reservation. So Renguin refuses `mmap(MAP_FIXED)` and
+  `mmap(MAP_FIXED_NOREPLACE)` there with `ENOMEM`, and `shmat()` at an address there with
+  `EINVAL`. `mremap()` has no `MREMAP_FIXED` (`EINVAL`), and a mapping cannot grow into the
+  reservation. Linux programs reach only Renguin's calls, never Haiku's
+  `_kern_unreserve_address_range()` or `_kern_create_area()`, so the window holds nothing but
+  scratch areas and free reserved slots.
+- Program pointers (fix/scratch-window-hardening). During a call that uses scratch space the thread
+  may copy to and from its own area (its permit), so a program pointer into that area must not reach
+  the kernel. `renguin_syscall()` replaces any argument that points into the window with an address
+  in the window's last page, where nothing is ever mapped (the last slot stays empty). The kernel
+  refuses that page, so a call given such a pointer fails with `EFAULT`. Arguments are replaced
+  rather than refused because a call's unused argument registers hold whatever the program left in
+  them; only the arguments a handler uses matter. The memory calls' addresses (`mmap`, `munmap`,
+  `mprotect`, `madvise`, `msync`, `mincore`, `mlock`, `munlock`, `mlock2`, `brk`, `shmdt`, `mremap`,
+  `shmat`) are left as given, since those calls check the window themselves and do not copy through
+  it. Nested pointers are checked where Renguin hands a program structure to the kernel: the
+  messages of `sendmsg()`, `recvmsg()`, `sendmmsg()` and `recvmmsg()` (name, control data, iovec
+  array and buffers), and the buffers of the `readv()`/`writev()` family. Any other nested pointer
+  is used in a call that does not use scratch space, so the thread holds no permit and the kernel
+  refuses the window. `renguin_copy_out()` keeps writing the window, because Renguin itself writes
+  results there (`recvfrom()` hands `do_recvmsg()` a message in scratch space); a program pointer
+  never reaches it. A length, offset or count in the window's randomised 4 GiB range would be
+  replaced as well, and refused as invalid; no call takes such a value in practice.
+- Slots running out. A team has 32767 usable slots (the last one stays empty). A thread's slot goes
+  back to the team at its exit, so the limit is 32767 threads that have used scratch space and are
+  alive at the same time (Haiku's whole-system thread limit is 4096 by default). A slot is lost only
+  when the list of returned slots cannot grow (no memory), or when the area cannot be created there;
+  the allocator then tries the next one, up to 8 times. When no slot is left, or no memory, the
+  thread has no scratch space: every call that needs it fails with `EFAULT`
+  (`renguin_scratch_alloc()` returns 0), and calls that do not need it work as before. The first
+  four such cases each write a `renguin: no scratch area` line to the kernel log.
 
 **The audit (origin/ce/main before PR C).** Every `renguin_scratch_put()`/`alloc()` and
 `renguin_user_path()`; all are closed by the area.

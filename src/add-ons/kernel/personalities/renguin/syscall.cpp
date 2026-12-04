@@ -680,6 +680,56 @@ translate_pid_arguments(int number, uint64* a1, uint64* a2)
 }
 
 
+/*!	fix/scratch-window-hardening: an argument of the call that points into
+	the team's kernel-only window (the scratch areas, usermem.cpp) is
+	replaced by an address of the window that nothing is ever mapped at.
+	The program has no memory in the window, so no pointer it passes may
+	name it: during a call that uses scratch space the thread may copy to
+	and from its own area (its permit, vm.cpp), and the call must not write
+	the program's bytes there. Replaced, not refused: the call's unused
+	argument registers hold whatever the program left in them, and only the
+	arguments a handler uses matter. A pointer so replaced fails with
+	EFAULT; a length, offset or count in the window's randomised 4 GiB range
+	from 0x7a0000000000 (none in practice) would be refused as invalid. The
+	memory calls' addresses are left as given: those calls do not copy
+	through them and refuse the window themselves (mem.cpp, ipc.cpp,
+	B_KERNEL_AREA).
+*/
+static void
+replace_window_arguments(int number, uint64* arguments)
+{
+	uint32 keep = 0;
+		// bit i: argument i + 1 is an address the call does not copy through
+	switch (number) {
+		case LINUX_mmap:
+		case LINUX_munmap:
+		case LINUX_mprotect:
+		case LINUX_madvise:
+		case LINUX_msync:
+		case LINUX_mincore:
+		case LINUX_mlock:
+		case LINUX_munlock:
+		case LINUX_mlock2:
+		case LINUX_brk:
+		case LINUX_shmdt:
+			keep = 1 << 0;
+			break;
+		case LINUX_mremap:
+			keep = (1 << 0) | (1 << 4);
+			break;
+		case LINUX_shmat:
+			keep = 1 << 1;
+			break;
+	}
+	for (int i = 0; i < 6; i++) {
+		if ((keep & (1 << i)) == 0
+			&& renguin_in_scratch_window(arguments[i], 1)) {
+			arguments[i] = renguin_scratch_window_poison();
+		}
+	}
+}
+
+
 void
 renguin_syscall(struct iframe* frame)
 {
@@ -748,6 +798,14 @@ renguin_syscall(struct iframe* frame)
 	const bool pidNamespace = renguin_pidns_active();
 	int64 pidError = pidNamespace ? translate_pid_arguments(number, &a1, &a2)
 		: 0;
+	// fix/scratch-window-hardening: no argument names the kernel-only
+	// window (a load and a branch for a team without one)
+	if (thread->team->kernel_only_base != 0) {
+		uint64 arguments[6] = { a1, a2, a3, a4, a5, a6 };
+		replace_window_arguments(number, arguments);
+		a1 = arguments[0]; a2 = arguments[1]; a3 = arguments[2];
+		a4 = arguments[3]; a5 = arguments[4]; a6 = arguments[5];
+	}
 
 	if (pidError != 0)
 		result = pidError;

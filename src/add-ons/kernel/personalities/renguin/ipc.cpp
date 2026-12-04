@@ -348,6 +348,11 @@ renguin_sys_shmat(uint64 id, uint64 address, uint64 flags)
 {
 	if ((flags & LX_SHM_REMAP) != 0 && address == 0)
 		return -LX_EINVAL;
+	// fix/scratch-window-hardening: not into the kernel-only window (an
+	// exact address may land in its reservation); EINVAL, as Linux for an
+	// address it cannot attach at
+	if (address != 0 && renguin_in_scratch_window(address, B_PAGE_SIZE))
+		return -LX_EINVAL;
 	CHECK_IPC_ID(RENGUIN_IPC_SHM, id, NULL);
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);

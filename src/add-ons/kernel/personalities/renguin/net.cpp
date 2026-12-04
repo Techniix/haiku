@@ -2888,6 +2888,45 @@ control_to_linux(uint64 haikuControl, socklen_t haikuLength, uint64 control,
 }
 
 
+/*!	fix/scratch-window-hardening: a program's message names memory in the
+	kernel-only window (its name, control data, iovec array or a buffer of
+	it): EFAULT. The kernel reads the iovec array and fills the buffers
+	itself, during a call that uses scratch space.
+*/
+static int64
+check_message_window(const linux_msghdr& message)
+{
+	if (thread_get_current_thread()->team->kernel_only_base == 0)
+		return 0;
+	if ((message.msg_name != 0
+			&& renguin_in_scratch_window(message.msg_name,
+				message.msg_namelen))
+		|| (message.msg_control != 0
+			&& renguin_in_scratch_window(message.msg_control,
+				message.msg_controllen))) {
+		return -LX_EFAULT;
+	}
+	if (message.msg_iovlen == 0 || message.msg_iovlen > IOV_MAX)
+		return 0;		// none, or EMSGSIZE from do_sendmsg()/do_recvmsg()
+	if (renguin_in_scratch_window(message.msg_iov,
+			message.msg_iovlen * sizeof(linux_iovec))) {
+		return -LX_EFAULT;
+	}
+	for (uint64 i = 0; i < message.msg_iovlen; i++) {
+		linux_iovec vec;
+		if (renguin_copy_in(&vec, message.msg_iov + i * sizeof(vec),
+				sizeof(vec)) != B_OK) {
+			return -LX_EFAULT;
+		}
+		if (vec.iov_len != 0
+			&& renguin_in_scratch_window(vec.iov_base, vec.iov_len)) {
+			return -LX_EFAULT;
+		}
+	}
+	return 0;
+}
+
+
 static int64
 do_sendmsg(int fd, const linux_msghdr& message, uint64 flags,
 	renguin_scratch* callerScratch)
@@ -3154,6 +3193,9 @@ renguin_sys_sendmsg(int fd, uint64 userMessage, uint64 flags)
 	linux_msghdr message;
 	if (renguin_copy_in(&message, userMessage, sizeof(message)) != B_OK)
 		return -LX_EFAULT;
+	int64 windowError = check_message_window(message);
+	if (windowError != 0)
+		return windowError;
 	return do_sendmsg(fd, message, flags, NULL);
 }
 
@@ -3164,6 +3206,9 @@ renguin_sys_recvmsg(int fd, uint64 userMessage, uint64 flags)
 	linux_msghdr message;
 	if (renguin_copy_in(&message, userMessage, sizeof(message)) != B_OK)
 		return -LX_EFAULT;
+	int64 windowError = check_message_window(message);
+	if (windowError != 0)
+		return windowError;
 	return do_recvmsg(fd, userMessage, message, flags, NULL);
 }
 
@@ -3266,7 +3311,9 @@ renguin_sys_sendmmsg(int fd, uint64 vector, uint64 count, uint64 flags)
 		linux_msghdr message;
 		if (renguin_copy_in(&message, entry, sizeof(message)) != B_OK)
 			return sent > 0 ? (int64)sent : -LX_EFAULT;
-		int64 result = do_sendmsg(fd, message, flags, NULL);
+		int64 result = check_message_window(message);
+		if (result == 0)
+			result = do_sendmsg(fd, message, flags, NULL);
 		if (result < 0)
 			return sent > 0 ? (int64)sent : result;
 		uint32 length = (uint32)result;
@@ -3302,7 +3349,9 @@ renguin_sys_recvmmsg(int fd, uint64 vector, uint64 count, uint64 flags,
 		uint64 messageFlags = flags & ~(uint64)LX_MSG_WAITFORONE;
 		if (received > 0 && (flags & LX_MSG_WAITFORONE) != 0)
 			messageFlags |= LX_MSG_DONTWAIT;
-		int64 result = do_recvmsg(fd, entry, message, messageFlags, NULL);
+		int64 result = check_message_window(message);
+		if (result == 0)
+			result = do_recvmsg(fd, entry, message, messageFlags, NULL);
 		if (result < 0)
 			return received > 0 ? (int64)received : result;
 		uint32 length = (uint32)result;
