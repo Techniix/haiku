@@ -17,10 +17,28 @@
  * space (a size_t* for readlink, a struct for an ioctl, a translated path). The
  * kernel-side equivalents that take kernel buffers are mostly static in
  * vfs.cpp. Rather than add more exports to Haiku, Renguin places such data in
- * the calling thread's own user stack, below the 128-byte System V red zone,
- * which is the same region the kernel uses to build signal frames. Nothing in
- * the program can rely on that memory, and each thread has its own stack, so
- * this is safe with threads too.
+ * user space, where the _user_* calls read it with user_memcpy().
+ *
+ * PR C (security model section 6.4): that space was the calling thread's
+ * user stack, below the red zone, where any other thread of the program
+ * could rewrite a checked or translated value (a path inside a namespace
+ * or a chroot(), a name below a directory) between Renguin's check and the
+ * kernel's read. It is now an area of the team that only the kernel may
+ * access: B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA | B_KERNEL_AREA, no
+ * user protection. Its pages are supervisor pages (no U/S bit), which
+ * user_memcpy() reads and writes like any kernel memory, with or without
+ * SMAP (stac/clac only lift SMAP's block on user pages); the program's
+ * threads fault on them. B_KERNEL_AREA keeps the program's munmap(),
+ * mmap(MAP_FIXED) and mprotect() off it (vm.cpp refuses them for user
+ * callers). One area per thread, made the first time the thread needs
+ * scratch space: 128 KiB, B_NO_LOCK and overcommitting, so only the pages
+ * touched are committed; at a randomised address from 0x600000000000 up,
+ * above Linux programs' PIE and brk region (0x55...) and below the top-down
+ * mmap() region (0x7f...), so that a MAP_FIXED of a program's own range
+ * never meets it. It goes when the thread's data goes (its exit, or the
+ * team's); exec removes every area of the team, and a fork()ed child's
+ * copies are removed in the fork hook (exec.cpp), so the child never shares
+ * or keeps one.
  */
 
 
@@ -37,9 +55,12 @@
 
 
 static const size_t kRedZoneSize = 128;
-static const size_t kMaxScratch = 64 * 1024;
 static const size_t kStackGuardSize = 4 * B_PAGE_SIZE;
 	// Haiku's USER_STACK_GUARD_SIZE (headers/private/system/thread_defs.h)
+static const size_t kMaxScratch = 64 * 1024;
+static const size_t kScratchAreaSize = 128 * 1024;
+static const addr_t kScratchAreaBase = 0x600000000000UL;
+const char* const kRenguinScratchName = "renguin scratch";
 
 
 static inline bool
@@ -90,24 +111,51 @@ renguin_copy_string_in(char* to, uint64 userFrom, size_t size)
 }
 
 
-void
-renguin_scratch_init(renguin_scratch* scratch)
+/*!	The calling thread's scratch area (PR C), made the first time; 0 if
+	there is none (no thread data, or no memory).
+*/
+static addr_t
+scratch_area_top(void)
 {
-	iframe* frame = x86_get_user_iframe();
-	scratch->next = frame != NULL ? (addr_t)frame->user_sp - kRedZoneSize : 0;
-	scratch->limit = 0;
+	Thread* thread = thread_get_current_thread();
+	renguin_thread* data = renguin_current_thread_data(true);
+	if (data == NULL)
+		return 0;
+	if (data->scratch_base == 0) {
+		void* address = (void*)kScratchAreaBase;
+		virtual_address_restrictions virtualRestrictions = {};
+		virtualRestrictions.address = address;
+		virtualRestrictions.address_specification
+			= B_RANDOMIZED_BASE_ADDRESS;
+		physical_address_restrictions physicalRestrictions = {};
+		area_id area = vm_create_anonymous_area(thread->team->id,
+			kRenguinScratchName, kScratchAreaSize, B_NO_LOCK,
+			B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA | B_KERNEL_AREA
+				| B_OVERCOMMITTING_AREA,
+			0, 0, &virtualRestrictions, &physicalRestrictions, true,
+			&address);
+		if (area < 0) {
+			static int32 sLogged = 0;
+			if (atomic_add(&sLogged, 1) < 4) {
+				dprintf("renguin: no scratch area for thread %" B_PRId32
+					": %s\n", thread->id, strerror(area));
+			}
+			return 0;
+		}
+		data->scratch_area = area;
+		data->scratch_team = thread->team->id;
+		data->scratch_base = (addr_t)address;
+	}
+	return data->scratch_base + kScratchAreaSize;
 }
 
 
-/*!	The lowest address scratch space may use: inside the memory area the
-	stack pointer is in, above the guard pages at its bottom (Haiku's stack
-	areas and glibc's mmap()ed thread stacks both keep their guard there).
-	Scratch space below the stack pointer must never run past the stack
-	into whatever is mapped below it: a small thread stack or an alternate
-	signal stack is only a few pages.
+/*!	The lowest address stack scratch space may use (native teams only):
+	inside the memory area the stack pointer is in, above the guard pages at
+	its bottom.
 */
 static addr_t
-scratch_limit(addr_t stackPointer)
+stack_scratch_limit(addr_t stackPointer)
 {
 	area_id area = area_for((void*)stackPointer);
 	area_info info;
@@ -116,6 +164,60 @@ scratch_limit(addr_t stackPointer)
 	addr_t base = (addr_t)info.address;
 	addr_t limit = base + kStackGuardSize;
 	return limit < base ? (addr_t)-1 : limit;
+}
+
+
+void
+renguin_scratch_init(renguin_scratch* scratch)
+{
+	if (renguin_current_team() == NULL) {
+		// A native team using Renguin's /proc (renguin_native_proc_open()):
+		// it is confined by nothing Renguin checks, so its own stack serves,
+		// as before PR C.
+		iframe* frame = x86_get_user_iframe();
+		scratch->next = frame != NULL
+			? (addr_t)frame->user_sp - kRedZoneSize : 0;
+		scratch->limit = scratch->next != 0
+			? stack_scratch_limit(scratch->next) : 0;
+		return;
+	}
+	scratch->next = scratch_area_top();
+	scratch->limit = scratch->next != 0
+		? scratch->next - kScratchAreaSize : 0;
+}
+
+
+//! The thread's scratch area goes with its data (threads.cpp)
+void
+renguin_scratch_free(renguin_thread* data)
+{
+	if (data->scratch_base == 0)
+		return;
+	vm_delete_area(data->scratch_team, data->scratch_area, true);
+	data->scratch_base = 0;
+	data->scratch_area = -1;
+}
+
+
+/*!	fork(): the child got a copy of every scratch area of the parent's
+	threads (fork_team() copies all areas); they are removed, so that the
+	child shares none and keeps none (its threads make their own).
+*/
+void
+renguin_scratch_forked(Team* child, const addr_t* bases, int32 count)
+{
+	for (int32 i = 0; i < count; i++) {
+		ssize_t cookie = 0;
+		area_info info;
+		while (_get_next_area_info(child->id, &cookie, &info, sizeof(info))
+				== B_OK) {
+			if ((addr_t)info.address == bases[i]
+				&& strcmp(info.name, kRenguinScratchName) == 0) {
+				vm_delete_area(child->id, info.area, true);
+				break;
+			}
+		}
+	}
 }
 
 
@@ -128,9 +230,6 @@ renguin_scratch_alloc(renguin_scratch* scratch, size_t size)
 	addr_t address = (scratch->next - size) & ~(addr_t)15;
 	if (!is_user_range(address, size) || address > scratch->next)
 		return 0;
-
-	if (scratch->limit == 0)
-		scratch->limit = scratch_limit(scratch->next);
 	if (address < scratch->limit)
 		return 0;
 

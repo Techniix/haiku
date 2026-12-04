@@ -355,6 +355,9 @@ struct renguin_thread {
 									// number (Haiku keeps the rest)
 	int8		nice;				// setpriority() value (sysinfo.cpp), when
 	bool		nice_set;			// nice_set
+	area_id		scratch_area;		// PR C: the thread's scratch area
+	team_id		scratch_team;		// (usermem.cpp), its team, and its
+	addr_t		scratch_base;		// base; 0: none yet
 	struct renguin_confinement confinement;
 		// batch 17 (R1a): this thread's seccomp mode and no_new_privs; R1b:
 		// its filter chain. Changed by the thread itself and by another
@@ -999,7 +1002,11 @@ void		renguin_scratch_init(struct renguin_scratch* scratch);
 uint64		renguin_scratch_alloc(struct renguin_scratch* scratch, size_t size);
 uint64		renguin_scratch_put(struct renguin_scratch* scratch,
 				const void* data, size_t size);
-	// returns 0 if the user stack is not writable
+	// returns 0 if there is no scratch space
+void		renguin_scratch_free(struct renguin_thread* data);
+void		renguin_scratch_forked(Team* child, const addr_t* bases,
+				int32 count);
+extern const char* const kRenguinScratchName;
 
 // path.cpp: Linux root ("emul path") handling.
 #define RENGUIN_STATUS_IN_PROC	(B_GENERAL_ERROR_BASE + 0x5250)

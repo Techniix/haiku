@@ -220,6 +220,34 @@ renguin_team_forked(Team* parent, Team* child)
 
 	data->fork_gs_base = thread_get_current_thread()->arch_info.user_gs_base;
 
+	// PR C: fork_team() copied the scratch areas of the parent's threads
+	// into the child; they go, so that the child neither shares nor keeps
+	// them (its threads make their own when they need one)
+	{
+		int32 count = 0;
+		addr_t* bases = NULL;
+		{
+			MutexLocker locker(parentData->lock);
+			for (renguin_thread* thread = parentData->threads; thread != NULL;
+					thread = thread->next) {
+				count++;
+			}
+			bases = count > 0 ? (addr_t*)malloc(sizeof(addr_t) * count) : NULL;
+			count = 0;
+			if (bases != NULL) {
+				for (renguin_thread* thread = parentData->threads;
+						thread != NULL; thread = thread->next) {
+					if (thread->scratch_base != 0)
+						bases[count++] = thread->scratch_base;
+				}
+			}
+		}
+		if (bases != NULL) {
+			renguin_scratch_forked(child, bases, count);
+			free(bases);
+		}
+	}
+
 	// the executable: the child holds a reference of its own (the memcpy()
 	// copied the pointer)
 	if (data->exe_vnode != NULL)

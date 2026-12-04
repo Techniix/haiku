@@ -1394,6 +1394,52 @@ therefore runs again from user mode and goes through the filter again. Restartin
   `renguin.ia32.syscall32_path` tell it from the CPU's `#UD` by `SIGBUS`. The change and those
   tests' new expectation belong together, with R13b.
 
+### 6.4 Scratch space: nothing checked is handed back through the program's memory (PR C)
+
+**The rule.** A value Renguin has checked or translated (a path inside a namespace or a `chroot()`,
+a name below a directory, an address, a mapped ID) never reaches the kernel through memory the
+program can write. Haiku's `_user_*` calls read their arguments from user space with
+`user_memcpy()`; Renguin hands them such values through scratch space, which since PR C is an
+area of the team that only the kernel may access.
+
+**The area.** One per thread, made the first time the thread needs scratch space:
+
+- `B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA | B_KERNEL_AREA`, no user protection. Its pages are
+  supervisor pages; `user_memcpy()` reads and writes them as any kernel memory, with or without
+  SMAP (`stac`/`clac` only lift SMAP's block on user pages; SMEP is about execution). A program's
+  thread that touches it gets `SIGSEGV`. `B_KERNEL_AREA` makes `vm.cpp` refuse a user caller's
+  `munmap()`, `mmap(MAP_FIXED)` over it and `mprotect()`.
+- 128 KiB, `B_NO_LOCK` and overcommitting: only touched pages are committed (one or two for most
+  calls).
+- At a randomised address from `0x600000000000` up: above Linux programs' PIE and `brk` region
+  (`0x55...`) and below the top-down `mmap()` region (`0x7f...`). A program's `MAP_FIXED` into a
+  range it mapped itself never meets it; a blind `MAP_FIXED` onto it fails instead of replacing it.
+- It goes with the thread's data (its exit, or the team's). `exec` removes every area of the team.
+  `fork()` copies all areas, so the fork hook removes the child's copies of the parent's threads'
+  areas: the child shares none and keeps none. A thread's area is used only by that thread's own
+  system calls, so it cannot be freed while in use: the thread frees it at its exit, after its
+  last call, and no other thread ever uses it.
+- Native teams that open Renguin's `/proc` (`renguin_native_proc_open()`) keep the old stack
+  scratch space: nothing Renguin checks confines them.
+
+**The audit (origin/ce/main before PR C).** Every `renguin_scratch_put()`/`alloc()` and
+`renguin_user_path()`; all are closed by the area.
+
+| Site | Checked or translated | Swap | Impact |
+| --- | --- | --- | --- |
+| `fsops.cpp` `link_in_namespace()` → `copy_instead_of_link()` | single-component names below the namespace's directories (BFS has no hard links: `link()` is a copy) | `"../../x"` | **Mount-namespace escape**: read or create files outside the namespace or its read-only mounts |
+| `fsops.cpp` `write_stat_at()`, `AT_FDCWD` with an empty path | `"."` | any absolute path | **Mount-namespace escape**: mode, owner, times of any host file |
+| `path.cpp` `renguin_user_path()` (users in `file.cpp`, `fsops.cpp`, `xattr.cpp`, `fds.cpp`) | the host path through the Linux root and the `chroot()` root (first table) | any host path | **`chroot()` escape** in the first table |
+| `procfs.cpp` reopen of `/proc/<pid>/cwd`, `root`, `exe` (first table) | the host path | any host path | **`chroot()` escape** |
+| `net.cpp` `bind`/`connect`/`sendto`/`sendmsg` outside a network namespace | the `AF_UNIX` path through the `chroot()` root | any host socket path | **`chroot()` escape** to host sockets |
+| `sysinfo.cpp` `setgroups()`; `fsops.cpp` chown IDs; `ipc.cpp` `IPC_SET` | IDs mapped through the user namespace | unmapped host IDs | Minor: the user namespace's mapping rule (Haiku still checks host credentials; every team is host user 0) |
+| `xattr.cpp` attribute name | the `user.` name mapped to a BFS attribute | any BFS attribute | Minor: attribute namespace rule on a file the team may open |
+| `ipc.cpp` `*_fits()`, `net.cpp` `getsockname`/`getsockopt` read back | kernel output read back | the team's own view | Harmless: the team only fools itself; the kernel checks the real operation |
+| signal masks and actions, `poll()`, `tty` ioctls, timers, wait results, locks, rlimits, receive and copy buffers, `exec`'s argument block (the program is opened by its kept vnode) | — | — | Harmless |
+
+The racing tests are `libc-scratch` `link_race`, `stat_race`, `chroot_race` (two CPUs), with
+`area` (the protections) and `memory` (1000 threads commit far less than 128 MiB).
+
 ## 7. Refused, deferred or labelled, said plainly
 
 **Refused or not implemented:**

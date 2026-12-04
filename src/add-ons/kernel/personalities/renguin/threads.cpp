@@ -161,6 +161,7 @@ renguin_team_threads_free(renguin_team* data)
 
 	while (thread != NULL) {
 		renguin_thread* next = thread->next;
+		renguin_scratch_free(thread);	// PR C (gone already after exec)
 		renguin_confinement_put(&thread->confinement);
 		free(thread);
 		thread = next;
@@ -214,6 +215,10 @@ free_thread_data(renguin_team* teamData, renguin_thread* data)
 		}
 		*link = data->next;
 	}
+	// PR C: the thread's scratch area; no system call of the thread uses
+	// it any more (this runs at its exit, or for a thread that never ran),
+	// and no other thread ever uses it
+	renguin_scratch_free(data);
 	renguin_confinement_put(&data->confinement);
 	free(data);
 }
