@@ -1206,6 +1206,16 @@ run_flatpak_ostree_checks()
 			&& output.find("run-status=0") != std::string::npos,
 		"%s%s", noRootBoot ? "" : "the Linux root has a /boot; ",
 		last_line(output, 480).c_str());
+	// R5 PROBE (temporary): the same run under Alpine's real bwrap
+	{
+		std::string probe = run(prefix
+			+ "FLATPAK_BWRAP=/usr/bin/bwrap.alpine flatpak --user run "
+			"--no-session-bus --no-a11y-bus --no-documents-portal "
+			"org.renga.Hello renga; echo run-status=$?' 2>&1");
+		printf("CE-INFO R5PROBE [flatpak run, real bwrap] -> %s\n",
+			one_line(probe).c_str());
+		fflush(stdout);
+	}
 	// and the per-application directory "flatpak run" made in the home
 	run("rm -rf " + userDir + " /boot/home/.var/app/org.renga.Hello");
 }
@@ -1281,8 +1291,43 @@ run_flatpak_checks()
 			&& output.find("own-root") != std::string::npos,
 		"%s", one_line(output).c_str());
 
+	// R5 PROBE (temporary): Alpine's real bwrap, with Renguin's trace of
+	// failed calls for it
+	const char* kDriverSettings
+		= "/boot/home/config/settings/kernel/drivers/renguin";
+	std::string previousDriver = run(std::string("cat ") + kDriverSettings
+		+ " 2>/dev/null");
+	{
+		FILE* settingsFile = fopen(kDriverSettings, "w");
+		if (settingsFile != NULL) {
+			fprintf(settingsFile, "%s\ntrace_errors bwrap\n",
+				previousDriver.c_str());
+			fclose(settingsFile);
+		}
+	}
+	{
+		const char* probes[] = {
+			"bwrap.alpine --version",
+			"bwrap.alpine --ro-bind / / /bin/true; echo rc=\\$?",
+			"bwrap.alpine --unshare-user --ro-bind / / /bin/true; echo rc=\\$?",
+			"bwrap.alpine --unshare-all --ro-bind / / /bin/true; echo rc=\\$?",
+			"bwrap.alpine --ro-bind /bin /usr/bin --ro-bind /lib /lib --symlink usr/bin /bin --tmpfs /work --proc /proc --dev /dev --setenv RG inside --chdir /work --unshare-all --die-with-parent -- /bin/sh -c 'echo env=\\$RG; pwd; ls /; cat /proc/self/uid_map'; echo rc=\\$?",
+		};
+		for (const char* probe : probes) {
+			std::string output = run(std::string("cd /tmp && timeout 60 /bin/linux /bin/sh -c \"") + probe + "\" 2>&1");
+			printf("CE-INFO R5PROBE [%s] -> %s\n", probe, one_line(output).c_str());
+			fflush(stdout);
+		}
+	}
 	run_flatpak_nested_check();
 	run_flatpak_ostree_checks();
+	{
+		FILE* settingsFile = fopen(kDriverSettings, "w");
+		if (settingsFile != NULL) {
+			fputs(previousDriver.c_str(), settingsFile);
+			fclose(settingsFile);
+		}
+	}
 
 	file = fopen(path.c_str(), "w");
 	if (file != NULL) {

@@ -159,11 +159,16 @@ static const char* const kSysTree[] = {
 	"kernel/", "kernel/osrelease", "kernel/ostype", "kernel/hostname",
 	"kernel/domainname",
 	"kernel/version", "kernel/pid_max", "kernel/threads-max",
-	"kernel/ngroups_max", "kernel/cap_last_cap", "kernel/random/",
+	"kernel/ngroups_max", "kernel/cap_last_cap", "kernel/overflowuid",
+	"kernel/overflowgid", "kernel/random/",
 	"kernel/random/uuid", "kernel/random/boot_id",
 	"kernel/random/entropy_avail", "vm/", "vm/overcommit_memory",
 	"vm/max_map_count", "fs/", "fs/file-max", "fs/nr_open", "fs/inotify/",
-	"fs/inotify/max_user_watches", "fs/inotify/max_queued_events", NULL
+	"fs/inotify/max_user_watches", "fs/inotify/max_queued_events",
+	"user/", "user/max_user_namespaces", "user/max_mnt_namespaces",
+	"user/max_pid_namespaces", "user/max_net_namespaces",
+	"user/max_uts_namespaces", "user/max_ipc_namespaces",
+	"user/max_cgroup_namespaces", NULL
 };
 
 
@@ -1641,6 +1646,16 @@ generate_sys(proc_buffer& out, const char* name)
 		out.Printf("65536\n");
 	else if (strcmp(name, "kernel/cap_last_cap") == 0)
 		out.Printf("40\n");
+	else if (strcmp(name, "kernel/overflowuid") == 0
+		|| strcmp(name, "kernel/overflowgid") == 0) {
+		// R5: the ID unmapped IDs show as in a user namespace (Linux's
+		// default; bubblewrap reads both before it makes one)
+		out.Printf("65534\n");
+	} else if (strncmp(name, "user/max_", 9) == 0) {
+		// R5: the system-wide limit of each namespace kind (pidns.cpp,
+		// mountns.cpp, simplens.cpp, userns.cpp: 16384 each)
+		out.Printf("16384\n");
+	}
 	else if (strcmp(name, "kernel/random/uuid") == 0) {
 		char uuid[37];
 		random_uuid(uuid);
