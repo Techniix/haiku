@@ -46,6 +46,7 @@ if $(TARGET_ARCH) = x86_64 {
 		syscall.cpp
 		usermem.cpp
 		path.cpp
+		fsshare.cpp
 		mem.cpp
 		file.cpp
 		tty.cpp

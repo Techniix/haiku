@@ -324,6 +324,11 @@ struct renguin_team {
 		// as pidns above
 	int32	ns_pid;				// R4: the team's number in its own PID
 								// namespace (its host ID in the first)
+	struct renguin_fs_share* fs_share;
+		// R6: the clone(CLONE_FS) share of the root, working directory and
+		// umask (fsshare.cpp), with a reference; NULL: none. Set by the
+		// team itself (under the lock below) or by the fork hook
+	int32	fs_share_seen;		// the share's generation last taken over
 	struct renguin_mntns* mntns;
 		// R3a: the team's mount namespace, NULL for the first table.
 		// Borrowed from mountns.cpp's membership list (which holds the
@@ -807,7 +812,10 @@ int			renguin_ns_dir_fd(const struct renguin_ns_path* result);
 int			renguin_ns_node_fd(struct vnode* vnode);
 	// a kernel descriptor of a file or directory (read-only)
 uint32		renguin_fd_mount_flags(int fd);
-void		renguin_mark_fd(int fd, uint32 mountFlags);
+int			renguin_install_kernel_fd_marked(int kernelFD, bool closeOnExec,
+				uint32 mountFlags, bool record, const char* path,
+				int32 mountID);
+	// PR #108 review: marks put on the descriptor before it is published
 	// keeps RENGUIN_MNT_* in the descriptor (RENGUIN_FD_MNT_*)
 	// RENGUIN_MNT_* of the mount a descriptor of the calling team was
 	// opened through (0: none known)
@@ -985,8 +993,6 @@ status_t	renguin_ns_set_cwd(int fd, uint32 mountFlags);
 	// directory (_user_setcwd()), with \a mountFlags recorded beside it
 int64		renguin_ns_getcwd(char* buffer, size_t size);
 	// getcwd() inside a namespace: the length with the NUL, or -errno
-void		renguin_ns_note_fd_path(int fd, const char* path,
-				int32 mountID);
 bool		renguin_ns_fd_path(int fd, char* buffer, size_t size);
 int			renguin_proc_fd_of(const char* procPath);
 void		renguin_netns_ports_purge(uint32 namespaceInode);
@@ -1016,6 +1022,22 @@ int			renguin_install_kernel_fd(int kernelFD, bool closeOnExec);
 int64		renguin_sys_pivot_root(uint64 newRoot, uint64 putOld);
 	// R3b: pivot_root() inside a mount namespace
 int64		renguin_ns_chroot(uint64 userPath);
+int64		renguin_ns_chroot_empty();
+	// R6: chroot() to a /proc directory: an empty root (mountns.cpp)
+void		renguin_mntns_fs_snapshot(struct renguin_mntns** _ns,
+				struct vnode** _root, int32* _rootMount, uint32* _cwdFlags);
+status_t	renguin_mntns_fs_adopt(struct renguin_mntns* ns, struct vnode* root,
+				int32 rootMount, struct vnode* cwd, uint32 cwdFlags);
+	// R6: clone(CLONE_FS) (fsshare.cpp)
+struct renguin_fs_share;
+status_t	renguin_fs_share_prepare();
+void		renguin_fs_share_forked(struct renguin_team* parent,
+				struct renguin_team* child, bool cloneFS);
+void		renguin_fs_share_leave(struct renguin_team* data);
+void		renguin_fs_share_put(struct renguin_fs_share* share);
+void		renguin_fs_share_changed();
+status_t	renguin_fs_share_apply(struct renguin_team* data);
+bool		renguin_fs_share_shared(struct renguin_team* data);
 	// R3b: chroot() inside a mount namespace (the team's root position)
 bool		renguin_ns_chrooted();
 	// R3b: Linux's current_chrooted() inside a namespace
@@ -1027,6 +1049,12 @@ int64		renguin_ns_rofs_error(uint32 flags);
 #define RENGUIN_FS_DEVPTS		2
 #define RENGUIN_FS_MQUEUE		3
 struct renguin_fs_instance;
+status_t	renguin_fs_mount_tmpfs(const char* path, mode_t mode,
+				dev_t* _device);
+	// R6: /dev/shm (path.cpp)
+bool		renguin_dev_shm_sticky_denied(int dirfd, uint64 hostPath);
+bool		renguin_dev_shm_sticky_denied_vnode(struct vnode* vnode);
+	// R6: the sticky bit of /dev/shm for unlink and rename (path.cpp)
 void		renguin_fs_instances_init();
 void		renguin_fs_instances_uninit();
 status_t	renguin_fs_instance_new(int32 kind, off_t size, mode_t mode,
@@ -1048,11 +1076,12 @@ status_t	renguin_devpts_lookup(struct renguin_fs_instance* instance,
 				const char* name, struct vnode** _vnode, bool* _isPtmx);
 	// "ptmx" or a pty number of the instance: Haiku's device vnode
 int64		renguin_devpts_register(struct renguin_fs_instance* instance,
-				int fd);
+				int fd, bool kernel);
 	// the master \a fd, just opened through the instance's ptmx: its number
 bool		renguin_devpts_number(int32 haikuIndex, uint32* _number);
 	// TIOCGPTN: the number a devpts instance gave Haiku's pty
 status_t	renguin_tty_index(int fd, int32* _index);
+status_t	renguin_tty_index_kernel(int kernelFD, int32* _index);
 	// tty.cpp: Haiku's pty index of a pty descriptor
 
 // syscall.cpp

@@ -2727,7 +2727,7 @@ proc_object(ns_table* table, const char* procPath, struct vnode** _vnode,
 		// R5: a file through /proc/self/fd/<n> (bubblewrap's binds of
 		// /dev/null and the like): a file has no ".." to find its mount
 		// by; the mount its open() resolved through, kept with the open
-		// file description (renguin_ns_note_fd_path()). Its flags come
+		// file description (renguin_install_kernel_fd_marked()). Its flags come
 		// from the descriptor (exact), and bind_mount() keeps, and locks,
 		// any restrictive flag the source has beyond its mount's.
 		int fd = renguin_proc_fd_of(procPath);
@@ -2872,7 +2872,27 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 		}
 		if (procMount < 0) {
 			pos_put(context.root);
-			return B_ENTRY_NOT_FOUND;
+			// R6: a table without a /proc mount (Chromium's empty root,
+			// renguin_ns_chroot_empty()): a /proc directory opened before
+			// still reaches /proc, as on Linux (the zygote's proc_fd:
+			// ProcUtil::HasOpenDirectory(), ThreadHelpers). Inside /proc
+			// and /sys only (renguin_proc_path() keeps the joined path
+			// there: "../sys/..." from the descriptor reaches /sys, which
+			// is less than Linux, where ".." from an outside descriptor
+			// reaches the whole tree); a link at the end is followed by
+			// vnode as in any walk (proc_result()), one inside the path is
+			// not found
+			if (path[0] == '\0' || path[0] == '/'
+				|| !renguin_proc_path(dirfd, path, result->proc_path,
+					sizeof(result->proc_path))) {
+				return B_ENTRY_NOT_FOUND;
+			}
+			result->in_proc = true;
+			result->mount_id = -1;
+			status_t status = proc_result(ns, table, flags, result);
+			if (status != B_OK)
+				renguin_ns_path_put(result);
+			return status;
 		}
 		if (path[0] == '\0') {
 			pos_put(context.root);
@@ -3078,6 +3098,49 @@ renguin_install_kernel_fd(int kernelFD, bool closeOnExec)
 }
 
 
+/*!	PR #108 review, second round: renguin_install_kernel_fd() with the
+	open's marks applied to the descriptor before it is published in the
+	team's table: its mount's flags (renguin_fd_mount_flags()) and, with
+	\a record, the mount and the namespace path (\a path, NULL: none) its
+	open resolved. The kernel's table is the calling thread's team's too,
+	but only this call knows \a kernelFD's number before it is closed.
+*/
+static void mark_descriptor(file_descriptor* descriptor,
+	uint32 mountFlags);
+static void note_descriptor(file_descriptor* descriptor, const char* path,
+	int32 mountID);
+
+
+static status_t
+mark_kernel_fd(int kernelFD, uint32 mountFlags, bool record,
+	const char* path, int32 mountID)
+{
+	file_descriptor* descriptor = get_fd(get_current_io_context(true),
+		kernelFD);
+	if (descriptor == NULL)
+		return B_FILE_ERROR;
+	mark_descriptor(descriptor, mountFlags);
+	if (record)
+		note_descriptor(descriptor, path, mountID);
+	put_fd(descriptor);
+	return B_OK;
+}
+
+
+int
+renguin_install_kernel_fd_marked(int kernelFD, bool closeOnExec,
+	uint32 mountFlags, bool record, const char* path, int32 mountID)
+{
+	status_t status = mark_kernel_fd(kernelFD, mountFlags, record, path,
+		mountID);
+	if (status != B_OK) {
+		_kern_close(kernelFD);
+		return status;
+	}
+	return renguin_install_kernel_fd(kernelFD, closeOnExec);
+}
+
+
 // #pragma mark - R5: the mounts and paths of descriptors of files
 
 
@@ -3097,8 +3160,14 @@ struct fd_record {
 };
 
 
-void
-renguin_ns_note_fd_path(int fd, const char* path, int32 mountID)
+/*!	PR #108 review, second round: on \a descriptor itself, before it is
+	published in the team's table (renguin_install_kernel_fd_marked()):
+	once a descriptor number is in the table, sibling threads can close it
+	and give the number to another open, so a note made by number could
+	land on another open file description.
+*/
+static void
+note_descriptor(file_descriptor* descriptor, const char* path, int32 mountID)
 {
 	size_t length = path != NULL && path[0] == '/' ? strlen(path) : 0;
 	fd_record* record = (fd_record*)malloc(sizeof(fd_record) + length);
@@ -3107,16 +3176,10 @@ renguin_ns_note_fd_path(int fd, const char* path, int32 mountID)
 	record->mount_id = mountID;
 	memcpy(record->path, path != NULL ? path : "", length);
 	record->path[length] = '\0';
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
-	if (descriptor == NULL) {
-		free(record);
-		return;
-	}
 	if (atomic_pointer_test_and_set(&descriptor->personality_record,
 			(void*)record, (void*)NULL) != NULL) {
-		free(record);		// noted already (another thread's dup)
+		free(record);
 	}
-	put_fd(descriptor);
 }
 
 
@@ -3174,9 +3237,9 @@ renguin_fd_mount_flags(int fd)
 }
 
 
-//! Marks the calling team's descriptor \a fd with the mount's flags.
-void
-renguin_mark_fd(int fd, uint32 mountFlags)
+//! Marks \a descriptor (not yet published) with the mount's flags.
+static void
+mark_descriptor(file_descriptor* descriptor, uint32 mountFlags)
 {
 	int32 bits = 0;
 	if ((mountFlags & (RENGUIN_MNT_RDONLY | RENGUIN_MNT_NOCREATE))
@@ -3193,11 +3256,7 @@ renguin_mark_fd(int fd, uint32 mountFlags)
 		bits |= RENGUIN_FD_MNT_NODEV;
 	// R3b: opened through a namespace's walk, even with none of the flags
 	bits |= RENGUIN_FD_MNT_KNOWN;
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
-	if (descriptor == NULL)
-		return;
 	atomic_or(&descriptor->open_mode, bits);
-	put_fd(descriptor);
 }
 
 
@@ -3448,7 +3507,8 @@ renguin_ns_getcwd(char* buffer, size_t size)
 	table (its view, first_table()). \a resolve is RENGUIN_NS_* walk
 	flags from RESOLVE_*. Read-only mounts refuse writing opens of files,
 	O_TRUNC and the creation of a name (EROFS); nodev ones the opening of
-	devices (EACCES). The descriptor keeps the mount's flags (renguin_mark_fd()).
+	devices (EACCES). The descriptor keeps the mount's flags
+	(renguin_install_kernel_fd_marked(), before it is published).
 */
 int64
 renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
@@ -3466,7 +3526,7 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 	if (create)
 		walkFlags |= RENGUIN_NS_CREATE;
 	if (pathOnly)
-		walkFlags |= RENGUIN_NS_PATH;	// R5: renguin_ns_note_fd_path()
+		walkFlags |= RENGUIN_NS_PATH;	// R5: the descriptor's record
 	if ((flags & LX_O_NOFOLLOW) == 0 && !exclusive)
 		walkFlags |= RENGUIN_NS_FOLLOW;
 
@@ -3525,12 +3585,10 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 				continue;		// made meanwhile: open what is there now
 			if (kernelFD < 0)
 				return renguin_encode(kernelFD);
-			int fd = renguin_install_kernel_fd(kernelFD, closeOnExec);
-			if (fd >= 0) {
-				renguin_mark_fd(fd, found.dir_flags);
-				// PR #108 review: a new file's mount is its directory's
-				renguin_ns_note_fd_path(fd, NULL, found.dir_mount_id);
-			}
+			// PR #108 review: a new file's mount is its directory's; the
+			// marks go on the descriptor before it is published
+			int fd = renguin_install_kernel_fd_marked(kernelFD, closeOnExec,
+				found.dir_flags, true, NULL, found.dir_mount_id);
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
 
@@ -3574,26 +3632,33 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 		// /dev/tty through such a descriptor). A regular file's O_PATH stays
 		// the read-only open it was (programs read through it; Linux would
 		// say EBADF).
-		int fd = pathOnly && special
-			? vfs_open_vnode_path(found.vnode, haikuFlags, false)
-			: vfs_open_vnode_any(found.vnode, haikuFlags, false);
-		if (fd < 0)
-			return renguin_encode(fd);
-		renguin_mark_fd(fd, found.flags);
-		// R5, PR #108 review: every file's mount, and an O_PATH one's path
-		if (!S_ISDIR(st.st_mode)) {
-			renguin_ns_note_fd_path(fd, pathOnly ? found.path : NULL,
-				found.mount_id);
-		}
-		if (found.devpts != NULL && !pathOnly) {
-			// R3b: a pty of this devpts instance (its ptmx)
-			int64 number = renguin_devpts_register(found.devpts, fd);
+		// PR #108 review, second round: a kernel descriptor, marked (its
+		// mount's flags; for a file, R5: its mount and, for O_PATH, its
+		// path) before it is published in the team's table
+		int kernelFD = pathOnly && special
+			? vfs_open_vnode_path(found.vnode, haikuFlags, true)
+			: vfs_open_vnode_any(found.vnode, haikuFlags, true);
+		if (kernelFD < 0)
+			return renguin_encode(kernelFD);
+		status_t marked = mark_kernel_fd(kernelFD, found.flags,
+			!S_ISDIR(st.st_mode), pathOnly ? found.path : NULL,
+			found.mount_id);
+		if (marked == B_OK && found.devpts != NULL && !pathOnly) {
+			// R3b: a pty of this devpts instance (its ptmx); also before
+			// the descriptor is published (second round of the review)
+			int64 number = renguin_devpts_register(found.devpts, kernelFD,
+				true);
 			if (number < 0) {
-				_user_close(fd);
+				_kern_close(kernelFD);
 				return number;
 			}
 		}
-		return fd;
+		if (marked != B_OK) {
+			_kern_close(kernelFD);
+			return renguin_encode(marked);
+		}
+		int fd = renguin_install_kernel_fd(kernelFD, closeOnExec);
+		return fd >= 0 ? fd : renguin_encode(fd);
 	}
 	return -LX_EEXIST;
 }
@@ -4839,6 +4904,10 @@ renguin_sys_pivot_root(uint64 userNewRoot, uint64 userPutOld)
 		}
 		vfs_put_vnode(cwd);
 	}
+	// R6 (review of PR #109, finding 4): a clone(CLONE_FS) partner takes
+	// this over, not an older change still pending in the share (which
+	// would put the pre-pivot root back)
+	renguin_fs_share_changed();
 	return 0;
 }
 
@@ -4851,7 +4920,8 @@ renguin_sys_pivot_root(uint64 userNewRoot, uint64 userPutOld)
 	".." stops there, absolute paths and links start there, /proc/self/root
 	is it. A working directory or descriptor outside it stays usable and
 	leads out of it, as on Linux, but never out of the namespace's table.
-	**Deviation:** a /proc directory is EINVAL (it has no vnode).
+	R6: a /proc directory (it has no vnode) gives an empty root instead
+	(renguin_ns_chroot_empty(); section 9).
 */
 int64
 renguin_ns_chroot(uint64 userPath)
@@ -4865,8 +4935,24 @@ renguin_ns_chroot(uint64 userPath)
 		renguin_ns_path* path;
 		~Putter() { renguin_ns_path_put(path); }
 	} putter = { &found };
-	if (found.in_proc)
-		return -LX_EINVAL;
+	renguin_team* data = renguin_current_team();
+	if (found.in_proc) {
+		// R6: a /proc directory: an empty root (renguin_ns_chroot_empty())
+		struct stat procStat;
+		int64 result = renguin_proc_stat(found.proc_path, true, &procStat);
+		if (result != 0)
+			return result;
+		if (!S_ISDIR(procStat.st_mode))
+			return -LX_ENOTDIR;
+		if (data == NULL
+			|| !renguin_userns_capable(LX_CAP_SYS_CHROOT, data->userns)) {
+			return -LX_EPERM;
+		}
+		result = renguin_ns_chroot_empty();
+		if (result == 0)
+			renguin_fs_share_changed();
+		return result;
+	}
 	struct stat st;
 	status = vfs_stat_vnode(found.vnode, &st);
 	if (status != B_OK)
@@ -4875,7 +4961,6 @@ renguin_ns_chroot(uint64 userPath)
 		return -LX_ENOTDIR;
 	if (vfs_access_vnode(found.vnode, X_OK) != B_OK)
 		return -LX_EACCES;
-	renguin_team* data = renguin_current_team();
 	if (data == NULL
 		|| !renguin_userns_capable(LX_CAP_SYS_CHROOT, data->userns)) {
 		return -LX_EPERM;
@@ -4895,6 +4980,7 @@ renguin_ns_chroot(uint64 userPath)
 	else
 		set_team_root(found.vnode, found.mount_id);
 	vfs_set_root_vnode(found.vnode);
+	renguin_fs_share_changed();
 	return 0;
 }
 
@@ -4930,6 +5016,21 @@ static status_t
 enter(renguin_mntns* ns, bool keepRoot)
 {
 	Thread* thread = thread_get_current_thread();
+	// R6 (re-review of PR #109, N1): only a single-threaded team changes
+	// its mount namespace. Its other threads would read data->mntns without
+	// a lock while set_member() drops the old namespace's last reference
+	// (a use-after-free, reproduced as a panic in get_table()), and only
+	// the calling thread is marked namespaced below. Checked here so that
+	// every caller has it (unshare(), setns() and the CLONE_FS hand-over
+	// check it before too, for their own errors).
+	{
+		renguin_team* data = renguin_current_team();
+		if (data == NULL)
+			return B_BAD_VALUE;
+		MutexLocker locker(data->lock);
+		if (!renguin_team_single_threaded_locked(thread->team, data))
+			return B_NOT_ALLOWED;
+	}
 	status_t status = set_member(thread->team->id, ns, -1, keepRoot);
 	if (status != B_OK)
 		return status;
@@ -4986,6 +5087,9 @@ renguin_mntns_unshare(bool newUserNamespace)
 		return -LX_EINVAL;
 	if (!renguin_userns_capable(LX_CAP_SYS_ADMIN, data->userns))
 		return -LX_EPERM;
+	// R6: the caller's file system information is its own from here on
+	// (Linux's unshare(CLONE_NEWNS) implies CLONE_FS; fsshare.cpp)
+	renguin_fs_share_leave(data);
 	if (data->root[0] != '\0' && current_ns() == NULL) {
 		// a chroot() root in the first table: its view is copied (the root
 		// mount is the chroot() directory), as Linux copies the tree with
@@ -5030,7 +5134,9 @@ status_t
 renguin_mntns_join(renguin_mntns* ns)
 {
 	// setns(): the root and the working directory become the namespace's
-	// root (Linux's mntns_install())
+	// root (Linux's mntns_install()). R6: Linux refuses a caller sharing
+	// its fs_struct (EINVAL); here it leaves the share (fsshare.cpp)
+	renguin_fs_share_leave(renguin_current_team());
 	status_t status = enter(ns, false);
 	if (status != B_OK)
 		return status;
@@ -5047,6 +5153,186 @@ renguin_mntns_join(renguin_mntns* ns)
 		}
 	}
 	table_put(table);
+	return B_OK;
+}
+
+
+/*!	R6 (batch 17): chroot() to a /proc directory, which Chromium's
+	sandbox does (sandbox/linux/services/credentials.cc,
+	ChrootToSafeEmptyDir(): a short-lived clone(CLONE_FS) child chroot()s
+	to its own /proc/self/fdinfo/ and ends, which leaves its parent's root
+	in a directory that is empty and stays empty). /proc directories have
+	no vnode to be a root position (section 4.3), so the calling team gets
+	what that root comes to once the child is gone: an empty directory in
+	which nothing can be made. The team moves into a new mount namespace
+	whose table is one read-only mount (nosuid, nodev, noexec, locked) of
+	an empty mqueue instance (mountfs.cpp: no names can be made in it,
+	EPERM), owned by the owner of the namespace it was in (the first: the
+	first user namespace), so a namespace's CAP_SYS_ADMIN of the caller
+	gives no mount() in it, as Linux's chroot() leaves the mount namespace
+	as it was. Nothing of the old table is reachable from the new root;
+	the working directory stays where it was (Linux's chroot() does not
+	move it; Chromium's child chdir("/")s next).
+	**Deviations** (section 7): the root is that empty directory at once,
+	not the live fdinfo directory of the child while it runs; the team's
+	/proc/<pid>/ns/mnt names a namespace of its own.
+	The caller has checked CAP_SYS_CHROOT and that the path is a /proc
+	directory.
+*/
+int64
+renguin_ns_chroot_empty()
+{
+	renguin_team* data = renguin_current_team();
+	if (data == NULL)
+		return -LX_EPERM;
+	// re-review of PR #109, N1: the move into a namespace of its own needs
+	// a single-threaded team (enter()); refused before anything is made.
+	// **Deviation:** Linux chroot()s a multi-threaded process (its threads
+	// share the fs_struct); here that is EINVAL (section 7)
+	{
+		MutexLocker locker(data->lock);
+		if (!renguin_team_single_threaded_locked(
+				thread_get_current_thread()->team, data)) {
+			return -LX_EINVAL;
+		}
+	}
+	renguin_mntns* oldNamespace = current_ns();
+	renguin_userns* owner = oldNamespace != NULL ? oldNamespace->owner : NULL;
+
+	renguin_fs_instance* instance;
+	status_t status = renguin_fs_instance_new(RENGUIN_FS_MQUEUE, 0, 0555,
+		&instance);
+	if (status != B_OK)
+		return status == B_NO_MEMORY ? -LX_ENOMEM : renguin_encode(status);
+	struct InstancePutter {
+		renguin_fs_instance* instance;
+		~InstancePutter() { renguin_fs_instance_put(instance); }
+	} instancePutter = { instance };
+
+	ns_table* table = table_new(1);
+	if (table == NULL)
+		return -LX_ENOMEM;
+	ns_mount& mount = table->mounts[0];
+	memset(&mount, 0, sizeof(mount));
+	table->count = 1;
+	mount.id = new_mount_id();
+	mount.parent_id = -1;
+	mount.type = MOUNT_BIND;
+	mount.flags = RENGUIN_MNT_RDONLY | RENGUIN_MNT_NOSUID | RENGUIN_MNT_NODEV
+		| RENGUIN_MNT_NOEXEC | MNT_RELATIME;
+	mount.instance = renguin_fs_instance_acquire(instance);
+	mount.root = renguin_fs_instance_root(instance);
+	vfs_acquire_vnode(mount.root);
+	node_ref_of(mount.root, &mount.root_device, &mount.root_node);
+	mount.root_is_dir = true;
+	mount.path = strdup("/");
+	mount.fs_root = strdup("/");
+	if (mount.path == NULL || mount.fs_root == NULL) {
+		table_put(table);
+		return -LX_ENOMEM;
+	}
+	// locked as a copy for a less privileged owner would be: it cannot be
+	// unmounted, moved or made writable
+	lock_table(table);
+
+	renguin_mntns* ns;
+	status = mntns_new(owner, table, &ns);
+	if (status != B_OK) {
+		table_put(table);
+		return status == ENOSPC ? -LX_ENOSPC : -LX_ENOMEM;
+	}
+	status = enter(ns, false);
+	renguin_mntns_put(ns);
+	if (status == B_NOT_ALLOWED)
+		return -LX_EINVAL;		// a thread appeared meanwhile: cannot be
+	if (status != B_OK)
+		return -LX_ENOMEM;
+	// a first-table chroot() string root is replaced by this one
+	MutexLocker locker(data->lock);
+	data->root[0] = '\0';
+	return 0;
+}
+
+
+/*!	R6: what clone(CLONE_FS) shares (fsshare.cpp): the calling team's mount
+	namespace, its root position in it and the flags its working directory
+	was entered with, with references (NULL: the first table; no root
+	position).
+*/
+void
+renguin_mntns_fs_snapshot(renguin_mntns** _ns, struct vnode** _root,
+	int32* _rootMount, uint32* _cwdFlags)
+{
+	*_ns = mntns_acquire(current_ns());
+	*_root = NULL;
+	*_rootMount = -1;
+	*_cwdFlags = 0;
+	team_id team = thread_get_current_thread()->team->id;
+	MutexLocker locker(sMembersLock);
+	mntns_member* member = member_locked(team);
+	if (member == NULL)
+		return;
+	if (member->root_vnode != NULL) {
+		*_root = member->root_vnode;
+		vfs_acquire_vnode(*_root);
+		*_rootMount = member->root_mount;
+	}
+	*_cwdFlags = member->cwd_flags;
+}
+
+
+/*!	R6: the calling team takes over a snapshot of another team sharing its
+	file system information (clone(CLONE_FS), fsshare.cpp): the namespace
+	(moving into it when it is another), the root position, and the
+	working directory \a cwd (a vnode; NULL: kept), set by vnode (a
+	directory of mode 0111 cannot be opened; no descriptor slot is used).
+	Review of PR #109, finding 1: a team moves into another namespace only
+	while single-threaded, as unshare() and setns() require: its other
+	threads read data->mntns without a lock, and the old namespace's last
+	reference goes with the move (a use-after-free, reproduced as a panic).
+	A multi-threaded team gets B_NOT_ALLOWED, and the caller ends it (fail
+	closed). Nothing has changed then.
+*/
+status_t
+renguin_mntns_fs_adopt(renguin_mntns* ns, struct vnode* root,
+	int32 rootMount, struct vnode* cwd, uint32 cwdFlags)
+{
+	renguin_team* data = renguin_current_team();
+	if (data == NULL)
+		return B_BAD_VALUE;
+	if (ns != NULL && ns != current_ns()) {
+		{
+			Thread* thread = thread_get_current_thread();
+			MutexLocker locker(data->lock);
+			if (!renguin_team_single_threaded_locked(thread->team, data))
+				return B_NOT_ALLOWED;
+		}
+		status_t status = enter(ns, false);
+		if (status != B_OK)
+			return status;
+	}
+	if (ns != NULL) {
+		set_team_root(root, rootMount);
+		renguin_mntns_entered(data);
+	}
+	if (cwd == NULL)
+		return B_OK;
+	team_id team = thread_get_current_thread()->team->id;
+	MutexLocker locker(data->lock);
+	status_t status = vfs_set_cwd_vnode(cwd);
+	if (status != B_OK || ns == NULL)
+		return status;
+	// the mount it was entered through goes with it (renguin_ns_set_cwd())
+	dev_t device;
+	ino_t node;
+	node_ref_of(cwd, &device, &node);
+	MutexLocker membersLocker(sMembersLock);
+	mntns_member* member = member_locked(team);
+	if (member != NULL) {
+		member->cwd_device = device;
+		member->cwd_node = node;
+		member->cwd_flags = cwdFlags;
+	}
 	return B_OK;
 }
 

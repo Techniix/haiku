@@ -517,22 +517,23 @@ main()
 		switchedOff.c_str());
 
 	// batch 11: Chromium's flags under Renguin, for the root's Chromium
-	// launcher (batch 16: --no-sandbox, --disable-gpu and the Wayland
-	// platform, no --no-zygote or --in-process-gpu; the note says that web
-	// content runs without Chromium's sandbox)
+	// launcher (batch 16: --disable-gpu and the Wayland platform, no
+	// --no-zygote or --in-process-gpu). Batch 17 (R6): no --no-sandbox and
+	// no note by default (Chromium's sandbox is on); the switch
+	// "chromium_no_sandbox" puts --no-sandbox back, with the note once.
+	// Without a render node --disable-gpu comes with --disable-gpu-sandbox
+	// (the software GPU process's policy traps musl's pwritev2(), on Linux
+	// too; linux.cpp)
 	const char* chromiumDir
 		= "/boot/system/non-packaged/compat/linux/usr/lib/chromium";
 	bool madeDir = mkdir(chromiumDir, 0755) == 0;
 	run((std::string("rm -f ") + home.Path()
 		+ "/.config/renguin/chromium-sandbox-noted").c_str());
+	unlink(settings.c_str());
 	run("/bin/linux true 2>&1");
-	// (the marker removed in the same Linux shell: a Chromium started by an
-	// earlier suite may still be leaving, run 20261121-203345)
-	std::string first = run("/bin/linux sh -c 'rm -f "
+	std::string sandboxed = run("/bin/linux sh -c 'rm -f "
 		"\"$HOME/.config/renguin/chromium-sandbox-noted\"; "
 		". /etc/chromium/renguin.conf; echo $CHROMIUM_FLAGS' 2>&1");
-	std::string second = run("/bin/linux sh -c '. /etc/chromium/renguin.conf;"
-		" echo $CHROMIUM_FLAGS' 2>&1");
 	// batch 16 (review of PR 63): a Debian root gets the same flags where
 	// Debian's launcher reads them (/etc/chromium.d)
 	const char* debianConf = "/boot/system/non-packaged/compat/linux-roots/"
@@ -544,36 +545,52 @@ main()
 	std::string debianText = run((std::string("cat ") + debianConf
 		+ " 2>&1").c_str());
 	bool debianWritten = !haveDebian || (debianText == alpineText
-		&& debianText.find("--no-sandbox") != std::string::npos);
+		&& debianText.find("--ozone-platform=wayland") != std::string::npos);
+	// the switch on: --no-sandbox and the note, once
+	write_text(settings, "chromium_no_sandbox true\n");
+	run("/bin/linux true 2>&1");
+	// (the marker removed in the same Linux shell: a Chromium started by an
+	// earlier suite may still be leaving, run 20261121-203345)
+	std::string first = run("/bin/linux sh -c 'rm -f "
+		"\"$HOME/.config/renguin/chromium-sandbox-noted\"; "
+		". /etc/chromium/renguin.conf; echo $CHROMIUM_FLAGS' 2>&1");
+	std::string second = run("/bin/linux sh -c '. /etc/chromium/renguin.conf;"
+		" echo $CHROMIUM_FLAGS' 2>&1");
 	write_text(settings, "chromium_flags false\n");
 	run("/bin/linux true 2>&1");
 	bool confGone = access(
 		"/boot/system/non-packaged/compat/linux/etc/chromium/renguin.conf",
 		F_OK) != 0 && (!haveDebian || access(debianConf, F_OK) != 0);
 	unlink(settings.c_str());
+	run("/bin/linux true 2>&1");
 	if (madeDir) {
 		rmdir(chromiumDir);
 		run("/bin/linux true 2>&1");
 	}
 	// --disable-gpu only without a DRM render node (none in QEMU)
 	bool renderNode = access("/dev/dri/renderD128", F_OK) == 0;
-	bool flags = first.find("--no-sandbox --ozone-platform=wayland")
+	bool flags = sandboxed.find("--ozone-platform=wayland") != std::string::npos
+		&& sandboxed.find("--no-sandbox") == std::string::npos
+		&& sandboxed.find("Renguin: Chromium runs") == std::string::npos
+		&& (sandboxed.find("--disable-gpu --disable-gpu-sandbox")
+			!= std::string::npos) == !renderNode
+		&& sandboxed.find("--no-zygote") == std::string::npos
+		&& sandboxed.find("--in-process-gpu") == std::string::npos;
+	bool noSandbox = first.find("--no-sandbox --ozone-platform=wayland")
 			!= std::string::npos
-		&& (first.find("--disable-gpu") != std::string::npos) == !renderNode
-		&& first.find("--no-zygote") == std::string::npos
-		&& first.find("--in-process-gpu") == std::string::npos;
-	report("chromium_flags", flags
-			&& first.find("Renguin: Chromium runs with --no-sandbox: web "
-				"content runs without Chromium's sandbox") != std::string::npos
-			&& second.find("Renguin: Chromium runs") == std::string::npos
-			&& debianWritten && confGone,
-		"flags %d (render node %d), note once %d/%d, Debian root's "
-		"/etc/chromium.d/renguin %s, switch off removes the files %d [%s]",
-		flags, renderNode,
-		first.find("Renguin: Chromium runs with") != std::string::npos,
-		second.find("Renguin: Chromium runs") == std::string::npos,
+		&& first.find("Renguin: Chromium runs with --no-sandbox: web "
+			"content runs without Chromium's sandbox") != std::string::npos
+		&& second.find("--no-sandbox") != std::string::npos
+		&& second.find("Renguin: Chromium runs") == std::string::npos;
+	report("chromium_flags", flags && noSandbox && debianWritten && confGone,
+		"default flags %d (sandbox on, render node %d), switch "
+		"\"chromium_no_sandbox\": --no-sandbox with the note once %d, Debian "
+		"root's /etc/chromium.d/renguin %s, switch off removes the files %d "
+		"[%s] [%s]",
+		flags, renderNode, noSandbox,
 		!haveDebian ? "(no Debian root)" : debianWritten ? "written"
-			: "missing or different", confGone, oneLine(first).c_str());
+			: "missing or different", confGone, oneLine(sandboxed).c_str(),
+		oneLine(first).c_str());
 
 	// batch 12: plain "chromium" gets the flags through Alpine's launcher,
 	// also when Chromium is installed in the same Linux shell (the
@@ -627,8 +644,10 @@ main()
 			unlink((root + "/usr/lib/chromium/chromium").c_str());
 			rmdir((root + "/usr/lib/chromium").c_str());
 		}
-		bool flagged = trace.find("--no-sandbox --ozone-platform=wayland")
-			!= std::string::npos;
+		// (batch 17, R6: without --no-sandbox, Chromium's sandbox is on)
+		bool flagged = trace.find("--ozone-platform=wayland")
+				!= std::string::npos
+			&& trace.find("--no-sandbox") == std::string::npos;
 		// the installed binary's "--version" answers "Chromium <digits>"
 		size_t version = trace.find("Chromium ");
 		while (version != std::string::npos

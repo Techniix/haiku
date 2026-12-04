@@ -2453,26 +2453,71 @@ struct NetnsPort {
 	uint16				port;				// network order
 };
 
-static const int kMaxNetnsPorts = 512;
-static const int kMaxNetnsPortsPerNamespace = 128;
-	// PR #108 review: no namespace takes the whole table
+static const int kMaxNetnsPorts = 4096;
+static const int kMaxNetnsPortsPerNamespace = 1024;
+	// PR #108 review: no namespace takes the whole table; second round:
+	// room for browsers and servers (each entry about 24 bytes)
 static NetnsPort sNetnsPorts[kMaxNetnsPorts];
 static mutex sNetnsPortLock = MUTEX_INITIALIZER("renguin netns ports");
 static int32 sNetnsPortCount = 0;
 	// entries in use: a socket outside any namespace looks only when
 	// there are any
+static int32 sNetnsPortHigh = 0;
+	// one past the highest slot ever used: the scans stop there
+
+
+/*!	PR #108 review, second round: the references the table drops, put
+	after sNetnsPortLock is unlocked (a last put_fd() frees the socket,
+	which takes the stack's locks). Not able to grow, an entry is dropped
+	under the lock, as before.
+*/
+struct NetnsDropList {
+	file_descriptor*	stack[32];
+	file_descriptor**	items;
+	int32				count;
+	int32				capacity;
+
+	NetnsDropList() : items(stack), count(0), capacity(32) {}
+
+	~NetnsDropList()
+	{
+		for (int32 i = 0; i < count; i++)
+			put_fd(items[i]);
+		if (items != stack)
+			free(items);
+	}
+
+	//! Takes \a entry's reference out of the table (under the lock).
+	void Take(NetnsPort& entry)
+	{
+		if (count == capacity) {
+			file_descriptor** larger = (file_descriptor**)malloc(
+				sizeof(file_descriptor*) * capacity * 2);
+			if (larger == NULL)
+				put_fd(entry.user);
+			else {
+				memcpy(larger, items, sizeof(file_descriptor*) * count);
+				if (items != stack)
+					free(items);
+				items = larger;
+				capacity *= 2;
+			}
+		}
+		if (count < capacity && entry.user != NULL)
+			items[count++] = entry.user;
+		entry.user = NULL;
+		atomic_add(&sNetnsPortCount, -1);
+	}
+};
 
 
 static void
-netns_ports_collect_locked()
+netns_ports_collect_locked(NetnsDropList& drops)
 {
-	for (int i = 0; i < kMaxNetnsPorts; i++) {
+	for (int i = 0; i < sNetnsPortHigh; i++) {
 		NetnsPort& entry = sNetnsPorts[i];
-		if (entry.user != NULL && atomic_get(&entry.user->open_count) <= 0) {
-			put_fd(entry.user);
-			entry.user = NULL;
-			atomic_add(&sNetnsPortCount, -1);
-		}
+		if (entry.user != NULL && atomic_get(&entry.user->open_count) <= 0)
+			drops.Take(entry);
 	}
 }
 
@@ -2509,26 +2554,39 @@ netns_port_register(int fd)
 {
 	if (!renguin_netns_active())
 		return;
+	// PR #108 review, second round: one lookup of \a fd's number (a
+	// sibling thread can give it to another socket at any time): the
+	// description is taken into the kernel's table, and its address, type
+	// and the entry are all of that one description
+	int kernelFD = dup_foreign_fd(team_get_current_team_id(), fd, true);
+	if (kernelFD < 0)
+		return;
 	sockaddr_storage local;
 	memset(&local, 0, sizeof(local));
 	socklen_t length = sizeof(local);
-	if (socket_getsockname_kernel(fd, (sockaddr*)&local, &length) != B_OK
-		|| (local.ss_family != AF_INET && local.ss_family != AF_INET6)
-		|| port_of(local) == 0) {
-		return;
+	int32 type = 0;
+	socklen_t typeLength = sizeof(type);
+	file_descriptor* descriptor = NULL;
+	if (socket_getsockname_kernel_fd(kernelFD, (sockaddr*)&local,
+			&length) == B_OK
+		&& (local.ss_family == AF_INET || local.ss_family == AF_INET6)
+		&& port_of(local) != 0
+		&& socket_getsockopt_kernel_fd(kernelFD, SOL_SOCKET, SO_TYPE, &type,
+			&typeLength) == B_OK
+		&& (type == SOCK_STREAM || type == SOCK_DGRAM)) {
+		descriptor = get_fd(get_current_io_context(true), kernelFD);
 	}
-	int32 type = socket_type_of(fd);
-	if (type != SOCK_STREAM && type != SOCK_DGRAM)
-		return;
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	_kern_close(kernelFD);
 	if (descriptor == NULL)
 		return;
 	const uint32 namespaceInode = renguin_netns_inode();
+	NetnsDropList drops;
+		// (before the locker: dropped after it unlocks)
 	MutexLocker locker(sNetnsPortLock);
-	netns_ports_collect_locked();
+	netns_ports_collect_locked(drops);
 	NetnsPort* free = NULL;
 	int32 ours = 0;
-	for (int i = 0; i < kMaxNetnsPorts; i++) {
+	for (int i = 0; i < sNetnsPortHigh; i++) {
 		NetnsPort& entry = sNetnsPorts[i];
 		if (entry.user != NULL && entry.namespaceInode == namespaceInode)
 			ours++;
@@ -2540,6 +2598,8 @@ netns_port_register(int fd)
 		if (entry.user == NULL && free == NULL)
 			free = &entry;
 	}
+	if (free == NULL && sNetnsPortHigh < kMaxNetnsPorts)
+		free = &sNetnsPorts[sNetnsPortHigh++];
 	if (free == NULL || ours >= kMaxNetnsPortsPerNamespace) {
 		put_fd(descriptor);
 		static int32 sLogged = 0;
@@ -2566,14 +2626,13 @@ netns_port_register(int fd)
 void
 renguin_netns_ports_purge(uint32 namespaceInode)
 {
+	NetnsDropList drops;
+		// (before the locker: dropped after it unlocks)
 	MutexLocker locker(sNetnsPortLock);
-	for (int i = 0; i < kMaxNetnsPorts; i++) {
+	for (int i = 0; i < sNetnsPortHigh; i++) {
 		NetnsPort& entry = sNetnsPorts[i];
-		if (entry.user != NULL && entry.namespaceInode == namespaceInode) {
-			put_fd(entry.user);
-			entry.user = NULL;
-			atomic_add(&sNetnsPortCount, -1);
-		}
+		if (entry.user != NULL && entry.namespaceInode == namespaceInode)
+			drops.Take(entry);
 	}
 }
 
@@ -2599,9 +2658,13 @@ netns_loopback_check(int fd, const sockaddr_storage& destination)
 	bool ours = false, aNamespaces = false;
 	{
 		MutexLocker locker(sNetnsPortLock);
-		netns_ports_collect_locked();
-		for (int i = 0; i < kMaxNetnsPorts; i++) {
+		for (int i = 0; i < sNetnsPortHigh; i++) {
 			const NetnsPort& entry = sNetnsPorts[i];
+			// a closed socket's entry (collected at the next register)
+			if (entry.user != NULL
+				&& atomic_get(&entry.user->open_count) <= 0) {
+				continue;
+			}
 			// PR #108 review, HIGH 1: Haiku's stack keeps a port space per
 			// family (prepare_mapped() made a v4-mapped destination AF_INET)
 			if (entry.user == NULL || entry.port != port || entry.type != type

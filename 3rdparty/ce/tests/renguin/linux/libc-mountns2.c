@@ -110,6 +110,14 @@
  *              (finding 4)
  *  noexecrace  mprotect(PROT_EXEC) by another thread while mmap() of a
  *              noexec file runs never succeeds (finding 3; best effort)
+ *  fdrace      (PR #108 review, second round) an open's mount marks and
+ *              record never land on another open file description: while
+ *              one thread opens a file of a read-write mount again and
+ *              again, another closes that descriptor number and dup2()s
+ *              onto it a descriptor of a locked read-only file opened
+ *              before unshare() (no record: a bind of it is EINVAL); after
+ *              three seconds the bind of that descriptor is still EINVAL
+ *              (a race: best effort, it may miss the window on old code)
  */
 
 #define _GNU_SOURCE
@@ -2091,6 +2099,107 @@ noexecrace_inside(void)
 }
 
 
+// #pragma mark - fdrace
+
+
+static volatile int sFdRaceStop;
+static int sFdRaceNumber;		// the number both threads fight over
+static int sFdRaceVictim;
+static char sFdRacePath[512];
+static volatile long sFdRaceAtNumber;	// opens given the number
+
+
+static void*
+fdrace_opener(void* /*unused*/)
+{
+	while (!sFdRaceStop) {
+		int fd = open(sFdRacePath, O_RDWR | O_CLOEXEC);
+		if (fd == sFdRaceNumber)
+			sFdRaceAtNumber++;
+				// left to the other thread, which closes or replaces it
+		else if (fd >= 0)
+			close(fd);
+	}
+	return NULL;
+}
+
+
+static void*
+fdrace_replacer(void* /*unused*/)
+{
+	while (!sFdRaceStop) {
+		close(sFdRaceNumber);
+		// the opener may get the number now: replaced before its open
+		// returns, on old code the open's marks went to the victim
+		sched_yield();
+		dup2(sFdRaceVictim, sFdRaceNumber);
+	}
+	return NULL;
+}
+
+
+static void
+fdrace_inside(void)
+{
+	// opened before unshare(): no namespace's record of its mount
+	sFdRaceVictim = open(P("ro/f"), O_RDONLY);
+	cexpect(sFdRaceVictim >= 0 ? 0 : -errno, 0, "open the victim");
+	cexpect(enter_namespace(), 0, "unshare user and mount (outer)");
+	cexpect(call(mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)), 0,
+		"private /");
+	cexpect(bind_mount(P("ro"), P("ro"), 0), 0, "bind ro");
+	cexpect(remount_keep(P("ro"), MS_RDONLY), 0, "ro read-only");
+	cexpect(bind_mount(P("mnt3"), P("mnt3"), 0), 0, "bind mnt3 (rw)");
+	cexpect(enter_namespace(), 0, "unshare user and mount (inner)");
+	cexpect(write_file(P("mnt3/w"), "w"), 0, "the read-write file");
+	cexpect(write_file(P("mnt3/target"), ""), 0, "a target file");
+	snprintf(sFdRacePath, sizeof(sFdRacePath), "%s", P("mnt3/w"));
+	char link[64];
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", sFdRaceVictim);
+	cexpect(bind_mount(link, P("mnt3/target"), 0), -EINVAL,
+		"the victim's bind before the race");
+
+	sFdRaceNumber = open(sFdRacePath, O_RDWR | O_CLOEXEC);
+	close(sFdRaceNumber);
+	pthread_t opener, replacer;
+	cexpect(pthread_create(&opener, NULL, fdrace_opener, NULL), 0,
+		"opener thread");
+	cexpect(pthread_create(&replacer, NULL, fdrace_replacer, NULL), 0,
+		"replacer thread");
+	struct timespec start, now;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	do {
+		usleep(100000);
+		clock_gettime(CLOCK_MONOTONIC, &now);
+	} while (now.tv_sec - start.tv_sec < 3);
+	sFdRaceStop = 1;
+	pthread_join(opener, NULL);
+	pthread_join(replacer, NULL);
+	if (sLogFd >= 0 && !sHost) {
+		char text[128];
+		snprintf(text, sizeof(text), "libc-mountns2 fdrace: %ld opens given "
+			"the contested number\n", sFdRaceAtNumber);
+		if (write(sLogFd, text, strlen(text)) < 0)
+			;
+	}
+
+	long bound = bind_mount(link, P("mnt3/target"), 0);
+	cexpect(bound, -EINVAL, "the victim's bind after the race");
+	if (bound == 0) {
+		int writable = open(P("mnt3/target"), O_WRONLY | O_CLOEXEC);
+		cexpect(writable >= 0 ? 0 : -1, -1,
+			"the locked file writable through the bind");
+		if (writable >= 0)
+			close(writable);
+		umount2(P("mnt3/target"), MNT_DETACH);
+	}
+	unlink(P("mnt3/target"));
+	unlink(P("mnt3/w"));
+	close(sFdRaceNumber);
+	close(sFdRaceVictim);
+}
+
+
 // #pragma mark - main
 
 
@@ -2190,6 +2299,8 @@ main(int argc, char** argv)
 		run_part("proclinkscope", proclinkscope_inside);
 	if (wanted("noexecrace"))
 		run_part("noexecrace", noexecrace_inside);
+	if (wanted("fdrace"))
+		run_part("fdrace", fdrace_inside);
 
 	remove_tree();
 	if (sFailures == 0)

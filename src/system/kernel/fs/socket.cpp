@@ -1002,6 +1002,34 @@ socket_getsockopt_kernel(int socket, int level, int option, void *value,
 }
 
 
+/*!	socket_getsockname_kernel() and socket_getsockopt_kernel() of a kernel
+	descriptor (Renga, PR #108 review: Renguin asks a team's socket through
+	one lookup, the description taken into the kernel's table, as a
+	sibling thread can give the team's number to another socket at any
+	time)
+*/
+status_t
+socket_getsockname_kernel_fd(int socket, struct sockaddr *address,
+	socklen_t *_addressLength)
+{
+	if (address == NULL || _addressLength == NULL)
+		return B_BAD_VALUE;
+	return common_getsockname(socket, address, _addressLength, true);
+}
+
+
+status_t
+socket_getsockopt_kernel_fd(int socket, int level, int option, void *value,
+	socklen_t *_length)
+{
+	if (value == NULL || _length == NULL
+		|| *_length > MAX_SOCKET_OPTION_LENGTH) {
+		return B_BAD_VALUE;
+	}
+	return common_getsockopt(socket, level, option, value, _length, true);
+}
+
+
 status_t
 _user_bind(int socket, const struct sockaddr *userAddress,
 	socklen_t addressLength)

@@ -833,6 +833,22 @@ renguin_syscall(struct iframe* frame)
 		number = (int)frame->orig_rax;
 	}
 
+	// R6: a clone(CLONE_FS) relative changed the shared root, working
+	// directory or umask since this team last looked (fsshare.cpp; a load
+	// and a branch otherwise)
+	{
+		renguin_team* teamData
+			= (renguin_team*)thread->team->personality_data;
+		if (teamData != NULL && teamData->fs_share != NULL
+			&& renguin_fs_share_apply(teamData) != B_OK) {
+			// review of PR #109, finding 3: the team is being killed;
+			// the call that brought the change does not run
+			frame->ax = (uint64)-LX_EINTR;
+			renguin_ptrace_syscall_exit(frame);
+			return;
+		}
+	}
+
 	uint64 a1 = frame->di, a2 = frame->si, a3 = frame->dx;
 	uint64 a4 = frame->r10, a5 = frame->r8, a6 = frame->r9;
 	int64 result;

@@ -1147,6 +1147,8 @@ renguin_team_released(Team* team)
 		renguin_confinement_put(&data->initial_confinement);
 		if (data->exe_vnode != NULL)
 			vfs_put_vnode(data->exe_vnode);
+		// R6: its clone(CLONE_FS) share, if any (exec and end leave it)
+		renguin_fs_share_leave(data);
 		free(data);
 	}
 }

@@ -75,8 +75,10 @@ print_status()
 	window->Lock();
 	window->AddChild(view);
 	view->Refresh();
-	const char* names[] = { "layer", "root", "release", "packages" };
-	for (size_t i = 0; i < 4; i++) {
+	// batch 17 (R6): and whether Linux Chromium runs sandboxed
+	const char* names[] = { "layer", "root", "release", "packages",
+		"chromiumSandbox" };
+	for (size_t i = 0; i < B_COUNT_OF(names); i++) {
 		BStringView* line = dynamic_cast<BStringView*>(
 			view->FindView(names[i]));
 		printf("%s\t%s\n", names[i], line != NULL ? line->Text() : "");

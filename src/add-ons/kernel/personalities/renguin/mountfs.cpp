@@ -299,15 +299,21 @@ renguin_devpts_lookup(renguin_fs_instance* instance, const char* name,
 
 
 int64
-renguin_devpts_register(renguin_fs_instance* instance, int fd)
+renguin_devpts_register(renguin_fs_instance* instance, int fd,
+	bool kernel)
 {
 	if (instance == NULL || instance->kind != RENGUIN_FS_DEVPTS)
 		return -LX_EINVAL;
+	// PR #108 review, second round: \a kernel: a kernel descriptor, not
+	// yet published in the team's table (whose numbers a sibling thread
+	// can give to another open at any time)
 	int32 index;
-	status_t status = renguin_tty_index(fd, &index);
+	status_t status = kernel
+		? renguin_tty_index_kernel(fd, &index)
+		: renguin_tty_index(fd, &index);
 	if (status != B_OK)
 		return renguin_encode(status);
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	file_descriptor* descriptor = get_fd(get_current_io_context(kernel), fd);
 	if (descriptor == NULL)
 		return -LX_EBADF;
 
@@ -377,6 +383,38 @@ prune_all(void* /*arg*/, int /*iteration*/)
 // #pragma mark - instances
 
 
+//! The one budget of every Renguin tmpfs: half the memory.
+static off_t
+tmpfs_budget()
+{
+	static off_t sBudget = 0;
+	if (sBudget == 0)
+		sBudget = (off_t)vm_page_num_pages() * B_PAGE_SIZE / 2;
+	return sBudget;
+}
+
+
+/*!	R6 (review of PR #109, finding 5): a tmpfs mounted at the host path
+	\a path (a directory), in the same budget as every Renguin tmpfs, with
+	the root's \a mode; its device in \a _device. For /dev/shm
+	(path.cpp), which the first table reaches by host path.
+*/
+status_t
+renguin_fs_mount_tmpfs(const char* path, mode_t mode, dev_t* _device)
+{
+	char args[128];
+	snprintf(args, sizeof(args), "size=%" B_PRIdOFF ",group=%" B_PRIdOFF
+		",node_charge=%" B_PRIdOFF ",mode=%o", tmpfs_budget(), tmpfs_budget(),
+		kNodeCharge, (unsigned)(mode & 07777));
+	dev_t device = _kern_mount(path, NULL, "ramfs", 0, args,
+		strlen(args) + 1);
+	if (device < 0)
+		return device;
+	*_device = device;
+	return B_OK;
+}
+
+
 status_t
 renguin_fs_instance_new(int32 kind, off_t size, mode_t mode,
 	renguin_fs_instance** _instance)
@@ -392,9 +430,7 @@ renguin_fs_instance_new(int32 kind, off_t size, mode_t mode,
 	mutex_init(&instance->lock, "renguin fs instance");
 
 	// every Renguin tmpfs counts against one budget too: half the memory
-	static off_t sBudget = 0;
-	if (sBudget == 0)
-		sBudget = (off_t)vm_page_num_pages() * B_PAGE_SIZE / 2;
+	const off_t sBudget = tmpfs_budget();
 	char args[128];
 	if (kind == RENGUIN_FS_TMPFS) {
 		snprintf(args, sizeof(args), "size=%" B_PRIdOFF ",group=%" B_PRIdOFF

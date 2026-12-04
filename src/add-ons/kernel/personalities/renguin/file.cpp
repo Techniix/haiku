@@ -926,6 +926,8 @@ renguin_sys_chdir(uint64 path)
 		// with it, as Linux's fs->pwd.mnt
 		status = renguin_ns_set_cwd(fd, found.flags | RENGUIN_MNT_KNOWN);
 		_user_close(fd);
+		if (status == B_OK)
+			renguin_fs_share_changed();
 		return renguin_encode(status);
 	}
 
@@ -936,19 +938,26 @@ renguin_sys_chdir(uint64 path)
 		RENGUIN_PATH_FOLLOW_LEAF, &status);
 	if (status != B_OK)
 		return renguin_encode(status);
-	return renguin_encode(_user_setcwd(-1, (const char*)(addr_t)hostPath));
+	status = _user_setcwd(-1, (const char*)(addr_t)hostPath);
+	if (status == B_OK)
+		renguin_fs_share_changed();
+	return renguin_encode(status);
 }
 
 
 int64
 renguin_sys_fchdir(int fd)
 {
+	status_t status;
 	if (renguin_ns_active()) {
 		// the descriptor's mount goes with it (security review of R3a)
-		return renguin_encode(renguin_ns_set_cwd(fd,
-			renguin_fd_mount_flags(fd)));
-	}
-	return renguin_encode(_user_setcwd(fd, NULL));
+		status = renguin_ns_set_cwd(fd, renguin_fd_mount_flags(fd));
+	} else
+		status = _user_setcwd(fd, NULL);
+	// R6: a clone(CLONE_FS) relative sees it too (fsshare.cpp)
+	if (status == B_OK)
+		renguin_fs_share_changed();
+	return renguin_encode(status);
 }
 
 
@@ -1028,6 +1037,9 @@ renguin_sys_unlinkat(int dirfd, uint64 path, uint64 flags)
 			return -LX_EBUSY;
 		if (found.vnode == NULL)
 			return -LX_ENOENT;
+		// re-review of PR #109, N3: /dev/shm's sticky bit here too
+		if (renguin_dev_shm_sticky_denied_vnode(found.vnode))
+			return -LX_EPERM;
 		int kernelDir = renguin_ns_dir_fd(&found);
 		if (kernelDir < 0)
 			return renguin_encode(kernelDir);
@@ -1045,6 +1057,9 @@ renguin_sys_unlinkat(int dirfd, uint64 path, uint64 flags)
 	if (status != B_OK)
 		return renguin_encode(status);
 
+	// R6 (review of PR #109, finding 5): /dev/shm's sticky bit
+	if (renguin_dev_shm_sticky_denied(dirfd, hostPath))
+		return -LX_EPERM;
 	if ((flags & LX_AT_REMOVEDIR) != 0) {
 		return renguin_encode(_user_remove_dir(dirfd,
 			(const char*)(addr_t)hostPath));
@@ -1085,6 +1100,12 @@ renguin_sys_renameat(int olddirfd, uint64 oldpath, int newdirfd,
 			return -LX_ENOENT;
 		if (from.leaf_mounted || to.leaf_mounted)
 			return -LX_EBUSY;
+		// re-review of PR #109, N3: /dev/shm's sticky bit here too, for
+		// the name moved and one it would replace
+		if (renguin_dev_shm_sticky_denied_vnode(from.vnode)
+			|| renguin_dev_shm_sticky_denied_vnode(to.vnode)) {
+			return -LX_EPERM;
+		}
 		int kernelFrom = renguin_ns_dir_fd(&from);
 		if (kernelFrom < 0)
 			return renguin_encode(kernelFrom);
@@ -1112,6 +1133,12 @@ renguin_sys_renameat(int olddirfd, uint64 oldpath, int newdirfd,
 		return renguin_encode(status);
 	if (renguin_creates_shadow(newdirfd, hostNew))
 		return -LX_EEXIST;
+	// R6 (review of PR #109, finding 5): /dev/shm's sticky bit, for the
+	// name moved and a name it would replace
+	if (renguin_dev_shm_sticky_denied(olddirfd, hostOld)
+		|| renguin_dev_shm_sticky_denied(newdirfd, hostNew)) {
+		return -LX_EPERM;
+	}
 	return renguin_encode(_user_rename(olddirfd, (const char*)(addr_t)hostOld,
 		newdirfd, (const char*)(addr_t)hostNew));
 }
