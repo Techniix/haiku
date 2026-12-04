@@ -42,6 +42,7 @@
 #include <stdbool.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -49,6 +50,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <linux/capability.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -56,6 +58,8 @@
 
 static char sStack[64 * 1024] __attribute__((aligned(16)));
 static int sProcFd = -1;
+static int sUserNsFd = -1;			// xsetns: a user namespace to join
+static char sDir[96];				// cwd0111, pivot: the directory
 
 
 static int
@@ -66,6 +70,36 @@ fs_child(void* argument)
 		if (chdir("/tmp") != 0)
 			_exit(10);
 		umask(077);
+		_exit(0);
+	}
+	// review of PR #109, finding 2: a child that leaves the share on
+	// Linux (unshare() of CLONE_NEWUSER or CLONE_FS) and then moves
+	if (strcmp(what, "xuserns") == 0 || strcmp(what, "xunsharefs") == 0) {
+		if (unshare(strcmp(what, "xuserns") == 0 ? CLONE_NEWUSER : CLONE_FS)
+				!= 0) {
+			_exit(12);
+		}
+		if (chdir("/tmp") != 0)
+			_exit(13);
+		umask(077);
+		_exit(0);
+	}
+	// ... and setns() into a user namespace, which Linux refuses (EINVAL)
+	// while the file system information is shared (userns_install())
+	if (strcmp(what, "xsetns") == 0) {
+		if (setns(sUserNsFd, CLONE_NEWUSER) == 0)
+			_exit(14);
+		_exit(errno == EINVAL ? 0 : 15);
+	}
+	// finding 3: into a directory one may search but not read
+	if (strcmp(what, "cwd0111") == 0)
+		_exit(chdir(sDir) == 0 ? 0 : 16);
+	// finding 4: pivot_root() with the parent's change still to come
+	if (strcmp(what, "pivot") == 0) {
+		if (chdir(sDir) != 0)
+			_exit(17);
+		if (syscall(SYS_pivot_root, ".", "old") != 0)
+			_exit(18);
 		_exit(0);
 	}
 	// ChrootToSelfFdinfo()
@@ -269,6 +303,298 @@ write_file(const char* path, const char* text)
 }
 
 
+//! A user namespace of the caller's own, with its IDs mapped to root.
+static bool
+own_userns()
+{
+	uid_t uid = getuid();
+	gid_t gid = getgid();
+	if (unshare(CLONE_NEWUSER) != 0)
+		return false;
+	char map[64];
+	write_file("/proc/self/setgroups", "deny");
+	snprintf(map, sizeof(map), "0 %d 1\n", (int)uid);
+	if (!write_file("/proc/self/uid_map", map))
+		return false;
+	snprintf(map, sizeof(map), "0 %d 1\n", (int)gid);
+	return write_file("/proc/self/gid_map", map);
+}
+
+
+/*!	Review of PR #109, finding 2 (the CVE-2013-1858 class): a CLONE_FS
+	child that unshare()s CLONE_NEWUSER or CLONE_FS has file system
+	information of its own, so its chdir() and umask() do not reach the
+	parent; setns() into a user namespace is EINVAL while it is shared.
+*/
+static void
+part_leave()
+{
+	const char* kinds[] = { "xuserns", "xunsharefs" };
+	for (int i = 0; i < 2; i++) {
+		pid_t pid = fork();
+		if (pid == 0) {
+			if (chdir("/") != 0)
+				_exit(1);
+			umask(022);
+			int status = run_fs_child(CLONE_FS, kinds[i]);
+			getpid();	// the next call takes a pending change over
+			bool moved = !cwd_is("/");
+			mode_t mask = umask(022);
+			if (status != 0 || moved || mask != 022) {
+				printf("leave: %s: child %d, parent's cwd moved %d, umask "
+					"%03o\n", kinds[i], status, moved, (unsigned)mask);
+				_exit(1);
+			}
+			_exit(0);
+		}
+		int status;
+		waitpid(pid, &status, 0);
+		if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+			return;
+	}
+	// setns(): a user namespace held by a child that waits
+	int ready[2];
+	if (pipe(ready) != 0)
+		return;
+	pid_t holder = fork();
+	if (holder == 0) {
+		close(ready[0]);
+		bool made = own_userns();
+		if (write(ready[1], made ? "y" : "n", 1) != 1)
+			_exit(1);
+		pause();
+		_exit(0);
+	}
+	close(ready[1]);
+	char answer = 'n';
+	if (read(ready[0], &answer, 1) != 1)
+		answer = 'n';
+	close(ready[0]);
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/ns/user", (int)holder);
+	sUserNsFd = open(path, O_RDONLY | O_CLOEXEC);
+	int status = answer == 'y' && sUserNsFd >= 0
+		? run_fs_child(CLONE_FS, "xsetns") : -1;
+	kill(holder, SIGKILL);
+	waitpid(holder, NULL, 0);
+	if (sUserNsFd >= 0)
+		close(sUserNsFd);
+	if (status != 0) {
+		printf("leave: xsetns: child %d (0: EINVAL, 14: joined, 15: other "
+			"error; holder %c)\n", status, answer);
+		return;
+	}
+	printf("leave\n");
+}
+
+
+/*!	Review of PR #109, finding 3: the partner chdir()s into a directory of
+	mode 0111 (searchable, not readable): the parent's working directory
+	follows, as on Linux (a working directory needs search permission
+	only).
+*/
+static void
+part_cwd0111()
+{
+	pid_t pid = fork();
+	if (pid == 0) {
+		snprintf(sDir, sizeof(sDir), "/tmp/rg-chromens-x-%d", (int)getpid());
+		if (mkdir(sDir, 0700) != 0 || chmod(sDir, 0111) != 0)
+			_exit(2);
+		if (chdir("/") != 0)
+			_exit(2);
+		int status = run_fs_child(CLONE_FS, "cwd0111");
+		getpid();
+		bool followed = cwd_is(sDir);
+		if (chdir("/") != 0)
+			_exit(2);
+		rmdir(sDir);
+		if (status != 0 || !followed) {
+			printf("cwd0111: child %d, parent followed %d\n", status,
+				followed);
+			_exit(1);
+		}
+		printf("cwd0111\n");
+		_exit(0);
+	}
+	int status;
+	waitpid(pid, &status, 0);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) > 1)
+		printf("cwd0111: status %#x\n", status);
+	fflush(stdout);
+}
+
+
+/*!	Review of PR #109, finding 4: in a mount namespace of their own, the
+	CLONE_FS partner moves into a tmpfs and pivot_root()s to it; the
+	parent's root follows (pivot_root() moves every root that was the old
+	one), and the partner's earlier chdir() must not bring the old root
+	back.
+*/
+static void
+part_pivot()
+{
+	pid_t pid = fork();
+	if (pid == 0) {
+		if (!own_userns() || unshare(CLONE_NEWNS) != 0) {
+			printf("pivot: setup: %s\n", strerror(errno));
+			_exit(1);
+		}
+		mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL);
+		strcpy(sDir, "/mnt");
+		if (mount("tmpfs", sDir, "tmpfs", 0, NULL) != 0
+			|| mkdir("/mnt/old", 0755) != 0
+			|| close(open("/mnt/rg-pivot-marker", O_CREAT | O_WRONLY,
+				0644)) != 0) {
+			printf("pivot: tmpfs: %s\n", strerror(errno));
+			_exit(1);
+		}
+		int status = run_fs_child(CLONE_FS, "pivot");
+		getpid();
+		bool moved = access("/rg-pivot-marker", F_OK) == 0;
+		if (status != 0 || !moved) {
+			printf("pivot: child %d, parent's root is the new one %d\n",
+				status, moved);
+			_exit(1);
+		}
+		printf("pivot\n");
+		_exit(0);
+	}
+	int status;
+	waitpid(pid, &status, 0);
+	fflush(stdout);
+}
+
+
+/*!	Review of PR #109, finding 1 ("libc-chromens uaf <rounds>", run on
+	--smp 2): a multi-threaded team in a mount namespace of its own whose
+	CLONE_FS partner takes the empty root (another namespace), while three
+	threads walk paths and another process makes and frees namespaces.
+	Linux moves the whole fs_struct; Renguin refuses to move a
+	multi-threaded team and ends it (fail closed). Either way the round
+	ends and the system lives: "uaf <rounds>".
+*/
+static volatile int sStop;
+
+
+static void*
+walker(void*)
+{
+	struct stat st;
+	while (!sStop) {
+		stat("/", &st);
+		int fd = open("/", O_RDONLY | O_DIRECTORY);
+		if (fd >= 0)
+			close(fd);
+		access("/proc/self", F_OK);
+	}
+	return NULL;
+}
+
+
+static void
+part_uaf(int rounds)
+{
+	pid_t churner = fork();
+	if (churner == 0) {
+		for (;;) {
+			pid_t p = fork();
+			if (p == 0) {
+				if (own_userns())
+					unshare(CLONE_NEWNS);
+				_exit(0);
+			}
+			if (p > 0)
+				waitpid(p, NULL, 0);
+		}
+	}
+	int done = 0;
+	int other = 0;
+	for (int i = 0; i < rounds; i++) {
+		pid_t pid = fork();
+		if (pid == 0) {
+			if (!own_userns() || unshare(CLONE_NEWNS) != 0)
+				_exit(50);
+			pthread_t threads[3];
+			for (int t = 0; t < 3; t++)
+				pthread_create(&threads[t], NULL, walker, NULL);
+			int status = run_fs_child(CLONE_FS, "empty");
+			for (int k = 0; k < 50; k++)
+				getpid();
+			sStop = 1;
+			_exit(status == 0 ? 0 : 60);
+		}
+		int status;
+		waitpid(pid, &status, 0);
+		if ((WIFEXITED(status) && WEXITSTATUS(status) == 0)
+			|| (WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL)) {
+			done++;
+		} else if (other++ == 0)
+			printf("uaf: round %d status %#x\n", i, status);
+	}
+	kill(churner, SIGKILL);
+	waitpid(churner, NULL, 0);
+	printf("uaf %d\n", done);
+}
+
+
+/*!	Review of PR #109, finding 5 ("libc-chromens sticky"): /dev/shm is
+	mode 1777 and keeps its sticky bit's promise: a file of root's cannot
+	be unlinked or renamed by uid 65534, which can unlink its own. Needs
+	root: the program runs itself again with RENGUIN_ROOT=1 (Renguin's
+	"linux --root"); without root (a Linux host's user) it says so.
+*/
+static void
+part_sticky(char** argv)
+{
+	if (getuid() != 0 && getenv("RENGUIN_ROOT") == NULL) {
+		setenv("RENGUIN_ROOT", "1", 1);
+		execv("/proc/self/exe", argv);
+	}
+	if (getuid() != 0) {
+		printf("sticky: skipped (not root)\n");
+		return;
+	}
+	char path[64], other[64];
+	snprintf(path, sizeof(path), "/dev/shm/rg-sticky-%d", (int)getpid());
+	snprintf(other, sizeof(other), "/dev/shm/rg-sticky-%d-x", (int)getpid());
+	int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0644);
+	if (fd < 0) {
+		printf("sticky: create: %s\n", strerror(errno));
+		return;
+	}
+	close(fd);
+	pid_t pid = fork();
+	if (pid == 0) {
+		if (setresgid(65534, 65534, 65534) != 0
+			|| setresuid(65534, 65534, 65534) != 0) {
+			_exit(2);
+		}
+		int unlinked = unlink(path) == 0 ? 1 : errno == EPERM ? 0 : 3;
+		int renamed = rename(path, other) == 0 ? 1 : errno == EPERM ? 0 : 3;
+		// its own file it may remove
+		char mine[64];
+		snprintf(mine, sizeof(mine), "/dev/shm/rg-sticky-%d-own",
+			(int)getpid());
+		int own = close(open(mine, O_CREAT | O_EXCL | O_WRONLY, 0600)) == 0
+			&& unlink(mine) == 0 ? 0 : 1;
+		_exit(unlinked * 16 + renamed * 4 + own);
+	}
+	int status;
+	waitpid(pid, &status, 0);
+	bool there = access(path, F_OK) == 0;
+	unlink(path);
+	unlink(other);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || !there) {
+		printf("sticky: uid 65534: status %#x (16: unlinked root's file, "
+			"4: renamed it, 1: could not remove its own), still there %d\n",
+			status, there);
+		return;
+	}
+	printf("sticky\n");
+}
+
+
 //! The zygote: pid 1 in the new namespaces, after the exec.
 static int
 inner()
@@ -365,7 +691,18 @@ main(int argc, char** argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc > 1 && strcmp(argv[1], "--zygote") == 0)
 		return inner();
+	if (argc > 1 && strcmp(argv[1], "uaf") == 0) {
+		part_uaf(argc > 2 ? atoi(argv[2]) : 300);
+		return 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "sticky") == 0) {
+		part_sticky(argv);
+		return 0;
+	}
 	part_share();
+	part_leave();
+	part_cwd0111();
+	part_pivot();
 	part_fdinfo();
 	part_shm();
 	part_zygote("/proc/self/exe");
