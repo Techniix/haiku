@@ -1092,6 +1092,29 @@ run_chromium_usable()
 			start = end == std::string::npos ? output.size() : end;
 		}
 	}
+	// batch 17 (R6, re-review of PR #109): on any failure, every error
+	// line of all of Chromium's processes (its deliberate crashes on a
+	// failed CHECK name the file and line), and the download's server
+	if (output.find("RESULT done") == std::string::npos || !clean
+		|| video.empty() || fileVideo.empty()
+		|| output.find("download_http file=65536") == std::string::npos) {
+		std::string log = run(std::string(kRoot) + "/bin/busybox sh -c \"grep "
+			"-a -E 'FATAL|ERROR|Check failed|CRASHING|Received signal|"
+			"DCHECK|NOTREACHED|exited unexpectedly' /tmp/rg-chrome-use.err "
+			"| grep -v -E 'dbus|udev|angle_platform|egl_util|gl_display|"
+			"drm|file_io_posix|cpufreq' | cut -c 1-260 | tail -n 40\"");
+		size_t start = 0;
+		while (start < log.size()) {
+			size_t end = log.find('\n', start);
+			if (end == std::string::npos)
+				end = log.size();
+			if (end > start) {
+				printf("CE-INFO renguin chrome.usable.err: %s\n",
+					log.substr(start, end - start).c_str());
+			}
+			start = end + 1;
+		}
+	}
 	fflush(stdout);
 }
 
