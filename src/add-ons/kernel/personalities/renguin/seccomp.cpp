@@ -1265,6 +1265,47 @@ confined_at_least(const renguin_confinement& caller,
 }
 
 
+/*!	PR #103 review (finding 5): renguin_seccomp_may_trace() for a whole
+	tracer team, TRACEME's parent: each of its threads' confinements (and
+	its initial one) against each of \a target's. The callers hold
+	\a tracer's Team lock; both data locks are only tried (-1: try again).
+*/
+int
+renguin_seccomp_team_may_trace(Team* tracer, Team* target)
+{
+	renguin_team* tracerData = (renguin_team*)tracer->personality_data;
+	renguin_team* targetData = (renguin_team*)target->personality_data;
+	if (tracerData == NULL || targetData == NULL)
+		return 0;
+	if (mutex_trylock(&tracerData->lock) != B_OK)
+		return -1;
+	MutexLocker tracerLocker(tracerData->lock, true);
+	if (tracerData != targetData && mutex_trylock(&targetData->lock) != B_OK)
+		return -1;
+	MutexLocker targetLocker(tracerData != targetData ? &targetData->lock
+		: NULL, true);
+	const renguin_confinement* tracers[1 + 64];
+	int32 count = 0;
+	tracers[count++] = &tracerData->initial_confinement;
+	for (renguin_thread* thread = tracerData->threads;
+			thread != NULL && count < 1 + 64; thread = thread->next) {
+		tracers[count++] = &thread->confinement;
+	}
+	if (tracerData->threads != NULL && count == 1 + 64)
+		return 0;		// more threads than checked: fail closed
+	for (int32 i = 0; i < count; i++) {
+		if (!confined_at_least(*tracers[i], targetData->initial_confinement))
+			return 0;
+		for (renguin_thread* thread = targetData->threads; thread != NULL;
+				thread = thread->next) {
+			if (!confined_at_least(*tracers[i], thread->confinement))
+				return 0;
+		}
+	}
+	return 1;
+}
+
+
 /*!	R7 (security model section 5.1, "Filters"): whether the calling thread
 	may trace or reach team \a target. A thread with a seccomp mode only
 	reaches a team every thread of which (and its initial confinement, for

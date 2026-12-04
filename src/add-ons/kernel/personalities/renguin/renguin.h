@@ -430,6 +430,11 @@ int		renguin_seccomp_may_trace(Team* target);
 	// seccomp.cpp: the filter rule of the one check (security model 5.1)
 int64	renguin_ptrace_set_ptracer(int64 ptracer);
 void	renguin_ptrace_init();
+mutex*	renguin_exec_cred_lock(team_id team);
+	// PR #103 review: an exec's credentials against ATTACH and TRACEME
+int		renguin_seccomp_team_may_trace(Team* tracer, Team* target);
+	// seccomp.cpp: the filter rule for a whole tracer team (TRACEME's
+	// parent); 1 yes, 0 no, -1 try again (the data locks are only tried)
 void	renguin_ptrace_settings(bool restricted);
 bool	renguin_ptrace_restricted();
 bool	renguin_ptrace_is_tracer();

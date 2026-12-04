@@ -1280,7 +1280,19 @@ The conditions, in order:
   anyone with `PR_SET_PTRACER_ANY`, or the caller holds `CAP_SYS_PTRACE` over the target's user
   namespace. The switch "ptrace_restricted" (Renguin Manager, on by default) turns this off
   (scope 0); `/proc/sys/kernel/yama/ptrace_scope` shows it. Read modes are not limited by it.
-- **`PTRACE_TRACEME`** makes the parent the tracer, if the parent is a Linux team.
+- **`PTRACE_TRACEME`** makes the parent the tracer, if the parent is a Linux team, with the rules
+  above in reverse, the parent as the caller (Linux's `cap_ptrace_traceme()`, with Renga's own
+  rules): never a set-uid program; the parent of the same user on every ID of the team, and the
+  team dumpable, unless the parent has `CAP_SYS_PTRACE`; a filtered parent only of a team at least
+  as filtered.
+- **Exec against attach.** An exec holds its team's credentials lock (Linux's
+  `cred_guard_mutex`) from the decision whether the team is traced through the commit of its
+  credentials and data; `ATTACH`, `SEIZE` and `TRACEME` hold it around the check and the new
+  record. A set-uid program found traced after the commit is killed (belt and braces).
+- **Dumpability.** A team is not dumpable after an exec of a set-uid program, of a program its
+  user may not read (`would_dump()`), and after any change of its user or group IDs (`setuid()`,
+  `setresuid()`, `setgid()`, `setresgid()`; Linux's `commit_creds()`), until its next exec of a
+  plain program. `capset()` cannot raise the permitted set, so it never clears it.
 
 A Linux program runs as a normal user by default (the switch "linux_user"), with no capabilities;
 only `RENGUIN_ROOT=1` (`linux --root`, the root's `sudo`) gives `CAP_SYS_PTRACE`.
@@ -1314,13 +1326,24 @@ A traced team's `execve` ignores set-uid and set-gid bits (Linux's `LSM_UNSAFE_P
 at a time (`vm_wire_page_etc()` with `VM_WIRE_DEBUGGER`, `process_vm.cpp`), never through the
 caller's. This covers `PEEK*`/`POKE*`, `/proc/<pid>/mem` and `process_vm_*`.
 
+- **The image checked.** Every access names the exec generation of the target's address space
+  that its permission check was made for (taken before the check); the kernel bumps it at an
+  exec's point of no return and again once the new image, its credentials and its personality
+  are the team's, and `vm_wire_page_etc()` compares it under the address space lock. An
+  `/proc/<pid>/mem` descriptor opened before an exec (Mempodipper: a set-uid or native program)
+  and a `PEEK`/`POKE` or `process_vm_*` call racing an exec reach nothing of the new image
+  (`EIO`, `ESRCH` for `process_vm_*`).
+
 - **The kernel-only window.** The range of `Team::kernel_only_base` (PR #101, the scratch areas) is
   refused before any page is wired, and its areas (`B_KERNEL_AREA`) are refused again by
   `vm_wire_page_etc()`: `process_vm_*` `EFAULT`, `PEEK*`/`POKE*` and `/proc/<pid>/mem` `EIO`. These
   copies do not pass the caller's `user_memcpy()` guard, so the check is their own.
 - **Forced writes.** `POKE*` and `/proc/<pid>/mem` follow Linux's `FOLL_FORCE`: a write to a
   private mapping without write permission copies that page into the area's own cache
-  (copy-on-write) and leaves the area's protection, and the page's, as they were. A shared mapping,
+  (copy-on-write) and leaves the area's protection, and the page's, as they were. If the area's
+  cache is another area's source (a fork shares a read-only area's cache with the child), the
+  area first gets a private cache of its own, as `vm_set_area_protection()` does, so the write
+  never shows in the child. A shared mapping,
   or a file mapping with no private cache, is not written (`EIO`). `process_vm_writev` never forces
   (`EFAULT`). Nothing changes the protection of an area: Haiku's
   `BreakpointManager::WriteMemory()`, which makes the whole area writable while it copies, is not
@@ -1331,7 +1354,8 @@ caller's. This covers `PEEK*`/`POKE*`, `/proc/<pid>/mem` and `process_vm_*`.
 
 - The instruction pointer and the FS and GS bases must be user addresses (`EIO`); only user flags
   can be set; `cs` and `ss` show Linux's 64-bit selectors (`0x33`, `0x2b`) and cannot be changed.
-- `SETFPREGS` and `SETREGSET` go through the kernel's `x86_sanitize_user_fpu_state()`.
+- `SETFPREGS` and `SETREGSET` refuse MXCSR bits the CPU lacks (`EINVAL`, as Linux's
+  `xfpregs_set()`) and go through the kernel's `x86_sanitize_user_fpu_state()`.
 - The thread returns through IRET.
 
 **Native debuggers** keep using Haiku's debugger interface; a team with one installed cannot be
@@ -1353,8 +1377,17 @@ ptraced.
 | Hardware breakpoints and watchpoints (`u_debugreg`) | `DR0`-`DR3` and `DR6` are kept; enabling one in `DR7` is `EIO` | Not offered yet; gdb uses software breakpoints and watchpoints then |
 | `NT_X86_XSTATE` has every enabled component | x87, SSE and AVX (`xcr0` reported as such) | AVX-512 and later components are not converted from Haiku's compacted save area |
 | `PTRACE_EVENT_EXIT` also for deaths by signal | Only for `exit` and `exit_group` | Haiku ends such teams outside the personality |
-| `/proc/<pid>/mem` stays on the memory it was opened for | Follows the team across `execve` | Haiku keeps the team ID |
+| `SETREGS` takes a kernel instruction pointer (the tracee faults later) | `EIO` | IRET from ring 0 must not fault in the kernel |
+| `POKEUSER` of a kernel address into `DR0`-`DR3` is `EINVAL` | `EIO` | The debug registers are not offered (above) |
+| A program its user may execute but not read runs, not dumpable | Does not run | Haiku loads a program by reading it |
 | `PEEKSIGINFO`, `GETSIGMASK`, `SETSIGMASK`, `SECCOMP_GET_FILTER` | `EIO` | Not needed by gdb or strace yet |
+
+**Follow-ups (PR #103 review):** native `process_vm_readv()` on a Linux target does not yet
+honour its `PR_SET_DUMPABLE` (it needs a personality hook; native callers follow Haiku's rule,
+root or the same user); a signal the tracer injects is matched by its number only
+(`inject_signal`), so a second signal of the same number queued meanwhile passes without a stop;
+`SA_ONESHOT`'s reset happens before the signal-delivery-stop, so a suppressed one-shot signal
+still resets its handler.
 
 ## 6. Escape routes, and what closes each
 

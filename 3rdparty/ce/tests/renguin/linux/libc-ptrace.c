@@ -1433,8 +1433,14 @@ exec_pause_helper(const char* path)
 	}
 	close(fds[1]);
 	char byte = 0;
-	read(fds[0], &byte, 1);
+	ssize_t got = read(fds[0], &byte, 1);
 	close(fds[0]);
+	if (got != 1) {
+		// the program did not start
+		int status;
+		waitpid(pid, &status, 0);
+		return -1;
+	}
 	return pid;
 }
 
@@ -1808,6 +1814,10 @@ part_unreadable(void)
 		if (!copy_self(path, (uid_t)-1, 0111))
 			_exit(91);
 		pid_t child = exec_pause_helper(path);
+		if (child < 0) {
+			unlink(path);
+			_exit(3);
+		}
 		long result = ptl(PT_SEIZE, child, 0, 0);
 		kill_and_reap(child);
 		unlink(path);
@@ -1815,6 +1825,11 @@ part_unreadable(void)
 	}
 	int status;
 	wait_for(worker, &status, 0);
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 3) {
+		// Haiku loads a program through a read: a --x one does not run
+		end_unchecked("a --x program does not run here");
+		return;
+	}
 	expect(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0,
 		"SEIZE of a --x program's process (1: allowed)");
 	end();

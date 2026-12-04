@@ -15,7 +15,8 @@
  * does so. Memory goes through the target team's address space
  * (vm_team_memory_access(), src/system/kernel/vm/process_vm.cpp), never
  * through the tracer's, and never reaches an area the kernel keeps for
- * itself (B_KERNEL_AREA: the scratch areas).
+ * itself (B_KERNEL_AREA: the scratch areas). Every access names the image
+ * (exec generation) its permission check was for.
  *
  * Stops (Linux's names):
  *  - signal-delivery-stop: the kernel's signal_delivery hook
@@ -71,6 +72,7 @@
 #include <thread.h>
 #include <util/AutoLock.h>
 #include <util/ThreadAutoLock.h>
+#include <vm/vm.h>
 
 
 // requests
@@ -246,9 +248,29 @@ struct ptracer_grant {
 
 static mutex sLock = MUTEX_INITIALIZER("renguin ptrace");
 static ConditionVariable sDetached;	// a record left by PTRACE_DETACH went
+
+// PR #103 review (finding 3), Linux's cred_guard_mutex: an exec holds its
+// team's lock from the decision whether the team is traced through the
+// commit of its credentials and data; ATTACH, SEIZE and TRACEME hold the
+// target's around the check and the record. Striped by team ID (the lock
+// must outlive the team's data, which an exec replaces).
+static const int32 kCredLocks = 32;
+static mutex sCredLocks[kCredLocks];
 static tracee* sTracees;
 static ptracer_grant* sGrants;
 static int32 sTraceeCount;		// records of any kind: the hooks' fast path
+
+// PR #103 review (finding 9): the thread IDs that have a record, so that a
+// Linux system call of a thread that is not traced takes no lock while some
+// other thread is. Open addressing; written under sLock, read without it.
+// 0 is a free slot, -1 a freed one. Past kTracedFill IDs the set is not
+// kept any more (sTracedOverflow): every hook then takes the lock, until
+// the last record goes.
+static const int32 kTracedSlots = 512;
+static const int32 kTracedFill = 384;
+static int32 sTracedTids[kTracedSlots];
+static int32 sTracedUsed;
+static int32 sTracedOverflow;
 static bool sRestricted = true;	// Yama's ptrace_scope 1 (switch
 								// "ptrace_restricted"); 0 when off
 
@@ -270,6 +292,77 @@ ptrace_log(const char* format, ...)
 
 
 // #pragma mark - records
+
+
+static inline uint32
+traced_slot(thread_id tid)
+{
+	return ((uint32)tid * 2654435761u) % kTracedSlots;
+}
+
+
+//! Whether \a tid may have a record (false: certainly none). No lock.
+static bool
+maybe_traced(thread_id tid)
+{
+	if (atomic_get(&sTraceeCount) == 0)
+		return false;
+	if (atomic_get(&sTracedOverflow) != 0)
+		return true;
+	uint32 slot = traced_slot(tid);
+	for (int32 i = 0; i < kTracedSlots; i++) {
+		int32 value = atomic_get(&sTracedTids[slot]);
+		if (value == tid)
+			return true;
+		if (value == 0)
+			return false;
+		slot = (slot + 1) % kTracedSlots;
+	}
+	return true;
+}
+
+
+static void
+traced_add_locked(thread_id tid)
+{
+	if (sTracedOverflow != 0)
+		return;
+	uint32 slot = traced_slot(tid);
+	int32 freed = -1;
+	for (int32 i = 0; i < kTracedSlots; i++) {
+		int32 value = sTracedTids[slot];
+		if (value == tid)
+			return;
+		if (value == -1 && freed < 0)
+			freed = slot;
+		if (value == 0)
+			break;
+		slot = (slot + 1) % kTracedSlots;
+	}
+	if (sTracedUsed >= kTracedFill) {
+		atomic_set(&sTracedOverflow, 1);
+		return;
+	}
+	atomic_set(&sTracedTids[freed >= 0 ? freed : slot], tid);
+	sTracedUsed++;
+}
+
+
+static void
+traced_remove_locked(thread_id tid)
+{
+	uint32 slot = traced_slot(tid);
+	for (int32 i = 0; i < kTracedSlots; i++) {
+		int32 value = sTracedTids[slot];
+		if (value == tid) {
+			atomic_set(&sTracedTids[slot], -1);
+			return;
+		}
+		if (value == 0)
+			return;
+		slot = (slot + 1) % kTracedSlots;
+	}
+}
 
 
 static tracee*
@@ -301,6 +394,7 @@ create_locked(thread_id tid, team_id team, team_id tracer, uint32 options,
 	t->next = sTracees;
 	sTracees = t;
 	atomic_add(&sTraceeCount, 1);
+	traced_add_locked(tid);
 	return t;
 }
 
@@ -314,8 +408,20 @@ remove_locked(tracee* t)
 	if (*link == NULL)
 		return;
 	*link = t->next;
-	atomic_add(&sTraceeCount, -1);
+	thread_id tid = t->tid;
 	free(t);
+	if (atomic_add(&sTraceeCount, -1) == 1) {
+		// the last record: the set starts over
+		memset(sTracedTids, 0, sizeof(sTracedTids));
+		sTracedUsed = 0;
+		atomic_set(&sTracedOverflow, 0);
+		return;
+	}
+	for (tracee* other = sTracees; other != NULL; other = other->next) {
+		if (other->tid == tid)
+			return;
+	}
+	traced_remove_locked(tid);
 }
 
 
@@ -528,7 +634,7 @@ event_stop(int event, uint64 message, bool messageIsPid)
 static int64
 current_options()
 {
-	if (atomic_get(&sTraceeCount) == 0)
+	if (!maybe_traced(thread_get_current_thread_id()))
 		return -1;
 	MutexLocker locker(sLock);
 	tracee* t = find_locked(thread_get_current_thread_id());
@@ -549,7 +655,7 @@ bool
 renguin_ptrace_signal_delivery(Thread* thread, const siginfo_t* info,
 	const struct sigaction* handler)
 {
-	if (atomic_get(&sTraceeCount) == 0)
+	if (!maybe_traced(thread->id))
 		return true;
 
 	int haikuSignal = info->si_signo;
@@ -690,7 +796,7 @@ renguin_ptrace_signal_delivery(Thread* thread, const siginfo_t* info,
 bool
 renguin_ptrace_syscall_entry(iframe* frame)
 {
-	if (atomic_get(&sTraceeCount) == 0)
+	if (!maybe_traced(thread_get_current_thread_id()))
 		return true;
 	Thread* thread = thread_get_current_thread();
 	uint32 options;
@@ -724,7 +830,7 @@ renguin_ptrace_syscall_entry(iframe* frame)
 void
 renguin_ptrace_syscall_exit(iframe* frame)
 {
-	if (atomic_get(&sTraceeCount) == 0)
+	if (!maybe_traced(thread_get_current_thread_id()))
 		return;
 	Thread* thread = thread_get_current_thread();
 	int32 event;
@@ -884,7 +990,7 @@ renguin_ptrace_new_child(thread_id child, team_id childTeam, uint64 cloneFlags,
 void
 renguin_ptrace_thread_starting(Thread* thread)
 {
-	if (atomic_get(&sTraceeCount) == 0)
+	if (!maybe_traced(thread->id))
 		return;
 	int32 interrupt;
 	{
@@ -959,7 +1065,7 @@ renguin_ptrace_team_traced(team_id team)
 void
 renguin_ptrace_thread_exit(Thread* thread, int exitCode)
 {
-	if (atomic_get(&sTraceeCount) == 0)
+	if (!maybe_traced(thread->id))
 		return;
 	if (thread == thread->team->main_thread)
 		return;		// the team's end reports it (renguin_ptrace_team_gone())
@@ -1015,10 +1121,16 @@ renguin_ptrace_team_gone(Team* team, bool dying, bool neverStarted)
 			status = LX_SIGKILL;
 	}
 
-	team_id kill[16];
+	// (in rounds of up to kBatch: a round that fills its lists stops and
+	// the next one goes on where it left off; PR #103 review, finding 7)
+	const int32 kBatch = 32;
+	bool more = true;
+	while (more) {
+	more = false;
+	team_id kill[kBatch];
 	int32 killCount = 0;
-	team_id notify[16];
-	thread_id notifyThread[16];
+	team_id notify[kBatch];
+	thread_id notifyThread[kBatch];
 	int32 notifyCount = 0;
 	{
 		MutexLocker locker(sLock);
@@ -1032,6 +1144,10 @@ renguin_ptrace_team_gone(Team* team, bool dying, bool neverStarted)
 		}
 		for (tracee* t = sTracees; t != NULL;) {
 			tracee* next = t->next;
+			if (notifyCount == kBatch || killCount == kBatch) {
+				more = true;
+				break;
+			}
 			if (t->team == team->id && t->state != STATE_DEAD) {
 				if (!dying || (t->tracer_is_parent && t->tid == team->id)
 					|| t->state == STATE_STOPPED
@@ -1051,17 +1167,14 @@ renguin_ptrace_team_gone(Team* team, bool dying, bool neverStarted)
 					t->state = STATE_DEAD;
 					t->status = status;
 					t->reported = false;
-					if (notifyCount < 16) {
-						notify[notifyCount] = t->tracer;
-						notifyThread[notifyCount++] = t->tid;
-					}
+					notify[notifyCount] = t->tracer;
+					notifyThread[notifyCount++] = t->tid;
 				}
 			} else if (t->tracer == team->id) {
 				if (t->state == STATE_DEAD)
 					remove_locked(t);
 				else {
-					if (dying && (t->options & PT_O_EXITKILL) != 0
-						&& killCount < 16)
+					if (dying && (t->options & PT_O_EXITKILL) != 0)
 						kill[killCount++] = t->team;
 					if (t->state == STATE_STOPPED
 						|| t->resume != RESUME_NONE) {
@@ -1080,6 +1193,7 @@ renguin_ptrace_team_gone(Team* team, bool dying, bool neverStarted)
 	for (int32 i = 0; i < killCount; i++) {
 		Signal signal(SIGKILL, SI_USER, B_OK, team->id);
 		send_signal_to_team_id(kill[i], signal, 0);
+	}
 	}
 }
 
@@ -1283,6 +1397,15 @@ void
 renguin_ptrace_init()
 {
 	sDetached.Init(&sDetached, "ptrace detach");
+	for (int32 i = 0; i < kCredLocks; i++)
+		mutex_init(&sCredLocks[i], "renguin exec credentials");
+}
+
+
+mutex*
+renguin_exec_cred_lock(team_id team)
+{
+	return &sCredLocks[(uint32)team % kCredLocks];
 }
 
 
@@ -1479,6 +1602,24 @@ get_fpregs(tracee* t, uint8* out)
 }
 
 
+extern arch_thread gInitialState;
+
+
+//! Linux's xfpregs_set(): MXCSR bits the CPU lacks are EINVAL
+static bool
+valid_mxcsr(const uint8* fxsave)
+{
+	uint32 mask;
+	memcpy(&mask, (const uint8*)gInitialState.user_fpu_state + 28,
+		sizeof(mask));
+	if (mask == 0)
+		mask = 0xffbf;
+	uint32 mxcsr;
+	memcpy(&mxcsr, fxsave + 24, sizeof(mxcsr));
+	return (mxcsr & ~mask) == 0;
+}
+
+
 static void
 set_fpregs(tracee* t, const uint8* in)
 {
@@ -1591,6 +1732,51 @@ traceme()
 	BReference<Team> reference(parentTeam, true);
 	if (!renguin_is_linux_team(parentTeam))
 		return -LX_EPERM;		// a native parent cannot trace
+
+	// PR #103 review (finding 5): the attach rules in reverse, the parent
+	// as the tracer (Linux's cap_ptrace_traceme(), with Renga's own rules):
+	// never a set-uid program; the parent of the same user on every one of
+	// this team's IDs, and this team dumpable, unless the parent has
+	// CAP_SYS_PTRACE (root in the first user namespace); a filtered parent
+	// only of a team at least as filtered
+	MutexLocker credLocker(renguin_exec_cred_lock(team->id));
+	{
+		renguin_team* data = (renguin_team*)team->personality_data;
+		if (data == NULL || data->secure_exec)
+			return -LX_EPERM;
+		uint32 uid, gid;
+		bool parentCapable;
+		for (int attempt = 0;; attempt++) {
+			TeamLocker parentLocker(parentTeam);
+			renguin_team* parentData
+				= (renguin_team*)parentTeam->personality_data;
+			if (parentData == NULL)
+				return -LX_EPERM;
+			uid = parentTeam->real_uid;
+			gid = parentTeam->real_gid;
+			parentCapable = !parentData->as_user
+				&& parentTeam->effective_uid == 0
+				&& parentData->userns == NULL && data->userns == NULL;
+			int filters = renguin_seccomp_team_may_trace(parentTeam, team);
+			if (filters == 0)
+				return -LX_EPERM;
+			if (filters > 0)
+				break;
+			parentLocker.Unlock();
+			if (attempt >= 1000)
+				return -LX_EAGAIN_;
+			snooze(1000);
+		}
+		bool sameIDs;
+		{
+			TeamLocker teamLocker(team);
+			sameIDs = team->real_uid == uid && team->effective_uid == uid
+				&& team->saved_set_uid == uid && team->real_gid == gid
+				&& team->effective_gid == gid && team->saved_set_gid == gid;
+		}
+		if ((!sameIDs || data->not_dumpable) && !parentCapable)
+			return -LX_EPERM;
+	}
 	MutexLocker locker(sLock);
 	if (find_locked(thread->id) != NULL)
 		return -LX_EPERM;
@@ -1614,6 +1800,8 @@ attach(thread_id tid, bool seize, uint64 addr, uint64 data)
 	Team* caller = thread_get_current_thread()->team;
 	if (targetTeam == caller->id)
 		return -LX_EPERM;		// the caller's own thread group
+	// not while the target executes a program (its credentials change)
+	MutexLocker credLocker(renguin_exec_cred_lock(targetTeam));
 	int64 allowed = renguin_ptrace_may_access(targetTeam,
 		RENGUIN_PTRACE_MODE_ATTACH | RENGUIN_PTRACE_MODE_REALCREDS);
 	if (allowed != 0)
@@ -1830,10 +2018,20 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 					return -LX_ESRCH;
 				team = t->team;
 			}
+			// PR #103 review (finding 2): the image of the stopped tracee,
+			// taken before the stop is checked again; an exec since ends
+			// the access
+			int32 generation = vm_team_exec_generation(team);
+			{
+				MutexLocker locker(sLock);
+				tracee* t = caller_tracee_locked(tid, true);
+				if (t == NULL || t->team != team || generation < 0)
+					return -LX_ESRCH;
+			}
 			bool poke = request == PT_POKETEXT || request == PT_POKEDATA;
 			uint64 word = poke ? data : 0;
 			size_t done;
-			if (vm_team_memory_access(team, (addr_t)addr, &word,
+			if (vm_team_memory_access(team, generation, (addr_t)addr, &word,
 					sizeof(word), poke, true, &done) != B_OK) {
 				return -LX_EIO;
 			}
@@ -1917,6 +2115,8 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 			uint8 fpregs[kFXSaveSize];
 			if (renguin_copy_in(fpregs, data, sizeof(fpregs)) != B_OK)
 				return -LX_EFAULT;
+			if (!valid_mxcsr(fpregs))
+				return -LX_EINVAL;
 			MutexLocker locker(sLock);
 			tracee* t = caller_tracee_locked(tid, true);
 			if (t == NULL)
@@ -1973,6 +2173,8 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 					get_fpregs(t, fpregs);
 					if (set) {
 						memcpy(fpregs, buffer, size);
+						if (!valid_mxcsr(fpregs))
+							return -LX_EINVAL;
 						set_fpregs(t, fpregs);
 					} else
 						memcpy(buffer, fpregs, size);
@@ -1981,6 +2183,8 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 					get_xstate(t, xstate);
 					if (set) {
 						memcpy(xstate, buffer, size);
+						if (!valid_mxcsr(xstate))
+							return -LX_EINVAL;
 						set_xstate(t, xstate, xstate_size());
 					} else
 						memcpy(buffer, xstate, size);
@@ -2218,12 +2422,17 @@ renguin_sys_process_vm(int64 pid, uint64 localVectors, uint64 localCount,
 	team_id team = thread->team->id;
 	thread->ReleaseReference();
 
+	// PR #103 review (finding 2): the image the check is for, taken before
+	// it; an exec since ends the transfer
+	int32 generation = vm_team_exec_generation(team);
+	if (generation < 0)
+		return -LX_ESRCH;
 	result = renguin_ptrace_may_access(team, RENGUIN_PTRACE_MODE_ATTACH
 		| RENGUIN_PTRACE_MODE_REALCREDS);
 	if (result != 0)
 		return result;
-	ssize_t transferred = process_vm_transfer(team, local, localCount,
-		remote, remoteCount, write);
+	ssize_t transferred = process_vm_transfer(team, generation, local,
+		localCount, remote, remoteCount, write);
 	if (transferred == B_BAD_TEAM_ID)
 		return -LX_ESRCH;
 	return renguin_encode(transferred);
@@ -2235,6 +2444,7 @@ renguin_sys_process_vm(int64 pid, uint64 localVectors, uint64 localCount,
 
 struct mem_cookie {
 	team_id		team;
+	int32		generation;		// the image it was opened for
 	off_t		position;
 	mutex		lock;
 };
@@ -2285,11 +2495,11 @@ mem_io(struct file_descriptor* descriptor, off_t pos, void* buffer,
 				localFault = true;
 				break;
 			}
-			status = vm_team_memory_access(cookie->team, address, bounce,
-				chunk, true, true, &done);
+			status = vm_team_memory_access(cookie->team, cookie->generation,
+				address, bounce, chunk, true, true, &done);
 		} else {
-			status = vm_team_memory_access(cookie->team, address, bounce,
-				chunk, false, true, &done);
+			status = vm_team_memory_access(cookie->team, cookie->generation,
+				address, bounce, chunk, false, true, &done);
 			if (status == B_OK && user_memcpy((uint8*)buffer + total,
 					bounce, chunk) != B_OK) {
 				status = B_BAD_ADDRESS;
@@ -2394,6 +2604,12 @@ static struct fd_ops sMemOps = {
 int64
 renguin_ptrace_mem_open(team_id team, uint64 linuxFlags)
 {
+	// PR #103 review (finding 1): the descriptor is for the image it was
+	// opened for, not the team: after an exec (a set-uid or native program
+	// included: Mempodipper) every access is EIO. Taken before the check.
+	int32 generation = vm_team_exec_generation(team);
+	if (generation < 0)
+		return -LX_ENOENT;
 	int64 allowed = renguin_ptrace_may_access(team,
 		RENGUIN_PTRACE_MODE_ATTACH | RENGUIN_PTRACE_MODE_FSCREDS);
 	if (allowed != 0)
@@ -2403,6 +2619,7 @@ renguin_ptrace_mem_open(team_id team, uint64 linuxFlags)
 	if (cookie == NULL)
 		return -LX_ENOMEM;
 	cookie->team = team;
+	cookie->generation = generation;
 	mutex_init(&cookie->lock, "renguin /proc mem");
 
 	file_descriptor* descriptor = alloc_fd();
