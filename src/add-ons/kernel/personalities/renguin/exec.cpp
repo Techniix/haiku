@@ -112,6 +112,8 @@ struct renguin_fork_request {
 		// R3a: clone(CLONE_NEWNS)'s new mount namespace, or NULL
 	struct renguin_pidns* pidns;
 		// R4: clone(CLONE_NEWPID)'s new PID namespace, or NULL
+	struct renguin_pid_reservation* reservation;
+		// R4 review: the numbers renguin_pidns_fork_check() set aside
 };
 
 
@@ -183,15 +185,10 @@ renguin_team_forked(Team* parent, Team* child)
 			data->initial_confinement.namespaced = true;
 
 		// R4: and its PID namespace: its parent's pid_for_children, or the
-		// one clone(CLONE_NEWPID) made, where it gets its numbers now
-		if (renguin_pidns_forked(parent, child, data, parentData,
-				request != NULL ? request->pidns : NULL) != B_OK) {
-			renguin_mntns_team_gone(child->id);
-			renguin_userns_team_gone(child->id);
-			renguin_confinement_put(&data->initial_confinement);
-			free(data);
-			return B_NO_MEMORY;
-		}
+		// one clone(CLONE_NEWPID) made, where it takes the numbers
+		// renguin_pidns_fork_check() set aside (cannot fail)
+		renguin_pidns_forked(parent, child, data,
+			request != NULL ? request->reservation : NULL);
 	}
 
 	// Area and image IDs differ in the child. The heap area is at the same
@@ -378,9 +375,16 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 
 	// R4: no team is made in a namespace whose pid 1 has exited (checked
 	// here: a fork hook that fails would leave the half-made team behind)
-	int64 forkCheck = renguin_pidns_fork_check(newPidNamespace);
+	// R4 review: the numbers are set aside now, so that the fork hook only
+	// fills them in; what it does not take is given back below
+	renguin_pid_reservation reservation;
+	int64 forkCheck = renguin_pidns_fork_check(newPidNamespace, &reservation);
 	if (forkCheck != 0)
 		return forkCheck;
+	struct ReservationReleaser {
+		renguin_pid_reservation* reservation;
+		~ReservationReleaser() { renguin_pidns_release(reservation); }
+	} reservationReleaser = { &reservation };
 
 	// R4: CLONE_PIDFD's address must take an int before the child exists,
 	// as Linux copies the descriptor out before the child can run
@@ -396,10 +400,11 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	// (arch_store_fork_frame()). Give it the new stack, if any, and tell the
 	// fork hook what was asked for.
 	renguin_fork_request request = { cloneFlags, childTid, newNamespace,
-		newMountNamespace, newPidNamespace };
+		newMountNamespace, newPidNamespace, &reservation };
 	renguin_thread* threadData = NULL;
 	if ((cloneFlags & (LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID
-			| LX_CLONE_NEWUSER | LX_CLONE_NEWNS | LX_CLONE_NEWPID)) != 0) {
+			| LX_CLONE_NEWUSER | LX_CLONE_NEWNS | LX_CLONE_NEWPID)) != 0
+		|| reservation.ns != NULL) {
 		threadData = renguin_current_thread_data(true);
 		if (threadData == NULL)
 			return -LX_ENOMEM;

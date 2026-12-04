@@ -1253,7 +1253,7 @@ fcntl_lock(int fd, int haikuCommand, uint64 arg)
 		linuxLock.l_whence = lock.l_whence;
 		linuxLock.l_start = lock.l_start;
 		linuxLock.l_len = lock.l_len;
-		linuxLock.l_pid = lock.l_pid;
+		linuxLock.l_pid = renguin_pid_view(lock.l_pid);	// R4 review
 		if (renguin_copy_out(arg, &linuxLock, sizeof(linuxLock)) != B_OK)
 			return -LX_EFAULT;
 	}

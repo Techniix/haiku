@@ -791,6 +791,12 @@ queue_signal(int32 tgid, int32 tid, uint64 signal, uint64 info)
 	if (haikuSignal == 0)
 		return -LX_EINVAL;
 
+	// R4 review, findings 3 and 10: pid 1's protection (the pid was
+	// translated by syscall.cpp), and no native target for a confined team
+	int64 check = renguin_signal_target_check((team_id)tgid, (int)signal);
+	if (check != 0)
+		return check == 1 ? 0 : check;
+
 	// Negative codes travel unchanged (signal.cpp hands them back to Linux
 	// as they are); non-negative ones only come from the process itself and
 	// are delivered as SI_USER.

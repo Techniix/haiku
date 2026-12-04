@@ -786,7 +786,7 @@ renguin_sys_unshare(uint64 flags)
 	// R4: a second CLONE_NEWPID before the first namespace's pid 1 exists
 	// is EINVAL (copy_pid_ns()), checked first so that a refused call
 	// changes nothing
-	if ((flags & LX_CLONE_NEWPID) != 0 && data->pidns_children != data->pidns)
+	if ((flags & LX_CLONE_NEWPID) != 0 && !renguin_pidns_children_own())
 		return -LX_EINVAL;
 
 	// R3a: CLONE_NEWNS needs CAP_SYS_ADMIN in the caller's user namespace;
@@ -1536,12 +1536,23 @@ renguin_sys_setns(int fd, int type)
 		renguin_pidns* target = renguin_pidns_acquire(handle->pidns);
 		put_fd(descriptor);
 		renguin_team* data = renguin_current_team();
+		Thread* thread = thread_get_current_thread();
 		int64 result = 0;
 		if (type != 0 && type != LX_CLONE_NEWPID)
 			result = -LX_EINVAL;
 		else if (data == NULL)
 			result = -LX_EINVAL;
-		else if (!renguin_userns_capable(LX_CAP_SYS_ADMIN,
+		else {
+			// R4 review, finding 1: from a single-threaded team only, as
+			// for a user namespace (a deviation: Linux allows it), so that
+			// no other thread forks while pid_for_children changes
+			MutexLocker locker(data->lock);
+			if (!renguin_team_single_threaded_locked(thread->team, data))
+				result = -LX_EINVAL;
+		}
+		if (result != 0) {
+			// refused above
+		} else if (!renguin_userns_capable(LX_CAP_SYS_ADMIN,
 				renguin_pidns_owner(target))
 			|| !renguin_userns_capable(LX_CAP_SYS_ADMIN, data->userns)) {
 			result = -LX_EPERM;

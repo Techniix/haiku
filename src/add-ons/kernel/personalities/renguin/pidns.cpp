@@ -67,7 +67,10 @@ static const int32 kMaxLevel = 32;				// MAX_PID_NS_LEVEL
 static const int32 kMaxNamespaces = 16384;		// as user namespaces
 static const int32 kMaxNamespacesPerOwner = 1024;
 static const int32 kPidMax = 4194304;			// PID_MAX_LIMIT
-static const int32 kMaxEntries = 32768;			// pid_max's default
+static const int32 kMaxEntries = 4096;
+	// numbers per namespace, threads included (R4 review: Linux's limit is
+	// pid_max for all namespaces together; Renguin's tables are lists)
+static const team_id kInitReserved = -2;	// pid 1's fork is under way
 static const uint32 kInitInode = 0xeffffffc;	// PROC_PID_INIT_INO
 static const uint32 kFirstInode = 0xe0000000;	// below the mount
 static const uint32 kLastInode = 0xe7ffffff;	// namespaces' range
@@ -85,7 +88,13 @@ struct pid_entry {
 	team_id		parent;		// teams: who waits for it (-1: nobody)
 	bool		is_team;
 	bool		dead;		// teams: exited, not waited for yet
+	bool		reserved;	// R4 review: a fork's number, its team not made
+							// yet (renguin_pidns_fork_check())
+	bool		started;	// teams: their main thread ran (a fork that
+							// failed after the hook never starts one)
 };
+
+
 
 struct renguin_pidns {
 	int32			refs;
@@ -356,6 +365,8 @@ add_entry_locked(renguin_pidns* ns, int32 host, team_id team, team_id parent,
 	entry->parent = parent;
 	entry->is_team = isTeam;
 	entry->dead = false;
+	entry->reserved = false;
+	entry->started = false;
 	entry->next = ns->entries;
 	ns->entries = entry;
 	ns->count++;
@@ -455,6 +466,45 @@ set_member(team_id team, renguin_pidns* ns, renguin_pidns* children)
 }
 
 
+/*!	R4 review, finding 1: the calling team's pid_for_children becomes
+	\a children, if it is \a expected now (else false), in the membership
+	and in the team's data together, under sLock, which every reader of
+	pid_for_children holds; the old reference is put after the swap.
+*/
+static status_t
+swap_children(renguin_team* data, team_id team, renguin_pidns* expected,
+	renguin_pidns* children, bool* _swapped)
+{
+	*_swapped = false;
+	pidns_member* fresh = (pidns_member*)malloc(sizeof(pidns_member));
+	if (fresh == NULL)
+		return B_NO_MEMORY;
+	renguin_pidns* old = NULL;
+	{
+		MutexLocker locker(sLock);
+		if (data->pidns_children != expected)
+			return free(fresh), B_OK;
+		pidns_member* member = member_locked(team);
+		if (member == NULL) {
+			member = fresh;
+			fresh = NULL;
+			member->team = team;
+			member->ns = acquire(data->pidns);
+			member->children = NULL;
+			member->next = sMembers;
+			sMembers = member;
+		}
+		old = member->children;
+		member->children = acquire(children);
+		data->pidns_children = children;
+		*_swapped = true;
+	}
+	free(fresh);
+	renguin_pidns_put(old);
+	return B_OK;
+}
+
+
 void
 renguin_pidns_init()
 {
@@ -469,6 +519,18 @@ current_ns()
 		return NULL;
 	renguin_team* data = renguin_current_team();
 	return data != NULL ? data->pidns : NULL;
+}
+
+
+//! unshare(CLONE_NEWPID) is EINVAL once pid_for_children is another
+bool
+renguin_pidns_children_own()
+{
+	renguin_team* data = renguin_current_team();
+	if (data == NULL)
+		return true;
+	MutexLocker locker(sLock);
+	return data->pidns_children == data->pidns;
 }
 
 
@@ -554,7 +616,7 @@ renguin_pid_host(int32 local)
 		return -1;
 	MutexLocker locker(sLock);
 	pid_entry* entry = find_local_locked(ns, local);
-	return entry != NULL ? entry->host : -1;
+	return entry != NULL && !entry->reserved ? entry->host : -1;
 }
 
 
@@ -615,17 +677,25 @@ renguin_pidns_create_for_clone(renguin_userns* owner, renguin_pidns** _ns)
 	renguin_team* data = renguin_current_team();
 	if (data == NULL)
 		return -LX_EINVAL;
-	if (data->pidns_children != data->pidns)
-		return -LX_EINVAL;
-	if (!renguin_userns_capable(LX_CAP_SYS_ADMIN, owner))
-		return -LX_EPERM;
-	return create_ns(data->pidns, owner, _ns);
+	renguin_pidns* parent;
+	{
+		MutexLocker locker(sLock);
+		if (data->pidns_children != data->pidns)
+			return -LX_EINVAL;
+		parent = acquire(data->pidns);
+	}
+	int64 result = -LX_EPERM;
+	if (renguin_userns_capable(LX_CAP_SYS_ADMIN, owner))
+		result = create_ns(parent, owner, _ns);
+	renguin_pidns_put(parent);
+	return result;
 }
 
 
 /*!	unshare(CLONE_NEWPID): the caller's later children are made in a new
-	namespace below its own, whose first child is pid 1. \a newUserNamespace:
-	the same call made a user namespace, which then owns it.
+	namespace below its own, whose first child is pid 1. EINVAL if its
+	pid_for_children is already another (also when another thread of the
+	team made one in between).
 */
 int64
 renguin_pidns_unshare()
@@ -633,83 +703,179 @@ renguin_pidns_unshare()
 	renguin_team* data = renguin_current_team();
 	if (data == NULL)
 		return -LX_EINVAL;
-	if (data->pidns_children != data->pidns)
-		return -LX_EINVAL;
+	{
+		MutexLocker locker(sLock);
+		if (data->pidns_children != data->pidns)
+			return -LX_EINVAL;
+	}
 	if (!renguin_userns_capable(LX_CAP_SYS_ADMIN, data->userns))
 		return -LX_EPERM;
 	renguin_pidns* ns;
 	int64 result = create_ns(data->pidns, data->userns, &ns);
 	if (result != 0)
 		return result;
-	team_id team = thread_get_current_thread()->team->id;
-	status_t status = set_member(team, data->pidns, ns);
+	bool swapped;
+	status_t status = swap_children(data,
+		thread_get_current_thread()->team->id, data->pidns, ns, &swapped);
 	renguin_pidns_put(ns);
 	if (status != B_OK)
 		return -LX_ENOMEM;
-	MutexLocker locker(data->lock);
-	data->pidns_children = ns;
+	return swapped ? 0 : -LX_EINVAL;
+}
+
+
+//! Gives back what renguin_pidns_fork_check() set aside and the hook did
+//! not take (the fork failed before it)
+void
+renguin_pidns_release(renguin_pid_reservation* reservation)
+{
+	if (reservation == NULL || reservation->ns == NULL)
+		return;
+	{
+		MutexLocker locker(sLock);
+		renguin_pidns* level = reservation->ns;
+		for (int32 i = 0; i < reservation->levels && level != NULL;
+				i++, level = level->parent) {
+			pid_entry* entry = reservation->entries[i];
+			if (entry == NULL)
+				continue;
+			for (pid_entry** link = &level->entries; *link != NULL;
+					link = &(*link)->next) {
+				if (*link == entry) {
+					*link = entry->next;
+					level->count--;
+					free(entry);
+					break;
+				}
+			}
+			reservation->entries[i] = NULL;
+		}
+		// Linux's PIDNS_ADDING stays: the next fork may be pid 1 again
+		if (reservation->is_init && reservation->ns->init == kInitReserved)
+			reservation->ns->init = -1;
+	}
+	free(reservation->member);
+	reservation->member = NULL;
+	renguin_pidns_put(reservation->ns);
+	reservation->ns = NULL;
+}
+
+
+/*!	Before a fork (in the parent), R4 review findings 4 and 11: the child
+	will be made in \a newNS (clone(CLONE_NEWPID)) or the caller's
+	pid_for_children. Refused with ENOMEM if pid 1 of that namespace, or of
+	any above it, has exited (Linux's alloc_pid() without PIDNS_ADDING),
+	EAGAIN if a level is full, EINTR if the caller is being killed (a fatal
+	signal pending: Linux's copy_process()). Otherwise a number is set
+	aside at every level, and the membership entry, so that the fork hook
+	only fills them in; renguin_pidns_release() gives back what it did not
+	take.
+*/
+int64
+renguin_pidns_fork_check(renguin_pidns* newNS,
+	renguin_pid_reservation* reservation)
+{
+	memset(reservation, 0, sizeof(*reservation));
+	if (newNS == NULL && atomic_get(&sNamespaceCount) == 0)
+		return 0;
+	renguin_team* data = renguin_current_team();
+	if (data == NULL)
+		return 0;
+	Thread* thread = thread_get_current_thread();
+	if ((thread->AllPendingSignals() & SIGNAL_TO_MASK(SIGKILL)) != 0)
+		return -LX_EINTR;
+
+	pidns_member* member = (pidns_member*)malloc(sizeof(pidns_member));
+	if (member == NULL)
+		return -LX_ENOMEM;
+	MutexLocker locker(sLock);
+	renguin_pidns* ns = newNS != NULL ? newNS : data->pidns_children;
+	if (ns == NULL) {
+		locker.Unlock();
+		free(member);
+		return 0;
+	}
+	int32 levels = 0;
+	for (renguin_pidns* level = ns; level != NULL; level = level->parent) {
+		if (level->init_gone) {
+			locker.Unlock();
+			free(member);
+			return -LX_ENOMEM;
+		}
+		if (level->count >= kMaxEntries) {
+			locker.Unlock();
+			free(member);
+			return -LX_EAGAIN;
+		}
+		levels++;
+	}
+	reservation->ns = acquire(ns);
+	reservation->member = member;
+	reservation->levels = levels;
+	int32 i = 0;
+	for (renguin_pidns* level = ns; level != NULL; level = level->parent) {
+		pid_entry* entry = add_entry_locked(level, 0, 0, -1, true);
+		if (entry == NULL) {
+			locker.Unlock();
+			renguin_pidns_release(reservation);
+			return -LX_ENOMEM;
+		}
+		entry->reserved = true;
+		reservation->entries[i++] = entry;
+	}
+	if (ns->init == -1 && !ns->init_gone) {
+		ns->init = kInitReserved;
+		reservation->is_init = true;
+		// pid 1 is numbered 1, whatever was handed out before
+		if (reservation->entries[0]->local != 1
+			&& find_local_locked(ns, 1) == NULL) {
+			reservation->entries[0]->local = 1;
+		}
+	}
 	return 0;
 }
 
 
-/*!	Fork hook (in the parent, before the child runs): the child joins
-	\a newNS (clone(CLONE_NEWPID)) or its parent's pid_for_children, and
-	gets a number there and in every namespace above. The first team of a
-	namespace is its pid 1; once pid 1 has gone, no team can be made there
-	(Linux: ENOMEM).
+/*!	Fork hook (in the parent, before the child runs): the child takes what
+	renguin_pidns_fork_check() set aside: its numbers, its membership, and
+	pid 1 if it is the namespace's first team. Never fails (finding 11).
 */
-status_t
+void
 renguin_pidns_forked(Team* parent, Team* child, renguin_team* childData,
-	renguin_team* parentData, renguin_pidns* newNS)
+	renguin_pid_reservation* reservation)
 {
-	renguin_pidns* ns = newNS != NULL ? newNS : parentData->pidns_children;
 	childData->pidns = NULL;
 	childData->pidns_children = NULL;
 	childData->ns_pid = child->id;
-	if (ns == NULL)
-		return B_OK;
+	if (reservation == NULL || reservation->ns == NULL)
+		return;
 
-	status_t status = set_member(child->id, ns, ns);
-	if (status != B_OK)
-		return status;
+	renguin_pidns* ns = reservation->ns;
 	MutexLocker locker(sLock);
-	// renguin_pidns_fork_check() refused this before the fork; pid 1 died
-	// since: the child is made, numbered, and killed when it is started
-	// (renguin_pidns_child_started()), since a failing fork hook would
-	// leave the half-made team behind
-	int32 local = 0;
-	for (renguin_pidns* level = ns; level != NULL; level = level->parent) {
-		pid_entry* entry = add_entry_locked(level, child->id, child->id,
-			parent->id, true);
-		if (entry == NULL) {
-			for (renguin_pidns* undo = ns; undo != level;
-					undo = undo->parent) {
-				remove_entries_locked(undo, &match_host, child->id);
-			}
-			locker.Unlock();
-			set_member(child->id, NULL, NULL);
-			return B_NO_MEMORY;
-		}
-		if (level == ns)
-			local = entry->local;
+	for (int32 i = 0; i < reservation->levels; i++) {
+		pid_entry* entry = reservation->entries[i];
+		entry->host = child->id;
+		entry->team = child->id;
+		entry->parent = parent->id;
+		entry->reserved = false;
+		reservation->entries[i] = NULL;
 	}
-	if (ns->init < 0 && !ns->init_gone) {
+	if (reservation->is_init)
 		ns->init = child->id;
-		// pid 1 is numbered 1, whatever was handed out before
-		pid_entry* entry = find_host_locked(ns, child->id);
-		if (entry != NULL && entry->local != 1
-			&& find_local_locked(ns, 1) == NULL) {
-			entry->local = 1;
-		}
-		local = 1;
-	}
+	pidns_member* member = reservation->member;
+	reservation->member = NULL;
+	member->team = child->id;
+	member->ns = acquire(ns);
+	member->children = acquire(ns);
+	member->next = sMembers;
+	sMembers = member;
 	childData->pidns = ns;
 	childData->pidns_children = ns;
-	childData->ns_pid = local;
+	pid_entry* own = find_host_locked(ns, child->id);
+	childData->ns_pid = own != NULL ? own->local : child->id;
 	// a team in a PID namespace is confined (rule 2.5): it cannot exec a
 	// native program, which would leave the namespace's bookkeeping
 	childData->initial_confinement.namespaced = true;
-	return B_OK;
 }
 
 
@@ -725,34 +891,27 @@ init_gone_hook(team_id team, void* data)
 }
 
 
-/*!	After a successful fork, in the parent: if the child is a namespace's
-	pid 1, its death is watched (start_watching_team() needs the team in
-	the team table, which the fork hook runs before).
-*/
-/*!	Before a fork (in the parent): ENOMEM if the team would be made in a
-	namespace whose pid 1 has exited (Linux's alloc_pid() without
-	PIDNS_ADDING), or one of whose levels is full.
-*/
-int64
-renguin_pidns_fork_check(struct renguin_pidns* newNS)
+//! The child's main thread first runs: its team has started
+void
+renguin_pidns_started(team_id team)
 {
-	if (newNS != NULL || atomic_get(&sNamespaceCount) == 0)
-		return 0;
-	renguin_team* data = renguin_current_team();
-	renguin_pidns* ns = data != NULL ? data->pidns_children : NULL;
-	if (ns == NULL)
-		return 0;
+	if (atomic_get(&sNamespaceCount) == 0)
+		return;
 	MutexLocker locker(sLock);
-	if (ns->init_gone)
-		return -LX_ENOMEM;
-	for (renguin_pidns* level = ns; level != NULL; level = level->parent) {
-		if (level->count >= kMaxEntries)
-			return -LX_ENOMEM;
+	for (renguin_pidns* ns = sLive; ns != NULL; ns = ns->live_next) {
+		pid_entry* entry = find_host_locked(ns, team);
+		if (entry != NULL && entry->is_team)
+			entry->started = true;
 	}
-	return 0;
 }
 
 
+/*!	After a successful fork, in the parent: if the child is a namespace's
+	pid 1, its death is watched (start_watching_team() needs the team in
+	the team table, which the fork hook runs before). A child made while
+	pid 1 of its namespace or of one above was dying (finding 4) ends as
+	the namespace's other teams did.
+*/
 void
 renguin_pidns_child_started(team_id child)
 {
@@ -764,9 +923,12 @@ renguin_pidns_child_started(team_id child)
 		pidns_member* member = member_locked(child);
 		if (member == NULL || member->ns == NULL)
 			return;
-		if (member->ns->init_gone) {
-			// made while pid 1 was dying: it ends as the namespace's
-			// other teams did
+		bool doomed = false;
+		for (renguin_pidns* level = member->ns; level != NULL;
+				level = level->parent) {
+			doomed |= level->init_gone;
+		}
+		if (doomed) {
 			locker.Unlock();
 			Signal signal(SIGKILL, SI_USER, B_OK, team_get_kernel_team_id());
 			send_signal_to_team_id(child, signal, 0);
@@ -798,8 +960,10 @@ zap_namespace(renguin_pidns* ns)
 		if (teams != NULL) {
 			for (pid_entry* entry = ns->entries; entry != NULL;
 					entry = entry->next) {
-				if (entry->is_team && !entry->dead && entry->host != ns->init)
+				if (entry->is_team && !entry->dead && !entry->reserved
+					&& entry->host != ns->init) {
 					teams[count++] = entry->host;
+				}
 			}
 		}
 	}
@@ -815,10 +979,37 @@ zap_namespace(renguin_pidns* ns)
 }
 
 
+/*!	Whether a parent will wait for its dead child through Renguin (R4
+	review, finding 2): not when it is gone, native (its wait never comes
+	here), or ignores SIGCHLD (SIG_IGN or SA_NOCLDWAIT: Haiku reaps the
+	child itself). Called without sLock.
+*/
+static bool
+parent_will_wait(team_id parentID)
+{
+	if (parentID <= 0)
+		return false;
+	Team* parent = Team::Get(parentID);
+	if (parent == NULL)
+		return false;
+	BReference<Team> reference(parent, true);
+	if (!renguin_is_linux_team(parent))
+		return false;
+	TeamLocker teamLocker(parent);
+	const struct sigaction& action = parent->SignalActionFor(SIGCHLD);
+	return action.sa_handler != SIG_IGN
+		&& (action.sa_flags & SA_NOCLDWAIT) == 0;
+}
+
+
 /*!	A team leaves the personality (renguin_team_released()): when it is
-	dying, its number stays (as a dead entry) while its parent may still
-	wait for it; its threads' numbers go; its children's become nobody's to
-	wait for. A namespace whose pid 1 this was is zapped.
+	dying, its number stays (as a dead entry) while its parent will wait for
+	it, and goes now otherwise (finding 2); a team that never started (its
+	fork failed after the hook) is reaped at once, and if it was to be pid
+	1, its namespace is left as if that fork had not happened (Linux's
+	PIDNS_ADDING; finding 4). Its threads' numbers go; its children's
+	become nobody's to wait for. A namespace whose started pid 1 this was
+	is zapped.
 */
 void
 renguin_pidns_team_gone(team_id team, bool dying)
@@ -829,20 +1020,32 @@ renguin_pidns_team_gone(team_id team, bool dying)
 	}
 	renguin_pidns* zap = NULL;
 	if (dying) {
+		team_id parent = -1;
+		bool started = false;
+		{
+			MutexLocker locker(sLock);
+			for (renguin_pidns* ns = sLive; ns != NULL; ns = ns->live_next) {
+				pid_entry* entry = find_host_locked(ns, team);
+				if (entry != NULL && entry->is_team && !entry->reserved) {
+					parent = entry->parent;
+					started |= entry->started;
+				}
+			}
+		}
+		bool waited = started && parent_will_wait(parent);
+
 		MutexLocker locker(sLock);
 		for (renguin_pidns* ns = sLive; ns != NULL; ns = ns->live_next) {
 			remove_entries_locked(ns, &match_thread_of, team);
 			for (pid_entry** link = &ns->entries; *link != NULL;) {
 				pid_entry* entry = *link;
 				bool remove = false;
-				if (entry->is_team && entry->host == team) {
-					// someone may wait for it: its parent, if alive
-					Team* parent = entry->parent > 0
-						? Team::Get(entry->parent) : NULL;
-					if (parent != NULL) {
-						parent->ReleaseReference();
+				if (entry->reserved) {
+					// another fork's number
+				} else if (entry->is_team && entry->host == team) {
+					if (waited)
 						entry->dead = true;
-					} else
+					else
 						remove = true;
 				} else if (entry->is_team && entry->parent == team) {
 					// Haiku drops a dead parent's zombies and re-parents
@@ -859,8 +1062,13 @@ renguin_pidns_team_gone(team_id team, bool dying)
 				} else
 					link = &entry->next;
 			}
-			if (ns->init == team && !ns->init_gone && zap == NULL)
-				zap = acquire(ns);
+			if (ns->init == team) {
+				if (!started) {
+					ns->init = -1;
+					ns->next_local = 1;
+				} else if (!ns->init_gone && zap == NULL)
+					zap = acquire(ns);
+			}
 		}
 	}
 	if (zap != NULL) {
@@ -930,6 +1138,27 @@ renguin_pidns_init_ignores(team_id target, int linuxSignal)
 }
 
 
+/*!	R4 review, finding 10 (security model sections 6.2 and 7): a confined
+	team (seccomp, no_new_privs or a namespace) may not signal a native
+	team: EPERM. And pid 1's protection (renguin_pidns_init_ignores()).
+	Returns 0 to send, 1 to drop the signal quietly, or a negative errno.
+*/
+int64
+renguin_signal_target_check(team_id target, int linuxSignal)
+{
+	if (renguin_confined(renguin_current_confinement())) {
+		Team* team = Team::Get(target);
+		if (team != NULL) {
+			bool native = !renguin_is_linux_team(team);
+			team->ReleaseReference();
+			if (native)
+				return -LX_EPERM;
+		}
+	}
+	return renguin_pidns_init_ignores(target, linuxSignal) ? 1 : 0;
+}
+
+
 /*!	kill() with pid 0, -1 or -pgrp inside a namespace: the teams it reaches
 	are the namespace's (kill_something_info(): for -1 every team but the
 	caller and pid 1; for a group its members in the namespace). ESRCH if
@@ -960,7 +1189,7 @@ renguin_pidns_kill_many(int32 pid, int haikuSignal, int linuxSignal)
 			return -LX_ENOMEM;
 		for (pid_entry* entry = ns->entries; entry != NULL;
 				entry = entry->next) {
-			if (!entry->is_team || entry->dead)
+			if (!entry->is_team || entry->dead || entry->reserved)
 				continue;
 			if (pid == -1 && (entry->host == self->id
 					|| entry->host == ns->init)) {
@@ -982,8 +1211,13 @@ renguin_pidns_kill_many(int32 pid, int haikuSignal, int linuxSignal)
 			if (teamGroup != group)
 				continue;
 		}
-		if (renguin_pidns_init_ignores(teams[i], linuxSignal)) {
+		int64 check = renguin_signal_target_check(teams[i], linuxSignal);
+		if (check == 1) {
 			found = true;
+			continue;
+		}
+		if (check < 0) {
+			lastError = EPERM;
 			continue;
 		}
 		Signal signal(haikuSignal, SI_USER, B_OK, self->id);
@@ -1058,12 +1292,19 @@ renguin_pidns_join(renguin_pidns* target)
 		ancestor = ancestor->parent;
 	if (ancestor != active)
 		return -LX_EINVAL;
-	team_id team = thread_get_current_thread()->team->id;
-	if (set_member(team, active, target) != B_OK)
+	// the caller is single-threaded (userns.cpp); the swap is under sLock
+	// for the readers all the same (finding 1)
+	renguin_pidns* current;
+	{
+		MutexLocker locker(sLock);
+		current = data->pidns_children;
+	}
+	bool swapped;
+	if (swap_children(data, thread_get_current_thread()->team->id, current,
+			target, &swapped) != B_OK) {
 		return -LX_ENOMEM;
-	MutexLocker locker(data->lock);
-	data->pidns_children = target;
-	return 0;
+	}
+	return swapped ? 0 : -LX_EINVAL;
 }
 
 
@@ -1094,7 +1335,7 @@ renguin_pidns_list(void (*callback)(int32 host, int32 local, void* cookie),
 			return true;
 		for (pid_entry* entry = ns->entries; entry != NULL;
 				entry = entry->next) {
-			if (!entry->is_team || entry->dead)
+			if (!entry->is_team || entry->dead || entry->reserved)
 				continue;
 			pairs[count * 2] = entry->host;
 			pairs[count * 2 + 1] = entry->local;
@@ -1141,18 +1382,12 @@ renguin_sys_pidfd_open(int64 pid, uint64 flags)
 	int32 host = renguin_pid_host((int32)pid);
 	if (host < 0)
 		return -LX_ESRCH;
-	Team* team = Team::Get(host);
-	if (team == NULL) {
-		// a thread that leads no thread group (6.1: EINVAL)
-		Thread* thread = Thread::Get(host);
-		if (thread == NULL)
-			return -LX_ESRCH;
-		thread->ReleaseReference();
+	// a thread that leads no thread group is EINVAL (6.1); a zombie child
+	// gives an exited descriptor (finding 6)
+	int fd = pidfd_open_team(host, O_CLOEXEC
+		| ((flags & LX_O_NONBLOCK) != 0 ? O_NONBLOCK : 0));
+	if (fd == B_BAD_VALUE)
 		return -LX_EINVAL;
-	}
-	team->ReleaseReference();
-	int fd = pidfd_create(host, O_CLOEXEC
-		| ((flags & LX_O_NONBLOCK) != 0 ? O_NONBLOCK : 0), false);
 	if (fd == B_BAD_TEAM_ID)
 		return -LX_ESRCH;
 	return fd < 0 ? renguin_encode(fd) : fd;
@@ -1214,8 +1449,9 @@ renguin_sys_pidfd_send_signal(int fd, int64 signal, uint64 info,
 	}
 	if (exited)
 		return -LX_ESRCH;
-	if (renguin_pidns_init_ignores(team, (int)signal))
-		return 0;
+	int64 check = renguin_signal_target_check(team, (int)signal);
+	if (check != 0)
+		return check == 1 ? 0 : check;
 
 	Signal haikuInfo(haikuSignal, code, B_OK, current->team->id);
 	haikuInfo.SetUserValue(value);
@@ -1224,6 +1460,13 @@ renguin_sys_pidfd_send_signal(int fd, int64 signal, uint64 info,
 	if (status == B_BAD_TEAM_ID)
 		return -LX_ESRCH;
 	return renguin_encode(status);
+}
+
+
+static bool
+may_still_read(Team* team, void* cookie)
+{
+	return renguin_may_read_team(team->id);
 }
 
 
@@ -1249,7 +1492,10 @@ renguin_sys_pidfd_getfd(int pidfd, int targetFD, uint64 flags)
 		return -LX_EPERM;
 	if (targetFD < 0)
 		return -LX_EBADF;
-	int fd = pidfd_copy_team_fd(team, targetFD, O_CLOEXEC);
+	// the check again with the descriptor taken (finding 5): a team that
+	// changed its credentials or executed a native program in between
+	int fd = pidfd_copy_team_fd(team, targetFD, O_CLOEXEC, &may_still_read,
+		NULL);
 	if (fd == B_FILE_ERROR)
 		return -LX_EBADF;
 	if (fd == B_BAD_TEAM_ID)
@@ -1283,6 +1529,7 @@ renguin_pidfd_wait_target(int fd, team_id* _team, bool* _nonBlocking)
 int64
 renguin_pidfd_for_child(team_id child)
 {
-	int fd = pidfd_create(child, O_CLOEXEC, false);
+	// the child may have exited already (finding 6): an exited descriptor
+	int fd = pidfd_create(child, O_CLOEXEC, false, true);
 	return fd < 0 ? renguin_encode(fd) : fd;
 }
