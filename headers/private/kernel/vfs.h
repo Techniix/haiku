@@ -312,6 +312,24 @@ ssize_t		_user_send(int socket, const void *data, size_t length, int flags);
 ssize_t		_user_sendto(int socket, const void *data, size_t length, int flags,
 				const struct sockaddr *address, socklen_t addressLength);
 ssize_t		_user_sendmsg(int socket, const struct msghdr *message, int flags);
+
+/* Renga (R4 PR B review, architect decision): the socket calls with the
+   address (and for sendmsg() the msghdr, its iovec array, msg_name and
+   msg_control) in kernel memory, for a descriptor of the calling team's
+   I/O context. A personality that checked an address passes its own copy,
+   so that nothing in user memory can change it between the check and the
+   call. Data buffers (iov_base, sendto()'s data) stay the caller's. */
+status_t	socket_bind_kernel(int socket, const struct sockaddr *address,
+				socklen_t addressLength);
+status_t	socket_connect_kernel(int socket, const struct sockaddr *address,
+				socklen_t addressLength);
+ssize_t		socket_sendto_kernel(int socket, const void *userData,
+				size_t length, int flags, const struct sockaddr *address,
+				socklen_t addressLength);
+ssize_t		socket_sendmsg_kernel(int socket, const struct msghdr *message,
+				int flags);
+status_t	socket_getsockname_kernel(int socket, struct sockaddr *address,
+				socklen_t *_addressLength);
 status_t	_user_getsockopt(int socket, int level, int option, void *value,
 				socklen_t *_length);
 status_t	_user_setsockopt(int socket, int level, int option,
