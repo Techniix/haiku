@@ -79,7 +79,7 @@ programs += [ RenguinLinuxProgram libc-xattr : libc-xattr.c : libc
 	: -static ] ;
 # batch 17 (R8): /sys (tree, attributes, links, a uinput pad's entries)
 # and NETLINK_KOBJECT_UEVENT (add and remove, kernel and udevd formats)
-# (docs/design/renguin-security-model.md section 4.5).
+# (docs/design/renguin-security-model.md section 4.6).
 programs += [ RenguinLinuxProgram libc-sysfs : libc-sysfs.c : libc
 	: -static ] ;
 # capget() and capset() (batch 16: Chromium's zygote drops capabilities).

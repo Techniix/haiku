@@ -49,6 +49,15 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
 - Renguin's `seccomp.cpp` and `procfs.cpp` are reimplementations modelled on Linux (`kernel/seccomp.c`,
   `fs/proc`) and FreeBSD's `linprocfs`, named in their comments as references; no Linux code is copied
   (spot-checked 2026-11-29).
+- Batch 17 R8 (`/sys` and uevents, Renguin's `sysfs.cpp`): nothing imported. FreeBSD's linsysfs
+  (`sys/compat/linsysfs/linsysfs.c` at `1a59c35fdcea`, `linsysfs_net.c` at `349fcf079ca3`, BSD-2-Clause)
+  is the model for the tree (`dev/char`, `devices/system/cpu`, `class/net` attributes); its code is built
+  on pseudofs, which Renguin does not have, so it was not taken. The input attribute and uevent formats
+  are Linux's documented output, written anew. The `ID_INPUT*` rules follow libudev-zero's
+  `set_properties_from_evdev()` (ISC, 1.0.4), rewritten for the kernel's bitmaps; MurmurHash2 (Austin
+  Appleby, public domain) is written from the algorithm. FreeBSD's netlink (`sys/netlink`) and devd have no
+  `NETLINK_KOBJECT_UEVENT` to reuse; the uevent sockets extend Renguin's own netlink sockets. The Linux roots get libudev as packages, not imports: Alpine's libudev-zero (ISC,
+  `alpine.pins`) and Debian's libudev1 (systemd, LGPL-2.1+, `debian.pins`), in harness images only.
 - Test-time downloads pinned in `*.pins` files (`3rdparty/ce/tests/renguin/root/alpine.pins`,
   `debian.pins`, `flatpak.pins`, `chromium.pins`, `3rdparty/ce/tests/toolchain/haikuports.pins`) are
   fetched by the harness when a test runs; they are not imported into the tree or shipped in images.
