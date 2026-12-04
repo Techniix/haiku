@@ -925,7 +925,22 @@ replaces it with bubblewrap.
   `pid_for_children`, owned by the child's user namespace.
 - **Limits.** 32 levels below the first (`ENOSPC` beyond, Linux's `MAX_PID_NS_LEVEL`); 16384
   namespaces in all and 1024 per owning user namespace, counted up the owner chain (`ENOSPC`);
-  32768 numbers per namespace (`fork()` fails with `ENOMEM` beyond).
+  4096 numbers per namespace, threads included (`fork()` fails with `EAGAIN` beyond; review fix
+  round: was 32768).
+- **Numbers are set aside before the fork (review fix round).** The parent reserves a number at
+  every level and the child's membership before `_user_fork()`; the fork hook only fills them in
+  and cannot fail, and what a failed fork did not take is given back. A fork is refused with
+  `ENOMEM` when pid 1 of the namespace or of any namespace above it has exited, and with `EINTR`
+  when the caller has `SIGKILL` pending (Linux's `copy_process()`). If the first fork after
+  `unshare()` fails, the namespace stays ready for a pid 1 (Linux's `PIDNS_ADDING`) instead of
+  being zapped.
+- **When a dead team's numbers go (review fix round).** At its parent's wait through Renguin, or at
+  once when nobody will wait: the parent is gone, native, or ignores `SIGCHLD` (`SIG_IGN` or
+  `SA_NOCLDWAIT`), or the team never started (its fork failed after the hook). Before, they stayed
+  until the parent died, and a parent ignoring `SIGCHLD` could use up its namespace.
+- **`pid_for_children` (review fix round).** It is read and changed only under the namespaces'
+  lock, and the old reference is put after the swap; `setns()` into a PID namespace needs a
+  single-threaded caller (`EINVAL`), as for a user namespace (**deviation**: Linux allows it).
 - **pid 1.** Its exit ends every team of the namespace and of those below it with `SIGKILL`
   (a team watcher on pid 1; the release of its team as a fallback), and a later `fork()` into the
   namespace fails with `ENOMEM` (Linux's `zap_pid_ns_processes()`). Signals sent from inside its
@@ -960,7 +975,14 @@ replaces it with bubblewrap.
   | `clone3()` `set_tid` | `ENOSYS` (as before) | Chooses the numbers | Deferred (CRIU only) |
   | Not translated yet | `capget()`'s pid, `F_GETOWN`/`F_SETOWN`, `ptrace` and `PTRACE_GETEVENTMSG`, `process_vm_*`, `/proc/<pid>/fdinfo` | Translated | R7 (ptrace) and later; none of the targets uses them inside a PID namespace |
   | Thread numbers | Given when first named | Given at creation | Haiku's thread IDs are global; the order of numbers differs, not their uniqueness |
-  | Reaping by a native parent, or with `SIGCHLD` ignored | The exited team's number stays until the parent dies | Freed at once | Renguin learns of a wait only through its own `wait*()` |
+  | `setns()` into a PID namespace | Single-threaded callers only (`EINVAL`) | Any thread | `pid_for_children` is the team's on Haiku; review fix round |
+  | A parent that sets `SIG_IGN` for `SIGCHLD` after its child died | The number stays until the parent dies | Freed at the change | Renguin learns of a wait only through its own `wait*()` (review fix round covers the disposition at the child's death) |
+
+- **Follow-ups (recorded by the review, not done in R4):** hash tables instead of the linear
+  lists (the tables are bounded at 4096 entries per namespace); an `ATTACH`-level ptrace check
+  with a dumpable flag for `pidfd_getfd()` (R7); running `zap_namespace()` outside the team
+  watcher (it sends signals from `team_delete_team()`'s context today); the 31-bit team ID wrap,
+  after which a dead entry's host ID could be reused.
 
 - **Reuse (M-6).** FreeBSD's Linuxulator has no PID namespaces (`CLONE_NEWPID` is passed by
   unchecked; `unshare` and `setns` are `DUMMY()` stubs), and illumos zones filter global pids
@@ -1095,7 +1117,10 @@ libroot, roadmap `F-69`, decision A-8) and Linux programs (Renguin's `pidfd_open
 - **Never another team.** A descriptor names one team ID and records the team's exit itself, and
   Haiku does not reuse team IDs before its 31-bit counter wraps.
 - **`pidfd_open(pid, flags)`:** flags 0 or `PIDFD_NONBLOCK`; always close-on-exec. A thread that
-  leads no group is `EINVAL` (Linux 6.1), a pid that does not exist `ESRCH`. For a Linux program
+  leads no group is `EINVAL` (Linux 6.1), a pid that does not exist `ESRCH`. A child of the caller
+  that has exited and is not waited for gives a descriptor that is already readable, as does
+  `CLONE_PIDFD` for a child that exited at once (review fix round). **Deviation:** another
+  team's zombie is `ESRCH` (Haiku keeps zombies per parent). For a Linux program
   the pid is a number of its PID namespace.
 - **`pidfd_send_signal()`:** flags must be 0. With a siginfo, `si_signo` must be the signal, and
   another team may only be sent a code a user may send (Linux: negative and not `SI_TKILL`;
@@ -1106,7 +1131,9 @@ libroot, roadmap `F-69`, decision A-8) and Linux programs (Renguin's `pidfd_open
   close-on-exec. Who may: native callers, root or the user of all of the team's IDs (Haiku's rule
   for who may debug whom, in place of Linux's `PTRACE_MODE_ATTACH_REALCREDS`); Linux programs,
   the interim ptrace check of section 4.1 until R7 (`renguin_may_read_team()`), so never a native
-  team. The kernel team's descriptors are never given (`EPERM`).
+  team. The kernel team's descriptors are never given (`EPERM`). The check runs again after the
+  descriptor has been taken from the team's table, so a team that changes its credentials or
+  executes a native program in between is `EPERM` (review fix round).
 - **`waitid(P_PIDFD)`** waits for the descriptor's team when it is the caller's child (`ECHILD`
   otherwise); on an `O_NONBLOCK` descriptor a child that has not changed state is `EAGAIN`
   (Linux 5.10).
@@ -1493,7 +1520,7 @@ therefore runs again from user mode and goes through the filter again. Restartin
 | No SSBD or STIBP without `SPEC_ALLOW` | Entering filter mode changes no speculation control | Linux's `arch_seccomp_spec_mitigate()` forces them for a thread that enters filter mode without `SPEC_ALLOW`, but only when booted with `spec_store_bypass_disable=seccomp` or `spectre_v2_user=seccomp`. Linux 6.1's default (`auto`) is `prctl`, which does not (`arch/x86/kernel/cpu/bugs.c`, checked). Haiku's mitigations are not per thread. Section 3.2 |
 | Core files of Linux teams | None is written; the wait status has no core flag | Section 6.3; an open item |
 | `personality()` with unsupported values | Refused (`EINVAL`) | Linux accepts them; section 7 above |
-| A confined team signalling a native team | Refused (`EPERM`) | A Renguin rule; Linux has no native teams (section 6.2) |
+| A confined team signalling a native team | Refused (`EPERM`) in `kill()`, `tgkill()`, `tkill()`, `rt_sigqueueinfo()`, `rt_tgsigqueueinfo()` and `pidfd_send_signal()`; `kill(0)` and `kill(-pgrp)` reach the group's Linux teams only (since the R4 review fix round) | A Renguin rule; Linux has no native teams (section 6.2) |
 | Strict mode and `RDTSC` | `RDTSC` keeps working | Linux disables it (`TIF_NOTSC`); needs per-thread `CR4.TSD` switching. Section 3.2 |
 | Strict-mode kill of the main thread | Ends the whole team | Haiku ends a team with its main thread; Linux ends that thread only. The parent sees `SIGKILL` either way. Section 3.2 |
 | `NoNewPrivs:`, `Seccomp:` lines of another team's `/proc/<pid>/status` | Left out | Another team's per-thread data can be freed while it is read. Linux does not gate these lines. Section 3.2 |

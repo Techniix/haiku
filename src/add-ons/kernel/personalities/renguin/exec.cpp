@@ -112,6 +112,8 @@ struct renguin_fork_request {
 		// R3a: clone(CLONE_NEWNS)'s new mount namespace, or NULL
 	struct renguin_pidns* pidns;
 		// R4: clone(CLONE_NEWPID)'s new PID namespace, or NULL
+	struct renguin_pid_reservation* reservation;
+		// R4 review: the numbers renguin_pidns_fork_check() set aside
 	struct renguin_simplens** simplens;
 		// R4 PR B: clone()'s new UTS, IPC, network and cgroup namespaces
 		// (RENGUIN_SIMPLE_NS_KINDS entries, NULL where none)
@@ -186,17 +188,14 @@ renguin_team_forked(Team* parent, Team* child)
 			data->initial_confinement.namespaced = true;
 
 		// R4: and its PID namespace: its parent's pid_for_children, or the
-		// one clone(CLONE_NEWPID) made, where it gets its numbers now
-		if (renguin_pidns_forked(parent, child, data, parentData,
-				request != NULL ? request->pidns : NULL) != B_OK) {
-			renguin_mntns_team_gone(child->id);
-			renguin_userns_team_gone(child->id);
-			renguin_confinement_put(&data->initial_confinement);
-			free(data);
-			return B_NO_MEMORY;
-		}
+		// one clone(CLONE_NEWPID) made, where it takes the numbers
+		// renguin_pidns_fork_check() set aside (cannot fail)
+		renguin_pidns_forked(parent, child, data,
+			request != NULL ? request->reservation : NULL);
 
-		// R4 PR B: and the UTS, IPC, network and cgroup namespaces
+		// R4 PR B: and the UTS, IPC, network and cgroup namespaces (a
+		// failure leaves the team to fork_team()'s error path, which frees
+		// it since the R4 review; its reserved numbers go with it)
 		if (renguin_simplens_forked(child->id, data, parentData,
 				request != NULL ? request->simplens : NULL) != B_OK) {
 			renguin_pidns_team_gone(child->id, true);
@@ -420,9 +419,16 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 
 	// R4: no team is made in a namespace whose pid 1 has exited (checked
 	// here: a fork hook that fails would leave the half-made team behind)
-	int64 forkCheck = renguin_pidns_fork_check(newPidNamespace);
+	// R4 review: the numbers are set aside now, so that the fork hook only
+	// fills them in; what it does not take is given back below
+	renguin_pid_reservation reservation;
+	int64 forkCheck = renguin_pidns_fork_check(newPidNamespace, &reservation);
 	if (forkCheck != 0)
 		return forkCheck;
+	struct ReservationReleaser {
+		renguin_pid_reservation* reservation;
+		~ReservationReleaser() { renguin_pidns_release(reservation); }
+	} reservationReleaser = { &reservation };
 
 	// R4: CLONE_PIDFD's address must take an int before the child exists,
 	// as Linux copies the descriptor out before the child can run
@@ -438,12 +444,13 @@ renguin_clone(uint64 flags, uint64 newStack, uint64 parentTid,
 	// (arch_store_fork_frame()). Give it the new stack, if any, and tell the
 	// fork hook what was asked for.
 	renguin_fork_request request = { cloneFlags, childTid, newNamespace,
-		newMountNamespace, newPidNamespace, newSimple };
+		newMountNamespace, newPidNamespace, &reservation, newSimple };
 	renguin_thread* threadData = NULL;
 	if ((cloneFlags & (LX_CLONE_CHILD_SETTID | LX_CLONE_CHILD_CLEARTID
 			| LX_CLONE_NEWUSER | LX_CLONE_NEWNS | LX_CLONE_NEWPID
 			| LX_CLONE_NEWUTS | LX_CLONE_NEWIPC | LX_CLONE_NEWNET
-			| LX_CLONE_NEWCGROUP)) != 0) {
+			| LX_CLONE_NEWCGROUP)) != 0
+		|| reservation.ns != NULL) {
 		threadData = renguin_current_thread_data(true);
 		if (threadData == NULL)
 			return -LX_ENOMEM;

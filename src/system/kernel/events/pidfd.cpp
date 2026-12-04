@@ -224,8 +224,13 @@ pidfd_is_descriptor(struct file_descriptor* descriptor)
 }
 
 
+/*!	\a exitedOK: the caller knows \a team existed (its own child, just made,
+	or a dead child it has not waited for yet); if the team is already gone,
+	the descriptor is made exited instead of failing (Linux: a pidfd of a
+	zombie). R4 review, finding 6.
+*/
 int
-pidfd_create(team_id team, int openFlags, bool kernel)
+pidfd_create(team_id team, int openFlags, bool kernel, bool exitedOK)
 {
 	if ((openFlags & ~(O_CLOEXEC | O_CLOFORK | O_NONBLOCK)) != 0)
 		return B_BAD_VALUE;
@@ -241,16 +246,22 @@ pidfd_create(team_id team, int openFlags, bool kernel)
 	// that never existed is ESRCH.
 	pidfd->Acquire();
 	status_t status = start_watching_team(team, &pidfd_team_gone, pidfd);
-	if (status != B_OK) {
+	bool watching = status == B_OK;
+	if (!watching) {
 		pidfd->Release();
-		delete pidfd;
-		return B_BAD_TEAM_ID;
+		if (!exitedOK) {
+			delete pidfd;
+			return B_BAD_TEAM_ID;
+		}
+		pidfd->exited = true;
 	}
 
 	file_descriptor* descriptor = alloc_fd();
 	if (descriptor == NULL) {
-		if (stop_watching_team(team, &pidfd_team_gone, pidfd) == B_OK)
+		if (watching
+			&& stop_watching_team(team, &pidfd_team_gone, pidfd) == B_OK) {
 			pidfd->Release();
+		}
 		pidfd->Release();
 		return B_NO_MEMORY;
 	}
@@ -297,8 +308,60 @@ pidfd_get_team(int fd, bool kernel, team_id* _team, bool* _exited,
 }
 
 
+//! Whether \a team (alive) is a dead child of the current team (a zombie)
+static bool
+is_dead_child(team_id child)
+{
+	Team* team = thread_get_current_thread()->team;
+	TeamLocker teamLocker(team);
+	for (JobControlEntryList::Iterator it
+			= team->dead_children.entries.GetIterator();
+			job_control_entry* entry = it.Next();) {
+		if (entry->thread == child)
+			return true;
+	}
+	return false;
+}
+
+
+/*!	pidfd_open() of \a team, for native programs and personalities: a
+	descriptor of a live team, or (R4 review, finding 6) an exited one of a
+	dead child of the caller that has not been waited for (Linux: any
+	zombie; Haiku keeps them per parent, so another parent's zombie is
+	ESRCH). B_BAD_VALUE for a thread that is no team, B_BAD_TEAM_ID for
+	nothing.
+*/
 int
-pidfd_copy_team_fd(team_id teamID, int targetFD, int openFlags)
+pidfd_open_team(team_id teamID, int openFlags)
+{
+	Team* team = Team::Get(teamID);
+	if (team != NULL) {
+		team->ReleaseReference();
+		int fd = pidfd_create(teamID, openFlags, false,
+			is_dead_child(teamID));
+		if (fd != B_BAD_TEAM_ID)
+			return fd;
+		// it died in between: a zombie of ours is still fine
+	}
+	if (is_dead_child(teamID))
+		return pidfd_create(teamID, openFlags, false, true);
+	Thread* thread = Thread::Get(teamID);
+	if (thread != NULL) {
+		thread->ReleaseReference();
+		return B_BAD_VALUE;
+	}
+	return B_BAD_TEAM_ID;
+}
+
+
+/*!	\a allowed is called with the team locked after the descriptor has
+	been taken from its table (R4 review, finding 5: the check and the take
+	are atomic with respect to a credential change or an exec); false is
+	B_NOT_ALLOWED.
+*/
+int
+pidfd_copy_team_fd(team_id teamID, int targetFD, int openFlags,
+	bool (*allowed)(Team* team, void* cookie), void* cookie)
 {
 	if (teamID == team_get_kernel_team_id())
 		return B_NOT_ALLOWED;
@@ -317,6 +380,8 @@ pidfd_copy_team_fd(team_id teamID, int targetFD, int openFlags)
 	FileDescriptorPutter descriptor(get_fd(team->io_context, targetFD));
 	if (!descriptor.IsSet())
 		return B_FILE_ERROR;
+	if (allowed != NULL && !allowed(team, cookie))
+		return B_NOT_ALLOWED;
 
 	io_context* context = get_current_io_context(false);
 	rw_lock_write_lock(&context->lock);
@@ -343,18 +408,9 @@ _user_pidfd_open(pid_t pid, uint32 flags)
 {
 	if ((flags & ~(uint32)O_NONBLOCK) != 0 || pid <= 0)
 		return B_BAD_VALUE;
-	Team* team = Team::Get(pid);
-	if (team == NULL) {
-		// a thread's ID is EINVAL, as Linux 6.1 says for a thread that
-		// leads no thread group
-		Thread* thread = Thread::Get(pid);
-		if (thread == NULL)
-			return ESRCH;
-		thread->ReleaseReference();
-		return B_BAD_VALUE;
-	}
-	team->ReleaseReference();
-	int fd = pidfd_create(pid, O_CLOEXEC | (int)(flags & O_NONBLOCK), false);
+	// a thread's ID is EINVAL, as Linux 6.1 says for a thread that leads no
+	// thread group; a zombie child gives an exited descriptor
+	int fd = pidfd_open_team(pid, O_CLOEXEC | (int)(flags & O_NONBLOCK));
 	return fd == B_BAD_TEAM_ID ? ESRCH : fd;
 }
 
@@ -407,6 +463,31 @@ _user_pidfd_send_signal(int fd, int signalNumber, const siginfo_t* userInfo,
 }
 
 
+/*!	Haiku's rule of who may debug whom, checked with the descriptor taken
+	(pidfd_copy_team_fd()): root, or the user of all of the team's IDs.
+*/
+static bool
+may_debug_team(Team* team, void* cookie)
+{
+	Team* current = thread_get_current_thread()->team;
+	if (team == current)
+		return true;
+	uid_t uid;
+	gid_t gid;
+	{
+		TeamLocker teamLocker(current);
+		uid = current->effective_uid;
+		gid = current->effective_gid;
+	}
+	if (uid == 0)
+		return true;
+	TeamLocker teamLocker(team);
+	return team->real_uid == uid && team->effective_uid == uid
+		&& team->saved_set_uid == uid && team->real_gid == gid
+		&& team->effective_gid == gid && team->saved_set_gid == gid;
+}
+
+
 /*!	pidfd_getfd(): \a flags must be 0. The caller needs the right to debug
 	the team: root, or the user of all of its IDs (Linux's
 	PTRACE_MODE_ATTACH_REALCREDS, with Haiku's rule of who may debug whom).
@@ -427,27 +508,10 @@ _user_pidfd_getfd(int pidfd, int targetFD, uint32 flags)
 	if (teamID == team_get_kernel_team_id())
 		return EPERM;
 
-	Team* current = thread_get_current_thread()->team;
-	uid_t uid;
-	gid_t gid;
-	{
-		TeamLocker teamLocker(current);
-		uid = current->effective_uid;
-		gid = current->effective_gid;
-	}
-	if (uid != 0 && teamID != current->id) {
-		Team* team = Team::Get(teamID);
-		if (team == NULL)
-			return ESRCH;
-		BReference<Team> teamReference(team, true);
-		TeamLocker teamLocker(team);
-		if (team->real_uid != uid || team->effective_uid != uid
-			|| team->saved_set_uid != uid || team->real_gid != gid
-			|| team->effective_gid != gid || team->saved_set_gid != gid) {
-			return EPERM;
-		}
-	}
-	int fd = pidfd_copy_team_fd(teamID, targetFD, O_CLOEXEC);
+	int fd = pidfd_copy_team_fd(teamID, targetFD, O_CLOEXEC,
+		&may_debug_team, NULL);
+	if (fd == B_NOT_ALLOWED)
+		return EPERM;
 	return fd == B_BAD_TEAM_ID ? ESRCH : fd;
 }
 

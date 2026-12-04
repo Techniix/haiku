@@ -819,10 +819,29 @@ int32		renguin_pid_parent_view();
 int64		renguin_pidns_create_for_clone(struct renguin_userns* owner,
 				struct renguin_pidns** _ns);
 int64		renguin_pidns_unshare();
-status_t	renguin_pidns_forked(Team* parent, Team* child,
+/*!	R4 review, finding 11: what renguin_pidns_fork_check() sets aside for a
+	fork, so that the fork hook cannot fail: a number at every level and the
+	child's membership entry.
+*/
+struct renguin_pid_reservation {
+	struct renguin_pidns*	ns;		// with a reference; NULL: the first
+	struct pid_entry*		entries[33];	// the namespace's level first
+	int32					levels;
+	bool					is_init;
+	struct pidns_member*	member;
+};
+void		renguin_pidns_forked(Team* parent, Team* child,
 				struct renguin_team* childData,
-				struct renguin_team* parentData, struct renguin_pidns* newNS);
-int64		renguin_pidns_fork_check(struct renguin_pidns* newNS);
+				struct renguin_pid_reservation* reservation);
+	// takes what renguin_pidns_fork_check() set aside; never fails
+void		renguin_pidns_release(struct renguin_pid_reservation* reservation);
+void		renguin_pidns_started(team_id team);
+bool		renguin_pidns_children_own();
+int64		renguin_signal_target_check(team_id target, int linuxSignal);
+	// R4 review: 0 send, 1 drop quietly (pid 1), or a negative errno
+	// (a confined team signalling a native one: EPERM)
+int64		renguin_pidns_fork_check(struct renguin_pidns* newNS,
+				struct renguin_pid_reservation* reservation);
 	// before a fork: ENOMEM into a namespace whose pid 1 has exited
 void		renguin_pidns_child_started(team_id child);
 void		renguin_pidns_team_gone(team_id team, bool dying);

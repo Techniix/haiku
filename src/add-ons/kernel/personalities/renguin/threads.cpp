@@ -509,6 +509,10 @@ renguin_thread_entering_userspace(Thread* thread, bool forked)
 	if (teamData == NULL || !forked)
 		return;
 
+	// R4 review: the team has started (renguin_pidns_team_gone() reaps one
+	// that never did)
+	renguin_pidns_started(thread->team->id);
+
 	// The FS base was copied by fork_team(); the GS base is ours to copy.
 	// It is loaded on the way to userland (x86_set_tls_context()).
 	thread->arch_info.user_gs_base = teamData->fork_gs_base;
