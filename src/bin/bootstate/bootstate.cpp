@@ -39,6 +39,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -227,16 +228,78 @@ show(const char* path)
 
 
 static void
-list()
+list(bool home)
 {
-	printf("latest\tLatest state\n");
+	char administrative[B_PATH_NAME_LENGTH];
+	if (home)
+		BootState::home_administrative_path(administrative,
+			sizeof(administrative));
+	else {
+		BootState::administrative_path(administrative,
+			sizeof(administrative));
+		printf("latest\tLatest state\n");
+	}
 	static char names[512][BootState::kNameLength];
-	int count = BootState::list_restore_points(names, 512);
+	int count = BootState::list_restore_points_in(administrative, names, 512);
 	for (int i = 0; i < count; i++) {
 		char label[160];
-		BootState::restore_point_label(names[i], label, sizeof(label));
+		BootState::restore_point_label_in(administrative, names[i], label,
+			sizeof(label));
 		printf("%s\t%s\n", names[i], label);
 	}
+}
+
+
+static int
+remove_entry(const char* path, const struct stat*, int, struct FTW*)
+{
+	return remove(path) == 0 ? 0 : -1;
+}
+
+
+/*!	Renga (M-4 PR 5, PR #94 review): removes the old state \a name of the
+	system location (or with \a home of the home location), as Control
+	Panel's "Boot and recovery" page does after its confirmation. Refused:
+	anything that is not a state directory name, a missing one, and, for
+	the system, the state the boot loader started or the last working one
+	(the boot menu's recovery starts it).
+*/
+static status_t
+remove_state(const char* path, const char* name, bool home)
+{
+	if (!BootState::is_state_name(name)) {
+		fprintf(stderr, "bootstate: \"%s\" is not an old state\n", name);
+		return B_BAD_VALUE;
+	}
+	if (!home) {
+		BootState::Record record;
+		if (BootState::read_file(path, record) >= -1
+			&& (strcmp(record.booting, name) == 0
+				|| (record.lastGoodValid
+					&& strcmp(record.lastGood, name) == 0))) {
+			fprintf(stderr, "bootstate: %s is the running or the last "
+				"working state; it stays\n", name);
+			return B_NOT_ALLOWED;
+		}
+	}
+
+	char administrative[B_PATH_NAME_LENGTH];
+	if (home)
+		BootState::home_administrative_path(administrative,
+			sizeof(administrative));
+	else
+		BootState::administrative_path(administrative, sizeof(administrative));
+	char directory[B_PATH_NAME_LENGTH];
+	if (snprintf(directory, sizeof(directory), "%s/%s", administrative, name)
+			>= (int)sizeof(directory)) {
+		return B_NAME_TOO_LONG;
+	}
+	struct stat st;
+	if (lstat(directory, &st) != 0 || !S_ISDIR(st.st_mode))
+		return B_ENTRY_NOT_FOUND;
+	if (nftw(directory, remove_entry, 16, FTW_DEPTH | FTW_PHYS) != 0)
+		return errno != 0 ? errno : B_ERROR;
+	return B_OK;
 }
 
 
@@ -267,9 +330,11 @@ next(const char* path, const char* what, const char* argument)
 static void
 usage()
 {
-	fprintf(stderr, "usage: bootstate boot | confirm | show | list | init\n"
+	fprintf(stderr, "usage: bootstate boot | confirm | show | list [--home] "
+		"| init\n"
 		"       bootstate next menu | clear | system <name> "
-		"| state <directory>\n");
+		"| state <directory>\n"
+		"       bootstate remove [--home] <state directory>\n");
 	exit(1);
 }
 
@@ -294,7 +359,13 @@ main(int argc, char** argv)
 	else if (strcmp(command, "show") == 0)
 		show(path);
 	else if (strcmp(command, "list") == 0)
-		list();
+		list(argc >= 3 && strcmp(argv[2], "--home") == 0);
+	else if (strcmp(command, "remove") == 0 && argc >= 3) {
+		bool home = strcmp(argv[2], "--home") == 0;
+		if (home && argc < 4)
+			usage();
+		status = remove_state(path, argv[home ? 3 : 2], home);
+	}
 	else if (strcmp(command, "next") == 0 && argc >= 3) {
 		status = next(path, argv[2], argc >= 4 ? argv[3] : NULL);
 		if (status == B_BAD_VALUE)

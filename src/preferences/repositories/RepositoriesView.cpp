@@ -10,9 +10,11 @@
 #include "RepositoriesView.h"
 
 #include <stdlib.h>
+#include <string.h>
 #include <Alert.h>
 #include <Button.h>
 #include <Catalog.h>
+#include <CheckBox.h>
 #include <ColumnTypes.h>
 #include <LayoutBuilder.h>
 #include <MessageRunner.h>
@@ -21,6 +23,7 @@
 #include <Url.h>
 #include <package/PackageRoster.h>
 #include <package/RepositoryConfig.h>
+#include <package/manager/RengaBoundary.h>
 
 #include "constants.h"
 
@@ -145,6 +148,15 @@ RepositoriesView::RepositoriesView()
 	fRemoveButton = new BButton("minus", "-", new BMessage(REMOVE_REPOS));
 	fRemoveButton->SetExplicitSize(btnSize);
 
+	// Renga (M-4 PR 5, docs/design/renga-package-boundary.md, section 5):
+	// the package boundary's switch; the same file as Renga Depot's
+	// Settings window
+	fRengaGuard = new BCheckBox("rengaGuard", B_TRANSLATE("Protect Renga's "
+		"packages from replacement by other sources"),
+		new BMessage(RENGA_GUARD_CHANGED));
+	fRengaGuard->SetValue(
+		BPackageKit::BPrivate::RengaBoundary::IsGuardEnabled() ? 1 : 0);
+
 	// Layout
 	int16 buttonSpacing = 1;
 	BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
@@ -183,6 +195,8 @@ RepositoriesView::RepositoriesView()
 				.Add(fDisableButton)
 			.End()
 		.End()
+		.AddStrut(B_USE_DEFAULT_SPACING)
+		.Add(fRengaGuard)
 	.End();
 }
 
@@ -205,6 +219,7 @@ RepositoriesView::AllAttached()
 	fEnableButton->SetTarget(this);
 	fDisableButton->SetTarget(this);
 	fListView->SetTarget(this);
+	fRengaGuard->SetTarget(this);
 	fRemoveButton->SetEnabled(false);
 	fEnableButton->SetEnabled(false);
 	fDisableButton->SetEnabled(false);
@@ -398,6 +413,10 @@ RepositoriesView::MessageReceived(BMessage* message)
 		case UPDATE_LIST:
 			_RefreshList();
 			_UpdateButtons();
+			break;
+
+		case RENGA_GUARD_CHANGED:
+			_RengaGuardChanged();
 			break;
 
 		case STATUS_VIEW_COMPLETED_TIMEOUT:
@@ -753,4 +772,39 @@ RepositoriesView::_UpdateStatusView()
 		fListStatusView->SetText(text);
 	} else
 		fListStatusView->SetText("");
+}
+
+
+/*!	Renga (M-4 PR 5): writes the switch. Turning it off asks first; the
+	default answer is Cancel.
+*/
+void
+RepositoriesView::_RengaGuardChanged()
+{
+	using BPackageKit::BPrivate::RengaBoundary;
+
+	bool enabled = fRengaGuard->Value() != 0;
+	if (!enabled) {
+		BAlert* alert = new BAlert(B_TRANSLATE("Protect Renga's packages"),
+			B_TRANSLATE("Updates may then replace Renga's packages with "
+				"Haiku's or HaikuPorts' builds. A restore point is still "
+				"made before each such replacement."),
+			B_TRANSLATE("Turn off"), B_TRANSLATE("Cancel"), NULL,
+			B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		alert->SetShortcut(1, B_ESCAPE);
+		if (alert->Go() != 0) {
+			fRengaGuard->SetValue(1);
+			return;
+		}
+	}
+	status_t error = RengaBoundary::WriteSettings(enabled,
+		RengaBoundary::KeepRestorePoints());
+	if (error != B_OK) {
+		BString text(B_TRANSLATE("The setting could not be saved: %error%"));
+		text.ReplaceFirst("%error%", strerror(error));
+		(new BAlert(B_TRANSLATE("Protect Renga's packages"), text.String(),
+			B_TRANSLATE("OK"), NULL, NULL, B_WIDTH_AS_USUAL,
+			B_STOP_ALERT))->Go();
+		fRengaGuard->SetValue(RengaBoundary::IsGuardEnabled() ? 1 : 0);
+	}
 }

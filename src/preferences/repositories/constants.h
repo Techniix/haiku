@@ -72,7 +72,9 @@ enum {
 	DISABLE_REPO,
 	TASK_TIMEOUT,
 	TIMEOUT_ALERT_BUTTON_SELECTION,
-	TASK_KILL_REQUEST
+	TASK_KILL_REQUEST,
+	RENGA_GUARD_CHANGED
+		// Renga (M-4 PR 5): the package boundary's switch
 };
 
 

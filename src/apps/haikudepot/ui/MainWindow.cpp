@@ -35,6 +35,8 @@
 #include <StringList.h>
 #include <StringView.h>
 #include <TabView.h>
+#include <package/manager/Exceptions.h>
+#include <package/solver/SolverPackage.h>
 
 #include "AppUtils.h"
 #include "AutoLocker.h"
@@ -53,6 +55,7 @@
 #include "ProcessCoordinatorFactory.h"
 #include "RatePackageWindow.h"
 #include "RatingUtils.h"
+#include "RengaBoundaryChoices.h"
 #include "ScreenshotWindow.h"
 #include "ServerHelper.h"
 #include "SettingsWindow.h"
@@ -1618,6 +1621,9 @@ MainWindow::_QuickPreflightForPkgInstall(const BString& packageName)
 		return false;
 	}
 
+	if (!_RengaBoundaryPreflight(package))
+		return false;
+
 	// The package may already be downloaded and stored in a different package kit transaction on
 	// disk as a file. However if this is the case, the data is copied again so there's no need to
 	// look to see if it is cached already.
@@ -1678,6 +1684,85 @@ MainWindow::_QuickPreflightForPkgInstall(const BString& packageName)
 	}
 
 	HDINFO("the user has chosen to proceed with the install");
+	return true;
+}
+
+
+/*!	Renga (M-4 PR 5, docs/design/renga-package-boundary.md, section 3):
+	libpackage hides a candidate from another source that would replace or
+	shadow a Renga package, so installing it by name would end in "nothing
+	to do" or a solver problem. Ask first: "Install anyway" lets this
+	install replace exactly those Renga packages (RengaBoundaryChoices);
+	the result window then shows each replacement before anything
+	changes. Uses a PackageManager without refreshing the repositories, so
+	it reads the switch as it is now.
+*/
+bool
+MainWindow::_RengaBoundaryPreflight(const PackageInfoRef& package)
+{
+	BString packageName = package->Name();
+	BStringList rengaNames;
+	BString lines;
+	try {
+		PackageManager manager(
+			PackageKitUtils::DeriveInstallLocation(package.Get()));
+		manager.Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES
+			| BPackageManager::B_ADD_REMOTE_REPOSITORIES);
+		const BPackageManager::HiddenForeignCandidateList& hidden
+			= manager.HiddenForeignCandidates();
+		for (int32 i = 0; const BPackageManager::HiddenForeignCandidate*
+				candidate = hidden.ItemAt(i); i++) {
+			if (candidate->package == NULL
+				|| candidate->package->Name() != packageName) {
+				continue;
+			}
+			if (!rengaNames.HasString(candidate->rengaName))
+				rengaNames.Add(candidate->rengaName);
+			lines << "  " << candidate->ToString() << "\n";
+		}
+	} catch (BPackageKit::BManager::BPrivate::BException& ex) {
+		HDERROR("renga boundary preflight for [%s] failed: %s",
+			packageName.String(), ex.Message().String());
+		return true;
+			// the install itself refuses what it must
+	}
+	if (rengaNames.IsEmpty())
+		return true;
+
+	BString text(B_TRANSLATE("Installing %PackageName% would replace or "
+		"shadow Renga's own packages:"));
+	text.ReplaceAll("%PackageName%", packageName);
+	text << "\n\n" << lines << "\n" << B_TRANSLATE("Install it anyway? Each "
+		"replacement is shown before anything changes, and a restore point "
+		"is made first.");
+	if (!RengaBoundaryChoices::Ask(B_TRANSLATE("Renga packages"), text,
+			B_TRANSLATE("Install anyway"))) {
+		HDINFO("renga boundary: the install of [%s] is canceled",
+			packageName.String());
+		RengaBoundaryChoices::RecordDone();
+		return false;
+	}
+	RengaBoundaryChoices::AllowForInstall(packageName, rengaNames);
+	return true;
+}
+
+
+/*!	Renga (M-4 PR 5), harness images only (App, kMsgRengaHarnessInstall):
+	installs the package \a name as the Install button does (false while it
+	is not in the model yet), with the
+	boundary questions answered \a answer ("cancel" or "replace") and the
+	result window confirmed without being shown (RengaBoundaryChoices).
+*/
+bool
+MainWindow::HarnessInstall(const BString& name, const BString& answer)
+{
+	// not before the package is in the model (the repositories are read in
+	// the background after the window appears); the caller asks again
+	if (!fModel.PackageForName(name).IsSet())
+		return false;
+	RengaBoundaryChoices::SetHarnessAnswer(answer);
+	BMessage message = InstallPackageAction(name, name).Message();
+	PostMessage(&message);
 	return true;
 }
 

@@ -25,6 +25,7 @@
 #include "AppUtils.h"
 #include "Logger.h"
 #include "MainWindow.h"
+#include "RengaBoundaryChoices.h"
 #include "PackageKitUtils.h"
 #include "PackageUtils.h"
 #include "ServerHelper.h"
@@ -140,11 +141,35 @@ App::MessageReceived(BMessage* message)
 		case kMsgRengaHarnessReport:
 			// Renga (batch 12): harness images only (renga_depot_test)
 			if (access("/boot/system/non-packaged/data/ce-harness", F_OK) == 0
-				&& fMainWindow != NULL
-				&& fMainWindow->LockLooperWithTimeout(2000000) == B_OK) {
+				&& fMainWindow != NULL) {
 				BMessage reply(B_REPLY);
-				fMainWindow->HarnessReport(reply);
-				fMainWindow->UnlockLooper();
+				if (fMainWindow->LockLooperWithTimeout(2000000) == B_OK) {
+					fMainWindow->HarnessReport(reply);
+					fMainWindow->UnlockLooper();
+				} else
+					reply.AddBool("window_busy", true);
+				// Renga (M-4 PR 5): the boundary's part needs no window lock
+				RengaBoundaryChoices::HarnessReport(reply);
+				message->SendReply(&reply);
+			}
+			break;
+
+		case kMsgRengaHarnessInstall:
+			// Renga (M-4 PR 5): harness images only (renga_depot_test)
+			if (access("/boot/system/non-packaged/data/ce-harness", F_OK) == 0
+				&& fMainWindow != NULL) {
+				BString name = message->GetString("name", "");
+				BString answer = message->GetString("answer", "cancel");
+				bool started = false;
+				bool locked = fMainWindow->LockLooperWithTimeout(2000000)
+					== B_OK;
+				if (locked) {
+					started = fMainWindow->HarnessInstall(name, answer);
+					fMainWindow->UnlockLooper();
+				}
+				BMessage reply(B_REPLY);
+				reply.AddBool("started", started);
+				reply.AddBool("window_busy", !locked);
 				message->SendReply(&reply);
 			}
 			break;
@@ -348,7 +373,11 @@ App::_AlertSimpleError(BMessage* message)
 	BAlert* alert = new BAlert(simpleAlert.Title(), simpleAlert.Text(), B_TRANSLATE("OK"), NULL,
 		NULL, B_WIDTH_AS_USUAL, simpleAlert.Type());
 	alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
-	alert->Go();
+	alert->Go(NULL);
+		// Renga (M-4 PR 5): asynchronous, so a notice (for example the
+		// offline "problem while updating package data" one) does not
+		// stop the application's thread, and with it every message to
+		// the application, until it is closed
 }
 
 

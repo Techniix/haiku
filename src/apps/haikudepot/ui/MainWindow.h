@@ -62,6 +62,9 @@ public:
 
 			void				StoreSettings(BMessage& message);
 			void				HarnessReport(BMessage& reply);
+			bool				HarnessInstall(const BString& name,
+									const BString& answer);
+									// Renga (M-4 PR 5), harness images
 									// Renga (batch 12), harness images
 
 	// ProcessCoordinatorListener
@@ -131,6 +134,8 @@ private:
 
 			void				_HandlePkgInstallMessageReceived(const BMessage* message);
 			bool				_QuickPreflightForPkgInstall(const BString& packageName);
+			bool				_RengaBoundaryPreflight(
+									const PackageInfoRef& package);
 
 			void				_HandleChangePackageListViewMode();
 

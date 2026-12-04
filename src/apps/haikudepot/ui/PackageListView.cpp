@@ -24,6 +24,7 @@
 #include "Logger.h"
 #include "PackageUtils.h"
 #include "RatingUtils.h"
+#include "RengaBoundaryChoices.h"
 #include "SharedIcons.h"
 
 
@@ -900,8 +901,30 @@ renga_source_label(const BString& depotName)
 	if (lower.StartsWith("haikuports"))
 		return "HaikuPorts";
 	if (lower.StartsWith("rengaports") || lower == "renga")
-		return "RengaPorts";
+		return "Renga";
 	return depotName;
+}
+
+
+/*!	The names of the installed Renga packages (system and home) and of the
+	image's system packages, read once.
+*/
+static const BStringList&
+renga_package_names()
+{
+	static BStringList sNames = RengaBoundaryChoices::RengaPackageNames();
+	return sNames;
+}
+
+
+bool
+renga_replaces_renga_package(const BString& packageName,
+	const BString& depotName)
+{
+	BString source = renga_source_label(depotName);
+	if (source == "Renga" || depotName.IsEmpty())
+		return false;
+	return renga_package_names().HasString(packageName);
 }
 
 
@@ -913,13 +936,21 @@ PackageRow::UpdateRepository()
 
 	BStringField* existingDepotNameField = static_cast<BStringField*>(GetField(kRepositoryColumn));
 	BString depotName = PackageUtils::DepotName(fPackage);
+	BString label = renga_source_label(depotName);
+	PackageState state = PackageUtils::State(fPackage);
+	if ((state == NONE || state == UNINSTALLED)
+		&& renga_replaces_renga_package(fPackage->Name(), depotName)) {
+		// Renga (M-4 PR 5): the badge of a foreign candidate
+		label << " " << B_TRANSLATE_COMMENT("\xE2\x9A\xA0 replaces Renga's",
+			"badge in the Source column: installing this package would "
+			"replace one of Renga's packages");
+	}
 
 	if (existingDepotNameField != NULL
-		&& existingDepotNameField->String() == renga_source_label(depotName))
+		&& existingDepotNameField->String() == label)
 		return;
 
-	SetField(new BStringField(renga_source_label(depotName)),
-		kRepositoryColumn);
+	SetField(new BStringField(label), kRepositoryColumn);
 }
 
 

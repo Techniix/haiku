@@ -28,6 +28,7 @@
 #include "PackageInfo.h"
 #include "PackageKitUtils.h"
 #include "PackageManager.h"
+#include "RengaBoundaryChoices.h"
 #include "PackageUtils.h"
 #include "StorageUtils.h"
 
@@ -306,6 +307,10 @@ LocalPkgDataLoadProcessUtils::_CollateDepotInfos(LocalPkgDataLoadProcessUtilsDat
 LocalPkgDataLoadProcessUtils::_InitPackageManager(PackageManager& manager)
 {
 	try {
+		// Renga (M-4 PR 5): the model lists the candidates libpackage would
+		// hide for an install (with a badge); this manager only reads
+		manager.SetRengaBoundaryOverride(
+			RengaBoundaryChoices::RengaPackageNames());
 		manager.Init(PackageManager::B_ADD_INSTALLED_REPOSITORIES
 			| PackageManager::B_ADD_REMOTE_REPOSITORIES);
 		return B_OK;

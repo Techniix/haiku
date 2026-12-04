@@ -203,6 +203,11 @@ static const SettingInfo kSettings[] = {
 		"framebuffer gop" },
 	{ "boot", "Default system", "windows dual boot" },
 	{ "software", "Repositories", "sources renga haikuports" },
+	// M-4 PR 5: the Renga package boundary's switch (Repositories)
+	{ "software", "Protect Renga's packages from replacement",
+		"protect renga packages haikuports replace boundary guard" },
+	{ "boot", "Keep restore points made before replacing Renga packages",
+		"remove delete restore point renga replace" },
 	{ "doctor", "Collect a hardware report", "renga doctor bug" },
 	{ "welcome", "Open the welcome again", "tour first login" },
 	{ "time", "Time zone", "clock" },

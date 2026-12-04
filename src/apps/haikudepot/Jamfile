@@ -138,6 +138,7 @@ local applicationSources =
 	OpenPackageProcess.cpp
 	PackageAction.cpp
 	PackageManager.cpp
+	RengaBoundaryChoices.cpp
 	UninstallPackageProcess.cpp
 
 	#packagemodel

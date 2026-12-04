@@ -22,6 +22,7 @@
 
 #include <package/DownloadFileRequest.h>
 #include <package/manager/Exceptions.h>
+#include <package/manager/RengaBoundary.h>
 #include <package/RefreshRepositoryRequest.h>
 #include <package/hpkg/NoErrorOutput.h>
 #include <package/hpkg/PackageContentHandler.h>
@@ -41,6 +42,7 @@
 #include "PackageInfo.h"
 #include "PackageUtils.h"
 #include "ProblemWindow.h"
+#include "RengaBoundaryChoices.h"
 #include "ResultWindow.h"
 
 
@@ -118,7 +120,8 @@ PackageManager::PackageManager(BPackageInstallationLocation location)
 	fClientInstallationInterface(),
 	fProblemWindow(NULL),
 	fCurrentInstallPackage(NULL),
-	fCurrentUninstallPackage(NULL)
+	fCurrentUninstallPackage(NULL),
+	fRengaShownPairsSet(false)
 {
 }
 
@@ -296,25 +299,67 @@ PackageManager::HandleProblems()
 
 
 void
+PackageManager::SetRengaShownPairs(const BStringList& pairs)
+{
+	fRengaShownPairs = pairs;
+	fRengaShownPairsSet = true;
+}
+
+
+void
 PackageManager::ConfirmChanges(bool fromMostSpecific)
 {
+	// Renga (M-4 PR 5): the rerun after "Replace anyway" confirms only the
+	// pairs the question showed
+	if (fRengaShownPairsSet) {
+		BStringList pairs = RengaConfirmations();
+		BStringList unseen;
+		for (int32 i = 0; i < pairs.CountStrings(); i++) {
+			if (!fRengaShownPairs.HasString(pairs.StringAt(i)))
+				unseen.Add(pairs.StringAt(i));
+		}
+		if (!unseen.IsEmpty()) {
+			BString message(B_TRANSLATE("The plan changed after the question: "
+				"it would now also replace or shadow Renga packages that were "
+				"not shown:"));
+			message << "\n";
+			for (int32 i = 0; i < unseen.CountStrings(); i++)
+				message << "  " << unseen.StringAt(i) << "\n";
+			message << B_TRANSLATE("Nothing was changed.");
+			throw BPackageBoundaryException(message, BStringList(), unseen);
+		}
+	}
+
+	// Renga (M-4 PR 5): a plan that replaces Renga packages is always
+	// shown, with every package and the marks, also when the user chose
+	// all of it
+	bool rengaCrossings = !RengaCrossings().IsEmpty();
+
 	ResultWindow* window = new ResultWindow;
 	ObjectDeleter<ResultWindow> windowDeleter(window);
+	window->SetRengaMarks(this);
 
 	bool hasOtherChanges = false;
 	int32 count = fInstalledRepositories.CountItems();
 
 	if (fromMostSpecific) {
 		for (int32 i = count - 1; i >= 0; i--)
-			hasOtherChanges
-				|= _AddResults(*fInstalledRepositories.ItemAt(i), window);
+			hasOtherChanges |= _AddResults(*fInstalledRepositories.ItemAt(i),
+				window, rengaCrossings);
 	} else {
 		for (int32 i = 0; i < count; i++)
-			hasOtherChanges
-				|= _AddResults(*fInstalledRepositories.ItemAt(i), window);
+			hasOtherChanges |= _AddResults(*fInstalledRepositories.ItemAt(i),
+				window, rengaCrossings);
 	}
 
 	if (!hasOtherChanges) {
+		_NotifyChangesConfirmed();
+		return;
+	}
+
+	if (RengaBoundaryChoices::HasHarnessAnswer()) {
+		// harness images only: confirmed without the window
+		RengaBoundaryChoices::RecordResultLines(window->Lines());
 		_NotifyChangesConfirmed();
 		return;
 	}
@@ -396,7 +441,37 @@ void
 PackageManager::ProgressTransactionCommitted(InstalledRepository& repository,
 	const BCommitTransactionResult& result)
 {
-	// TODO: implement
+	// Renga (M-4 PR 5, moved here from PR 4): after a transaction that
+	// replaced Renga packages, where its restore point is
+	BString label;
+	BString statePath;
+	if (!RengaBoundary::DescribeRestorePoint(repository.Location(),
+			result.OldStateDirectory(), label, statePath)) {
+		return;
+	}
+
+	BString text;
+	if (repository.Location() == B_PACKAGE_INSTALLATION_LOCATION_SYSTEM) {
+		text = B_TRANSLATE("Restore point: %label%\n\nTo go back, start it "
+			"from \"Boot and recovery\" in Control Panel or from the boot "
+			"menu.");
+		text.ReplaceFirst("%label%", label);
+	} else {
+		text = B_TRANSLATE("The replaced Renga packages are kept in "
+			"\"%path%\".");
+		text.ReplaceFirst("%path%", statePath);
+	}
+	HDINFO("renga boundary: %s", text.String());
+
+	if (RengaBoundaryChoices::HasHarnessAnswer()) {
+		RengaBoundaryChoices::RecordRestorePoint(text);
+		return;
+	}
+	BAlert* alert = new(std::nothrow) BAlert(B_TRANSLATE("Renga packages "
+		"replaced"), text.String(), B_TRANSLATE("OK"), NULL, NULL,
+		B_WIDTH_AS_USUAL, B_INFO_ALERT);
+	if (alert != NULL)
+		alert->Go(NULL);
 }
 
 
@@ -420,17 +495,17 @@ PackageManager::ProgressApplyingChangesDone(InstalledRepository& repository)
 
 bool
 PackageManager::_AddResults(InstalledRepository& repository,
-	ResultWindow* window)
+	ResultWindow* window, bool showAll)
 {
 	if (!repository.HasChanges())
 		return false;
 
 	ProblemWindow::SolverPackageSet installPackages;
 	ProblemWindow::SolverPackageSet uninstallPackages;
-	if (fCurrentInstallPackage != NULL)
+	if (fCurrentInstallPackage != NULL && !showAll)
 		installPackages.insert(fCurrentInstallPackage);
 
-	if (fCurrentUninstallPackage != NULL)
+	if (fCurrentUninstallPackage != NULL && !showAll)
 		uninstallPackages.insert(fCurrentUninstallPackage);
 
 	return window->AddLocationChanges(repository.Name(),

@@ -31,6 +31,7 @@
 */
 
 
+#include <Alert.h>
 #include <Application.h>
 #include <Box.h>
 #include <Button.h>
@@ -50,6 +51,7 @@
 #include <Screen.h>
 #include <ScrollBar.h>
 #include <ScrollView.h>
+#include <Spinner.h>
 #include <SeparatorView.h>
 #include <StringItem.h>
 #include <StringView.h>
@@ -74,6 +76,7 @@
 #include <FrontCopyInfo.h>
 #include <ServerProtocol.h>
 #include <boot_state_file.h>
+#include <package/manager/RengaBoundary.h>
 #include <capture_privacy.h>
 #include <control_panel_index.h>
 #include <streamer_mode.h>
@@ -98,6 +101,9 @@ static const uint32 kMsgResultInvoked = 'rinv';
 static const uint32 kMsgOpenPreference = 'opnp';
 static const uint32 kMsgStreamerOption = 'stro';
 static const uint32 kMsgRecoveryOption = 'rcvo';
+static const uint32 kMsgRestorePointSelected = 'rpsl';
+static const uint32 kMsgRemoveRestorePoint = 'rprm';
+static const uint32 kMsgKeepRengaRestorePoints = 'rpkn';
 // from other programs (tests)
 static const uint32 kMsgSearch = 'cpSr';
 static const uint32 kMsgShowPage = 'cpPg';
@@ -373,9 +379,36 @@ set_native_mode(bool enabled)
 }
 
 
+/*!	Renga (M-4 PR 5): one restore point in the Boot and recovery list: an
+	old state of the system location or, with home, of the user's own
+	packages (which the boot menu does not start).
+*/
+class RestorePointItem : public BStringItem {
+public:
+	RestorePointItem(const char* label, const char* name, bool home)
+		:
+		BStringItem(label),
+		fName(name != NULL ? name : ""),
+		fHome(home)
+	{
+	}
+
+	const std::string& Name() const { return fName; }
+	bool IsHome() const { return fHome; }
+
+private:
+	std::string	fName;
+	bool		fHome;
+};
+
+
 /*!	Boot and recovery: the restore points by date, the automatic recovery
 	switch (through the Boot menu preferences' command line, which owns the
 	kernel settings file), and the boot menu preferences for the rest.
+	Renga (M-4 PR 5): also the old states of the user's own packages, a
+	"Remove" button for the selected restore point (with a confirmation;
+	"bootstate remove"), and how many restore points made before replacing
+	Renga packages the automatic clean-up keeps.
 */
 class BootPage : public BGroupView {
 public:
@@ -394,9 +427,18 @@ public:
 			"Start in the monitor's native resolution (off: the largest "
 			"mode the firmware offers)"), new BMessage(kMsgRecoveryOption));
 		fPoints = new BListView("restorePoints");
+		fPoints->SetSelectionMessage(new BMessage(kMsgRestorePointSelected));
 		BScrollView* scroll = new BScrollView("restorePointsScroll", fPoints,
 			0, false, true);
 		scroll->SetExplicitMinSize(BSize(300, 90));
+		fRemove = new BButton("removeRestorePoint", B_TRANSLATE(
+			"Remove" B_UTF8_ELLIPSIS), new BMessage(kMsgRemoveRestorePoint));
+		fRemove->SetEnabled(false);
+		fKeepRenga = new BSpinner("keepRengaRestorePoints", B_TRANSLATE(
+			"Keep at most this many restore points made before replacing "
+			"Renga packages:"), new BMessage(kMsgKeepRengaRestorePoints));
+		fKeepRenga->SetRange(0,
+			BPackageKit::BPrivate::RengaBoundary::kMaxKeepRestorePoints);
 		BMessage* open = new BMessage(kMsgOpenPreference);
 		open->AddString("id", "boot");
 		BLayoutBuilder::Group<>(this)
@@ -414,6 +456,11 @@ public:
 				"the boot menu):")))
 			.Add(scroll)
 			.AddGroup(B_HORIZONTAL)
+				.Add(fRemove)
+				.AddGlue()
+			.End()
+			.Add(fKeepRenga)
+			.AddGroup(B_HORIZONTAL)
 				.Add(new BButton("bootMenu", B_TRANSLATE(
 					"Boot menu and Restart into" B_UTF8_ELLIPSIS), open))
 				.AddGlue()
@@ -427,11 +474,27 @@ public:
 		fRecovery->SetTarget(this);
 		fBootState->SetTarget(this);
 		fNativeMode->SetTarget(this);
+		fPoints->SetTarget(this);
+		fRemove->SetTarget(this);
+		fKeepRenga->SetTarget(this);
 		_Show();
 	}
 
 	virtual void MessageReceived(BMessage* message)
 	{
+		switch (message->what) {
+			case kMsgRestorePointSelected:
+				fRemove->SetEnabled(_SelectedPoint() != NULL);
+				return;
+			case kMsgRemoveRestorePoint:
+				_RemoveSelected();
+				return;
+			case kMsgKeepRengaRestorePoints:
+				BPackageKit::BPrivate::RengaBoundary::WriteSettings(
+					BPackageKit::BPrivate::RengaBoundary::IsGuardEnabled(),
+					fKeepRenga->Value());
+				return;
+		}
 		if (message->what != kMsgRecoveryOption) {
 			BGroupView::MessageReceived(message);
 			return;
@@ -464,25 +527,92 @@ private:
 		fRecovery->SetEnabled(bootState);
 		fNativeMode->SetValue(native_mode_enabled());
 
+		fKeepRenga->SetValue(
+			BPackageKit::BPrivate::RengaBoundary::KeepRestorePoints());
+		_ShowPoints();
+	}
+
+	void _ShowPoints()
+	{
 		while (BListItem* item = fPoints->RemoveItem((int32)0))
 			delete item;
+		fRemove->SetEnabled(false);
 		static char names[64][BootState::kNameLength];
-		int count = BootState::list_restore_points(names, 64);
-		for (int i = 0; i < count; i++) {
-			char label[160];
-			BootState::restore_point_label(names[i], label, sizeof(label));
-			fPoints->AddItem(new BStringItem(label));
+		int total = 0;
+		for (int home = 0; home < 2; home++) {
+			char administrative[B_PATH_NAME_LENGTH];
+			if (home != 0) {
+				BootState::home_administrative_path(administrative,
+					sizeof(administrative));
+			} else {
+				BootState::administrative_path(administrative,
+					sizeof(administrative));
+			}
+			int count = BootState::list_restore_points_in(administrative,
+				names, 64);
+			for (int i = 0; i < count; i++) {
+				char label[160];
+				BootState::restore_point_label_in(administrative, names[i],
+					label, sizeof(label));
+				BString text(label);
+				if (home != 0) {
+					text.Prepend(B_TRANSLATE_COMMENT("Your own packages: ",
+						"a restore point of the home folder's packages, "
+						"which the boot menu does not start"));
+				}
+				fPoints->AddItem(new RestorePointItem(text.String(),
+					names[i], home != 0));
+			}
+			total += count;
 		}
-		if (count == 0) {
+		if (total == 0) {
 			fPoints->AddItem(new BStringItem(B_TRANSLATE(
 				"No restore points yet")));
 		}
+	}
+
+	RestorePointItem* _SelectedPoint()
+	{
+		return dynamic_cast<RestorePointItem*>(
+			fPoints->ItemAt(fPoints->CurrentSelection()));
+	}
+
+	void _RemoveSelected()
+	{
+		RestorePointItem* item = _SelectedPoint();
+		if (item == NULL)
+			return;
+		BString question(B_TRANSLATE("Remove the restore point "
+			"\"%label%\"? Its saved packages are deleted; the system as it "
+			"was then can no longer be started."));
+		question.ReplaceFirst("%label%", item->Text());
+		BAlert* alert = new BAlert(B_TRANSLATE("Remove restore point"),
+			question.String(), B_TRANSLATE("Remove"), B_TRANSLATE("Cancel"),
+			NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		alert->SetShortcut(1, B_ESCAPE);
+		if (alert->Go() != 0)
+			return;
+
+		std::string command = "/bin/bootstate remove ";
+		if (item->IsHome())
+			command += "--home ";
+		command += "'" + item->Name() + "' 2>&1";
+		std::string output;
+		if (run(command.c_str(), &output) != 0) {
+			BAlert* failed = new BAlert(B_TRANSLATE("Remove restore point"),
+				output.c_str(), B_TRANSLATE("OK"), NULL, NULL,
+				B_WIDTH_AS_USUAL, B_STOP_ALERT);
+			failed->Go();
+		}
+		_ShowPoints();
 	}
 
 	BCheckBox*	fRecovery;
 	BCheckBox*	fBootState;
 	BCheckBox*	fNativeMode;
 	BListView*	fPoints;
+	BButton*	fRemove;
+	BSpinner*	fKeepRenga;
 };
 
 

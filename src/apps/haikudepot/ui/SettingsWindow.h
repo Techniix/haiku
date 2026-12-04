@@ -32,6 +32,9 @@ private:
 			Model*				fModel;
 
 			BCheckBox*			fCanShareAnonymousUsageDataCheckBox;
+			BCheckBox*			fRengaGuardCheckBox;
+									// Renga (M-4 PR 5): the package
+									// boundary's switch
 
 			BButton*			fApplyButton;
 			BButton*			fCancelButton;

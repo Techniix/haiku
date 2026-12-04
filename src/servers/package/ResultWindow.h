@@ -10,11 +10,17 @@
 #include <set>
 
 #include <ObjectList.h>
+#include <StringList.h>
 #include <Window.h>
 
 
 namespace BPackageKit {
 	class BSolverPackage;
+	namespace BManager {
+		namespace BPrivate {
+			class BPackageManager;
+		}
+	}
 }
 
 using BPackageKit::BSolverPackage;
@@ -40,6 +46,17 @@ public:
 									const PackageSet& packagesAlreadyRemoved);
 			bool				Go();
 
+			// Renga (M-4 PR 5): with a manager set before the changes are
+			// added, a package that replaces or shadows a Renga package
+			// gets its origins and the mark "replaces a Renga package"
+			// (BPackageManager::RengaCrossingFor()).
+			void				SetRengaMarks(const BPackageKit::BManager
+									::BPrivate::BPackageManager* manager)
+									{ fRengaMarks = manager; }
+			const BStringList&	Lines() const
+									{ return fLines; }
+									// every package line added
+
 	virtual	bool				QuitRequested();
 	virtual	void				MessageReceived(BMessage* message);
 
@@ -56,6 +73,9 @@ private:
 			BGroupView*			fContainerView;
 			BButton*			fCancelButton;
 			BButton*			fApplyButton;
+			const BPackageKit::BManager::BPrivate::BPackageManager*
+								fRengaMarks;
+			BStringList			fLines;
 };
 
 

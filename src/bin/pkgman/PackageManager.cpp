@@ -448,43 +448,20 @@ void
 PackageManager::_PrintRengaRestorePoint(InstalledRepository& repository,
 	const BString& stateName)
 {
-	if (stateName.IsEmpty())
-		return;
-	BInstallationLocationInfo info;
-	if (BPackageRoster().GetInstallationLocationInfo(repository.Location(),
-			info) != B_OK) {
-		return;
-	}
-	BDirectory packagesDirectory(&info.PackagesDirectoryRef());
-	BPath statePath(&packagesDirectory, PACKAGES_DIRECTORY_ADMIN_DIRECTORY);
-	if (statePath.InitCheck() != B_OK
-		|| statePath.Append(stateName) != B_OK) {
+	BString label;
+	BString statePath;
+	if (!RengaBoundary::DescribeRestorePoint(repository.Location(),
+			stateName, label, statePath)) {
 		return;
 	}
-	BPath notePath(statePath);
-	if (notePath.Append(BootState::kRestorePointFile) != B_OK)
-		return;
-	BFile noteFile(notePath.Path(), B_READ_ONLY);
-	if (noteFile.InitCheck() != B_OK)
-		return;
-	char note[BootState::kRestorePointNoteSize];
-	ssize_t bytes = noteFile.Read(note, sizeof(note) - 1);
-	note[bytes > 0 ? bytes : 0] = '\0';
-	if (!BootState::is_renga_replacement(note))
-		return;
 
 	const char* repositoryName = repository.Name().String();
 	if (repository.Location() != B_PACKAGE_INSTALLATION_LOCATION_SYSTEM) {
 		printf("[%s] The replaced Renga packages are kept in \"%s\".\n",
-			repositoryName, statePath.Path());
+			repositoryName, statePath.String());
 		return;
 	}
-	char label[160];
-	if (!BootState::format_state_label(stateName.String(), note, label,
-			sizeof(label))) {
-		strlcpy(label, stateName.String(), sizeof(label));
-	}
-	printf("[%s] Restore point: %s\n", repositoryName, label);
+	printf("[%s] Restore point: %s\n", repositoryName, label.String());
 	printf("[%s] To go back, start it from \"Boot and recovery\" in Control "
 		"Panel or from the boot menu.\n", repositoryName);
 }

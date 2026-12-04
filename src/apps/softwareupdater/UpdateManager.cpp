@@ -192,6 +192,15 @@ UpdateManager::ConfirmChanges(bool fromMostSpecific)
 			", Uninstall count=%" B_PRId32 "\n",
 			upgradeCount, installCount, uninstallCount);
 
+	// Renga (M-4 PR 5): the Renga packages kept, with what was not taken
+	for (int32 i = 0; i < fRengaKept.CountItems(); i++) {
+		const BMessage* kept = fRengaKept.ItemAt(i);
+		fStatusWindow->AddPackageInfo(PACKAGE_KEPT_RENGA,
+			kept->GetString("name", ""), kept->GetString("version", ""),
+			kept->GetString("offered", ""), kept->GetString("text", ""),
+			kept->GetString("repository", ""), "");
+	}
+
 	fChangesConfirmed = fStatusWindow->ConfirmUpdates();
 	if (!fChangesConfirmed)
 		throw BAbortedByUserException();
@@ -582,4 +591,33 @@ void
 UpdateManager::_SetCurrentStep(int32 step)
 {
 	fCurrentStep = step;
+}
+
+
+/*!	Renga (M-4 PR 5, docs/design/renga-package-boundary.md, section 2):
+	libpackage kept a Renga package and hid another source's build of it;
+	listed under "Renga packages kept" with the update list.
+*/
+void
+UpdateManager::ReportHiddenForeignCandidates(
+	const HiddenForeignCandidateList& candidates)
+{
+	for (int32 i = 0; const HiddenForeignCandidate* candidate
+			= candidates.ItemAt(i); i++) {
+		BMessage* kept = new(std::nothrow) BMessage;
+		if (kept == NULL)
+			return;
+		kept->AddString("name", candidate->rengaName);
+		kept->AddString("version", candidate->rengaVersion);
+		kept->AddString("offered", candidate->package != NULL
+			? candidate->package->Info().Version().ToString() : BString());
+		kept->AddString("text", candidate->ToString());
+		kept->AddString("repository", candidate->repositoryName);
+		if (!fRengaKept.AddItem(kept)) {
+			delete kept;
+			return;
+		}
+		if (fVerbose)
+			printf("%s\n", candidate->ToString().String());
+	}
 }
