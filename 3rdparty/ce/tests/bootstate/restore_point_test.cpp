@@ -33,6 +33,7 @@
 
 
 #include <dirent.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -189,6 +190,53 @@ make_package(std::string& file, std::string& error)
 }
 
 
+static const char* kConfigs = "/boot/system/settings/package-repositories";
+static const char* kSavedConfigs = "/boot/home/ce-restore-saved-repositories";
+	// outside kWork, which the update phase removes
+
+
+/*!	Puts the image's repository configurations back from kSavedConfigs:
+	when the replacement is done (ConfigsRestorer), at exit, on a fatal
+	signal, and at the start of the next boot's run if a boot ended in the
+	middle (main()).
+*/
+static void
+restore_configs()
+{
+	struct stat st;
+	if (stat(kSavedConfigs, &st) != 0)
+		return;
+	std::string output;
+	run(std::string("mv ") + kSavedConfigs + "/* " + kConfigs
+		+ "/ 2>/dev/null; rmdir " + kSavedConfigs, output);
+}
+
+
+static void
+restore_configs_on_signal(int signal)
+{
+	restore_configs();
+	_exit(128 + signal);
+}
+
+
+struct ConfigsRestorer {
+	ConfigsRestorer()
+	{
+		atexit(restore_configs);
+		signal(SIGINT, restore_configs_on_signal);
+		signal(SIGTERM, restore_configs_on_signal);
+		signal(SIGSEGV, restore_configs_on_signal);
+		signal(SIGABRT, restore_configs_on_signal);
+	}
+
+	~ConfigsRestorer()
+	{
+		restore_configs();
+	}
+};
+
+
 /*!	The Renga-marked test package ce_restore_renga-1-100 or, with
 	\a foreign, a HaikuPorts-like ce_restore_renga-2-1, in kWork/rr.
 */
@@ -244,10 +292,9 @@ make_renga_replacement_point()
 	// Only the local files: the image's repository configurations are
 	// moved aside meanwhile, so pkgman waits for no network (the run has
 	// none) and plans nothing else.
-	std::string configs = "/boot/system/settings/package-repositories";
-	std::string saved = std::string(kWork) + "/saved-repositories";
-	run("mkdir -p " + saved + " && mv " + configs + "/* " + saved
-		+ "/ 2>/dev/null", output);
+	run(std::string("mkdir -p ") + kSavedConfigs + " && mv " + kConfigs
+		+ "/* " + kSavedConfigs + "/ 2>/dev/null", output);
+	ConfigsRestorer restorer;
 	printf("CE-INFO restore_point_test: replacing a Renga test package\n");
 	fflush(stdout);
 	int installed = made ? run("pkgman install -y -R " + renga, output) : -1;
@@ -255,8 +302,6 @@ make_renga_replacement_point()
 	int replaced = installed == 0 ? run("pkgman install -y -R "
 		"--allow-non-renga=ce_restore_renga " + foreign, output) : -1;
 	std::vector<std::string> after = states();
-	std::string moved;
-	run("mv " + saved + "/* " + configs + "/ 2>/dev/null", moved);
 	std::string created;
 	for (size_t i = 0; i < after.size(); i++) {
 		if (std::find(before.begin(), before.end(), after[i]) == before.end())
@@ -418,6 +463,9 @@ main()
 		printf("CE-INFO restore_point_test: not a --restore-points run\n");
 		return 0;
 	}
+
+	// a boot that ended while the configurations were moved aside
+	restore_configs();
 
 	std::string phase = read_text(kPhaseFile);
 	std::string argument;

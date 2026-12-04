@@ -1502,7 +1502,11 @@ class BootMenuDriver(threading.Thread):
 			timeout=180)
 		if first is None:
 			return self._press("b")
-		time.sleep(2)
+		# the menu prints its entries one by one: wait for the marked one
+		# (if none comes, the second entry is picked)
+		self._wait_for(r'boot menu: restore point "[^"]* - last working"',
+			first, timeout=10)
+		time.sleep(1)
 		with self.condition:
 			labels = [match.group(1) for match in (
 				re.search(r'boot menu: restore point "([^"]*)"', text)

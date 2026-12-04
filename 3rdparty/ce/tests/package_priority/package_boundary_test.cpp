@@ -44,7 +44,8 @@
 	a crossing is still labelled), override.restore_point.home (pkgman
 	prints only the old state's path) and cleanup.keeps_restore_point (a
 	clean-up with keep 1 after more home transactions leaves the labelled
-	state). The image's repository
+	state; .note_lost: a labelled state whose note was emptied is still
+	kept for its renga-replaced file). The image's repository
 	configurations are moved aside while the test runs (and back in
 	clean_up()), so only the test repositories are seen; updates name their
 	packages, so the image's own packages are never touched; full-sync is
@@ -680,7 +681,7 @@ test_restore_point()
 	bool kept = renga_kept();
 	report("override.restore_point.note_failure", back && fault
 			&& status != 0 && kept && created.empty()
-			&& contains(output, "restore-point"),
+			&& contains(output, "renga-test-fail-restore-point-note"),
 		"back to 1-100 %s; fault file %s; override install: exit %d, %s, %d "
 		"new states; \"%s\"", back ? "ok" : "failed",
 		fault ? "written" : "not written", status,
@@ -734,22 +735,44 @@ test_restore_point()
 		missing.empty() ? "" : ": ", missing.c_str());
 	std::string labelled = created.size() == 1 ? created[0] : "";
 
-	// cleanup.keeps_restore_point: three more home transactions, then a
-	// clean-up that keeps one state
+	// a second labelled home state, then three more home transactions
+	run("pkgman uninstall -H -y cetestrenga", output);
+	run("pkgman install -H -y -R " + file(renga100.c_str()), output);
+	before = states(kHomePackages);
+	run("pkgman install -H -y -R --allow-non-renga=cetestrenga "
+		+ file(foreign21.c_str()), output);
+	created = new_states(before, states(kHomePackages));
+	std::string labelled2 = created.size() == 1 ? created[0] : "";
 	run("pkgman uninstall -H -y cetestrenga", output);
 	run("pkgman install -H -y -R " + file("cetestfree-1-1-any.hpkg"), output);
 	run("pkgman uninstall -H -y cetestfree", output);
+
+	// The first labelled state loses its note (as if a rewrite had been
+	// cut short); its renga-replaced file still marks it.
+	bool emptied = !labelled.empty() && write_file(std::string(kHomePackages)
+		+ "/administrative/" + labelled + "/restore-point", "");
+
+	// cleanup.keeps_restore_point and .note_lost: a clean-up that keeps
+	// one state
 	std::vector<std::string> beforeCleanUp = states(kHomePackages);
 	status_t error = clean_up_home_states(1);
 	std::vector<std::string> after = states(kHomePackages);
-	bool labelKept = !labelled.empty() && std::find(after.begin(),
+	bool labelKept = !labelled2.empty() && std::find(after.begin(),
+		after.end(), labelled2) != after.end();
+	bool lostKept = !labelled.empty() && std::find(after.begin(),
 		after.end(), labelled) != after.end();
 	report("cleanup.keeps_restore_point", error == B_OK && labelKept
-			&& after.size() < beforeCleanUp.size() && after.size() == 2,
+			&& after.size() < beforeCleanUp.size(),
 		"labelled home state %s; clean-up (keep 1): %s; %d states before, %d "
-		"after, the labelled one %s", labelled.empty() ? "none"
-			: labelled.c_str(), strerror(error), (int)beforeCleanUp.size(),
+		"after, the labelled one %s", labelled2.empty() ? "none"
+			: labelled2.c_str(), strerror(error), (int)beforeCleanUp.size(),
 		(int)after.size(), labelKept ? "kept" : "removed");
+	report("cleanup.keeps_restore_point.note_lost", error == B_OK && emptied
+			&& lostKept && after.size() == 3,
+		"home state %s with renga-replaced and an empty note: %s; %d states "
+		"after (want the two labelled ones and the newest)",
+		labelled.empty() ? "none" : labelled.c_str(),
+		lostKept ? "kept" : "removed", (int)after.size());
 }
 
 
