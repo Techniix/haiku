@@ -307,36 +307,16 @@ renguin_current_confinement_copy(renguin_confinement* to)
 }
 
 
-/*!	/proc/<pid>/status and /proc/<pid>/task/<tid>/status ("NoNewPrivs:",
-	"Seccomp:", "Seccomp_filters:"): a thread of the calling team only.
-	Another team's per-thread data can go away while it is read (its exec
-	or exit frees it without a lock a reader could take), so those lines
-	are left out for other teams until R7 brings the ptrace access check
-	that /proc of other teams needs anyway (section 6.2). The chain's
-	length is read under the team lock, which a thread's data is freed
-	under; the returned filter pointer is NULL.
-*/
-bool
-renguin_thread_confinement(team_id team, thread_id thread,
-	renguin_confinement* confinement, uint32* filterCount)
+//! The confinement of thread \a thread (<= 0: the main thread) in
+//! \a teamData; teamData->lock must be held.
+static void
+thread_confinement_locked(Team* team, renguin_team* teamData,
+	thread_id thread, bool self, renguin_confinement* confinement,
+	uint32* filterCount)
 {
-	Thread* current = thread_get_current_thread();
-	if (current->team->id != team)
-		return false;
-	renguin_team* teamData = (renguin_team*)current->team->personality_data;
-	if (teamData == NULL)
-		return false;
-	if (thread <= 0) {
-		// /proc/<pid>/status is the main thread's, as Linux's is the
-		// thread group leader's
-		if (current->team->main_thread == NULL)
-			return false;
-		thread = current->team->main_thread->id;
-	}
-
 	const renguin_confinement* found = NULL;
-	MutexLocker locker(teamData->lock);
-	if (thread == current->id) {
+	Thread* current = thread_get_current_thread();
+	if (self && thread == current->id) {
 		renguin_thread* data = (renguin_thread*)current->personality_data;
 		found = data != NULL ? &data->confinement
 			: &teamData->initial_confinement;
@@ -355,7 +335,73 @@ renguin_thread_confinement(team_id team, thread_id thread,
 	*confinement = *found;
 	confinement->filter = NULL;
 	*filterCount = found->filter != NULL ? found->filter->count : 0;
-	return true;
+}
+
+
+/*!	/proc/<pid>/status and /proc/<pid>/task/<tid>/status ("NoNewPrivs:",
+	"Seccomp:", "Seccomp_filters:"). A thread of the calling team, as
+	before; since fix/seccomp-status-visible (R7 is in) also another
+	team's, for a reader that passes the ptrace read check
+	(renguin_may_read_team(), Linux's PTRACE_MODE_READ_FSCREDS). Linux
+	shows these lines to every reader of the world-readable file; Renguin
+	keeps them from a reader without that access (the stricter side,
+	section 7). Another team's data is read as renguin_seccomp_may_trace()
+	reads it: under its Team's lock, which keeps its data (exec and exit
+	take it away under that lock), with the data lock only tried (its
+	thread list changes under it, and renguin_team_threads_free() takes it
+	before it frees the list); a contended or dying team is retried, then
+	left out. The returned filter pointer is NULL.
+*/
+bool
+renguin_thread_confinement(team_id team, thread_id thread,
+	renguin_confinement* confinement, uint32* filterCount)
+{
+	Thread* current = thread_get_current_thread();
+	if (current->team->id == team) {
+		renguin_team* teamData
+			= (renguin_team*)current->team->personality_data;
+		if (teamData == NULL)
+			return false;
+		if (thread <= 0) {
+			// /proc/<pid>/status is the main thread's, as Linux's is the
+			// thread group leader's
+			if (current->team->main_thread == NULL)
+				return false;
+			thread = current->team->main_thread->id;
+		}
+		MutexLocker locker(teamData->lock);
+		thread_confinement_locked(current->team, teamData, thread, true,
+			confinement, filterCount);
+		return true;
+	}
+
+	if (!renguin_may_read_team(team))
+		return false;
+	Team* target = Team::Get(team);
+	if (target == NULL)
+		return false;
+	BReference<Team> reference(target, true);
+	for (int attempt = 0; attempt < 100; attempt++) {
+		TeamLocker teamLocker(target);
+		renguin_team* teamData = (renguin_team*)target->personality_data;
+		if (teamData == NULL || target->state >= TEAM_STATE_SHUTDOWN)
+			return false;
+		thread_id wanted = thread;
+		if (wanted <= 0) {
+			if (target->main_thread == NULL)
+				return false;
+			wanted = target->main_thread->id;
+		}
+		if (mutex_trylock(&teamData->lock) == B_OK) {
+			MutexLocker locker(teamData->lock, true);
+			thread_confinement_locked(target, teamData, wanted, false,
+				confinement, filterCount);
+			return true;
+		}
+		teamLocker.Unlock();
+		snooze(1000);
+	}
+	return false;
 }
 
 

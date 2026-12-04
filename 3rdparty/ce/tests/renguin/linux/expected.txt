@@ -41,7 +41,7 @@ libc-chromens||0|share\nleave\ncwd0111\npivot\nfdinfo\nshm\nshmstable\nzygote\ne
 libc-chromens|uaf 300|0|uaf 300
 libc-chromens|uaf2 300|0|uaf2 300
 libc-chromens|sticky|0|sticky
-libc-seccomp-ptrace||0|recheck 4000
+libc-seccomp-ptrace||0|status\nrecheck 4000
 libc-mountns||0|unshare\nbind\nrdonly\nroutes\nhaiku\nrace\nlocked\nmountinfo\nforkexec\nmemfd\nprocdir\nstartmount\nbeneath\nlookuprace\nproclinks\nbusy\nlimits\nok
 libc-mountns2||0|tmpfs\nproc\ndevpts\nmqueue\npivot\npivotlocked\nchroot\nrevealing\nbwrap\npredesc\nnoexec\nmove\ntmpfsmeta\npivotsibling\nproclinkscope\nnoexecrace\nok
 libc-ns||0|pid_unshare\npid_isolation\npid_init\npid_zap\npid_proc\npid_tid\npid_setns\npid_clone\npid_errors\nfix_threads\nfix_sigign\nfix_sigqueue\nfix_timer\nfix_ids\nnative_signal\nthread_storm\nkill_all\nuts\nipc\nnet\ncgroup\nnet_unbound\nnet_race\nabstract\nipc_checks\nipc_teardown\nconnect_race\ndepth 32 ENOSPC\nok

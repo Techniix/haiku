@@ -18,7 +18,8 @@
  *  syscall-enter-stop, rewrites the call into reboot(). Every rewrite
  *  must end in a SIGSYS signal-delivery-stop with si_code SYS_SECCOMP and
  *  si_syscall 169, never in a syscall-exit-stop (the call run unfiltered).
- *  "recheck <rewrites>" when all of them were trapped.
+ *  "recheck <rewrites>" when all of them were trapped. Before it, "status"
+ *  (part_status()): who sees another process's Seccomp lines.
  */
 
 #define _GNU_SOURCE
@@ -105,10 +106,106 @@ child_main(void)
 }
 
 
+/*!	fix/seccomp-status-visible ("status", first): another process's
+	"Seccomp:" and "Seccomp_filters:" lines (/proc/<pid>/status and
+	/proc/<pid>/task/<tid>/status). A child under one filter: its parent,
+	which passes the ptrace read check (same user, dumpable), sees
+	"Seccomp:\t2" and "Seccomp_filters:\t1" in both files. Once the child
+	is not dumpable (PR_SET_DUMPABLE 0), the parent (no CAP_SYS_PTRACE)
+	no longer passes the check and Renguin leaves the lines out. Linux
+	shows them to every reader of the world-readable file, which this
+	accepts on a Linux host (no /boot/system): a deviation of Renguin's,
+	the stricter side.
+*/
+static bool
+status_line(pid_t pid, pid_t tid, const char* key, char* value, size_t size)
+{
+	char path[96];
+	if (tid > 0)
+		snprintf(path, sizeof(path), "/proc/%d/task/%d/status", (int)pid,
+			(int)tid);
+	else
+		snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+	FILE* file = fopen(path, "re");
+	if (file == NULL)
+		return false;
+	char line[256];
+	bool found = false;
+	size_t length = strlen(key);
+	while (!found && fgets(line, sizeof(line), file) != NULL) {
+		if (strncmp(line, key, length) == 0 && line[length] == ':') {
+			strlcpy(value, line + length + 1, size);
+			value[strcspn(value, "\n")] = '\0';
+			found = true;
+		}
+	}
+	fclose(file);
+	return found;
+}
+
+
+static void
+part_status(void)
+{
+	int ready[2], go[2];
+	if (pipe(ready) != 0 || pipe(go) != 0)
+		return;
+	pid_t child = fork();
+	if (child == 0) {
+		struct sock_filter filter[] = {
+			BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		};
+		struct sock_fprog program = { 1, filter };
+		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+			|| syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &program)
+				!= 0) {
+			_exit(10);
+		}
+		char c = 'r';
+		if (write(ready[1], &c, 1) != 1 || read(go[0], &c, 1) != 1)
+			_exit(11);
+		prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+		if (write(ready[1], &c, 1) != 1 || read(go[0], &c, 1) != 1)
+			_exit(11);
+		_exit(0);
+	}
+	char c;
+	if (read(ready[0], &c, 1) != 1) {
+		printf("status: child did not start\n");
+		return;
+	}
+	char mode[32] = "", count[32] = "", taskMode[32] = "";
+	bool seen = status_line(child, 0, "Seccomp", mode, sizeof(mode))
+		&& status_line(child, 0, "Seccomp_filters", count, sizeof(count))
+		&& status_line(child, child, "Seccomp", taskMode, sizeof(taskMode));
+	bool readable = seen && strcmp(mode, "\t2") == 0
+		&& strcmp(count, "\t1") == 0 && strcmp(taskMode, "\t2") == 0;
+	if (write(go[1], "g", 1) != 1 || read(ready[0], &c, 1) != 1) {
+		printf("status: child did not go on\n");
+		return;
+	}
+	char hidden[32] = "";
+	bool shown = status_line(child, 0, "Seccomp", hidden, sizeof(hidden))
+		|| status_line(child, child, "Seccomp", hidden, sizeof(hidden));
+	bool onLinux = access("/boot/system", F_OK) != 0;
+	if (write(go[1], "g", 1) != 1)
+		return;
+	waitpid(child, NULL, 0);
+	if (!readable || (shown && !onLinux)) {
+		printf("status: dumpable child: Seccomp [%s] filters [%s] task [%s] "
+			"(want 2, 1, 2); not dumpable: shown %d [%s]\n", mode, count,
+			taskMode, shown, hidden);
+		return;
+	}
+	printf("status\n");
+}
+
+
 int
 main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	part_status();
 	if (pipe(sReport) != 0)
 		return 1;
 	pid_t child = fork();
