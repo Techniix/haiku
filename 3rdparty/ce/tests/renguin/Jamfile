@@ -52,7 +52,7 @@ local programs ;
 for name in hello ebadf enosys exit xmm {
 	programs += [ RenguinLinuxProgram $(name) : $(name).S : raw ] ;
 }
-for name in args mem fileio ids proc threads signals segv {
+for name in args mem fileio ids proc threads signals segv scratch-first {
 	programs += [ RenguinLinuxProgram $(name) : $(name).c : raw ] ;
 }
 programs += [ RenguinLinuxProgram libc : libc.c : libc : -static ] ;

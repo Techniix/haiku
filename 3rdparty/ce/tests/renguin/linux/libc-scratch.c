@@ -48,7 +48,14 @@
  *                a program buffer (getcwd(), recvmsg() into an iovec) is
  *                EFAULT when the buffer lies in the thread's own area (its
  *                permit for the call covers that area, so before the fix
- *                the call wrote the program's bytes into its own scratch)
+ *                the call wrote the program's bytes into its own scratch);
+ *                PR #102 review: scratch-first, exec()ed with DISABLE_ASLR=1
+ *                and no C library, aims its very first call (getcwd()) at
+ *                the window's predictable base, before any window exists
+ *                (EFAULT); and
+ *                iov_race: a second thread flips an iovec entry between a
+ *                buffer and the thread's own area while recvmsg() runs (the
+ *                kernel must use the checked copy of the array)
  *  area          (Renguin only) the scratch area itself: a write to it from
  *                a thread of the same team (under a SIGSEGV handler) and from
  *                a child end with SIGSEGV; a fork()ed child has no scratch
@@ -793,6 +800,23 @@ area_review_cases(uintptr_t start, uintptr_t end)
 // #pragma mark - the window
 
 
+static volatile struct iovec* sFlipVector;
+static volatile uintptr_t sFlipOwn;
+static char sFlipBuffer[64];
+
+
+//! iov_race: flips the iovec entry between the buffer and the own area
+static void*
+iovec_flipper(void* cookie)
+{
+	while (!sStop) {
+		sFlipVector->iov_base = (void*)sFlipOwn;
+		sFlipVector->iov_base = sFlipBuffer;
+	}
+	return NULL;
+}
+
+
 static void
 part_window(void)
 {
@@ -845,6 +869,70 @@ part_window(void)
 		"recvmsg() into the thread's own area");
 	close(pair[0]);
 	close(pair[1]);
+	// PR #102 review, finding 1: the very first call, before any window
+	pid_t pid = fork();
+	if (pid == 0) {
+		// scratch-first, beside this program: no C library, so that its
+		// first system call is the one under test (static glibc's start
+		// makes calls that need scratch space before main())
+		char self[4096];
+		ssize_t length = readlink("/proc/self/exe", self, sizeof(self) - 32);
+		if (length <= 0)
+			_exit(4);
+		self[length] = '\0';
+		char* slash = strrchr(self, '/');
+		strcpy(slash != NULL ? slash + 1 : self, "scratch-first");
+		char* const arguments[] = { "scratch-first", NULL };
+		char* const environment[] = { "DISABLE_ASLR=1", NULL };
+		execve(self, arguments, environment);
+		_exit(3);
+	}
+	int status = wait_status(pid);
+	cexpect(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0,
+		"the first call into the window's predicted base (0: EFAULT, "
+		"1: written)");
+
+	// PR #102 review, finding 2: the iovec array the kernel uses is the
+	// one checked
+	struct iovec flip = { sFlipBuffer, 4 };
+	struct msghdr flipMessage = {};
+	flipMessage.msg_iov = &flip;
+	flipMessage.msg_iovlen = 1;
+	sFlipVector = &flip;
+	sFlipOwn = end - 4096;
+	int flipPair[2];
+	cexpect(call(socketpair(AF_UNIX, SOCK_DGRAM, 0, flipPair)), 0,
+		"socketpair() for iov_race");
+	sStop = 0;
+	pthread_t flipper;
+	pthread_create(&flipper, NULL, iovec_flipper, NULL);
+	int escaped = 0;
+	for (int i = 0; i < 20000; i++) {
+		memset(sFlipBuffer, 0, sizeof(sFlipBuffer));
+		// a refused recvmsg() leaves its datagram queued: when the queue
+		// is full, one is taken out first
+		if (send(flipPair[0], "flip", 4, MSG_DONTWAIT) != 4) {
+			char drain[8];
+			if (errno != EAGAIN
+				|| recv(flipPair[1], drain, sizeof(drain), MSG_DONTWAIT) < 0
+				|| send(flipPair[0], "flip", 4, MSG_DONTWAIT) != 4) {
+				break;
+			}
+		}
+		long received = raw_syscall4(SYS_recvmsg, flipPair[1],
+			(long)&flipMessage, MSG_DONTWAIT, 0);
+		if (received == 4 && memcmp(sFlipBuffer, "flip", 4) != 0)
+			escaped++;
+		else if (received != 4 && received != -EFAULT)
+			break;
+	}
+	sStop = 1;
+	pthread_join(flipper, NULL);
+	close(flipPair[0]);
+	close(flipPair[1]);
+	cexpect(escaped, 0,
+		"recvmsg() calls whose data went to the own area (iov_race)");
+
 	// still working
 	cexpect(getcwd(cwd, sizeof(cwd)) != NULL, 1, "getcwd() afterwards");
 }
