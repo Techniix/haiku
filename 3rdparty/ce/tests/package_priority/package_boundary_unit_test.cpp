@@ -571,6 +571,39 @@ test_settings()
 		report(name.String(), on == cases[i].on, "guard %s, want %s",
 			on ? "on" : "off", cases[i].on ? "on" : "off");
 	}
+
+	// M-4 PR 5 (PR #95 review, finding 8): "keep_restore_points <n>", 0 to
+	// 99, anything else the default 3; a corrupt file keeps the switch on
+	// and N at 3
+	struct {
+		const char* text;
+		int32 keep;
+		bool on;
+		const char* name;
+	} keepCases[] = {
+		{ NULL, 3, true, "missing_file" },
+		{ "guard on\nkeep_restore_points 0\n", 0, true, "zero" },
+		{ "keep_restore_points 5\n", 5, true, "five" },
+		{ "keep_restore_points 99\n", 99, true, "max" },
+		{ "keep_restore_points -1\n", 3, true, "negative" },
+		{ "keep_restore_points 3x\n", 3, true, "trailing_garbage" },
+		{ "keep_restore_points 100\n", 3, true, "too_large" },
+		{ "keep_restore_points\n", 3, true, "no_value" },
+		{ "guard off\n", 3, false, "key_missing" },
+		{ "\x01\x02}}}{{ keep_restore_points ][ guard \xff\n", 3, true,
+			"corrupt" },
+	};
+	for (size_t i = 0; i < sizeof(keepCases) / sizeof(keepCases[0]); i++) {
+		int32 keep = RengaBoundary::ParseKeepRestorePoints(keepCases[i].text);
+		bool on = RengaBoundary::ParseGuardSetting(keepCases[i].text);
+		BString name("unit.settings.keep_");
+		name << keepCases[i].name;
+		report(name.String(), keep == keepCases[i].keep
+				&& on == keepCases[i].on,
+			"keep %" B_PRId32 " (want %" B_PRId32 "), guard %s (want %s)",
+			keep, keepCases[i].keep, on ? "on" : "off",
+			keepCases[i].on ? "on" : "off");
+	}
 }
 
 
