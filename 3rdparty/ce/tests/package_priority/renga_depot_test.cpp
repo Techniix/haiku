@@ -152,7 +152,8 @@ make_package(const char* name, const char* vendor, const char* provides,
 		"licenses\t\t\"MIT\"\n"
 		"provides {\n\t" << name << " = 1\n" << provides << "\n}\n";
 	BString output;
-	if (shell(BString("mkdir -p ") << content << " " << kWork << "/repo",
+	if (shell(BString("mkdir -p ") << content << " " << kWork
+			<< "/repo/packages",
 			&output) != 0) {
 		error = output;
 		return false;
@@ -161,7 +162,8 @@ make_package(const char* name, const char* vendor, const char* provides,
 		B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
 	file.Write(info.String(), info.Length());
 	BString target;
-	target << kWork << (strcmp(vendor, "Techniix") == 0 ? "/" : "/repo/")
+	target << kWork << (strcmp(vendor, "Techniix") == 0 ? "/"
+			: "/repo/packages/")
 		<< name << "-1-" << (strcmp(vendor, "Techniix") == 0 ? "100" : "1")
 		<< "-any.hpkg";
 	if (shell(BString("package create -q -C ") << content << " " << target,
@@ -174,9 +176,30 @@ make_package(const char* name, const char* vendor, const char* provides,
 
 
 //! The Renga test package installed, and CETestDepot configured.
+/*!	The image's repository configurations are moved aside while the test
+	runs (and back in clean_up_boundary()), so Depot reads and refreshes
+	only CETestDepot: the run has no network, and the image's repositories
+	would take minutes to time out.
+*/
+static const char* kSavedConfigs = "/tmp/ce-renga-depot-saved-repositories";
+
+
+static void
+restore_configs()
+{
+	shell(BString("if [ -d ") << kSavedConfigs << " ]; then mv "
+		<< kSavedConfigs << "/* /boot/system/settings/package-repositories/ "
+		"2>/dev/null; rmdir " << kSavedConfigs << "; fi");
+}
+
+
 static bool
 setup_boundary(BString& error)
 {
+	restore_configs();
+	shell(BString("mkdir -p ") << kSavedConfigs << " && cd "
+		"/boot/system/settings/package-repositories && for f in *; do "
+		"mv \"$f\" " << kSavedConfigs << "/; done");
 	shell(BString("rm -rf ") << kWork);
 	if (!make_package("cetestdrenga", "Techniix",
 			"\trenga_package = 1\n\tlib:libcetestdrenga = 1", error)
@@ -191,7 +214,7 @@ setup_boundary(BString& error)
 		"priority 1\\nbaseurl file://" << kWork << "/repo\\nidentifier "
 		"tag:haikuports.org,2013:repositories/haikuports/ce-depot/x86_64\\n"
 		"architecture x86_64\\n' > repo.info"
-		" && package_repo create -q repo.info cetestdshadow-1-1-any.hpkg"
+		" && package_repo create -q repo.info packages/cetestdshadow-1-1-any.hpkg"
 		" && sha256sum repo | cut -d' ' -f1 > repo.sha256"
 		" && cp repo " << kRepoCache
 		<< " && printf 'cfgversion=2\\nbaseurl=file://" << kWork << "/repo"
@@ -215,6 +238,7 @@ clean_up_boundary()
 		"cetestdrenga");
 	shell(BString("rm -rf ") << kWork << " " << kRepoConfig << " "
 		<< kRepoCache);
+	restore_configs();
 }
 
 
@@ -231,9 +255,10 @@ scripted_install(const char* name, const char* answer)
 	request.AddString("answer", answer);
 	BMessage reply;
 	// Depot reads the repositories in the background after its window
-	// appears: ask again until the package is in its model
+	// appears: ask again until the package is in its model (up to five
+	// minutes)
 	bool started = false;
-	for (int i = 0; i < 120 && !started; i++) {
+	for (int i = 0; i < 300 && !started; i++) {
 		reply.MakeEmpty();
 		started = BMessenger(kSignature).SendMessage(&request, &reply,
 				2000000, 2000000) == B_OK
