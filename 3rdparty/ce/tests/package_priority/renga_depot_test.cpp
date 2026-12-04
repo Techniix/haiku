@@ -284,6 +284,11 @@ scripted_install(const char* name, const char* answer)
 			1000000, 5000000);
 		if (sent == B_OK && reply.GetBool("boundary_done", false))
 			return reply;
+		if (i == 15) {
+			// what Depot shows while the outcome does not come
+			printf("CE-HOST screenshot renga_depot_wait_%s\n", answer);
+			fflush(stdout);
+		}
 		if (i % 10 == 9) {
 			printf("CE-INFO renga_depot: waiting for the install of %s "
 				"(%s): %s, reply 0x%08" B_PRIx32 ", window %s, question "
