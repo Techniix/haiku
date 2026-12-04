@@ -27,6 +27,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -92,10 +93,20 @@ def main():
 		for name, entry in read_index(branch, repository).items():
 			index.setdefault(name, (repository,) + entry)
 
+	work = cache or tempfile.mkdtemp(prefix="renguin-pins.")
+	try:
+		return update(path, lines, branch, check, index, work)
+	finally:
+		# only the digests are kept; without --cache the downloads go
+		# (infra/harness-hygiene: they stayed in /tmp before)
+		if cache is None:
+			shutil.rmtree(work, ignore_errors=True)
+
+
+def update(path, lines, branch, check, index, work):
 	pinned = set()
 	provided = set()
 	changes = []
-	work = cache or tempfile.mkdtemp(prefix="renguin-pins.")
 	output = []
 	for line in lines:
 		fields = line.split()

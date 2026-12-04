@@ -703,6 +703,35 @@ def interesting_build_lines(log_path, limit=60):
 # #pragma mark - build
 
 
+def git_tree_state(directory=HAIKU_TOP):
+	"""The tree a run is built from, for run.json: the commit (git rev-parse
+	HEAD), the branch ("detached" without one) and whether tracked files
+	have changes (untracked ones, such as build output, do not count).
+	Every field is None when \a directory is not in a git tree or git
+	fails."""
+	def git(*arguments):
+		return subprocess.check_output(("git", "-C", directory) + arguments,
+			text=True, stderr=subprocess.DEVNULL).strip()
+
+	state = {"commit": None, "branch": None, "dirty": None}
+	try:
+		state["commit"] = git("rev-parse", "HEAD")
+	except (subprocess.CalledProcessError, OSError):
+		return state
+	try:
+		state["branch"] = git("symbolic-ref", "--quiet", "--short", "HEAD")
+	except subprocess.CalledProcessError:
+		state["branch"] = "detached"
+	except OSError:
+		pass
+	try:
+		state["dirty"] = git("status", "--porcelain",
+			"--untracked-files=no") != ""
+	except (subprocess.CalledProcessError, OSError):
+		pass
+	return state
+
+
 def haiku_revision():
 	"""The build stamps the image with the nearest upstream hrev tag. Clones
 	from GitHub carry no such tags; in that case fall back to a revision
@@ -2775,8 +2804,10 @@ class AudioFeeder(threading.Thread):
 # and a renga-raw run takes about one; a run killed half-way used to be lost
 # whole. Now every results directory carries:
 #
-#   run.json       ce-test.py's arguments and the image it booted (size and
-#                  time), written before the build
+#   run.json       ce-test.py's arguments, the tree it was run from (commit,
+#                  branch or "detached", whether tracked files had changes)
+#                  and the image it booted (size and time), written before
+#                  the build
 #   progress.json  one entry per boot ("part") with the test programs that
 #                  finished in it and the serial line count right after each
 #                  one's "CE-INFO <name> exited with" line, and whether the
@@ -6128,7 +6159,8 @@ def main():
 			started.strftime("%Y%m%d-%H%M%S"))
 		os.makedirs(results_dir, exist_ok=True)
 		run = {"argv": sys.argv[1:], "started":
-			started.isoformat(timespec="seconds")}
+			started.isoformat(timespec="seconds"),
+			"tree": git_tree_state()}
 		write_json_atomically(os.path.join(results_dir, RUN_FILE), run)
 	latest = os.path.join(results_root, "latest")
 	if os.path.islink(latest) or os.path.exists(latest):
