@@ -1037,6 +1037,9 @@ renguin_sys_unlinkat(int dirfd, uint64 path, uint64 flags)
 			return -LX_EBUSY;
 		if (found.vnode == NULL)
 			return -LX_ENOENT;
+		// re-review of PR #109, N3: /dev/shm's sticky bit here too
+		if (renguin_dev_shm_sticky_denied_vnode(found.vnode))
+			return -LX_EPERM;
 		int kernelDir = renguin_ns_dir_fd(&found);
 		if (kernelDir < 0)
 			return renguin_encode(kernelDir);
@@ -1097,6 +1100,12 @@ renguin_sys_renameat(int olddirfd, uint64 oldpath, int newdirfd,
 			return -LX_ENOENT;
 		if (from.leaf_mounted || to.leaf_mounted)
 			return -LX_EBUSY;
+		// re-review of PR #109, N3: /dev/shm's sticky bit here too, for
+		// the name moved and one it would replace
+		if (renguin_dev_shm_sticky_denied_vnode(from.vnode)
+			|| renguin_dev_shm_sticky_denied_vnode(to.vnode)) {
+			return -LX_EPERM;
+		}
 		int kernelFrom = renguin_ns_dir_fd(&from);
 		if (kernelFrom < 0)
 			return renguin_encode(kernelFrom);

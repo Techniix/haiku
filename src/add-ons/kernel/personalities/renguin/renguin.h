@@ -1039,6 +1039,7 @@ status_t	renguin_fs_mount_tmpfs(const char* path, mode_t mode,
 				dev_t* _device);
 	// R6: /dev/shm (path.cpp)
 bool		renguin_dev_shm_sticky_denied(int dirfd, uint64 hostPath);
+bool		renguin_dev_shm_sticky_denied_vnode(struct vnode* vnode);
 	// R6: the sticky bit of /dev/shm for unlink and rename (path.cpp)
 void		renguin_fs_instances_init();
 void		renguin_fs_instances_uninit();

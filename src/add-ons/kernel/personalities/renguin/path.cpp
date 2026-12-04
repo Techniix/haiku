@@ -451,34 +451,57 @@ renguin_get_user_path(uint64 userPath, uint32 flags, char* path,
 	(base::GetShmemTempDir(); its GPU process's broker allows /dev/shm and
 	refuses /tmp). Haiku's devfs cannot hold files, so /dev/shm is a
 	Renguin tmpfs (ramfs in the one budget of all of Renguin's tmpfs, half
-	the memory, as Linux's /dev/shm), mode 1777, mounted at the directory
-	".renguin-shm" of the ramfs Haiku mounts for its own POSIX shared
-	memory at /var/shared_memory (InitSharedMemoryDirectoryJob): in memory,
-	gone at the next boot. Native shm_open() names stay in the directory
-	above it.
+	the memory, as Linux's /dev/shm), mode 1777, mounted at
+	/boot/system/var/renguin/shm: in memory, gone at the next boot.
 
-	Review of PR #109, finding 5: /var/shared_memory is mode 0777, so the
-	name may have been made first by anyone, as a link or a directory of
-	theirs. The kernel never changes the mode of what it finds (the tmpfs
-	gets its mode at the mount), takes the name only if it is a directory
-	owned by root that it made or that is empty (lstat(): a link is
-	refused), and after the mount checks that the name leads to the new
-	volume; otherwise it unmounts and /dev/shm stays absent (fail closed).
-	The sticky bit is kept by Renguin's unlink and rename
+	Review of PR #109, finding 5, and re-review N2: the mount point and the
+	directory above it are made by the kernel (0755, owned by root) in
+	/boot/system/var, which only root may change, so no other user can
+	swap either name for a link between the check and the mount (the
+	first place, in /var/shared_memory, was mode 0777). Each is taken
+	only if lstat() shows a directory owned by root; the kernel never
+	changes the mode of what it finds (the tmpfs gets its mode at the
+	mount). After the mount, the name itself (not followed) must lead to
+	the new volume, else it is unmounted and /dev/shm stays absent (fail
+	closed). If the volume has moved away since (only root could), it is
+	unmounted before a new one is made, so none is leaked. The sticky bit
+	is kept by Renguin's unlink and rename
 	(renguin_dev_shm_sticky_denied()), which the ramfs does not do.
 */
-static const char* kShmDir = "/var/shared_memory/.renguin-shm";
+static const char* kShmParent = "/boot/system/var/renguin";
+static const char* kShmDir = "/boot/system/var/renguin/shm";
 static mutex sShmLock = MUTEX_INITIALIZER("renguin /dev/shm");
 static dev_t sShmDevice = -1;
 
 
-//! Whether the name kShmDir leads to the volume \a device (followed).
+//! Whether the name kShmDir itself (a link not followed) is the root of
+//! the volume \a device.
 static bool
 shm_mounted(dev_t device)
 {
 	struct stat st;
-	return device >= 0 && vfs_read_stat(-1, kShmDir, true, &st, true) == B_OK
+	return device >= 0 && vfs_read_stat(-1, kShmDir, false, &st, true) == B_OK
 		&& st.st_dev == device && S_ISDIR(st.st_mode);
+}
+
+
+//! A directory \a path owned by root, made (0755) if absent; never a link.
+static status_t
+root_directory(const char* path)
+{
+	struct stat st;
+	status_t status = vfs_read_stat(-1, path, false, &st, true);
+	if (status == B_ENTRY_NOT_FOUND) {
+		status = _kern_create_dir(-1, path, 0755);
+		if (status != B_OK && status != B_FILE_EXISTS)
+			return status;
+		status = vfs_read_stat(-1, path, false, &st, true);
+	}
+	if (status != B_OK)
+		return status;
+	if (!S_ISDIR(st.st_mode) || st.st_uid != 0)
+		return B_NOT_ALLOWED;
+	return B_OK;
 }
 
 
@@ -488,25 +511,21 @@ dev_shm_ready()
 	MutexLocker locker(sShmLock);
 	if (shm_mounted(sShmDevice))
 		return B_OK;
-	sShmDevice = -1;
-	struct stat st;
-	status_t status = vfs_read_stat(-1, kShmDir, false, &st, true);
-	if (status == B_ENTRY_NOT_FOUND) {
-		status = _kern_create_dir(-1, kShmDir, 0700);
-		if (status != B_OK && status != B_FILE_EXISTS)
-			return status;
-		status = vfs_read_stat(-1, kShmDir, false, &st, true);
+	if (sShmDevice >= 0) {
+		// moved away, or covered: not leaked
+		vfs_unmount(sShmDevice, B_FORCE_UNMOUNT);
+		sShmDevice = -1;
 	}
+	status_t status = root_directory(kShmParent);
+	if (status == B_OK)
+		status = root_directory(kShmDir);
 	if (status != B_OK)
 		return status;
-	if (!S_ISDIR(st.st_mode) || st.st_uid != 0)
-		return B_NOT_ALLOWED;
 	dev_t device;
 	status = renguin_fs_mount_tmpfs(kShmDir, 01777, &device);
 	if (status != B_OK)
 		return status;
 	if (!shm_mounted(device)) {
-		// the name was swapped meanwhile: the volume is elsewhere
 		vfs_unmount(device, B_FORCE_UNMOUNT);
 		return B_NOT_ALLOWED;
 	}
@@ -539,6 +558,30 @@ dev_shm_path(char* path, size_t pathSize)
 	may_delete() with S_ISVTX. \a hostPath is the translated path in the
 	caller's memory, relative to \a dirfd.
 */
+//! The owner rule of renguin_dev_shm_sticky_denied() for a stat().
+static bool
+shm_sticky_denied(const struct stat& st)
+{
+	dev_t shm = sShmDevice;
+	if (shm < 0 || st.st_dev != shm)
+		return false;
+	uid_t euid = thread_get_current_thread()->team->effective_uid;
+	return euid != 0 && euid != st.st_uid;
+}
+
+
+/*!	Re-review of PR #109, N3: the same for the entry a mount namespace's
+	walk found (a bind of /dev/shm's volume), by vnode.
+*/
+bool
+renguin_dev_shm_sticky_denied_vnode(struct vnode* vnode)
+{
+	struct stat st;
+	return vnode != NULL && sShmDevice >= 0
+		&& vfs_stat_vnode(vnode, &st) == B_OK && shm_sticky_denied(st);
+}
+
+
 bool
 renguin_dev_shm_sticky_denied(int dirfd, uint64 hostPath)
 {
@@ -554,12 +597,9 @@ renguin_dev_shm_sticky_denied(int dirfd, uint64 hostPath)
 		return true;
 	}
 	struct stat st;
-	if (vfs_read_stat(dirfd, path, false, &st, false) != B_OK
-		|| st.st_dev != shm) {
-		return false;		// not there, or not in /dev/shm
-	}
-	uid_t euid = thread_get_current_thread()->team->effective_uid;
-	return euid != 0 && euid != st.st_uid;
+	if (vfs_read_stat(dirfd, path, false, &st, false) != B_OK)
+		return false;		// not there
+	return shm_sticky_denied(st);
 }
 
 

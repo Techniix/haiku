@@ -1820,8 +1820,10 @@ threads commit far less than 128 MiB).
 | `chroot()` to a `/proc` directory (R6) | An empty, read-only root in a mount namespace of the caller's own at once | `/proc` entries have no vnode; it is what Chromium's root becomes once its helper ends. Section 9 |
 | `clone(CLONE_FS)` (R6) | A change reaches the other teams at their next system call; exec and `setns()` leave the share | Haiku keeps the root and working directory per team. Section 9 |
 | `/proc/<pid>/fdinfo/<fd>` (R6) | No `mnt_id:` line; another team's position reads as 0 | Section 9 |
-| `/dev/shm` (R6) | A Renguin tmpfs (one budget with every Renguin tmpfs) mounted in Haiku's `/var/shared_memory`, mode 1777, the sticky bit kept by Renguin's unlink and rename; not listed in `/dev`'s directory, and absent in a mount namespace's devfs `/dev` unless bound | Haiku's devfs holds no files. Section 9 |
+| `/dev/shm` (R6) | A Renguin tmpfs (one budget with every Renguin tmpfs) mounted at `/boot/system/var/renguin/shm`, mode 1777, the sticky bit kept by Renguin's unlink and rename; not listed in `/dev`'s directory, and absent in a mount namespace's devfs `/dev` unless bound | Haiku's devfs holds no files. Section 9 |
 | `clone(CLONE_FS)` and another mount namespace (R6) | A multi-threaded team offered its partner's other namespace is killed | Section 9 |
+| `chroot()` to a `/proc` directory by a multi-threaded process (R6) | `EINVAL` | Its empty root is a mount namespace of its own, and a Haiku team changes namespace only while single-threaded (its threads read it without a lock; re-review of PR #109, N1). Chromium's helper is single-threaded. Section 9 |
+| A refused `unshare()` with `CLONE_FS` (given or implied) (R6) | The `clone(CLONE_FS)` share is left before the permission checks, so a call that then fails (`EPERM`) has still ended the sharing | Linux unshares the `fs_struct` only on success; leaving early is the stricter side and no target relies on sharing after a failed `unshare()`. Section 9 |
 | `pwritev2()` with `iovcnt` 0 | Returns 0 before the descriptor is checked | Linux checks the descriptor first (`EBADF`); found by the R6 policy probe |
 | `RLIMIT_AS`, `RLIMIT_DATA` | Accepted, not enforced | Haiku enforces `RLIMIT_NOFILE` only; Chromium's renderer limit is a defence in depth. Section 9 |
 
@@ -1945,18 +1947,26 @@ result, so an older pending change cannot bring the old root back (finding 4).
 - there was no `/dev/shm`, which Linux always has and Chromium uses for shared memory files
   (`base::GetShmemTempDir()`; its GPU broker allows it and refuses `/tmp`). `/dev/shm` is now a
   Renguin tmpfs, mode 1777, in the one budget of every Renguin tmpfs (half the memory, as Linux's
-  `/dev/shm`), mounted at `.renguin-shm` in the ramfs Haiku mounts for POSIX shared memory at
-  `/var/shared_memory` (`path.cpp`), `libc-chromens` shm. Review of PR #109, finding 5: the
-  kernel takes that name only if it is a directory owned by root (`lstat()`, a link refused),
-  never changes the mode of what it finds, checks after the mount that the name leads to the new
-  volume (else unmounts it), and otherwise leaves `/dev/shm` absent; Renguin's `unlink()`,
-  `rmdir()` and `rename()` keep the sticky bit there (only the owner or root removes or replaces
-  an entry), `libc-chromens sticky` (as root, `RENGUIN_ROOT=1`, against uid 65534). In a mount
+  `/dev/shm`), mounted at `/boot/system/var/renguin/shm` (`path.cpp`), `libc-chromens` shm.
+  Review of PR #109, finding 5, and re-review N2: the kernel makes the mount point and the
+  directory above it (0755, root's) in `/boot/system/var`, which only root may change, so no
+  other user can swap a name for a link between the check and the mount (the first place, in
+  the 0777 `/var/shared_memory`, allowed that); it takes each only if `lstat()` shows a directory
+  owned by root, never changes the mode of what it finds, checks after the mount that the name
+  itself (not followed) is the new volume (else unmounts it), unmounts a volume that has moved
+  away before making a new one (none is leaked), and otherwise leaves `/dev/shm` absent.
+  Renguin's `unlink()`, `rmdir()` and `rename()` keep the sticky bit there, in the first table
+  and through a mount namespace's walk (re-review N3): only the owner or root removes or replaces
+  an entry, `libc-chromens sticky` (as root, `RENGUIN_ROOT=1`, against uid 65534). In a mount
   namespace whose `/dev` comes from the first table it is not there unless bound (a deviation).
 
 **Review of PR #109** (the section 8 end-to-end review): findings 1-7 fixed as above, with
 `libc-chromens` leave, cwd0111, pivot, `libc-chromens uaf 300` (run on `--smp 2`; the old code
 panicked in `get_table()`), `libc-chromens sticky` and `renguin_manager.chromium_sandbox`.
+The re-review's N1 (the same use-after-free through `chroot()` to a `/proc` directory by a
+multi-threaded team, without `CLONE_FS`) is closed in `enter()` itself, which every route into a
+mount namespace takes: a multi-threaded team is refused there (`chroot()` returns `EINVAL`),
+`libc-chromens uaf2 300`; N2 and N3 as above.
 
 **Checked and found working** (no change): `SIGSYS` delivery with `si_syscall`, `si_arch`,
 `si_errno` and the rolled-back `rax`, through Chromium's own handler; TSYNC; the ID maps and

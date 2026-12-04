@@ -4664,6 +4664,21 @@ static status_t
 enter(renguin_mntns* ns, bool keepRoot)
 {
 	Thread* thread = thread_get_current_thread();
+	// R6 (re-review of PR #109, N1): only a single-threaded team changes
+	// its mount namespace. Its other threads would read data->mntns without
+	// a lock while set_member() drops the old namespace's last reference
+	// (a use-after-free, reproduced as a panic in get_table()), and only
+	// the calling thread is marked namespaced below. Checked here so that
+	// every caller has it (unshare(), setns() and the CLONE_FS hand-over
+	// check it before too, for their own errors).
+	{
+		renguin_team* data = renguin_current_team();
+		if (data == NULL)
+			return B_BAD_VALUE;
+		MutexLocker locker(data->lock);
+		if (!renguin_team_single_threaded_locked(thread->team, data))
+			return B_NOT_ALLOWED;
+	}
 	status_t status = set_member(thread->team->id, ns, -1, keepRoot);
 	if (status != B_OK)
 		return status;
@@ -4818,6 +4833,17 @@ renguin_ns_chroot_empty()
 	renguin_team* data = renguin_current_team();
 	if (data == NULL)
 		return -LX_EPERM;
+	// re-review of PR #109, N1: the move into a namespace of its own needs
+	// a single-threaded team (enter()); refused before anything is made.
+	// **Deviation:** Linux chroot()s a multi-threaded process (its threads
+	// share the fs_struct); here that is EINVAL (section 7)
+	{
+		MutexLocker locker(data->lock);
+		if (!renguin_team_single_threaded_locked(
+				thread_get_current_thread()->team, data)) {
+			return -LX_EINVAL;
+		}
+	}
 	renguin_mntns* oldNamespace = current_ns();
 	renguin_userns* owner = oldNamespace != NULL ? oldNamespace->owner : NULL;
 
@@ -4865,6 +4891,8 @@ renguin_ns_chroot_empty()
 	}
 	status = enter(ns, false);
 	renguin_mntns_put(ns);
+	if (status == B_NOT_ALLOWED)
+		return -LX_EINVAL;		// a thread appeared meanwhile: cannot be
 	if (status != B_OK)
 		return -LX_ENOMEM;
 	// a first-table chroot() string root is replaced by this one
