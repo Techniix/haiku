@@ -265,8 +265,9 @@ scripted_install(const char* name, const char* answer)
 			&& reply.GetBool("started", false);
 		if (!started) {
 			if (i % 10 == 9) {
-				printf("CE-INFO renga_depot: %s not in Depot's model yet\n",
-					name);
+				printf("CE-INFO renga_depot: %s not started yet (reply 0x%08"
+					B_PRIx32 ", window %s)\n", name, reply.what,
+					reply.GetBool("window_busy", false) ? "busy" : "free");
 				fflush(stdout);
 			}
 			snooze(1000000);
@@ -279,13 +280,16 @@ scripted_install(const char* name, const char* answer)
 		snooze(1000000);
 		BMessage report(kMsgRengaHarnessReport);
 		reply.MakeEmpty();
-		if (BMessenger(kSignature).SendMessage(&report, &reply, 1000000,
-				2000000) == B_OK && reply.GetBool("boundary_done", false)) {
+		status_t sent = BMessenger(kSignature).SendMessage(&report, &reply,
+			1000000, 5000000);
+		if (sent == B_OK && reply.GetBool("boundary_done", false))
 			return reply;
-		}
 		if (i % 10 == 9) {
 			printf("CE-INFO renga_depot: waiting for the install of %s "
-				"(%s)\n", name, answer);
+				"(%s): %s, reply 0x%08" B_PRIx32 ", window %s, question "
+				"\"%.60s\"\n", name, answer, strerror(sent), reply.what,
+				reply.GetBool("window_busy", false) ? "busy" : "free",
+				reply.GetString("boundary_question", ""));
 			fflush(stdout);
 		}
 	}
