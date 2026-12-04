@@ -1881,6 +1881,13 @@ without the set-uid helper. `--no-sandbox` is no longer in `/etc/chromium/rengui
 read over the DevTools pipe; the same page as on a Linux host). A renderer's forbidden call
 (`reboot()`, made through `ptrace`) gets `SIGSYS` with `SYS_SECCOMP`, the call's number and
 `AUDIT_ARCH_X86_64`, and Chromium's handler ends the renderer (`renguin.chrome.sandbox_sigsys`).
+A renderer that is still starting has not engaged its policy yet (Chromium's renderer does that in
+`RendererMain`, after its fork from the zygote, and a spare renderer is made ahead of need), so
+a call changed there runs: seen once (run 20261204-165953, a new renderer's `mprotect()`). The
+probe then tries again, and every renderer whose call ran must trap 2 s later. That the kernel
+re-checks a tracer's change at the syscall-enter-stop (Linux 4.8's order, section 5.2) is held by
+`libc-seccomp-ptrace`: eight threads under a filter that traps `reboot()`, 4000 rewrites from
+`mprotect()` and `getppid()`, every one trapped with `SYS_SECCOMP` and `si_syscall` 169, none run.
 
 **The switch.** "chromium_no_sandbox" in the Renguin Manager (off by default, with a warning in its
 label) puts `--no-sandbox` back, for troubleshooting; the launcher then says so once in the

@@ -1176,6 +1176,9 @@ run_chromium_sandbox()
 	bool sigsys = output.find("RESULT sigsys code 1 syscall 169 arch "
 			"0xc000003e") != std::string::npos
 		&& output.find("RESULT renderer_end gone") != std::string::npos
+		// (a renderer still starting has no policy yet; the probe tries
+		// again, and every renderer whose call ran must trap later)
+		&& output.find("RESULT unfiltered_left 0") != std::string::npos
 		&& errors.find("seccomp-bpf failure in syscall nr=0xa9")
 			!= std::string::npos;
 	std::string results;
