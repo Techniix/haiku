@@ -62,6 +62,15 @@ public:
 			void				IncrementChangeCount()
 									{ fChangeCount++; }
 
+			// Renga (R7, PR #103 review): bumped (with the write lock held)
+			// whenever the team's image changes hands in an exec; a
+			// debugger's access names the generation it checked
+			// permissions for (vm_wire_page_etc())
+			int32				ExecGeneration() const
+									{ return fExecGeneration; }
+			void				IncrementExecGeneration()
+									{ fExecGeneration++; }
+
 	inline	bool				IsRandomizingEnabled() const
 									{ return fRandomizingEnabled; }
 	inline	void				SetRandomizingEnabled(bool enabled)
@@ -152,6 +161,7 @@ protected:
 			int32				fRefCount;
 			int32				fFaultCount;
 			int32				fChangeCount;
+			int32				fExecGeneration;
 			VMTranslationMap*	fTranslationMap;
 			bool				fRandomizingEnabled;
 			bool				fDeleting;

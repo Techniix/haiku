@@ -66,8 +66,8 @@ touches_kernel_only_window(Team* team, addr_t address, size_t size)
 
 
 status_t
-vm_team_memory_access(team_id teamID, addr_t address, void* _buffer,
-	size_t size, bool write, bool force, size_t* _done)
+vm_team_memory_access(team_id teamID, int32 generation, addr_t address,
+	void* _buffer, size_t size, bool write, bool force, size_t* _done)
 {
 	uint8* buffer = (uint8*)_buffer;
 	*_done = 0;
@@ -85,11 +85,19 @@ vm_team_memory_access(team_id teamID, addr_t address, void* _buffer,
 			return B_PERMISSION_DENIED;
 
 		VMPageWiringInfo info;
-		status_t status = vm_wire_page_etc(teamID, address, write,
-			VM_WIRE_DEBUGGER | (force ? VM_WIRE_FORCE : 0), &info);
+		status_t status;
+		for (int attempt = 0;; attempt++) {
+			status = vm_wire_page_etc(teamID, address, write,
+				VM_WIRE_DEBUGGER | (force ? VM_WIRE_FORCE : 0), generation,
+				&info);
+			if (status != B_BUSY || attempt >= 8)
+				break;
+		}
 		if (status != B_OK) {
 			if (status == B_ERROR)
 				return B_BAD_TEAM_ID;	// no address space any more
+			if (status == B_IO_ERROR)
+				return B_IO_ERROR;		// the team executed another image
 			return status == B_PERMISSION_DENIED ? status : B_BAD_ADDRESS;
 		}
 		if (write) {
@@ -113,8 +121,8 @@ vm_team_memory_access(team_id teamID, addr_t address, void* _buffer,
 
 
 ssize_t
-process_vm_transfer(team_id team, const iovec* local, size_t localCount,
-	const iovec* remote, size_t remoteCount, bool write)
+process_vm_transfer(team_id team, int32 generation, const iovec* local,
+	size_t localCount, const iovec* remote, size_t remoteCount, bool write)
 {
 	uint8* buffer = (uint8*)malloc(B_PAGE_SIZE);
 	if (buffer == NULL)
@@ -151,11 +159,11 @@ process_vm_transfer(team_id team, const iovec* local, size_t localCount,
 					error = B_BAD_ADDRESS;
 					break;
 				}
-				error = vm_team_memory_access(team, remoteAddress, buffer,
-					chunk, true, false, &done);
+				error = vm_team_memory_access(team, generation, remoteAddress,
+					buffer, chunk, true, false, &done);
 			} else {
-				error = vm_team_memory_access(team, remoteAddress, buffer,
-					chunk, false, false, &done);
+				error = vm_team_memory_access(team, generation, remoteAddress,
+					buffer, chunk, false, false, &done);
 				if (error == B_OK && (!IS_USER_ADDRESS(localAddress)
 						|| user_memcpy(localAddress, buffer, chunk)
 							!= B_OK)) {
@@ -179,6 +187,8 @@ process_vm_transfer(team_id team, const iovec* local, size_t localCount,
 		return (ssize_t)total;
 	if (error == B_PERMISSION_DENIED)
 		error = B_BAD_ADDRESS;	// EFAULT, as Linux's get_user_pages()
+	if (error == B_IO_ERROR)
+		error = B_BAD_TEAM_ID;	// the process it was checked for is gone
 	return error;
 }
 
@@ -282,11 +292,14 @@ process_vm_rw(pid_t pid, const iovec* userLocal, size_t localCount,
 		result = ESRCH;
 	else {
 		BReference<Team> teamReference(team, true);
-		if (teamID == team_get_kernel_team_id() || !may_access_team(team))
-			result = EPERM;
+		// the image is the one checked (an exec in between ends it)
+		int32 generation = vm_team_exec_generation(teamID);
+		if (teamID == team_get_kernel_team_id() || generation < 0
+			|| !may_access_team(team))
+			result = generation == B_BAD_TEAM_ID ? ESRCH : EPERM;
 		else {
-			result = process_vm_transfer(teamID, local, localCount, remote,
-				remoteCount, write);
+			result = process_vm_transfer(teamID, generation, local,
+				localCount, remote, remoteCount, write);
 			if (result == B_BAD_TEAM_ID)
 				result = ESRCH;
 		}

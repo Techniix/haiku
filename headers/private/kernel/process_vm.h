@@ -26,8 +26,9 @@ extern "C" {
 #endif
 
 /* kernel API */
-status_t	vm_team_memory_access(team_id team, addr_t address, void* buffer,
-				size_t size, bool write, bool force, size_t* _done);
+status_t	vm_team_memory_access(team_id team, int32 generation,
+				addr_t address, void* buffer, size_t size, bool write,
+				bool force, size_t* _done);
 	/* Copies \a size bytes between \a buffer (kernel memory) and \a team's
 	   user memory at \a address, page by page, as the team itself may
 	   access it; with \a force a write reaches a private read-only page
@@ -35,10 +36,13 @@ status_t	vm_team_memory_access(team_id team, addr_t address, void* buffer,
 	   first page that cannot be reached: *_done says how far it got.
 	   B_BAD_ADDRESS for an unmapped or kernel address,
 	   B_PERMISSION_DENIED for a protected or kernel-only page,
-	   B_BAD_TEAM_ID when the team (its address space) is gone. */
-ssize_t		process_vm_transfer(team_id team, const struct iovec* local,
-				size_t localCount, const struct iovec* remote,
-				size_t remoteCount, bool write);
+	   B_BAD_TEAM_ID when the team (its address space) is gone;
+	   with \a generation >= 0 (vm_team_exec_generation(), taken before
+	   the caller checked its rights), B_IO_ERROR once the team has
+	   executed another image since. */
+ssize_t		process_vm_transfer(team_id team, int32 generation,
+				const struct iovec* local, size_t localCount,
+				const struct iovec* remote, size_t remoteCount, bool write);
 	/* process_vm_readv()/writev() once the caller may access \a team:
 	   \a local and \a remote are kernel copies of the vectors; \a local
 	   addresses are the current team's user memory. Linux's

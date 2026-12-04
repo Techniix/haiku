@@ -93,6 +93,7 @@ VMAddressSpace::VMAddressSpace(team_id id, addr_t base, size_t size,
 	fRefCount(1),
 	fFaultCount(0),
 	fChangeCount(0),
+	fExecGeneration(0),
 	fTranslationMap(NULL),
 	fRandomizingEnabled(true),
 	fDeleting(false)

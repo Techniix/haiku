@@ -5392,7 +5392,7 @@ status_t
 vm_wire_page(team_id team, addr_t address, bool writable,
 	VMPageWiringInfo* info)
 {
-	return vm_wire_page_etc(team, address, writable, 0, info);
+	return vm_wire_page_etc(team, address, writable, 0, -1, info);
 }
 
 
@@ -5408,10 +5408,124 @@ vm_wire_page(team_id team, addr_t address, bool writable,
 	Shared mappings and file mappings without a private cache are not
 	written that way. Refusals are \c B_PERMISSION_DENIED.
 */
+int32
+vm_team_exec_generation(team_id team)
+{
+	VMAddressSpace* addressSpace = VMAddressSpace::Get(team);
+	if (addressSpace == NULL)
+		return B_BAD_TEAM_ID;
+	addressSpace->ReadLock();
+	int32 generation = addressSpace->ExecGeneration();
+	addressSpace->ReadUnlock();
+	addressSpace->Put();
+	return generation;
+}
+
+
+void
+vm_team_bump_exec_generation(team_id team)
+{
+	VMAddressSpace* addressSpace = VMAddressSpace::Get(team);
+	if (addressSpace == NULL)
+		return;
+	addressSpace->WriteLock();
+	addressSpace->IncrementExecGeneration();
+	addressSpace->WriteUnlock();
+	addressSpace->Put();
+}
+
+
+/*!	Renga (R7, PR #103 review): before a forced write into \a team's area
+	at \a address, the area gets a private top cache if its cache has
+	consumers (a fork shares a read-only area's cache with the child as the
+	child's source): a page written into that cache would show in the
+	child. As vm_set_area_protection() does when an area becomes writable.
+*/
+static status_t
+prepare_forced_write(team_id team, addr_t address)
+{
+	area_id areaID;
+	{
+		VMAddressSpace* addressSpace = VMAddressSpace::Get(team);
+		if (addressSpace == NULL)
+			return B_ERROR;
+		AddressSpaceReadLocker locker(addressSpace, true);
+		VMArea* area = addressSpace->LookupArea(address);
+		if (area == NULL)
+			return B_BAD_ADDRESS;
+		areaID = area->id;
+	}
+
+	vm_page_reservation reservation;
+	uint32 reserved = 0;
+	status_t status = B_OK;
+	for (;;) {
+		uint32 wiredPages = 0;
+		bool reserve = false;
+		{
+			MultiAddressSpaceLocker locker;
+			VMCache* cache;
+			VMArea* area;
+			status = locker.AddAreaCacheAndLock(areaID, true, false, area,
+				&cache);
+			if (status != B_OK)
+				break;
+			AreaCacheLocker cacheLocker;
+			cacheLocker.SetTo(cache, true);	// already locked
+			// only a private area's own cache (vm_wire_page_etc() refuses
+			// the others)
+			if (cache->consumers.IsEmpty()
+				|| (area->protection & (B_SHARED_AREA | B_KERNEL_AREA)) != 0
+				|| cache->type != CACHE_TYPE_RAM) {
+				status = B_OK;
+				break;
+			}
+			bool restart = false;
+			for (VMArea* otherArea = cache->areas.First(); otherArea != NULL;
+					otherArea = cache->areas.GetNext(otherArea)) {
+				if (wait_if_area_is_wired(otherArea, &locker, &cacheLocker)) {
+					restart = true;
+					break;
+				}
+			}
+			if (restart)
+				continue;
+			wiredPages = cache->WiredPagesCount();
+			if (wiredPages <= reserved) {
+				status = vm_copy_on_write_area(cache,
+					wiredPages > 0 ? &reservation : NULL);
+				break;
+			}
+			reserve = true;
+		}
+		if (reserve) {
+			// (no locks held now)
+			if (reserved > 0)
+				vm_page_unreserve_pages(&reservation);
+			vm_page_reserve_pages(&reservation, wiredPages, VM_PRIORITY_USER);
+			reserved = wiredPages;
+		}
+	}
+	if (reserved > 0)
+		vm_page_unreserve_pages(&reservation);
+	return status;
+}
+
+
 status_t
 vm_wire_page_etc(team_id team, addr_t address, bool writable,
-	uint32 wireFlags, VMPageWiringInfo* info)
+	uint32 wireFlags, int32 execGeneration, VMPageWiringInfo* info)
 {
+	// a forced write: the area's own copy first (see prepare_forced_write())
+	if ((wireFlags & (VM_WIRE_DEBUGGER | VM_WIRE_FORCE))
+			== (VM_WIRE_DEBUGGER | VM_WIRE_FORCE) && writable
+		&& IS_USER_ADDRESS(address)) {
+		status_t status = prepare_forced_write(team,
+			ROUNDDOWN((addr_t)address, B_PAGE_SIZE));
+		if (status != B_OK)
+			return status == B_ERROR ? B_ERROR : B_BAD_ADDRESS;
+	}
+
 	addr_t pageAddress = ROUNDDOWN((addr_t)address, B_PAGE_SIZE);
 	info->range.SetTo(pageAddress, B_PAGE_SIZE, writable, false);
 
@@ -5439,6 +5553,14 @@ vm_wire_page_etc(team_id team, addr_t address, bool writable,
 	VMTranslationMap* map = addressSpace->TranslationMap();
 	status_t error = B_OK;
 
+	// Renga (R7, PR #103 review): the image the caller checked its rights
+	// for, still; an exec in between ends the access (B_IO_ERROR)
+	if (execGeneration >= 0
+		&& addressSpace->ExecGeneration() != execGeneration) {
+		addressSpace->Put();
+		return B_IO_ERROR;
+	}
+
 	// get the area
 	VMArea* area = addressSpace->LookupArea(pageAddress);
 	if (area == NULL) {
@@ -5465,6 +5587,13 @@ vm_wire_page_etc(team_id team, addr_t address, bool writable,
 			}
 			forceWrite = true;
 		}
+	}
+
+	// a fork since prepare_forced_write() gave the cache consumers again:
+	// not written (the caller may try again)
+	if (forceWrite && !area->cache->consumers.IsEmpty()) {
+		addressSpace->Put();
+		return B_BUSY;
 	}
 
 	// Lock the area's top cache. This is a requirement for VMArea::Wire().
