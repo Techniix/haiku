@@ -538,6 +538,46 @@ part_uaf(int rounds)
 }
 
 
+/*!	Re-review of PR #109, N1 ("libc-chromens uaf2 <rounds>", run on
+	--smp 2): the same without CLONE_FS: a multi-threaded team, the only
+	member of its mount namespace, chroot()s to a /proc directory itself
+	while three threads walk paths. Linux chroot()s it (0); Renguin
+	refuses to move a multi-threaded team into the empty root's namespace
+	(EINVAL, a deviation of section 7) instead of freeing the namespace the
+	other threads use. Either way the round ends: "uaf2 <rounds>".
+*/
+static void
+part_uaf2(int rounds)
+{
+	int done = 0;
+	int other = 0;
+	for (int i = 0; i < rounds; i++) {
+		pid_t pid = fork();
+		if (pid == 0) {
+			if (!own_userns() || unshare(CLONE_NEWNS) != 0)
+				_exit(50);
+			pthread_t threads[3];
+			for (int t = 0; t < 3; t++)
+				pthread_create(&threads[t], NULL, walker, NULL);
+			usleep(1000);
+			int result = syscall(SYS_chroot, "/proc/self/fdinfo/");
+			int error = errno;
+			for (int k = 0; k < 50; k++)
+				getpid();
+			sStop = 1;
+			_exit(result == 0 || error == EINVAL ? 0 : 60);
+		}
+		int status;
+		waitpid(pid, &status, 0);
+		if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+			done++;
+		else if (other++ == 0)
+			printf("uaf2: round %d status %#x\n", i, status);
+	}
+	printf("uaf2 %d\n", done);
+}
+
+
 /*!	Review of PR #109, finding 5 ("libc-chromens sticky"): /dev/shm is
 	mode 1777 and keeps its sticky bit's promise: a file of root's cannot
 	be unlinked or renamed by uid 65534, which can unlink its own. Needs
@@ -578,7 +618,34 @@ part_sticky(char** argv)
 			(int)getpid());
 		int own = close(open(mine, O_CREAT | O_EXCL | O_WRONLY, 0600)) == 0
 			&& unlink(mine) == 0 ? 0 : 1;
-		_exit(unlinked * 16 + renamed * 4 + own);
+		// re-review of PR #109, N2: where Renguin mounts /dev/shm's
+		// tmpfs, uid 65534 can make no name next to the mount point (so
+		// none can be swapped for a link before the mount)
+		int swap = 0;
+		struct stat shm, point;
+		if (access("/boot/system/var", F_OK) == 0) {
+			// Renguin: /boot/system/var/renguin/shm is /dev/shm's volume
+			if (stat("/dev/shm", &shm) != 0
+				|| stat("/boot/system/var/renguin/shm", &point) != 0
+				|| shm.st_dev != point.st_dev
+				|| mkdir("/boot/system/var/renguin/rg-x", 0755) == 0) {
+				rmdir("/boot/system/var/renguin/rg-x");
+				swap = 2;
+			}
+		}
+		// re-review of PR #109, N3: also through a mount namespace's walk
+		// (a /dev/shm descriptor from before, unlinkat() relative to it);
+		// Linux: EPERM too (root's file, no CAP_FOWNER over it)
+		int dirfd = open("/dev/shm", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+		const char* name = strrchr(path, '/') + 1;
+		int nsUnlinked = 0;
+		if (dirfd >= 0 && own_userns() && unshare(CLONE_NEWNS) == 0) {
+			nsUnlinked = unlinkat(dirfd, name, 0) == 0 ? 1
+				: errno == EPERM || errno == EACCES ? 0 : 1;
+		} else
+			nsUnlinked = 1;
+		_exit(unlinked * 16 + renamed * 4 + own + swap * 32
+			+ nsUnlinked * 2);
 	}
 	int status;
 	waitpid(pid, &status, 0);
@@ -587,7 +654,9 @@ part_sticky(char** argv)
 	unlink(other);
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || !there) {
 		printf("sticky: uid 65534: status %#x (16: unlinked root's file, "
-			"4: renamed it, 1: could not remove its own), still there %d\n",
+			"4: renamed it, 1: could not remove its own, 2: unlinked it in "
+			"a mount namespace, 64: could make a name next to /dev/shm's "
+			"mount point or it is not /dev/shm's), still there %d\n",
 			status, there);
 		return;
 	}
@@ -693,6 +762,10 @@ main(int argc, char** argv)
 		return inner();
 	if (argc > 1 && strcmp(argv[1], "uaf") == 0) {
 		part_uaf(argc > 2 ? atoi(argv[2]) : 300);
+		return 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "uaf2") == 0) {
+		part_uaf2(argc > 2 ? atoi(argv[2]) : 300);
 		return 0;
 	}
 	if (argc > 1 && strcmp(argv[1], "sticky") == 0) {
