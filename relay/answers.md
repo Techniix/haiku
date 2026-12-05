@@ -78,3 +78,6 @@ Continue autonomously and do not stop to wait for me; I will review progress tho
 
 ## M-8 (2026-12-04 02:25 UTC)
 The 5-hour usage limit must not stop the work either. If nothing like this is in place yet, set up a keep-alive outside Claude itself: a small script (for example ~/renga/keepalive.sh, not committed to the tree) running in its own detached tmux window (`tmux new-window -d -t renga -n keepalive 'bash ~/renga/keepalive.sh'`). Every few minutes it reads the Claude pane (`tmux capture-pane -p -t renga:0`). When it sees the usage-limit message, it parses the reset time, sleeps until a couple of minutes after it, then sends `continue` (`tmux send-keys -t renga:0 'continue' Enter`). It must never send keys while Claude is working or waiting on a permission prompt, and it logs what it did to ~/renga/keepalive.log. Test it once against a captured sample of the limit message, then post a status line saying it is running and what it matches. The weekly limit still needs me: `/login` to the Console account, then `continue`.
+
+## A-11 (2026-12-05 09:02 UTC)
+All three recommendations: (1) A, one native PipeWire per user with a Haiku Media Kit plugin; (2) A, native XWayland built in RengaPorts, started by the compositor on demand; (3) A, no offline copy of the Steam bootstrap in the harness; R15 checked on hardware plus a QEMU check that the bootstrap starts.
