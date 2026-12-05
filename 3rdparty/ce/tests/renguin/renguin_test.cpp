@@ -1316,9 +1316,21 @@ run_chromium_check()
 	                            --unshare-all sandbox (own root, /proc,
 	                            /dev, a tmpfs)
 	  flatpak.ostree_install, flatpak.ostree_app (below) under it
+	  flatpak.runtime_hidden    (review of PR #116) the application sees
+	                            neither the session bus nor the Wayland
+	                            socket of /tmp/xdg-runtime without a grant;
+	                            with --filesystem=/tmp it does (what
+	                            --filesystem=/var/tmp shows is recorded)
 	  flatpak.sandboxed_app     the test application cannot read a file
 	                            in the home without a permission, and can
 	                            with --filesystem=home
+	R5 PR B:
+	  flatpak.dbus_proxy        xdg-dbus-proxy on a session bus with an
+	                            echo service: answered directly, refused
+	                            through --filter, answered with --talk
+	  flatpak.session_bus       with a session bus, the sandboxed
+	                            application's bus is Flatpak's proxy socket
+	                            (/run/flatpak/bus)
 	While the switch is on, the test application from the Flatpak layer
 	(root/build-flatpak-root.sh: Alpine's flatpak and ostree, and a local
 	OSTree repository built on the build host) is installed with the
@@ -1456,8 +1468,107 @@ run_flatpak_ostree_checks()
 		"no permission: %s; --filesystem=home: %s",
 		last_line(denied, 240).c_str(), last_line(allowed, 240).c_str());
 
+	// review of PR #116, finding 2: Renga's real session bus (also the
+	// system bus) and Wayland socket are in /tmp/xdg-runtime, in the shared
+	// /tmp: an application without a grant of them sees neither (its /tmp
+	// and /run/user are its own); with --filesystem=/tmp it does, which is
+	// why the Manager marks that grant "not confined". Stand-ins are made
+	// only where there is nothing, and removed afterwards.
+	std::string made = run(prefix + "for f in bus wayland-0; do "
+		"[ -e $XDG_RUNTIME_DIR/$f ] || { echo probe > $XDG_RUNTIME_DIR/$f "
+		"&& echo made=$f; }; done' 2>&1");
+	const char* kProbe = "for f in /tmp/xdg-runtime/bus "
+		"/tmp/xdg-runtime/wayland-0 /var/tmp/xdg-runtime/bus "
+		"/var/tmp/xdg-runtime/wayland-0 /run/user/*/bus /run/user/*/wayland-0; "
+		"do [ -e \\$f ] && echo seen=\\$f; done; echo inner-done";
+	std::string hidden = run(prefix
+		+ "flatpak --user run --no-session-bus --no-a11y-bus "
+		"--no-documents-portal --command=sh org.renga.Hello -c \"" + kProbe
+		+ "\"; echo run-status=$?' 2>&1");
+	std::string shared = run(prefix
+		+ "flatpak --user run --no-session-bus --no-a11y-bus "
+		"--no-documents-portal --filesystem=/tmp --command=sh "
+		"org.renga.Hello -c \"" + kProbe + "\"; echo run-status=$?' 2>&1");
+	// round 2 (finding A): /var/tmp in the Linux root is a link to the
+	// shared /tmp. Flatpak 1.16.6 gives the application a /var/tmp of its
+	// own even with this grant (QEMU: nothing seen); what it sees is
+	// recorded, not required, and the Manager marks the grant either way
+	std::string varTmp = run(prefix
+		+ "flatpak --user run --no-session-bus --no-a11y-bus "
+		"--no-documents-portal --filesystem=/var/tmp --command=sh "
+		"org.renga.Hello -c \"" + kProbe + "\"; echo run-status=$?' 2>&1");
+	if (made.find("made=bus") != std::string::npos)
+		run(prefix + "rm -f $XDG_RUNTIME_DIR/bus' 2>&1");
+	if (made.find("made=wayland-0") != std::string::npos)
+		run(prefix + "rm -f $XDG_RUNTIME_DIR/wayland-0' 2>&1");
+	report("flatpak.runtime_hidden",
+		hidden.find("inner-done") != std::string::npos
+			&& hidden.find("seen=") == std::string::npos
+			&& shared.find("seen=/tmp/xdg-runtime/bus") != std::string::npos
+			&& varTmp.find("inner-done") != std::string::npos,
+		"no grant: %s; --filesystem=/tmp: %s; --filesystem=/var/tmp: %s",
+		last_line(hidden, 240).c_str(), last_line(shared, 240).c_str(),
+		last_line(varTmp, 240).c_str());
+
+	// R5 PR B: with a session bus, Flatpak puts xdg-dbus-proxy between it
+	// and the application: the application's bus is the proxy's socket
+	std::string bus = run(prefix
+		+ "dbus-daemon --session --address=unix:path=/tmp/rg-fp-bus "
+		"--fork --print-pid > /tmp/rg-fp-bus.pid; "
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/rg-fp-bus "
+		"flatpak --user run --no-a11y-bus --no-documents-portal "
+		"--command=sh org.renga.Hello -c \"echo bus=\\$DBUS_SESSION_BUS_"
+		"ADDRESS; [ -S /run/flatpak/bus ] && echo proxied-socket\"; "
+		"echo run-status=$?; kill $(cat /tmp/rg-fp-bus.pid) 2>/dev/null; "
+		"rm -f /tmp/rg-fp-bus /tmp/rg-fp-bus.pid' 2>&1");
+	report("flatpak.session_bus",
+		bus.find("bus=unix:path=/run/flatpak/bus") != std::string::npos
+			&& bus.find("proxied-socket") != std::string::npos
+			&& bus.find("run-status=0") != std::string::npos,
+		"%s", last_line(bus, 400).c_str());
+
 	// and the per-application directory "flatpak run" made in the home
 	run("rm -rf " + userDir + " /boot/home/.var/app/org.renga.Hello");
+}
+
+
+/*!	R5 PR B: xdg-dbus-proxy (the layer's, Alpine's) on a session bus of
+	its own with an echo service (dbus-test-tool): reached directly, through
+	a proxy that filters with no permission for it (refused), and through
+	one with --talk for it (answered).
+*/
+static void
+run_flatpak_dbus_proxy_check()
+{
+	if (access((std::string(kRoot) + "/usr/bin/xdg-dbus-proxy").c_str(), X_OK)
+			!= 0) {
+		report("flatpak.dbus_proxy", false, "no xdg-dbus-proxy in the layer");
+		return;
+	}
+	std::string output = run("cd /tmp && timeout 120 /bin/linux /bin/sh -c '"
+		"B=/tmp/rg-dbus; rm -rf $B; mkdir -p $B; "
+		"dbus-daemon --session --address=unix:path=$B/bus --fork "
+		"--print-pid > $B/daemon.pid || echo daemon-failed; "
+		"export DBUS_SESSION_BUS_ADDRESS=unix:path=$B/bus; "
+		"dbus-test-tool echo --name=org.renga.Echo > /dev/null 2>&1 & E=$!; "
+		"xdg-dbus-proxy $DBUS_SESSION_BUS_ADDRESS $B/filtered --filter & P1=$!; "
+		"xdg-dbus-proxy $DBUS_SESSION_BUS_ADDRESS $B/talk --filter "
+		"--talk=org.renga.Echo & P2=$!; "
+		"for i in 1 2 3 4 5 6 7 8 9 10; do [ -S $B/filtered ] && [ -S $B/talk ]"
+		" && break; sleep 1; done; sleep 1; "
+		"call() { dbus-send --bus=unix:path=$1 --print-reply --type=method_call "
+		"--dest=org.renga.Echo /org/renga/Echo org.renga.Echo.Ping > $B/out "
+		"2>&1; echo \"$2=$? $(head -n 1 $B/out | head -c 160)\"; }; "
+		"call $B/bus direct; call $B/filtered filtered; call $B/talk talk; "
+		"kill $E $P1 $P2 $(cat $B/daemon.pid) 2>/dev/null; rm -rf $B' 2>&1");
+	bool direct = output.find("direct=0 method return") != std::string::npos;
+	bool filtered = output.find("filtered=0") == std::string::npos
+		&& output.find("filtered=") != std::string::npos;
+	bool talk = output.find("talk=0 method return") != std::string::npos;
+	report("flatpak.dbus_proxy", direct && filtered && talk,
+		"direct %s, filtered %s, --talk %s: %s", direct ? "answered" : "not",
+		filtered ? "refused" : "not refused", talk ? "answered" : "not",
+		one_line(output).c_str());
 }
 
 
@@ -1555,6 +1666,7 @@ run_flatpak_checks()
 		"\"echo env=\\$RG_FLATPAK; pwd; [ -d /work ] && [ -e /usr/bin/sh ] "
 		"&& [ ! -e /etc/apk ] && [ -d /proc/self ] && echo own-root\"' "
 		"2>&1");
+	run_flatpak_dbus_proxy_check();
 	report("flatpak.real_bwrap_runs",
 		output.find("env=inside") != std::string::npos
 			&& output.find("/work") != std::string::npos

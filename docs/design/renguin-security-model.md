@@ -921,6 +921,65 @@ off).
 - **Mount paths.** On a tmpfs (whose volume root's own path is `/`), a directory at the mount's root
   was named `<mount>/`, so names made relative to it got a double slash, which `pivot_root()` kept
   (`//newroot`); fixed.
+- **The D-Bus proxy (R5 PR B).** Alpine's `xdg-dbus-proxy` 0.1.9 (with `dbus` 1.16.2, pinned in
+  `flatpak.pins`) is what Flatpak puts between an app and the session bus. It runs outside the
+  app's sandbox and exposes a filtered socket inside it at `/run/flatpak/bus`. Under `--filter`,
+  only the names the app's `[Session Bus Policy]` allows answer; any other call gets
+  `ServiceUnknown` (`renguin.flatpak.dbus_proxy`, `renguin.flatpak.session_bus`). The proxy filters
+  names; it does not review what a reachable service does. A native service is a native helper
+  (below), and the Manager marks such a right "not confined".
+- **Flathub.** The Manager adds Flathub from its own copy of Flathub's `.flatpakrepo` (built into
+  the Manager, pinned by SHA-256 as in the harness's layer), so the remote and Flathub's signing key
+  do not depend on a download. Flathub is added by its URL, and its key goes to `ostree remote
+  gpg-import --stdin` from that copy: no file is written where a sandboxed program granted the
+  cache could swap it. The remote is accepted only with Flathub's key alone (fingerprint
+  `6E5C05D979C76DAF93C081354184DD4D907A7CAE`), not expired; if Flathub is there already and its
+  key is gone, the key is imported again. The key expires on 2027-06-14: the Manager's copy and
+  the harness's pin need Flathub's new key before then. Apps are verified by flatpak and ostree as on Linux, through gpgme and GnuPG 2.4 (gpg,
+  gpgconf, keyboxd, gpg-agent; pinned with the layer). Renga adds no trust of its own.
+- **The Manager's Flatpak tab.** It shows an app's permissions as flatpak reports them, and states
+  whether they are enforced: they are only when both "flatpak" and "flatpak_sandbox" are on.
+  Before an install it shows the permissions the app asks for (`flatpak remote-info
+  --show-metadata`) and asks first when any is marked "not confined". The marks fail closed (review
+  of PR #116, round 3):
+  - A file system grant is confined only if, with its links followed through the Linux root and
+    Haiku's own tree, it lands inside the safe folders (`xdg-desktop`, `xdg-documents`,
+    `xdg-download`, `xdg-music`, `xdg-pictures`, `xdg-public-share`, `xdg-templates`,
+    `xdg-videos`, as the home has them, and their subfolders) or the app's own `~/.var/app/<id>`.
+    Every other grant is marked, with where it leads and the best reason there is: the home
+    (`~/config` holds the Renguin switches, so an app that can write it can switch its own sandbox
+    off), the settings of unsandboxed Linux programs (`xdg-config`, `~/.config`, the shell's
+    startup files: Chromium's native messaging hosts, git's hooks and the `linux` login shell run
+    what is written there), the cache and `xdg-data`, `host`, `host-root`, `host-os`, `host-etc`,
+    `/boot`, Haiku's `/system` and `/packages` (Renguin's tree falls through to them), the real
+    buses and Wayland socket (`xdg-run`, `/tmp`, `/var/tmp` and `/var`; the Linux root's
+    `/var/tmp` links to the shared `/tmp`), `/run`, the Linux system's files, and anything else
+    ("outside the safe folders").
+  - The safe folders are found where Flatpak finds them: `~/.config/user-dirs.dirs`, read as GLib
+    reads it (`$HOME` expanded, the quoted value), with the usual names as defaults. A safe folder
+    counts only where it really is, its links followed: below the home, not the home itself, and
+    not in `~/config` or a hidden name (`~/.config`, `~/.cache`, `~/.local`, a dotfile, another
+    app's `~/.var/app/...`). Following links fails closed (more than 40 links, a link that cannot
+    be read, any error): such a grant is marked.
+  - A safe grant nested under another writable grant, not there yet, or below the app's own
+    `~/.var/app/<id>`, is marked "can change": a link can take its place before Flatpak binds it.
+    The real fix is to refuse such a bind where it is made (bubblewrap's bind through a link); that
+    is a follow-up.
+  - The other keys fail closed too (round 4): every socket (none is confined on Renga yet: Wayland,
+    X11, PulseAudio, the buses, `ssh-auth`, `gpg-agent`, `cups`, `pcsc`), every device (`dri`
+    too, as no render node has been reviewed), the features `devel`, `bluetooth` and `canbus`,
+    `shared=ipc` (the host's System V IPC), and any key, value or section the Manager does not
+    know. `multiarch`, `per-app-dev-shm`, `persistent` and `[Environment]` are not marked.
+  - Renga's own servers, not yet reviewed for sandboxed clients: Wayland, X11, PulseAudio, the
+    whole session or system bus (on Renga the session bus is the system bus too), named bus
+    services through the proxy, and `org.freedesktop.Flatpak` (which starts programs on the host).
+  - `shared=network` (one stack: the host's loopback, section 4.4), `devices=all`, and
+    `devices=input` (no allowlist yet).
+  An app without the runtime-directory grants sees neither the real bus nor the Wayland socket
+  (`renguin.flatpak.runtime_hidden`). Moving them out of `/tmp` is a follow-up.
+
+  Switching "flatpak_sandbox" off asks first and turns the Settings tab's status line red. The tab
+  runs flatpak as a separate program with its arguments, never through a shell.
 
 ### 4.4 PID, network, UTS, IPC and cgroup namespaces (R4)
 

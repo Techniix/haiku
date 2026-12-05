@@ -36,6 +36,8 @@ Application ControlPanel :
 	ApplicationVolumesView.cpp
 	MixerControl.cpp
 	RenguinView.cpp
+	FlatpakModel.cpp
+	FlatpakView.cpp
 	WindowsPage.cpp
 	: liblinuxkpi_manage.a
 		libcolumnlistview.a be media bnetapi network package localestub
@@ -48,4 +50,8 @@ DoCatalogs ControlPanel :
 	:
 	ControlPanel.cpp
 	WindowsPage.cpp
+	# review of PR #116: the Renguin page's strings (its catalog entries are
+	# looked up in ControlPanel's catalog when it runs there)
+	RenguinView.cpp
+	FlatpakView.cpp
 ;

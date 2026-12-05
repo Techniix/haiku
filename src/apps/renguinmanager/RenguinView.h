@@ -96,11 +96,14 @@ private:
 			BButton*			fEndProcess;
 			BMessageRunner*		fProcessRunner;
 
-			BCheckBox*			fSwitches[16];
-				// batch 11: 16 (10 switches now; 8 overflowed)
+			class FlatpakView*	fFlatpak;		// R5 PR B: the Flatpak tab
+			BCheckBox*			fSwitches[24];
+				// batch 11: 16 (10 switches then; 8 overflowed); R5: 24
 			int32				fSwitchCount;
 			BStringView*		fChromiumSandbox;
 				// batch 17 (R6): whether Linux Chromium runs sandboxed
+			BStringView*		fFlatpakSandbox;
+				// R5 PR B: whether Flatpak programs run sandboxed
 };
 
 
