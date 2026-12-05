@@ -208,14 +208,15 @@ run_flatpak_checks()
 	// "<reason>\t<grant>\t<where it leads>\t<rw|ro>"; the first two fields
 	// are compared (where it leads depends on the image's links). A right
 	// taken away ("!x11", "!home") is not marked.
-	BString marked = first_fields(run(BString("printf '[Context]\\n"
+	BString markedRaw = run(BString("printf '[Context]\\n"
 		"shared=network;ipc;\\nsockets=wayland;!x11;pulseaudio;\\n"
 		"devices=all;input;\\nfilesystems=home;!host;/tmp;"
 		"xdg-run/pipewire-0;~/config/settings:ro;/boot/home/x;"
 		"host-etc;\\n\\n[Session Bus Policy]\\n"
 		"org.freedesktop.Notifications=talk\\n"
 		"org.freedesktop.Flatpak=talk\\n' | ")
-		<< kManager << " not-confined 2>&1", NULL));
+		<< kManager << " not-confined 2>&1", NULL);
+	BString marked = first_fields(markedRaw);
 	BString none = run(BString("printf '[Context]\\nshared=ipc;\\n"
 		"filesystems=!home;!xdg-config;\\ndevices=dri;\\n' | ")
 		<< kManager << " not-confined 2>&1", NULL);
@@ -245,45 +246,57 @@ run_flatpak_checks()
 	run("mkdir -p /boot/home/Music /boot/home/.var/app/org.renga.Hello",
 		NULL);
 	BString safe = first_fields(run(BString("printf '[Context]\\n"
-		"filesystems=xdg-music;xdg-music/sub:ro;xdg-music/..;"
+		"filesystems=xdg-music;xdg-music/sub:ro;"
 		"xdg-videos/renga-none;~/.var/app/org.renga.Hello;"
 		"~/.var/app/org.other.App;\\n' | ") << kManager
 		<< " not-confined org.renga.Hello 2>&1", NULL));
+	// out of a safe folder through "..": the home (and xdg-music, under
+	// that writable grant, can change)
+	BString escape = first_fields(run(BString("printf '[Context]\\n"
+		"filesystems=xdg-music;xdg-music/..;\\n' | ") << kManager
+		<< " not-confined 2>&1", NULL));
 	if (madeMusic)
 		run("rmdir /boot/home/Music", NULL);
 	if (madeVar) {
 		run("rmdir /boot/home/.var/app/org.renga.Hello "
 			"/boot/home/.var/app /boot/home/.var 2>/dev/null", NULL);
 	}
-	// G: the mark says where the grant leads, not only how it is written
-	BString varTmpLine = mark_line(moreRaw, "/var/tmp");
+	// G: the mark says where the grant leads, not only how it is written:
+	// the Linux /tmp is Haiku's (the root has none), a link to
+	// /boot/system/cache/tmp
+	BString varTmpLine = mark_line(markedRaw, "/tmp");
 	bool labelled = !varTmpLine.IsEmpty()
-		&& varTmpLine.FindFirst("\t/var/tmp\t/var/tmp\t") < 0
-		&& varTmpLine.FindFirst("tmp\t/var/tmp\t") == 0;
-	report("flatpak_not_confined",
-		marked == "network\nwayland\npulseaudio\ndevices\ndevices-input\n"
-			"home\thome\ntmp\t/tmp\nxdg-run\txdg-run/pipewire-0\n"
-			"home-config\t~/config/settings\nhome\t/boot/home/x\n"
-			"host-etc\thost-etc\nsession-bus-names\nflatpak-spawn\n"
-			&& none.IsEmpty() && home == "home\thome\n"
-			&& more == "tmp\t/var/tmp\nvar\t/var\ncache\txdg-cache\n"
-				"cache\t~/.cache/x\nlinux-settings\txdg-config/git\n"
-				"linux-settings\t~/.config\nlinux-settings\t~/.bashrc\n"
-				"linux-settings\t~/.profile\nlinux-settings\t/boot/home/.zshrc\n"
-			&& other == "system\t/system\nsystem\t/packages/x\n"
-				"host-root\thost-root\nother\trenga-unknown\ndata\txdg-data\n"
-				"run\t/run\nlinux-system\t/usr/share/fonts\n"
-			&& safe == "may-change\txdg-music/sub\nhome\txdg-music/..\n"
-				"may-change\txdg-videos/renga-none\n"
-				"home\t~/.var/app/org.other.App\n"
-			&& labelled,
-		"marked [%s], none [%s], home [%s], more [%s], other [%s], safe [%s], "
-		"/var/tmp [%s]", BString(marked).ReplaceAll("\n", "; ").String(),
-		none.String(), BString(home).ReplaceAll("\n", "; ").String(),
-		BString(more).ReplaceAll("\n", "; ").String(),
+		&& varTmpLine.FindFirst("tmp\t/tmp\t/tmp\t") < 0
+		&& varTmpLine.FindFirst("tmp\t/tmp\t") == 0;
+	bool markedOK = marked == "network\nwayland\npulseaudio\ndevices\n"
+		"devices-input\nhome\thome\ntmp\t/tmp\nxdg-run\txdg-run/pipewire-0\n"
+		"home-config\t~/config/settings\nhome\t/boot/home/x\n"
+		"host-etc\thost-etc\nsession-bus-names\nflatpak-spawn\n";
+	bool moreOK = more == "tmp\t/var/tmp\nvar\t/var\ncache\txdg-cache\n"
+		"cache\t~/.cache/x\nlinux-settings\txdg-config/git\n"
+		"linux-settings\t~/.config\nlinux-settings\t~/.bashrc\n"
+		"linux-settings\t~/.profile\nlinux-settings\t/boot/home/.zshrc\n";
+	bool otherOK = other == "system\t/system\nsystem\t/packages/x\n"
+		"host-root\thost-root\nother\trenga-unknown\ndata\txdg-data\n"
+		"run\t/run\nlinux-system\t/usr/share/fonts\n";
+	bool safeOK = safe == "may-change\txdg-music/sub\n"
+		"may-change\txdg-videos/renga-none\n"
+		"home\t~/.var/app/org.other.App\n";
+	bool escapeOK = escape == "may-change\txdg-music\nhome\txdg-music/..\n";
+	// (which parts failed first: the detail is cut at 600 characters)
+	report("flatpak_not_confined", markedOK && none.IsEmpty()
+			&& home == "home\thome\n" && moreOK && otherOK && safeOK
+			&& escapeOK && labelled,
+		"ok: marked %d none %d home %d more %d other %d safe %d escape %d "
+		"label %d; other [%s], safe [%s], escape [%s], /var/tmp [%s], "
+		"marked [%s], more [%s]", markedOK, none.IsEmpty(),
+		home == "home\thome\n", moreOK, otherOK, safeOK, escapeOK, labelled,
 		BString(other).ReplaceAll("\n", "; ").String(),
 		BString(safe).ReplaceAll("\n", "; ").String(),
-		BString(varTmpLine).ReplaceAll("\t", " | ").String());
+		BString(escape).ReplaceAll("\n", "; ").String(),
+		BString(varTmpLine).ReplaceAll("\t", " | ").String(),
+		BString(marked).ReplaceAll("\n", "; ").String(),
+		BString(more).ReplaceAll("\n", "; ").String());
 
 	BString repo = BString(kRoot) << "/opt/renguin-data/flatpak/repo/summary";
 	if (access((BString(kRoot) << "/usr/bin/flatpak").String(), X_OK) != 0

@@ -57,7 +57,15 @@ bool		SandboxEnforced();
 	(org.freedesktop.Flatpak: programs started on the host).
 */
 void		NotConfined(const BString& permissions,
-				std::vector<BString>& codes);
+				std::vector<BString>& codes, const char* appID = NULL);
+	// review of PR #116, round 3: a file system grant is confined only
+	// inside the safe folders (xdg-download, -documents, -music, -pictures,
+	// -videos, -desktop, -templates, -public-share) or ~/.var/app/<appID>,
+	// its links followed; others are marked "<reason>\t<grant>\t<where it
+	// leads>\t<rw|ro>" (reasons: home, host, host-os, host-etc, host-root,
+	// home-config, linux-settings, cache, data, xdg-run, tmp, var, run,
+	// boot, system, linux-system, other; "may-change" for a confined one
+	// nested under another writable grant or not there yet)
 
 // flatpak --user <arguments>; its exit status (0: success; -1: it could
 // not be run), its standard output and error in *output
