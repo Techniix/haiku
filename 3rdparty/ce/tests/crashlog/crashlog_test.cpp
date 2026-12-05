@@ -429,6 +429,11 @@ check_collector()
 }
 
 
+// fix/crash-report-registers: a known value in r12 when the write faults,
+// so the report's registers can be checked
+static const char* kCrashR12 = "0x52656e6761526567";
+
+
 static void
 check_application_crash(const char* self)
 {
@@ -485,11 +490,6 @@ check_application_crash(const char* self)
 		contains(text, "fault address: 0x10 (write)") ? "has" : "lacks");
 #endif
 }
-
-
-// fix/crash-report-registers: a known value in r12 when the write faults,
-// so the report's registers can be checked
-static const char* kCrashR12 = "0x52656e6761526567";
 
 
 extern "C" void __attribute__((noinline))
