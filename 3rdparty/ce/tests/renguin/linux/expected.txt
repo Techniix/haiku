@@ -55,7 +55,7 @@ i386-basic||0|ids\nuname\nmmap2\nbrk\nfiles\nenosys\nok
 libc-seccomp-i386||0|arch_kill\ni386_nr\nptrace_info\nint80_64\npersona\nok
 i386-files||0|stat64\nstatfs64\niovec\noffsets\nlseek\ndirents\nflock64\nutimes\npoll\nok
 i386-time||0|time32\ntime64\nsleep\nitimer\nrlimit\nrusage\nsysinfo\ntimes\nok
-i386-net||0|socketcall\nmsghdr\nrights\nctrunc\nnames\ntimeout\nok
+i386-net||0|socketcall\nmsghdr\nrights\nctrunc\nnames\ntimeout\nctrl_huge\nmmsg_race\nmmsg_partial\nok
 i386-ipc||0|shm\nsem\nmsg\nok
 i386-signals||0|siginfo\ncontext\noldframe\nfpstate\nrestart\nmask\naltstack\neflags\nbadcs\nok
 i386-exec||42|errors\nexec\nhello

@@ -13,7 +13,8 @@
  *             IPC_STAT with the i386 semid64_ds; semtimedop_time64
  *  msg        msgsnd and msgrcv with the i386 struct msgbuf (a 4-byte
  *             mtype), msgrcv through ipc's "kludge" (version 0) and
- *             directly, msgctl IPC_STAT with the i386 msqid64_ds
+ *             directly, msgctl IPC_STAT with the i386 msqid64_ds; a
+ *             message above 65528 bytes is EINVAL (review of #131)
  */
 
 #include "sys32.h"
@@ -194,6 +195,10 @@ msg_check(void)
 	if (call5(NR_msgrcv, id, &in, sizeof(in.text), 0, 0) != 6
 		|| in.type != 7 || !same(in.text, "seven"))
 		return 7;
+	/* review of #131 (b): above Renguin's 65528-byte limit, EINVAL (it
+	   was EFAULT from 65529 on; security model section 7) */
+	if (call4(NR_msgsnd, id, &two, 65529, 0) != -22)
+		return 9;
 	if (call3(NR_msgctl, id, IPC_RMID, 0) != 0)
 		return 8;
 	return 0;
