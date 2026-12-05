@@ -15,6 +15,7 @@ checks the verdicts. Runs on the host in a few seconds:
 import importlib.util
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -1987,10 +1988,14 @@ shutil.rmtree(directory)
 directory = tempfile.mkdtemp()
 crashes = os.path.join(directory, "crash")
 os.mkdir(crashes)
-with open(os.path.join(crashes, "app-bash-2026-12-04_23-46-46.txt"), "w") \
+# The runner's own report is the older one; a newer report of another bash
+# (a subshell or another script) must not be taken for it (PR #115 review,
+# point 6: the report is chosen by the runner's team, not by ls -t).
+with open(os.path.join(crashes, "app-bash-2026-12-04_23-46-50.txt"), "w") \
 		as reportFile:
-	reportFile.write("bash crashed\nrip 0x6ab15a48dc dispose_word + 0xc\n"
-		"fault address 0xdeadbeef")
+	reportFile.write("team: 1\nfault address: 0xbad (read)\n")
+os.utime(os.path.join(crashes, "app-bash-2026-12-04_23-46-50.txt"),
+	(_time.time() + 60, _time.time() + 60))
 supervisor = os.path.join(HERE, "guest", "supervise.sh")
 def supervise(runner_body):
 	runner = os.path.join(directory, "runner.sh")
@@ -2002,13 +2007,21 @@ def supervise(runner_body):
 	result = subprocess.run(["sh", supervisor], capture_output=True,
 		text=True, timeout=60, env=env)
 	return result.returncode, result.stdout
-status, output = supervise("echo CE-INFO running x_test\nkill -SEGV $$\n")
+status, output = supervise("echo CE-INFO running x_test\n"
+	"printf 'team: %s\\nfault address: 0xdeadbeef (write)\\n' $$ "
+		"> \"$CE_CRASH_DIR/app-bash-2026-12-04_23-46-46.txt\"\n"
+	"kill -SEGV $$\n")
 expect("supervisor: a runner killed by a signal is reported with its crash "
 	"report",
 	status == 1 and "CE-TEST harness.supervisor_canary PASS" in output and "CE-TEST harness.runner_crashed FAIL the runner ended "
 		"with signal 11 before CE-HARNESS END" in output
-		and "| fault address 0xdeadbeef" in output
+		and "| fault address: 0xdeadbeef (write)" in output
+		and "0xbad" not in output
 		and output.rstrip().endswith("CE-HARNESS END"), repr(output[-400:]))
+expect("supervisor: it names its own and the runner's team",
+	re.search(r"^CE-INFO supervisor team \d+$", output, re.M) is not None
+		and re.search(r"^CE-INFO runner team \d+$", output, re.M)
+			is not None, repr(output[:300]))
 status, output = supervise(': > "$CE_RUNNER_DONE"\necho CE-HARNESS END\n')
 expect("supervisor: a runner that reaches its end leaves no report",
 	status == 0 and "runner_crashed" not in output, repr(output[-300:]))
@@ -2030,22 +2043,46 @@ def runner_crash_checks(lines):
 	return [t for t in report["tests"] if t["name"] == "harness.runner_crashed"]
 killedLine = ("debug_server: Killing team 78 (/boot/system/bin/sh "
 	"/boot/system/non-packaged/data/ce-harness/r)")
-found = runner_crash_checks(["CE-HARNESS START Haiku",
+# The runner and its supervisor name their teams (PR #115 review, point 1):
+# only a kill of one of these is the runner's crash.
+teamLines = ["CE-INFO supervisor team 77", "CE-INFO runner team 78"]
+found = runner_crash_checks(["CE-HARNESS START Haiku"] + teamLines + [
 	"CE-SUITE renguin DONE failures=2",
 	"debug_server: Thread 78 entered the debugger: Segment violation",
 	killedLine])
 expect("runner crash: debug_server's kill of the runner is a failed check",
 	len(found) == 1 and not found[0]["pass"], repr(found))
-found = runner_crash_checks(["CE-HARNESS START Haiku", killedLine,
+found = runner_crash_checks(["CE-HARNESS START Haiku"] + teamLines + [
+	killedLine,
 	"CE-TEST harness.runner_crashed FAIL the runner ended with signal 9 "
 		"before CE-HARNESS END", "CE-HARNESS END"])
 expect("runner crash: the supervisor's report is the one check",
 	len(found) == 1 and "signal 9" in found[0]["detail"], repr(found))
 found = runner_crash_checks(["CE-HARNESS START Haiku",
+	"CE-INFO runner team 116",
 	"debug_server: Killing team 116 (/bin/sh "
 		"/boot/system/non-packaged/data/ce-harness/runner.sh)"])
 expect("runner crash: the kill line as the supervisor starts the runner",
 	len(found) == 1 and not found[0]["pass"], repr(found))
+# A subshell of the runner ($(...), "tail | while", the watcher) has the
+# runner's command line (fork keeps the arguments): its crash is not the
+# runner's (review point 1).
+found = runner_crash_checks(["CE-HARNESS START Haiku"] + teamLines + [
+	"debug_server: Killing team 412 (/bin/sh "
+		"/boot/system/non-packaged/data/ce-harness/runner.sh)",
+	"CE-HARNESS END"])
+expect("runner crash: a crashed subshell with the runner's command line is "
+	"not the runner", found == [], repr(found))
+# A kill line quoted from a syslog dump ("| KERN: ...", the previous boot's
+# log of #107) is not this run's (review point 2).
+found = runner_crash_checks(["CE-HARNESS START Haiku"] + teamLines + [
+	"| KERN: debug_server: Killing team 78 (/boot/system/bin/sh "
+		"/boot/system/non-packaged/data/ce-harness/r)",
+	"KERN: debug_server: Killing team 78 (/boot/system/bin/sh "
+		"/boot/system/non-packaged/data/ce-harness/r)",
+	"CE-HARNESS END"])
+expect("runner crash: a quoted syslog line is not a kill of this run",
+	found == [], repr(found))
 found = runner_crash_checks(["CE-HARNESS START Haiku",
 	"debug_server: Killing team 412 (/boot/system/apps/WebPositive)",
 	"CE-HARNESS END"])
@@ -2062,7 +2099,10 @@ script = os.path.join(directory, "canary.sh")
 with open(script, "w") as scriptFile:
 	scriptFile.write(function + """
 canary_init
+printf 'first %.1s\n' "$canary"
 canary_check first_test
+printf 'rewritten %.1s\n' "$canary"
+canary_check first_and_a_half
 canary="${canary%?}x"
 canary_check second_test
 canary_check third_test
@@ -2075,6 +2115,15 @@ expect("canary: unchanged memory gives no report, a changed byte one",
 	"first_test" not in output and output.count("harness.runner_canary") == 1
 		and "CE-TEST harness.runner_canary FAIL after second_test" in output
 		and output.rstrip().endswith("done"), repr(output[-300:]))
+# Review point 3: every check rewrites the canary with another pattern (so
+# its pages take a copy-on-write fault after each fork), and the next check
+# still passes.
+first = re.search(r"^first (.)$", output, re.M)
+rewritten = re.search(r"^rewritten (.)$", output, re.M)
+expect("canary: a check rewrites the canary with a new pattern",
+	first is not None and rewritten is not None
+		and first.group(1) != rewritten.group(1)
+		and "first_and_a_half" not in output, repr(output[:300]))
 shutil.rmtree(directory)
 
 # Command-line errors exit USAGE_EXIT_STATUS, not argparse's 2, which is
