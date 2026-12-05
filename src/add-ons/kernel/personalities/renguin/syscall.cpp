@@ -33,6 +33,7 @@
 #include <KernelExport.h>
 #include <driver_settings.h>
 
+#include <arch/x86/64/descriptors.h>
 #include <arch/x86/64/iframe.h>
 #include <team.h>
 #include <thread.h>
@@ -776,8 +777,136 @@ replace_window_arguments(int number, uint64* arguments)
 }
 
 
+/*!	R13b: whether \a frame is an i386 call: it came through `int $0x80`
+	from the 32-bit user code segment (renguin_syscall32()). The x86-64
+	entry always records the 64-bit code segment. The ABI is never taken
+	from personality() (review of #129).
+*/
+bool
+renguin_frame_is_i386(const struct iframe* frame)
+{
+	return frame->cs == USER32_CODE_SELECTOR;
+}
+
+
+/*!	R13b: the six arguments of the call in \a frame, as the ABI passes
+	them: rdi, rsi, rdx, r10, r8, r9 (x86-64), or ebx, ecx, edx, esi, edi,
+	ebp zero-extended (i386, Linux's do_int80_syscall_32()).
+*/
+void
+renguin_frame_syscall_args(const struct iframe* frame, uint64 args[6])
+{
+	if (renguin_frame_is_i386(frame)) {
+		args[0] = (uint32)frame->bx;
+		args[1] = (uint32)frame->cx;
+		args[2] = (uint32)frame->dx;
+		args[3] = (uint32)frame->si;
+		args[4] = (uint32)frame->di;
+		args[5] = (uint32)frame->bp;
+	} else {
+		args[0] = frame->di;
+		args[1] = frame->si;
+		args[2] = frame->dx;
+		args[3] = frame->r10;
+		args[4] = frame->r8;
+		args[5] = frame->r9;
+	}
+}
+
+
+uint32
+renguin_frame_audit_arch(const struct iframe* frame)
+{
+	return renguin_frame_is_i386(frame) ? RENGUIN_AUDIT_ARCH_I386
+		: RENGUIN_AUDIT_ARCH_X86_64;
+}
+
+
+/*!	R13b PR 2: the first i386 calls, as the x86-64 calls that do the same
+	with the same arguments (numbers from FreeBSD's linux32 syscalls.master,
+	BSD-3-Clause; layouts that differ between the ABIs come with PR 3).
+	Returns the x86-64 number, with \a args adjusted (mmap2's offset in
+	pages), or -1: -ENOSYS.
+*/
+static int
+i386_call(int number, uint64 args[6])
+{
+	switch (number) {
+		case 1:		return LINUX_exit;
+		case 3:		return LINUX_read;
+		case 4:		return LINUX_write;
+		case 5:		return LINUX_open;
+		case 6:		return LINUX_close;
+		case 20:	return LINUX_getpid;
+		case 33:	return LINUX_access;
+		case 45:	return LINUX_brk;
+		case 54:	return LINUX_ioctl;
+		case 91:	return LINUX_munmap;
+		case 122:	return LINUX_uname;
+		case 125:	return LINUX_mprotect;
+		case 136:	return LINUX_personality;
+		case 175:	return LINUX_rt_sigprocmask;
+		case 192:
+			// mmap2: the offset in 4096-byte units; fd and offset as the
+			// i386 program passed them (an fd of -1 is 0xffffffff here,
+			// which the handler reads as int)
+			args[5] = args[5] * 4096;
+			return LINUX_mmap;
+		case 199:	return LINUX_getuid;
+		case 200:	return LINUX_getgid;
+		case 201:	return LINUX_geteuid;
+		case 202:	return LINUX_getegid;
+		case 224:	return LINUX_gettid;
+		case 252:	return LINUX_exit_group;
+		case 295:	return LINUX_openat;
+		case 403:	return LINUX_clock_gettime;	// clock_gettime64
+	}
+	return -1;
+}
+
+
+static void syscall_entry(struct iframe* frame, bool i386);
+
+
 void
 renguin_syscall(struct iframe* frame)
+{
+	syscall_entry(frame, false);
+}
+
+
+/*!	R13b: `int $0x80` (foreign_personality.h, syscall32). An i386 call
+	only for a team whose program is an i386 image (renguin_team::ia32,
+	set at exec from the ELF class) running in the 32-bit user code
+	segment; a 64-bit program's `int $0x80`, from either segment and
+	whatever its personality(), stays the fault it was (security model
+	section 7: refused, Linux runs the i386 table there).
+*/
+bool
+renguin_syscall32(struct iframe* frame)
+{
+	Thread* thread = thread_get_current_thread();
+	renguin_team* teamData = (renguin_team*)thread->team->personality_data;
+	if (teamData == NULL || !teamData->ia32
+		|| frame->cs != USER32_CODE_SELECTOR) {
+		return false;
+	}
+	// the instruction itself: `cd 80` (no prefix)
+	uint8 code[2];
+	if (user_memcpy(code, (void*)frame->ip, sizeof(code)) != B_OK
+		|| code[0] != 0xcd || code[1] != 0x80) {
+		return false;
+	}
+	frame->ip += 2;
+	// the call number is eax, as Linux's do_int80_syscall_32() reads it
+	frame->orig_rax = (uint32)frame->ax;
+	syscall_entry(frame, true);
+	return true;
+}
+
+
+static void
+syscall_entry(struct iframe* frame, bool i386)
 {
 	// batch 17 (R1a): the call number is (int)orig_rax, the low 32 bits,
 	// as Linux's do_syscall_64(struct pt_regs*, int nr) reads it (6.1,
@@ -849,8 +978,22 @@ renguin_syscall(struct iframe* frame)
 		}
 	}
 
-	uint64 a1 = frame->di, a2 = frame->si, a3 = frame->dx;
-	uint64 a4 = frame->r10, a5 = frame->r8, a6 = frame->r9;
+	uint64 args[6];
+	renguin_frame_syscall_args(frame, args);
+	if (i386) {
+		// R13b: after the seccomp check and ptrace, which saw the i386
+		// number and arguments; from here the x86-64 call that does the
+		// same
+		int x86Number = i386_call(number, args);
+		if (x86Number < 0) {
+			frame->ax = (uint64)-LX_ENOSYS;
+			renguin_ptrace_syscall_exit(frame);
+			return;
+		}
+		number = x86Number;
+	}
+	uint64 a1 = args[0], a2 = args[1], a3 = args[2];
+	uint64 a4 = args[3], a5 = args[4], a6 = args[5];
 	int64 result;
 
 	TRACE("team %" B_PRId32 " call %d\n", thread->team->id, number);

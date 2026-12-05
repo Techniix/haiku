@@ -2364,7 +2364,9 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 					&& (t->status >> 16) == PT_EVENT_SECCOMP)
 					op = 3;
 				info[0] = op;
-				uint32 arch = 0xc000003e;		// AUDIT_ARCH_X86_64
+				// R13b: AUDIT_ARCH_I386 and the i386 argument registers
+				// for an i386 call
+				uint32 arch = renguin_frame_audit_arch(frame);
 				memcpy(info + 4, &arch, 4);
 				uint64 ip = frame->ip;
 				uint64 sp = frame->sp;
@@ -2372,9 +2374,11 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 				memcpy(info + 16, &sp, 8);
 				size = 24;
 				if (op == 1 || op == 3) {
-					uint64 values[7] = { frame->orig_rax, frame->di,
-						frame->si, frame->dx, frame->r10, frame->r8,
-						frame->r9 };
+					uint64 arguments[6];
+					renguin_frame_syscall_args(frame, arguments);
+					uint64 values[7] = { frame->orig_rax, arguments[0],
+						arguments[1], arguments[2], arguments[3],
+						arguments[4], arguments[5] };
 					memcpy(info + 24, values, sizeof(values));
 					size = 24 + sizeof(values);
 					if (op == 3) {

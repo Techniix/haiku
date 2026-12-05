@@ -15,6 +15,8 @@
 
 #include <arch/int.h>
 #include <arch/user_debugger.h>
+#include <foreign_personality.h>
+#include <thread.h>
 
 
 template<typename T, T (*Function)(unsigned), unsigned N, unsigned ...Index>
@@ -349,6 +351,20 @@ InterruptDescriptor::Generate(unsigned index)
 static void
 x86_64_general_protection_fault(iframe* frame)
 {
+	// Renga (batch 18, R13b): `int $0x80` from user code meets the
+	// kernel-only gate of vector 0x80 and faults with error code 0x402
+	// (IDT entry 0x80). A foreign-ABI thread's personality may take it as
+	// a system call of its i386 ABI (foreign_personality.h, syscall32);
+	// everything else stays the fault it was. No gate is opened to user
+	// code: vector 0x80 can belong to a device interrupt.
+	if (IFRAME_IS_USER(frame) && frame->error_code == ((0x80 << 3) | 2)
+		&& (thread_get_current_thread()->flags & THREAD_FLAGS_FOREIGN_ABI)
+			!= 0) {
+		enable_interrupts();
+		if (foreign_personality_int80(frame))
+			return;
+	}
+
 	if (debug_debugger_running()) {
 		// Handle GPFs if there is a debugger fault handler installed, for
 		// non-canonical address accesses.

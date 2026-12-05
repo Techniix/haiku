@@ -24,6 +24,14 @@ actions BuildRenguinRawProgram
 	printf '\003' | dd of=$(1) bs=1 seek=7 conv=notrunc status=none
 }
 
+# batch 18 (R13b): i386 programs without libc (ELFCLASS32, EM_386,
+# static, non-PIE), branded Linux as the raw ones are
+actions BuildRenguinRaw32Program
+{
+	$(HOST_CC) -m32 -nostdlib -static -ffreestanding -fno-pie -no-pie -O2 -fno-stack-protector -o $(1) $(2)
+	printf '\003' | dd of=$(1) bs=1 seek=7 conv=notrunc status=none
+}
+
 actions BuildRenguinLibcProgram
 {
 	$(HOST_CC) -O2 $(RENGUIN_LIBC_FLAGS) -o $(1) $(2)
@@ -39,6 +47,8 @@ rule RenguinLinuxProgram name : source : kind : flags
 	if $(kind) = raw {
 		Depends $(target) : <renguin-linux-src>sys.h ;
 		BuildRenguinRawProgram $(target) : $(sourceFile) ;
+	} else if $(kind) = raw32 {
+		BuildRenguinRaw32Program $(target) : $(sourceFile) ;
 	} else {
 		RENGUIN_LIBC_FLAGS on $(target) = $(flags) ;
 		BuildRenguinLibcProgram $(target) : $(sourceFile) ;
@@ -179,6 +189,14 @@ programs += [ RenguinLinuxProgram libc-ia32 : libc-ia32.c : libc
 # personality() with PER_LINUX and PER_LINUX32
 programs += [ RenguinLinuxProgram libc-gp : libc-gp.c : libc : -static ] ;
 programs += [ RenguinLinuxProgram libc-personality : libc-personality.c
+	: libc : -static ] ;
+# batch 18 (R13b PR 2): i386 programs through int $0x80, and seccomp and
+# ptrace seeing them as i386 calls
+for name in hello32 write32 {
+	programs += [ RenguinLinuxProgram $(name) : $(name).S : raw32 ] ;
+}
+programs += [ RenguinLinuxProgram i386-basic : i386-basic.c : raw32 ] ;
+programs += [ RenguinLinuxProgram libc-seccomp-i386 : libc-seccomp-i386.c
 	: libc : -static ] ;
 # not run by renguin_test: linux_apps_test makes an AppImage of it
 programs += [ RenguinLinuxProgram appimage-fake : appimage-fake.c : libc

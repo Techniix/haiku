@@ -670,8 +670,13 @@ renguin_sys_personality(uint64 persona)
 	uint32 current = data != NULL ? data->persona : RENGUIN_PER_LINUX;
 	if ((uint32)persona == 0xffffffff)
 		return current;
-	if (persona != RENGUIN_PER_LINUX && persona != RENGUIN_PER_LINUX32)
+	// (review of #129, point 3: the value as Linux's unsigned int argument
+	// reads it: the upper half of the register does not count, so
+	// 0x100000008 is PER_LINUX32, as on Linux)
+	if ((uint32)persona != RENGUIN_PER_LINUX
+		&& (uint32)persona != RENGUIN_PER_LINUX32) {
 		return -LX_EINVAL;
+	}
 	if (data != NULL)
 		data->persona = (uint32)persona;
 	return current;

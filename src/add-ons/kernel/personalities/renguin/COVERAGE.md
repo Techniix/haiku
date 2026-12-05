@@ -276,3 +276,17 @@ message queues (`mq_*`), which Renga has natively and only need mapping; `copy_f
 - **Scheduling** (batch 10): setpriority()/getpriority() nice values on
   the thread's Haiku priority (positive nice lower, negative nice at most
   B_DISPLAY_PRIORITY).
+
+## i386 (batch 18, R13b)
+
+i386 programs (static, `ELFCLASS32`, `EM_386`) call through `int $0x80`; `SYSENTER` and 32-bit
+`SYSCALL` stay refused (security model section 7). Numbers are FreeBSD's linux32 `syscalls.master`.
+seccomp sees them as `AUDIT_ARCH_I386` with the i386 number; ptrace's `PTRACE_GET_SYSCALL_INFO` too.
+Every other i386 number is `-ENOSYS` until its layout is translated (R13b PR 3: structures and signal
+frames; PR 4: `set_thread_area`, `modify_ldt`; PR 5: dynamic programs).
+
+- **Implemented** (23, PR 2): `1 exit`, `3 read`, `4 write`, `5 open`, `6 close`, `20 getpid`,
+  `33 access`, `45 brk`, `54 ioctl`, `91 munmap`, `122 uname`, `125 mprotect`, `136 personality`,
+  `175 rt_sigprocmask`, `192 mmap2`, `199 getuid32`, `200 getgid32`, `201 geteuid32`, `202 getegid32`,
+  `224 gettid`, `252 exit_group`, `295 openat`, `403 clock_gettime64`; all through the x86-64 call that
+  takes the same arguments (`mmap2`'s offset in pages).

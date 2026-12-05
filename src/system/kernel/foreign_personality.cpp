@@ -339,6 +339,31 @@ foreign_personality_syscall(struct iframe* frame)
 }
 
 
+/*!	Renga (batch 18, R13b): see foreign_personality.h. After a handled
+	call, the per-call state is reset as after foreign_personality_syscall()
+	(the scratch permit, the restarted flag); the interrupt return path
+	restarts the call when THREAD_FLAGS_RESTART_SYSCALL is set
+	(x86_restart_syscall(): `int $0x80` is two bytes, as `syscall`).
+*/
+bool
+foreign_personality_int80(struct iframe* frame)
+{
+	Thread* thread = thread_get_current_thread();
+	const foreign_personality_module_info* personality
+		= thread->team->personality;
+	if (personality == NULL || personality->syscall32 == NULL)
+		return false;
+	if (!personality->syscall32(frame))
+		return false;
+
+	thread->kernel_only_permit_base = 0;
+	thread->kernel_only_permit_end = 0;
+	if ((thread->flags & THREAD_FLAGS_SYSCALL_RESTARTED) != 0)
+		atomic_and(&thread->flags, ~THREAD_FLAGS_SYSCALL_RESTARTED);
+	return true;
+}
+
+
 status_t
 foreign_personality_setup_signal_frame(Thread* thread,
 	struct sigaction* action, struct signal_frame_data* data)

@@ -14,6 +14,8 @@
  *  back         personality(PER_LINUX) again: uname() says "x86_64"
  *  refused      an unsupported value is EINVAL and changes nothing (a
  *               documented deviation: Linux accepts it)
+ *  upper        0x100000008 is PER_LINUX32: Linux reads the argument as an
+ *               unsigned int (review of #129, point 3)
  */
 
 #define _GNU_SOURCE
@@ -21,6 +23,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/personality.h>
+#include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -90,6 +93,13 @@ main(int argc, char** argv)
 		printf("refused: %d errno %d now %#x\n", result, errno,
 			personality(0xffffffff));
 	}
+
+	long upper = syscall(SYS_personality, 0x100000008UL);
+	if (upper == PER_LINUX && personality(0xffffffff) == PER_LINUX32)
+		printf("upper\n");
+	else
+		printf("upper: %ld now %#x\n", upper, personality(0xffffffff));
+	personality(PER_LINUX);
 
 	printf("ok\n");
 	return 0;

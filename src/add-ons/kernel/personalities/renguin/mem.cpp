@@ -86,6 +86,9 @@ renguin_sys_brk(uint64 addr)
 	addr_t newMappedEnd = ROUNDUP((addr_t)addr, B_PAGE_SIZE);
 	if (newMappedEnd < addr || !IS_USER_ADDRESS(newMappedEnd - 1))
 		return data->brk_current;
+	// R13b: an i386 program's break stays below its top
+	if (data->ia32 && newMappedEnd > RENGUIN_I386_TOP)
+		return data->brk_current;
 
 	team_id team = thread_get_current_thread()->team->id;
 
@@ -194,6 +197,20 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		return -LX_EPERM;
 
 	// Address placement.
+	// R13b: an i386 program's mappings lie below RENGUIN_I386_TOP, by its
+	// image's class (renguin_team::ia32), never by personality()
+	renguin_team* teamData = renguin_current_team();
+	const bool ia32 = teamData != NULL && teamData->ia32;
+	if (ia32 && (size > RENGUIN_I386_TOP
+		|| ((flags & (LX_MAP_FIXED | LX_MAP_FIXED_NOREPLACE)) != 0
+			&& (addr > RENGUIN_I386_TOP || addr + size > RENGUIN_I386_TOP)))) {
+		return -LX_ENOMEM;
+	}
+	// where a mapping without a usable hint goes: anywhere for a 64-bit
+	// program, the lowest free range from 1 GiB up for an i386 one (checked
+	// against the top below)
+	void* const anyAddress = ia32 ? (void*)(addr_t)0x40000000 : NULL;
+	const uint32 anySpec = ia32 ? B_BASE_ADDRESS : B_RANDOMIZED_ANY_ADDRESS;
 	bool fixed = (flags & LX_MAP_FIXED) != 0;
 	bool noReplace = !fixed && (flags & LX_MAP_FIXED_NOREPLACE) != 0;
 	uint32 addressSpec;
@@ -217,8 +234,8 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		address = (void*)ROUNDDOWN((addr_t)addr, B_PAGE_SIZE);
 		addressSpec = B_BASE_ADDRESS;
 	} else {
-		address = NULL;
-		addressSpec = B_RANDOMIZED_ANY_ADDRESS;
+		address = anyAddress;
+		addressSpec = anySpec;
 	}
 
 	uint32 protection = protection_to_haiku(prot);
@@ -245,10 +262,10 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		area = vm_create_anonymous_area(team, kMmapAreaName, size, B_NO_LOCK,
 			protection, areaFlags, 0, &virtualRestrictions,
 			&physicalRestrictions, false, &address);
-		if (area < 0 && addressSpec == B_BASE_ADDRESS) {
-			virtualRestrictions.address = NULL;
-			virtualRestrictions.address_specification
-				= B_RANDOMIZED_ANY_ADDRESS;
+		if (area < 0 && addressSpec == B_BASE_ADDRESS
+			&& virtualRestrictions.address != anyAddress) {
+			virtualRestrictions.address = anyAddress;
+			virtualRestrictions.address_specification = anySpec;
 			area = vm_create_anonymous_area(team, kMmapAreaName, size,
 				B_NO_LOCK, protection, areaFlags, 0, &virtualRestrictions,
 				&physicalRestrictions, false, &address);
@@ -290,11 +307,11 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 			= noexec ? vm_map_file_deny_execute : vm_map_file;
 		area = map(team, kMmapAreaName, &address, addressSpec, size,
 			protection, mapping, false, kernelFD, offset);
-		if (area < 0 && addressSpec == B_BASE_ADDRESS) {
-			address = NULL;
-			area = map(team, kMmapAreaName, &address,
-				B_RANDOMIZED_ANY_ADDRESS, size, protection, mapping, false,
-				kernelFD, offset);
+		if (area < 0 && addressSpec == B_BASE_ADDRESS
+			&& address != anyAddress) {
+			address = anyAddress;
+			area = map(team, kMmapAreaName, &address, anySpec, size,
+				protection, mapping, false, kernelFD, offset);
 		}
 		_kern_close(kernelFD);
 	}
@@ -303,6 +320,11 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		if (noReplace)
 			return -LX_EEXIST;
 		return renguin_encode(area);
+	}
+	// R13b: an i386 program has no memory at or above its top
+	if (ia32 && (addr_t)address + size > RENGUIN_I386_TOP) {
+		vm_delete_area(team, area, true);
+		return -LX_ENOMEM;
 	}
 
 	return (int64)(addr_t)address;

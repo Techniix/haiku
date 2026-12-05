@@ -19,6 +19,9 @@
  *               and comes back
  *  int80_*      int $0x80 from 64-bit code
  *  int80_32     int $0x80 from the 32-bit code segment
+ *  int80_persona, int80_32_persona  the same after personality(
+ *               PER_LINUX32): the ABI follows the ELF class and the code
+ *               segment, not the personality (R13b, review of #129)
  *  syscall32_*  SYSCALL from the 32-bit code segment (on the kernel before
  *               R13a, IA32_MSR_CSTAR was 0: ring 0 ran address 0 on the
  *               user stack, a kernel crash)
@@ -49,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/personality.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <ucontext.h>
@@ -149,6 +153,10 @@ static const struct probe kProbes[] = {
 	{ "int80_mkdir", probe64_int80, I386_MKDIR, (long)sLeakDir, 0755, 0 },
 	{ "int80_haiku_exit", probe64_int80, HAIKU_EXIT_TEAM, 77, 0, 0 },
 	{ "int80_32", probe32_int80, I386_EXIT, 77, 0, 0 },
+	/* batch 18 (R13b PR 2, review of #129): personality(PER_LINUX32)
+	   changes nothing for a 64-bit program's int $0x80 */
+	{ "int80_persona", probe64_int80, I386_EXIT, 77, 0, 0 },
+	{ "int80_32_persona", probe32_int80, I386_EXIT, 77, 0, 0 },
 	{ "sysenter_64", probe64_sysenter, I386_EXIT, 77, 0, 0 },
 	{ "sysenter_32", probe32_sysenter, I386_EXIT, 77, 0, 0 },
 	{ "syscall32_exit", probe32_syscall, I386_EXIT, 77, 0, 0 },
@@ -186,6 +194,8 @@ static void
 run_probe(const void* cookie)
 {
 	const struct probe* probe = cookie;
+	if (strstr(probe->name, "_persona") != NULL)
+		personality(PER_LINUX32);
 	long result = probe->function(probe->nr, probe->a, probe->b, probe->c);
 	fprintf(stderr, "%s: returned %ld\n", probe->name, result);
 	_exit(3);

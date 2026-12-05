@@ -160,6 +160,17 @@ typedef struct foreign_personality_module_info {
 		// resumes it (Linux's ptrace_signal()). false: the signal is
 		// discarded (the tracer suppressed it, or the personality queued
 		// another one in its place). May be NULL: always delivered.
+	bool			(*syscall32)(struct iframe* frame);
+		// Renga (batch 18, R13b): an `int $0x80` of a thread of a team
+		// using this personality. The kernel has no gate for vector 0x80
+		// that user code may use, so the instruction raises a general
+		// protection fault naming vector 0x80 (error code 0x402); the
+		// fault handler offers it here before it becomes a fault. The
+		// personality decides whether it is one of its system calls (the
+		// team's ABI and the code segment, never a setting the program can
+		// change), advances the instruction pointer past the instruction
+		// and handles the call as syscall() does: true. false: the fault
+		// is delivered as before. May be NULL: always a fault.
 } foreign_personality_module_info;
 
 
@@ -190,6 +201,12 @@ void		foreign_personality_thread_entering_userspace(Thread* thread,
 
 void		foreign_personality_syscall(struct iframe* frame);
 	// called from the architecture's system call entry
+
+bool		foreign_personality_int80(struct iframe* frame);
+	// Renga (batch 18, R13b): called by the general protection fault
+	// handler for a user `int $0x80` (error code 0x402) of a thread with
+	// THREAD_FLAGS_FOREIGN_ABI, with interrupts enabled; true when the
+	// personality handled it as a system call
 
 status_t	foreign_personality_setup_signal_frame(Thread* thread,
 				struct sigaction* action, struct signal_frame_data* data);
