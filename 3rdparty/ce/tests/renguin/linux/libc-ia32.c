@@ -24,9 +24,12 @@
  *               user stack, a kernel crash)
  *  sysenter_*   SYSENTER from 64-bit and from 32-bit code
  *  handler32    a SIGSEGV/SIGBUS/SIGILL handler for a fault in 32-bit code
- *               runs as 64-bit code, is told the instruction's address and
- *               the 32-bit segment, and its return (rt_sigreturn) resumes
- *               the 32-bit code after the instruction, as on Linux
+ *               runs as 64-bit code, is told the 32-bit segment and the
+ *               instruction (its RIP; si_addr too for SIGILL, 0 with
+ *               SI_KERNEL for the SIGSEGV of a #GP, as Linux's
+ *               do_general_protection(), batch 18 R13b), and its return
+ *               (rt_sigreturn) resumes the 32-bit code after the
+ *               instruction, as on Linux
  *  sigreturn_cs a context naming the 32-bit user code segment and a 32-bit
  *               instruction pointer returns to 32-bit code; one naming the
  *               kernel's code segment (8) or another selector (0x23, Linux's
@@ -34,7 +37,8 @@
  *               segment with an instruction pointer above 4 GiB ends in
  *               SIGSEGV
  * The signal the SYSCALL probe died by goes to /tmp/renguin-ia32-path:
- * SIGBUS means the kernel's CSTAR stub was reached, SIGILL that the CPU
+ * SIGSEGV means the kernel's CSTAR stub was reached (its #GP, as Linux
+ * reports one since batch 18 R13b; SIGBUS before), SIGILL that the CPU
  * raised #UD and does not use CSTAR (renguin_test ia32.syscall32_path).
  *  no_side_effects  the directory the mkdir probes name does not exist
  */
@@ -216,7 +220,12 @@ fault_handler(int signal, siginfo_t* info, void* _context)
 	__asm__ volatile("mov %%cs, %0" : "=r"(cs));
 	greg_t* regs = context->uc_mcontext.gregs;
 	unsigned short savedCs = (unsigned short)(regs[REG_CSGSFS] & 0xffff);
-	if (info->si_addr != (void*)probe32_syscall_insn
+	// a #GP: SIGSEGV with SI_KERNEL and si_addr 0 (Linux); else the
+	// instruction's address
+	int generalProtection = signal == SIGSEGV && info->si_code == 0x80;
+	void* wantAddress = generalProtection ? NULL
+		: (void*)probe32_syscall_insn;
+	if (info->si_addr != wantAddress
 		|| (unsigned long)regs[REG_RIP]
 			!= (unsigned long)probe32_syscall_insn) {
 		sHandlerResult = 10;
@@ -366,8 +375,11 @@ main(void)
 	/* which path the SYSCALL probes took (renguin_test reports it) */
 	FILE* path = fopen("/tmp/renguin-ia32-path", "w");
 	if (path != NULL) {
-		fprintf(path, "%s\n", sSyscall32Signal == SIGBUS
-			? "SIGBUS: CSTAR stub reached"
+		fprintf(path, "%s\n", sSyscall32Signal == SIGSEGV
+			? "SIGSEGV: CSTAR stub reached (#GP as Linux reports it)"
+			: sSyscall32Signal == SIGBUS
+			? "SIGBUS: CSTAR stub reached (#GP as Renguin reported it "
+				"before R13b)"
 			: sSyscall32Signal == SIGILL
 				? "SIGILL: #UD, the CPU does not use CSTAR; stub not exercised"
 				: "no fault");

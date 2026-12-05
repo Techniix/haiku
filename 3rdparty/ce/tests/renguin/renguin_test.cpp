@@ -3406,7 +3406,9 @@ main(int argc, char** argv)
 	std::string path = run("cat /tmp/renguin-ia32-path 2>&1");
 	while (!path.empty() && path.back() == '\n')
 		path.pop_back();
-	report("ia32.syscall32_path", path.compare(0, 7, "SIGBUS:") == 0
+	// batch 18 (R13b PR 1): the CSTAR stub's #GP reaches a Linux program
+	// as SIGSEGV, as on Linux (SIGBUS before)
+	report("ia32.syscall32_path", path.compare(0, 8, "SIGSEGV:") == 0
 			|| path.compare(0, 7, "SIGILL:") == 0,
 		"%s", path.c_str());
 	run("rm -f /tmp/renguin-ia32-path");
