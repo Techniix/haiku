@@ -467,12 +467,38 @@ check_application_crash(const char* self)
 	report("app_crash_symbol", contains(text, "crash_here"),
 		"the stack trace %s the crashing function",
 		contains(text, "crash_here") ? "names" : "does not name");
+#if defined(__x86_64__)
+	// fix/crash-report-registers: the faulting thread's registers and the
+	// fault address (the write to address 16 in crash_here(), with a known
+	// r12), so that a crash of a long run (the harness runner's bash) can
+	// be told from a bad pointer it computed or a page that changed
+	bool registers = contains(text, "rip: 0x") && contains(text, "rsp: 0x")
+		&& contains(text, "rax: 0x") && contains(text, "rbx: 0x")
+		&& contains(text, "r15: 0x") && contains(text, "rflags: 0x")
+		&& contains(text, (std::string("r12: ") + kCrashR12).c_str());
+	report("app_crash_registers", registers,
+		"the report %s rip, rsp, rflags and the general registers with "
+		"r12 %s", registers ? "has" : "lacks", kCrashR12);
+	report("app_crash_fault_address",
+		contains(text, "fault address: 0x10 (write)"),
+		"the report %s \"fault address: 0x10 (write)\"",
+		contains(text, "fault address: 0x10 (write)") ? "has" : "lacks");
+#endif
 }
+
+
+// fix/crash-report-registers: a known value in r12 when the write faults,
+// so the report's registers can be checked
+static const char* kCrashR12 = "0x52656e6761526567";
 
 
 extern "C" void __attribute__((noinline))
 crash_here()
 {
+#if defined(__x86_64__)
+	asm volatile("movabs $0x52656e6761526567, %%r12\n\t"
+		"movl $1, 16" ::: "r12", "memory");
+#endif
 	*(volatile int*)16 = 1;
 }
 
