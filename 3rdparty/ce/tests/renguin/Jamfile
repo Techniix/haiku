@@ -34,7 +34,8 @@ actions BuildRenguinRaw32Program
 
 # batch 18 (R13b PR 3, review of #130, note 3): hello32 with its entry
 # point (e_entry, offset 24) moved to 0x1000, below its image: the loader
-# must refuse it
+# must refuse it (the exec fails after the point of no return: the
+# program is killed, 137; Linux would run it and fault)
 actions BuildRenguinRaw32LowEntry
 {
 	$(HOST_CC) -m32 -nostdlib -static -ffreestanding -fno-pie -no-pie -O2 -fno-stack-protector -o $(1) $(2)

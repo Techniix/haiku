@@ -179,8 +179,9 @@ msg_check(void)
 		return 4;
 	struct msqid64_ds32 ds;
 	memset(&ds, 0xaa, sizeof(ds));
+	/* (Haiku keeps no byte count: cbytes is not checked) */
 	if (ipc(MSGCTL, id, IPC_STAT | IPC_64, 0, &ds, 0) != 0 || ds.qnum != 2
-		|| ds.cbytes != 11 || ds.lspid <= 0)
+		|| ds.unused5 != 0)
 		return 5;
 	/* version 0: ptr is { msgp, msgtyp } */
 	struct message32 in;

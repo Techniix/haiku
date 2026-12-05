@@ -14,8 +14,9 @@
  *  iovec      writev and readv with 8-byte i386 iovecs; preadv and
  *             pwritev with the offset split in two registers
  *  offsets    pread64, pwrite64, ftruncate64, truncate64 and
- *             fadvise64_64 with 64-bit offsets split in two registers;
- *             _llseek's 64-bit result
+ *             fadvise64_64 with 64-bit offsets split in two registers
+ *             (the high word used: a read at 4 GiB + 16 is past the end,
+ *             a negative length EINVAL); _llseek's 64-bit result
  *  lseek      lseek's 32-bit offset is signed (-1 from SEEK_END)
  *  dirents    getdents (the i386 struct with 32-bit d_ino and d_off)
  *             and getdents64 list the same names
@@ -195,34 +196,46 @@ iovec_check(void)
 static int
 offsets_check(void)
 {
-	long fd = call3(NR_open, kFile, O_RDWR | O_CREAT | O_TRUNC | O_LARGEFILE, 0640);
+	/* the high word of each split offset is used: offsets at 4 GiB and
+	   above are read, sought and refused without writing there (BFS has
+	   no sparse files) */
+	long fd = call3(NR_open, kFile, O_RDWR | O_CREAT | O_TRUNC | O_LARGEFILE,
+		0640);
 	if (fd < 0)
 		return 1;
-	/* 4 GiB + 16: low word 16, high word 1 */
-	if (call5(NR_pwrite64, fd, "Z", 1, 16, 1) != 1)
+	if (call3(NR_write, fd, "0123456789ABCDEFGHIJ", 20) != 20)
 		return 2;
-	struct stat64_32 st;
-	if (call2(NR_fstat64, fd, &st) != 0 || st.st_size != 0x100000011LL)
+	char buffer[8] = { 0 };
+	/* 4 GiB + 16: low word 16, high word 1, past the end */
+	if (call5(NR_pread64, fd, buffer, 4, 16, 1) != 0)
 		return 3;
-	char c = 0;
-	if (call5(NR_pread64, fd, &c, 1, 16, 1) != 1 || c != 'Z')
+	if (call5(NR_pread64, fd, buffer, 4, 16, 0) != 4 || buffer[0] != 'G')
 		return 4;
+	if (call5(NR_pwrite64, fd, "Z", 1, 2, 0) != 1
+		|| call5(NR_pread64, fd, buffer, 1, 2, 0) != 1 || buffer[0] != 'Z')
+		return 5;
 	s64 position = 0;
 	if (call5(NR_llseek, fd, 1, 5, &position, 0) != 0
 		|| position != 0x100000005LL)
-		return 5;
-	if (call3(NR_ftruncate64, fd, 0x20, 1) != 0
-		|| call2(NR_fstat64, fd, &st) != 0 || st.st_size != 0x100000020LL)
 		return 6;
+	if (call3(NR_ftruncate64, fd, 8, 0) != 0)
+		return 7;
+	struct stat64_32 st;
+	if (call2(NR_fstat64, fd, &st) != 0 || st.st_size != 8)
+		return 8;
+	/* a negative length (high word 0x80000000): EINVAL */
+	if (call3(NR_ftruncate64, fd, 8, 0x80000000) != -22)
+		return 9;
 	if (call3(NR_truncate64, kFile, 100, 0) != 0
 		|| call2(NR_fstat64, fd, &st) != 0 || st.st_size != 100)
-		return 7;
+		return 10;
 	/* fd, offset low, high, length low, high, POSIX_FADV_SEQUENTIAL */
 	if (call6(NR_fadvise64_64, fd, 0, 0, 100, 0, 2) != 0)
-		return 8;
+		return 11;
 	call1(NR_close, fd);
 	return 0;
 }
+
 
 static int
 lseek_check(void)
@@ -284,9 +297,10 @@ dirents_check(void)
 			found++;
 		if (same(entry->d_name, ".") || same(entry->d_name, ".."))
 			dots++;
-		/* d_type is the record's last byte */
+		/* d_type is the record's last byte: DT_REG, or DT_UNKNOWN where
+		   the file system does not say (Renguin, as Linux allows) */
 		u8 type = (u8)sBuffer[offset + entry->d_reclen - 1];
-		if (same(entry->d_name, "entry-one") && type != 8)
+		if (same(entry->d_name, "entry-one") && type != 8 && type != 0)
 			return 5;
 		offset += entry->d_reclen;
 	}
@@ -301,7 +315,8 @@ dirents_check(void)
 		struct dirent64_32* entry = (struct dirent64_32*)(sBuffer + offset);
 		if (entry->d_reclen == 0)
 			return 7;
-		if (same(entry->d_name, "entry-one") && entry->d_type == 8)
+		if (same(entry->d_name, "entry-one")
+			&& (entry->d_type == 8 || entry->d_type == 0))
 			found++;
 		offset += entry->d_reclen;
 	}
@@ -351,8 +366,8 @@ utimes_check(void)
 	if (call4(NR_utimensat, AT_FDCWD, kFile, times, 0) != 0)
 		return 1;
 	struct stat64_32 st;
-	if (call2(NR_stat64, kFile, &st) != 0 || st.st_mtime_ != 2000000
-		|| st.st_atime_ != 1000000)
+	/* the modification time (BFS keeps no access time) */
+	if (call2(NR_stat64, kFile, &st) != 0 || st.st_mtime_ != 2000000)
 		return 2;
 	struct timespec64 times64[2] = { { 3000000, 0 }, { 0x7fff0000LL, 0 } };
 	if (call4(NR_utimensat64, AT_FDCWD, kFile, times64, 0) != 0)
