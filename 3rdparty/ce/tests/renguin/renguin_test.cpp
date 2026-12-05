@@ -1297,7 +1297,8 @@ run_chromium_check()
 	  flatpak.runtime_hidden    (review of PR #116) the application sees
 	                            neither the session bus nor the Wayland
 	                            socket of /tmp/xdg-runtime without a grant;
-	                            with --filesystem=/tmp it does
+	                            with --filesystem=/tmp it does, and with
+	                            /var/tmp (a link to the shared /tmp)
 	  flatpak.sandboxed_app     the test application cannot read a file
 	                            in the home without a permission, and can
 	                            with --filesystem=home
@@ -1455,7 +1456,8 @@ run_flatpak_ostree_checks()
 		"[ -e $XDG_RUNTIME_DIR/$f ] || { echo probe > $XDG_RUNTIME_DIR/$f "
 		"&& echo made=$f; }; done' 2>&1");
 	const char* kProbe = "for f in /tmp/xdg-runtime/bus "
-		"/tmp/xdg-runtime/wayland-0 /run/user/*/bus /run/user/*/wayland-0; "
+		"/tmp/xdg-runtime/wayland-0 /var/tmp/xdg-runtime/bus "
+		"/var/tmp/xdg-runtime/wayland-0 /run/user/*/bus /run/user/*/wayland-0; "
 		"do [ -e \\$f ] && echo seen=\\$f; done; echo inner-done";
 	std::string hidden = run(prefix
 		+ "flatpak --user run --no-session-bus --no-a11y-bus "
@@ -1465,6 +1467,12 @@ run_flatpak_ostree_checks()
 		+ "flatpak --user run --no-session-bus --no-a11y-bus "
 		"--no-documents-portal --filesystem=/tmp --command=sh "
 		"org.renga.Hello -c \"" + kProbe + "\"; echo run-status=$?' 2>&1");
+	// round 2 (finding A): /var/tmp in the Linux root is a link to the
+	// shared /tmp, and Flatpak follows it
+	std::string varTmp = run(prefix
+		+ "flatpak --user run --no-session-bus --no-a11y-bus "
+		"--no-documents-portal --filesystem=/var/tmp --command=sh "
+		"org.renga.Hello -c \"" + kProbe + "\"; echo run-status=$?' 2>&1");
 	if (made.find("made=bus") != std::string::npos)
 		run(prefix + "rm -f $XDG_RUNTIME_DIR/bus' 2>&1");
 	if (made.find("made=wayland-0") != std::string::npos)
@@ -1472,9 +1480,12 @@ run_flatpak_ostree_checks()
 	report("flatpak.runtime_hidden",
 		hidden.find("inner-done") != std::string::npos
 			&& hidden.find("seen=") == std::string::npos
-			&& shared.find("seen=/tmp/xdg-runtime/bus") != std::string::npos,
-		"no grant: %s; --filesystem=/tmp: %s", last_line(hidden, 240).c_str(),
-		last_line(shared, 240).c_str());
+			&& shared.find("seen=/tmp/xdg-runtime/bus") != std::string::npos
+			&& varTmp.find("seen=/var/tmp/xdg-runtime/bus")
+				!= std::string::npos,
+		"no grant: %s; --filesystem=/tmp: %s; --filesystem=/var/tmp: %s",
+		last_line(hidden, 240).c_str(), last_line(shared, 240).c_str(),
+		last_line(varTmp, 240).c_str());
 
 	// R5 PR B: with a session bus, Flatpak puts xdg-dbus-proxy between it
 	// and the application: the application's bus is the proxy's socket

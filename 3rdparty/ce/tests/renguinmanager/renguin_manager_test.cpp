@@ -158,8 +158,16 @@ run_flatpak_checks()
 		"org.freedesktop.Flatpak=talk\\n' | ")
 		<< kManager << " not-confined 2>&1", NULL);
 	BString none = run(BString("printf '[Context]\\nshared=ipc;\\n"
-		"filesystems=xdg-download;!home;xdg-config;\\ndevices=dri;\\n' | ")
+		"filesystems=xdg-download;!home;!xdg-config;\\ndevices=dri;\\n' | ")
 		<< kManager << " not-confined 2>&1", NULL);
+	// review of PR #116, round 2: /var/tmp is a link to the shared /tmp in
+	// the Linux root (resolved, finding A); /var holds it; the cache
+	// (finding B) and the settings of unsandboxed Linux programs: ~/.config
+	// and the shell's dotfiles (finding C; xdg-config was not marked)
+	BString more = run(BString("printf '[Context]\\nfilesystems=/var/tmp;"
+		"/var;xdg-cache;~/.cache/x;xdg-config/git;~/.config;~/.bashrc;"
+		"~/.profile:ro;/boot/home/.zshrc;\\n' | ") << kManager
+		<< " not-confined 2>&1", NULL);
 	BString home = run(BString("printf '[Context]\\nfilesystems=home;\\n' | ")
 		<< kManager << " not-confined 2>&1", NULL);
 	BString markedShown(marked);
@@ -172,10 +180,14 @@ run_flatpak_checks()
 			"not-confined\thome-config:ro\nnot-confined\tboot\n"
 			"not-confined\thost-etc\nnot-confined\tsession-bus-names\n"
 			"not-confined\tflatpak-spawn\n"
-			&& none.IsEmpty() && home == "not-confined\thome\n",
-		"marked [%s], with none of them [%s], home [%s]",
+			&& none.IsEmpty() && home == "not-confined\thome\n"
+			&& more == "not-confined\ttmp\nnot-confined\tvar\n"
+				"not-confined\tcache\nnot-confined\tlinux-settings\n"
+				"not-confined\tlinux-settings:ro\n",
+		"marked [%s], with none of them [%s], home [%s], more [%s]",
 		markedShown.String(), none.String(),
-		BString(home).Trim().String());
+		BString(home).Trim().String(),
+		BString(more).ReplaceAll("\n", "; ").String());
 
 	BString repo = BString(kRoot) << "/opt/renguin-data/flatpak/repo/summary";
 	if (access((BString(kRoot) << "/usr/bin/flatpak").String(), X_OK) != 0
@@ -230,6 +242,15 @@ run_flatpak_checks()
 	// Flathub from the file the image ships (review of PR #116, finding 8:
 	// preferred to the download; no network needed to add it), and a
 	// second time with the key gone: the key is imported again
+	// review of PR #116, round 2 (finding B): nothing is written where a
+	// program with xdg-cache could swap it; a link planted there is not
+	// followed
+	const char* kPlanted = "/boot/home/renga-flathub-planted";
+	run(BString("rm -f ") << kPlanted << "; mkdir -p ~/.cache/renguin && "
+		"rm -f ~/.cache/renguin/flathub.flatpakrepo "
+		"~/.cache/renguin/flathub.gpg && ln -s " << kPlanted
+		<< " ~/.cache/renguin/flathub.flatpakrepo && ln -s " << kPlanted
+		<< " ~/.cache/renguin/flathub.gpg", NULL);
 	int first = -1, second = -1;
 	BString added = run(BString(kManager) << " add-flathub 2>&1", &first);
 	added.ReplaceAll("\n", "; ");
@@ -244,14 +265,33 @@ run_flatpak_checks()
 	// Flathub's signing key imported (gpg through gpgme: R5 PR B)
 	BString keys = run(BString(kLinux) << "ostree --repo=$HOME/.local/share/"
 		"flatpak/repo remote gpg-list-keys flathub' 2>&1", NULL);
-	bool keyed = keys.FindFirst("flathub@flathub.org") >= 0;
+	// Flathub's key, by fingerprint, and no other (round 2, finding B)
+	int32 keyCount = 0;
+	for (int32 at = keys.FindFirst("Key: "); at >= 0;
+			at = keys.FindFirst("Key: ", at + 5)) {
+		if (at == 0 || keys[at - 1] == '\n')
+			keyCount++;
+	}
+	bool keyed = keys.FindFirst("6E5C05D979C76DAF93C081354184DD4D907A7CAE")
+		>= 0 && keyCount == 1;
+	bool planted = access(kPlanted, F_OK) == 0;
+	// files left behind (the planted links themselves do not count)
+	BString leftOver = run("for f in ~/.cache/renguin/flathub.*; do "
+		"[ -L \"$f\" ] || [ ! -e \"$f\" ] || echo \"$f\"; done", NULL);
+	run(BString("rm -f ") << kPlanted << " ~/.cache/renguin/flathub.flatpakrepo "
+		"~/.cache/renguin/flathub.gpg", NULL);
+	BString keysShown(keys);
+	keysShown.ReplaceAll("\n", "; ");
 	report("flatpak_flathub", first == 0 && second == 0
 			&& remotes.FindFirst("flathub") >= 0
 			&& remotes.FindFirst("https://dl.flathub.org/repo/") >= 0
-			&& keyed,
+			&& keyed && !planted && leftOver.FindFirst("flathub.") < 0,
 		"add %d [%s], again with the key removed %d [%s]; remotes: %s; "
-		"signing key %s", first, added.String(), second, again.String(),
-		remotesShown.String(), keyed ? "imported" : "missing");
+		"signing key %s (%d keys) [%s]; planted link %s; files left [%s]",
+		first, added.String(), second, again.String(), remotesShown.String(),
+		keyed ? "Flathub's" : "not Flathub's alone", (int)keyCount,
+		keysShown.String(), planted ? "followed" : "not followed",
+		leftOver.Trim().String());
 
 	// what the test made goes
 	run(BString(kLinux) << "flatpak --user uninstall --all -y; "
