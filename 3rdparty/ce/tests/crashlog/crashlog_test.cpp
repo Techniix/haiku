@@ -514,17 +514,23 @@ check_application_crash(const char* self)
 
 	// ... and the syslog, which every user can read, has the fault address
 	// and rip and rsp only, not the general registers
+	// (debug_server's own fault line: this program's check lines, which
+	// quote "fault address: 0x10 (write)", reach the syslog too and came
+	// after it, run 20261205-010933; and until its "crash report saved"
+	// follows, as the syslog daemon writes lines as they come)
 	std::string syslog;
 	size_t at = std::string::npos;
-	for (int i = 0; i < 20 && at == std::string::npos; i++) {
+	size_t end = std::string::npos;
+	for (int i = 0; i < 40 && end == std::string::npos; i++) {
 		syslog = read_file("/var/log/syslog");
-		at = syslog.rfind("fault address: 0x10 (write)");
-		if (at == std::string::npos)
+		at = syslog.rfind("debug_server: fault address: 0x10 (write)");
+		if (at != std::string::npos)
+			end = syslog.find("crash report saved", at);
+		if (end == std::string::npos)
 			snooze(250000);
 	}
 	std::string logged;
 	if (at != std::string::npos) {
-		size_t end = syslog.find("crash report saved", at);
 		logged = syslog.substr(at, end == std::string::npos
 			? std::string::npos : end - at);
 	}
