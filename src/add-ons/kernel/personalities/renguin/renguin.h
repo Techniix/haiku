@@ -37,6 +37,12 @@
 #define RENGUIN_ET_EXEC			2
 #define RENGUIN_ET_DYN			3
 #define RENGUIN_EM_X86_64		62
+#define RENGUIN_ELFCLASS32		1	// R13b: i386 programs
+#define RENGUIN_EM_386			3
+#define RENGUIN_I386_TOP		0xffffe000UL
+	// R13b: the end of an i386 program's address space; nothing Renguin
+	// maps for it reaches above (the top page stays unmapped, as on Linux
+	// where TASK_SIZE for a compat task is 0xffffe000)
 
 #define RENGUIN_PT_LOAD			1
 #define RENGUIN_PT_DYNAMIC		2
@@ -229,6 +235,11 @@ struct renguin_exec_creds {
 
 // Per-team data owned by the personality, hung off Team::personality_data.
 struct renguin_team {
+	bool	ia32;				// R13b: the program is an i386 image
+								// (ELFCLASS32); set at exec from the
+								// image, copied at fork, never changed by
+								// personality()
+	addr_t	stack32_base;		// R13b: its stack area below 4 GiB, or 0
 	uint32	persona;			// R13b: personality() (PER_LINUX or
 								// PER_LINUX32), inherited at fork and kept
 								// at exec
@@ -1493,9 +1504,21 @@ int64		renguin_sys_sched_getparam(int64 pid, uint64 param);
 int64		renguin_sys_sched_setparam(int64 pid, uint64 param);
 int64		renguin_sys_sched_get_priority(uint64 policy, bool maximum);
 int64		renguin_sys_sched_rr_get_interval(int64 pid, uint64 interval);
+bool		renguin_syscall32(struct iframe* frame);
+	// R13b: `int $0x80` of an i386 program (foreign_personality.h)
+bool		renguin_frame_is_i386(const struct iframe* frame);
+void		renguin_frame_syscall_args(const struct iframe* frame,
+				uint64 args[6]);
+uint32		renguin_frame_audit_arch(const struct iframe* frame);
+#define RENGUIN_AUDIT_ARCH_X86_64	0xc000003eu
+#define RENGUIN_AUDIT_ARCH_I386		0x40000003u
 int64		renguin_sys_personality(uint64 persona);
 #define RENGUIN_PER_LINUX		0x0000
 #define RENGUIN_PER_LINUX32		0x0008
+#define RENGUIN_PER_CLEAR_ON_SETID	(0x0400000 | 0x0040000 | 0x0200000 \
+									| 0x0100000)
+	// READ_IMPLIES_EXEC, ADDR_NO_RANDOMIZE, ADDR_COMPAT_LAYOUT,
+	// MMAP_PAGE_ZERO
 
 // poll.cpp
 int64		renguin_sys_poll(uint64 fds, uint64 count, int64 timeoutMillis);

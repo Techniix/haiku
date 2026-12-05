@@ -80,6 +80,7 @@ static const char* const kLinuxInterpreterPrefixes[] = {
 
 
 struct linux_image_info {
+	bool	is32;			// R13b: an i386 image (ELFCLASS32, EM_386)
 	addr_t	bias;			// load bias (0 for ET_EXEC)
 	addr_t	entry;			// biased entry point
 	addr_t	phdr;			// biased address of the program headers, or 0
@@ -123,6 +124,100 @@ is_valid_x86_64_elf(const renguin_ehdr* ehdr)
 		&& ehdr->e_ident[RENGUIN_EI_DATA] == RENGUIN_ELFDATA2LSB
 		&& ehdr->e_machine == RENGUIN_EM_X86_64
 		&& (ehdr->e_type == RENGUIN_ET_EXEC || ehdr->e_type == RENGUIN_ET_DYN);
+}
+
+
+/*!	R13b: an i386 image as the brief allows it so far: ELFCLASS32,
+	little-endian, EM_386, ET_EXEC (static programs at their link
+	address; ET_DYN and PT_INTERP come with R13e).
+	\a raw is the file's first bytes (at least 52, Elf32_Ehdr).
+*/
+static bool
+is_valid_i386_elf(const uint8* raw, size_t size)
+{
+	if (size < 52 || memcmp(raw, "\177ELF", 4) != 0
+		|| raw[RENGUIN_EI_CLASS] != RENGUIN_ELFCLASS32
+		|| raw[RENGUIN_EI_DATA] != RENGUIN_ELFDATA2LSB) {
+		return false;
+	}
+	uint16 type, machine;
+	memcpy(&type, raw + 16, 2);
+	memcpy(&machine, raw + 18, 2);
+	return machine == RENGUIN_EM_386 && type == RENGUIN_ET_EXEC;
+}
+
+
+/*!	R13b: Elf32_Ehdr (52 bytes) into the loader's 64-bit form. Its
+	e_phentsize says what read_program_headers() hands back (the converted
+	entries); the file's own entry size is checked there.
+*/
+static void
+convert_ehdr32(const uint8* raw, renguin_ehdr* ehdr)
+{
+	memset(ehdr, 0, sizeof(*ehdr));
+	memcpy(ehdr->e_ident, raw, 16);
+	uint32 word;
+	uint16 half;
+	memcpy(&half, raw + 16, 2); ehdr->e_type = half;
+	memcpy(&half, raw + 18, 2); ehdr->e_machine = half;
+	memcpy(&word, raw + 20, 4); ehdr->e_version = word;
+	memcpy(&word, raw + 24, 4); ehdr->e_entry = word;
+	memcpy(&word, raw + 28, 4); ehdr->e_phoff = word;
+	memcpy(&word, raw + 32, 4); ehdr->e_shoff = word;
+	memcpy(&word, raw + 36, 4); ehdr->e_flags = word;
+	memcpy(&half, raw + 40, 2); ehdr->e_ehsize = half;
+	memcpy(&half, raw + 42, 2); ehdr->e_phentsize = half;
+	memcpy(&half, raw + 44, 2); ehdr->e_phnum = half;
+	memcpy(&half, raw + 46, 2); ehdr->e_shentsize = half;
+	memcpy(&half, raw + 48, 2); ehdr->e_shnum = half;
+	memcpy(&half, raw + 50, 2); ehdr->e_shstrndx = half;
+}
+
+
+/*!	R13b: reads an i386 image's program headers (Elf32_Phdr, 32 bytes
+	each, as the file says) and hands them back in the loader's 64-bit
+	form; \a ehdr's e_phentsize becomes the converted entries' size.
+*/
+static status_t
+read_program_headers32(int fd, renguin_ehdr* ehdr, renguin_phdr** _phdrs)
+{
+	if (ehdr->e_phnum == 0 || ehdr->e_phnum > kMaxProgramHeaders
+		|| ehdr->e_phentsize != 32) {
+		return B_NOT_AN_EXECUTABLE;
+	}
+	size_t fileSize = (size_t)ehdr->e_phnum * 32;
+	uint8* raw = (uint8*)malloc(fileSize);
+	renguin_phdr* phdrs = (renguin_phdr*)calloc(ehdr->e_phnum,
+		sizeof(renguin_phdr));
+	if (raw == NULL || phdrs == NULL) {
+		free(raw);
+		free(phdrs);
+		return B_NO_MEMORY;
+	}
+	MemoryDeleter rawDeleter(raw);
+	status_t status = read_exactly(fd, ehdr->e_phoff, raw, fileSize);
+	if (status != B_OK) {
+		free(phdrs);
+		return status;
+	}
+	for (int i = 0; i < ehdr->e_phnum; i++) {
+		const uint8* entry = raw + (size_t)i * 32;
+		uint32 field[8];
+		memcpy(field, entry, sizeof(field));
+		// p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags,
+		// p_align
+		phdrs[i].p_type = field[0];
+		phdrs[i].p_offset = field[1];
+		phdrs[i].p_vaddr = field[2];
+		phdrs[i].p_paddr = field[3];
+		phdrs[i].p_filesz = field[4];
+		phdrs[i].p_memsz = field[5];
+		phdrs[i].p_flags = field[6];
+		phdrs[i].p_align = field[7];
+	}
+	ehdr->e_phentsize = sizeof(renguin_phdr);
+	*_phdrs = phdrs;
+	return B_OK;
 }
 
 
@@ -251,6 +346,45 @@ needs_shared_libraries(int fd, const renguin_ehdr* ehdr,
 	static musl program has none of the markers either; it needs the
 	renguin-brand tool, like FreeBSD's brandelf.
 */
+/*!	R13b: an i386 program is claimed when it is static (no PT_INTERP, no
+	PT_DYNAMIC: dynamic i386 programs come with R13e) and says it is Linux
+	(OSABI Linux, or a GNU ABI note saying Linux), or is unmarked and
+	executed by a Linux program (rule 4 below). Haiku has no 32-bit
+	programs of its own on x86-64, so nothing native is taken.
+*/
+static status_t
+probe_i386_executable(const foreign_exec_args* args)
+{
+	renguin_ehdr ehdr;
+	convert_ehdr32(args->header, &ehdr);
+	if (ehdr.e_entry == 0)
+		return B_NOT_SUPPORTED;
+	renguin_phdr* phdrs;
+	if (read_program_headers32(args->fd, &ehdr, &phdrs) != B_OK)
+		return B_NOT_SUPPORTED;
+	MemoryDeleter phdrsDeleter(phdrs);
+	bool linuxNote = false;
+	for (int i = 0; i < ehdr.e_phnum; i++) {
+		const renguin_phdr* phdr = &phdrs[i];
+		if (phdr->p_type == RENGUIN_PT_INTERP
+			|| phdr->p_type == RENGUIN_PT_DYNAMIC) {
+			return B_NOT_SUPPORTED;
+		}
+		if (phdr->p_type == RENGUIN_PT_NOTE
+			&& has_linux_abi_note(args->fd, phdr)) {
+			linuxNote = true;
+		}
+	}
+	if (linuxNote || ehdr.e_ident[RENGUIN_EI_OSABI] == RENGUIN_ELFOSABI_LINUX)
+		return B_OK;
+	if (ehdr.e_ident[RENGUIN_EI_OSABI] == RENGUIN_ELFOSABI_SYSV
+		&& renguin_is_linux_team(args->team)) {
+		return B_OK;
+	}
+	return B_NOT_SUPPORTED;
+}
+
+
 static status_t
 probe_executable(const foreign_exec_args* args)
 {
@@ -258,6 +392,8 @@ probe_executable(const foreign_exec_args* args)
 		return B_NOT_SUPPORTED;
 
 	const renguin_ehdr* ehdr = (const renguin_ehdr*)args->header;
+	if (is_valid_i386_elf(args->header, args->header_size))
+		return probe_i386_executable(args);
 	if (!is_valid_x86_64_elf(ehdr) || ehdr->e_entry == 0)
 		return B_NOT_SUPPORTED;
 
@@ -489,13 +625,27 @@ load_elf_image(Team* team, int fd, bool isInterpreter, linux_image_info* info)
 	status_t status = read_exactly(fd, 0, &ehdr, sizeof(ehdr));
 	if (status != B_OK)
 		return status;
-	if (!is_valid_x86_64_elf(&ehdr)) {
-		ERROR("not an x86-64 ELF image\n");
-		return B_NOT_AN_EXECUTABLE;
-	}
-
+	// R13b: an i386 image (static only, not as an interpreter)
+	const bool is32 = !isInterpreter
+		&& is_valid_i386_elf((const uint8*)&ehdr, sizeof(ehdr));
+	// the file's own program header entry size (AT_PHENT, the PT_LOAD
+	// that holds the table)
+	uint16 fileEntrySize;
 	renguin_phdr* phdrs;
-	status = read_program_headers(fd, &ehdr, &phdrs);
+	if (is32) {
+		uint8 raw[52];
+		memcpy(raw, &ehdr, sizeof(raw));
+		convert_ehdr32(raw, &ehdr);
+		fileEntrySize = ehdr.e_phentsize;
+		status = read_program_headers32(fd, &ehdr, &phdrs);
+	} else {
+		if (!is_valid_x86_64_elf(&ehdr)) {
+			ERROR("not an x86-64 ELF image\n");
+			return B_NOT_AN_EXECUTABLE;
+		}
+		fileEntrySize = ehdr.e_phentsize;
+		status = read_program_headers(fd, &ehdr, &phdrs);
+	}
 	if (status != B_OK)
 		return status;
 	MemoryDeleter phdrsDeleter(phdrs);
@@ -516,6 +666,11 @@ load_elf_image(Team* team, int fd, bool isInterpreter, linux_image_info* info)
 				low = start;
 			if (end > high)
 				high = end;
+		} else if (is32 && (phdr->p_type == RENGUIN_PT_INTERP
+				|| phdr->p_type == RENGUIN_PT_DYNAMIC)) {
+			// R13b: static i386 programs only (the probe said so already)
+			ERROR("dynamic i386 programs are not supported yet\n");
+			return B_NOT_AN_EXECUTABLE;
 		} else if (phdr->p_type == RENGUIN_PT_INTERP) {
 			if (isInterpreter) {
 				ERROR("interpreter has an interpreter\n");
@@ -557,6 +712,12 @@ load_elf_image(Team* team, int fd, bool isInterpreter, linux_image_info* info)
 		ERROR("image at %#" B_PRIxADDR " is outside user space\n", low);
 		return B_NOT_AN_EXECUTABLE;
 	}
+	// R13b: an i386 image lies wholly below the 32-bit top
+	if (is32 && (high > RENGUIN_I386_TOP || ehdr.e_entry >= high)) {
+		ERROR("i386 image at %#" B_PRIxADDR "-%#" B_PRIxADDR " does not fit "
+			"below 4 GiB\n", low, high);
+		return B_NOT_AN_EXECUTABLE;
+	}
 
 	const char* baseName = isInterpreter ? "linux_interp" : "linux_exe";
 	for (int i = 0; i < ehdr.e_phnum; i++) {
@@ -583,7 +744,7 @@ load_elf_image(Team* team, int fd, bool isInterpreter, linux_image_info* info)
 			const renguin_phdr* phdr = program_header(phdrs, &ehdr, i);
 			if (phdr->p_type == RENGUIN_PT_LOAD
 				&& ehdr.e_phoff >= phdr->p_offset
-				&& ehdr.e_phoff + (uint64)ehdr.e_phnum * ehdr.e_phentsize
+				&& ehdr.e_phoff + (uint64)ehdr.e_phnum * fileEntrySize
 					<= phdr->p_offset + phdr->p_filesz) {
 				phdrAddress = phdr->p_vaddr + (ehdr.e_phoff - phdr->p_offset)
 					+ bias;
@@ -592,10 +753,11 @@ load_elf_image(Team* team, int fd, bool isInterpreter, linux_image_info* info)
 		}
 	}
 
+	info->is32 = is32;
 	info->bias = bias;
 	info->entry = ehdr.e_entry + bias;
 	info->phdr = phdrAddress;
-	info->phentsize = ehdr.e_phentsize;
+	info->phentsize = fileEntrySize;
 	info->phnum = ehdr.e_phnum;
 	info->low = low + bias;
 	info->high = high + bias;
@@ -818,6 +980,148 @@ build_stack(Thread* thread, const foreign_exec_args* args,
 }
 
 
+/*!	R13b: the initial stack of an i386 program, as Linux's
+	create_elf_tables() lays it out for a compat task (FreeBSD's
+	linux32_copyout_strings() and linux32_fixup_elf(), BSD-3-Clause, the
+	model): strings, AT_RANDOM bytes, then 32-bit words for the auxiliary
+	vector, envp, argv and argc, esp 16-byte aligned on argc. The stack is
+	an area of its own below 4 GiB (the main thread's stack lies above).
+*/
+static status_t
+build_stack32(Thread* thread, const foreign_exec_args* args,
+	renguin_team* data, addr_t* _sp)
+{
+	static const size_t kStackSize = 8 * 1024 * 1024;
+	Team* team = thread->team;
+	// the top below RENGUIN_I386_TOP, as Linux's compat stack below 4 GiB
+	void* base = (void*)(RENGUIN_I386_TOP - kStackSize);
+	virtual_address_restrictions restrictions = {};
+	restrictions.address = base;
+	restrictions.address_specification = B_EXACT_ADDRESS;
+	physical_address_restrictions physical = {};
+	area_id area = create_area_etc(team->id, "linux_stack32", kStackSize,
+		B_NO_LOCK, B_READ_AREA | B_WRITE_AREA, 0, 0, &restrictions,
+		&physical, &base);
+	if (area < 0)
+		return area;
+	data->stack32_base = (addr_t)base;
+
+	const uint32 argCount = args->arg_count;
+	const uint32 envCount = args->env_count;
+	char* const* argv = args->flat_args;
+	char* const* envp = args->flat_args + argCount + 1;
+	addr_t sp = (addr_t)base + kStackSize - 16;
+
+	uint32* argvAddr = (uint32*)malloc((argCount + 1) * sizeof(uint32));
+	uint32* envpAddr = (uint32*)malloc((envCount + 1) * sizeof(uint32));
+	if (argvAddr == NULL || envpAddr == NULL) {
+		free(argvAddr);
+		free(envpAddr);
+		return B_NO_MEMORY;
+	}
+	MemoryDeleter argvDeleter(argvAddr);
+	MemoryDeleter envpDeleter(envpAddr);
+
+	addr_t envEnd = sp;
+	for (uint32 i = envCount; i-- > 0;) {
+		if (push_bytes(sp, envp[i], strlen(envp[i]) + 1) != B_OK)
+			return B_BAD_ADDRESS;
+		envpAddr[i] = (uint32)sp;
+	}
+	addr_t envStart = sp;
+	for (uint32 i = argCount; i-- > 0;) {
+		if (push_bytes(sp, argv[i], strlen(argv[i]) + 1) != B_OK)
+			return B_BAD_ADDRESS;
+		argvAddr[i] = (uint32)sp;
+	}
+	data->arg_start = sp;
+	data->arg_end = envStart;
+	data->env_start = envStart;
+	data->env_end = envEnd;
+	data->as_user = renguin_user_default();
+	for (uint32 i = 0; i < envCount; i++) {
+		if (strcmp(envp[i], "RENGUIN_ROOT=1") == 0)
+			data->as_user = false;
+	}
+
+	char* execfn = (char*)malloc(B_PATH_NAME_LENGTH);
+	if (execfn == NULL)
+		return B_NO_MEMORY;
+	MemoryDeleter execfnDeleter(execfn);
+	strlcpy(execfn, args->path, B_PATH_NAME_LENGTH);
+	renguin_host_to_linux_path(execfn);
+	if (push_bytes(sp, execfn, strlen(execfn) + 1) != B_OK)
+		return B_BAD_ADDRESS;
+	uint32 execfnAddr = (uint32)sp;
+	static const char kPlatform[] = "i686";
+	if (push_bytes(sp, kPlatform, sizeof(kPlatform)) != B_OK)
+		return B_BAD_ADDRESS;
+	uint32 platformAddr = (uint32)sp;
+	sp &= ~(addr_t)15;
+	uint8 random[RENGUIN_AT_RANDOM_LEN];
+	for (size_t i = 0; i < sizeof(random); i++)
+		random[i] = (uint8)secure_random_value();
+	if (push_bytes(sp, random, sizeof(random)) != B_OK)
+		return B_BAD_ADDRESS;
+	uint32 randomAddr = (uint32)sp;
+
+	// no AT_SYSINFO yet: the C libraries then use int $0x80 (R13e adds the
+	// i386 vDSO)
+	uint32 aux[][2] = {
+		{ RENGUIN_AT_PHDR,		(uint32)data->phdr },
+		{ RENGUIN_AT_PHENT,		data->phentsize },
+		{ RENGUIN_AT_PHNUM,		data->phnum },
+		{ RENGUIN_AT_PAGESZ,	(uint32)kLinuxPageSize },
+		{ RENGUIN_AT_BASE,		0 },
+		{ RENGUIN_AT_FLAGS,		0 },
+		{ RENGUIN_AT_ENTRY,		(uint32)data->entry },
+		{ RENGUIN_AT_UID,		renguin_uid_view(data, team->real_uid) },
+		{ RENGUIN_AT_EUID,		renguin_uid_view(data, team->effective_uid) },
+		{ RENGUIN_AT_GID,		renguin_gid_view(data, team->real_gid) },
+		{ RENGUIN_AT_EGID,		renguin_gid_view(data, team->effective_gid) },
+		{ RENGUIN_AT_SECURE,	data->secure_exec ? 1u : 0u },
+		{ RENGUIN_AT_CLKTCK,	100 },
+		{ RENGUIN_AT_HWCAP,		0 },
+		{ RENGUIN_AT_HWCAP2,	0 },
+		{ RENGUIN_AT_RANDOM,	randomAddr },
+		{ RENGUIN_AT_PLATFORM,	platformAddr },
+		{ RENGUIN_AT_EXECFN,	execfnAddr },
+		{ RENGUIN_AT_NULL,		0 },
+	};
+	const int auxCount = sizeof(aux) / sizeof(aux[0]);
+	size_t items = 1 + argCount + 1 + envCount + 1 + (size_t)auxCount * 2;
+	addr_t vectorsStart = (sp - items * sizeof(uint32)) & ~(addr_t)15;
+	sp = vectorsStart + items * sizeof(uint32);
+	uint32 word;
+	for (int i = auxCount - 1; i >= 0; i--) {
+		word = aux[i][1];
+		if (push_bytes(sp, &word, 4) != B_OK)
+			return B_BAD_ADDRESS;
+		word = aux[i][0];
+		if (push_bytes(sp, &word, 4) != B_OK)
+			return B_BAD_ADDRESS;
+	}
+	word = 0;
+	if (push_bytes(sp, &word, 4) != B_OK)
+		return B_BAD_ADDRESS;
+	for (int i = envCount - 1; i >= 0; i--) {
+		if (push_bytes(sp, &envpAddr[i], 4) != B_OK)
+			return B_BAD_ADDRESS;
+	}
+	if (push_bytes(sp, &word, 4) != B_OK)
+		return B_BAD_ADDRESS;
+	for (int i = argCount - 1; i >= 0; i--) {
+		if (push_bytes(sp, &argvAddr[i], 4) != B_OK)
+			return B_BAD_ADDRESS;
+	}
+	word = argCount;
+	if (push_bytes(sp, &word, 4) != B_OK)
+		return B_BAD_ADDRESS;
+	*_sp = sp;
+	return B_OK;
+}
+
+
 /*!	Opens the program's ELF interpreter. A Linux interpreter path is resolved
 	inside the Linux root first (following symlinks there), then as a plain
 	Haiku path. Returns a kernel FD.
@@ -951,6 +1255,11 @@ renguin_load(foreign_exec_args* args)
 	// the commit of its credentials and data, no ATTACH or TRACEME
 	MutexLocker credLocker(renguin_exec_cred_lock(team->id));
 	renguin_exec_apply_creds(team, data, &creds, args->fd);
+	// R13b (review of #129, point 2): a set-id exec clears Linux's
+	// PER_CLEAR_ON_SETID flags, as begin_new_exec() does for a secure exec
+	// (none can be set today: personality() refuses every flag)
+	if (data->secure_exec)
+		data->persona &= ~RENGUIN_PER_CLEAR_ON_SETID;
 	// R7: a set-uid or set-gid program is not dumpable (Linux's
 	// suid_dumpable 0): only CAP_SYS_PTRACE may trace it. PR #103 review
 	// (finding 6): nor is one its user may execute but not read (Linux's
@@ -1015,9 +1324,16 @@ renguin_load(foreign_exec_args* args)
 	data->brk_current = data->brk_start;
 	data->brk_mapped_end = data->brk_start;
 
-	data->vdso_base = renguin_map_vdso(team);
-
-	status = build_stack(thread, args, data, &args->stack_pointer);
+	// R13b: an i386 program: its ABI is the image's class, never the
+	// personality (review of #129); no vDSO yet, a stack below 4 GiB
+	data->ia32 = executable.is32;
+	if (data->ia32) {
+		data->vdso_base = 0;
+		status = build_stack32(thread, args, data, &args->stack_pointer);
+	} else {
+		data->vdso_base = renguin_map_vdso(team);
+		status = build_stack(thread, args, data, &args->stack_pointer);
+	}
 	if (status != B_OK)
 		return status;
 	args->entry = entry;
@@ -1085,7 +1401,16 @@ renguin_enter_userspace(Thread* thread, addr_t entry, addr_t stackPointer)
 	iframe frame = {};
 	frame.type = IFRAME_TYPE_SYSCALL;
 	frame.ip = entry;
-	frame.cs = USER_CODE_SELECTOR;
+	// R13b: an i386 program starts in the 32-bit user code segment, with
+	// the flat user data segment in DS and ES (the kernel keeps them so at
+	// every switch to a foreign thread, arch_thread_context_switch(); this
+	// thread may not have been switched to since)
+	frame.cs = data != NULL && data->ia32 ? USER32_CODE_SELECTOR
+		: USER_CODE_SELECTOR;
+	if (data != NULL && data->ia32) {
+		asm volatile("movw %w0, %%ds; movw %w0, %%es"
+			: : "r"(USER_DATA_SELECTOR));
+	}
 	frame.flags = X86_EFLAGS_RESERVED1 | X86_EFLAGS_INTERRUPT;
 	frame.sp = stackPointer;
 	frame.ss = USER_DATA_SELECTOR;
