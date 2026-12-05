@@ -1899,7 +1899,7 @@ threads commit far less than 128 MiB).
 | A confined team signalling a native team | Refused (`EPERM`) in `kill()`, `tgkill()`, `tkill()`, `rt_sigqueueinfo()`, `rt_tgsigqueueinfo()` and `pidfd_send_signal()`; `kill(0)`, `kill(-pgrp)` and (review fix round 2) `kill(-1)` reach the Linux teams only (Haiku's own `kill(-1)` reaches every team but the kernel's) | A Renguin rule; Linux has no native teams (section 6.2) |
 | Strict mode and `RDTSC` | `RDTSC` keeps working | Linux disables it (`TIF_NOTSC`); needs per-thread `CR4.TSD` switching. Section 3.2 |
 | Strict-mode kill of the main thread | Ends the whole team | Haiku ends a team with its main thread; Linux ends that thread only. The parent sees `SIGKILL` either way. Section 3.2 |
-| `NoNewPrivs:`, `Seccomp:` lines of another team's `/proc/<pid>/status` | Left out | Another team's per-thread data can be freed while it is read. Linux does not gate these lines. Section 3.2 |
+| `NoNewPrivs:`, `Seccomp:`, `Seccomp_filters:` lines of another team's `/proc/<pid>/status` and `task/<tid>/status` | Shown only to a reader that passes the ptrace read check (`PTRACE_MODE_READ_FSCREDS`); left out for others | Linux does not gate these lines. Since fix/seccomp-status-visible another team's data is read under its Team lock with its data lock only tried, as R7's `renguin_seccomp_may_trace()` reads it (before, they were left out for every other team). `libc-seccomp-ptrace` status. Section 3.2 |
 | A descriptor's or working directory's mount flags after a remount | The flags of the mount it was opened (or `chdir()`ed) through stay with it as they were then: a remount to rw does not lift them until the next `open()` or `chdir()` through the mount (R3b). A remount to read-only takes effect at once for walks from it inside the table | Linux keeps the mount and reads its flags at each use. Renguin records the flags in the open file description (spare `open_mode` bits); keeping the stricter ones is fail-closed. Section 4.3 |
 | `..` from a descriptor or working directory under no mount of the table | Stays there; the walk down has its own recorded flags, or the first table's (R3b) | Linux walks up the descriptor's own (older) namespace's tree, which Renguin does not keep. Section 4.3 |
 | `proc` mounts in a user namespace without a PID namespace of its own | Allowed under `mount_too_revealing()` (R3b) | Linux needs the user namespace to own the PID namespace; Renguin had none before R4, and the new mount shows only what a visible one already does. Since R4 PR A a PID namespace can be made; the rule stays until a `proc` mount records its namespace (section 4.4). Section 4.3 |
@@ -1981,7 +1981,9 @@ a call changed there runs: seen once (run 20261204-165953, a new renderer's `mpr
 probe then tries again, and every renderer whose call ran must trap 2 s later. That the kernel
 re-checks a tracer's change at the syscall-enter-stop (Linux 4.8's order, section 5.2) is held by
 `libc-seccomp-ptrace`: eight threads under a filter that traps `reboot()`, 4000 rewrites from
-`mprotect()` and `getppid()`, every one trapped with `SYS_SECCOMP` and `si_syscall` 169, none run.
+`mprotect()` and `getppid()`, every one trapped with `SYS_SECCOMP` and `si_syscall` 169, none run. The probe also reads the thread's `Seccomp:` line at each change (its tracer passes the read
+check): a changed call that runs in a thread already showing `Seccomp: 2` fails
+`chrome.sandbox_sigsys` (`RESULT unfiltered_with_seccomp`).
 
 **The switch.** "chromium_no_sandbox" in the Renguin Manager (off by default, with a warning in its
 label) puts `--no-sandbox` back, for troubleshooting; the launcher then says so once in the

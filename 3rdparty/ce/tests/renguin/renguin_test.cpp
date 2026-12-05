@@ -1179,6 +1179,9 @@ run_chromium_sandbox()
 		// (a renderer still starting has no policy yet; the probe tries
 		// again, and every renderer whose call ran must trap later)
 		&& output.find("RESULT unfiltered_left 0") != std::string::npos
+		// (fix/seccomp-status-visible: and no call ran unfiltered in a
+		// thread that already showed Seccomp: 2)
+		&& output.find("RESULT unfiltered_with_seccomp") == std::string::npos
 		&& errors.find("seccomp-bpf failure in syscall nr=0xa9")
 			!= std::string::npos;
 	std::string results;
