@@ -622,6 +622,32 @@ if [ IsPackageAvailable expat_devel ] {
 }
 
 
+# libxcb (Renga, batch 18 R12b): the Wayland compositor's X window manager
+# for Xwayland. Pinned in repositories/HaikuPortsCurrent; the runtime
+# libraries of libxau and libxdmcp are extracted too, since libxcb.so needs
+# them at link time.
+if [ IsPackageAvailable libxcb_devel ] {
+	local xcbLibs = libxcb.so libxcb-composite.so libxcb-xfixes.so
+		libxcb-render.so libxcb-res.so ;
+	ExtractBuildFeatureArchives libxcb :
+		file: base libxcb
+			runtime: lib
+		file: devel libxcb_devel
+			depends: base
+			libraries: $(developLibDir)/$(xcbLibs)
+			headers: $(developHeadersDir)
+		file: xau libxau
+			runtime: lib
+		file: xdmcp libxdmcp
+			runtime: lib
+		;
+
+	EnableBuildFeatures libxcb ;
+} else {
+	unavailableBuildFeatures += libxcb ;
+}
+
+
 # zstd
 if [ IsPackageAvailable zstd_devel ] {
 	ExtractBuildFeatureArchives zstd :
