@@ -657,6 +657,9 @@ RenguinView::_SettingsTab()
 	// batch 17 (R6): said plainly, whatever the switches are
 	fChromiumSandbox = new BStringView("chromiumSandbox", "");
 	builder.Add(fChromiumSandbox);
+	// R5 PR B: and Flatpak's
+	fFlatpakSandbox = new BStringView("flatpakSandboxStatus", "");
+	builder.Add(fFlatpakSandbox);
 	builder.Add(short_note("switchNote", B_TRANSLATE("Changes apply to "
 		"Linux programs started from now on.")));
 
@@ -772,6 +775,28 @@ RenguinView::MessageReceived(BMessage* message)
 			break;
 		case kMsgTrace:
 		case kMsgSwitch:
+		{
+			// review of PR #116, finding 4: switching Flatpak's sandbox off
+			// is asked about first
+			BCheckBox* source = NULL;
+			if (message->FindPointer("source", (void**)&source) == B_OK
+				&& source != NULL && source->Value() == 0
+				&& strcmp(source->Name(), "switch_flatpak_sandbox") == 0) {
+				BAlert* alert = new BAlert(B_TRANSLATE("Flatpak's sandbox"),
+					B_TRANSLATE("Without their sandbox, Flatpak programs run "
+						"with all your rights: they can read and change all "
+						"your files and settings, whatever permissions they "
+						"show. Turn the sandbox off only for a program it "
+						"breaks, and only if you trust it."),
+					B_TRANSLATE("Cancel"), B_TRANSLATE("Turn off"), NULL,
+					B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+				alert->SetShortcut(0, B_ESCAPE);
+				if (alert->Go() != 1) {
+					source->SetValue(1);
+					break;
+				}
+			}
+		}
 			_SaveSwitches();
 			Refresh();
 			if (message->what == kMsgSwitch) {
@@ -886,12 +911,27 @@ RenguinView::Refresh()
 	// sandbox
 	bool flagsOn = SwitchValue("chromium_flags");
 	bool sandboxOff = flagsOn && SwitchValue("chromium_no_sandbox");
+	// R5 PR B (review of PR #116, finding 4): Flatpak's sandbox switch acts
+	// only with Flatpak on
+	bool flatpakOn = SwitchValue("flatpak");
+	bool flatpakSandbox = SwitchValue("flatpak_sandbox");
 	for (int32 i = 0; i < fSwitchCount; i++) {
 		fSwitches[i]->SetValue(SwitchValue(kSwitches[i].key));
 		fSwitches[i]->SetEnabled(layer
 			&& (strcmp(kSwitches[i].key, "chromium_no_sandbox") != 0
-				|| flagsOn));
+				|| flagsOn)
+			&& (strcmp(kSwitches[i].key, "flatpak_sandbox") != 0
+				|| flatpakOn));
 	}
+	fFlatpakSandbox->SetText(!flatpakOn
+		? B_TRANSLATE("Flatpak programs: off.")
+		: flatpakSandbox
+			? B_TRANSLATE("Flatpak's sandbox: on (bubblewrap; programs get "
+				"only the permissions they show).")
+			: B_TRANSLATE("Flatpak's sandbox: off. Flatpak programs run with "
+				"all your rights."));
+	fFlatpakSandbox->SetHighUIColor(flatpakOn && !flatpakSandbox
+		? B_FAILURE_COLOR : B_PANEL_TEXT_COLOR);
 	// review of PR #109, finding 6: without a GPU render node the launcher
 	// runs the GPU process without its sandbox (--disable-gpu-sandbox,
 	// linux.cpp); said here too

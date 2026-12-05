@@ -44,6 +44,7 @@ private:
 			void				_SetBusy(bool busy);
 			void				_ShowState();
 			void				_InstalledSelected();
+			void				_RunPending();
 
 	static	status_t			_Worker(void* data);
 
@@ -62,6 +63,10 @@ private:
 			std::vector<BString> fResultRemotes;
 			std::vector<BString> fInstalledIDs;
 			bool				fBusy;
+			bool				fListPending;
+				// review of PR #116: Refresh() while busy
+			BString				fPendingPermissions;
+				// the selection's, asked for while busy
 };
 
 

@@ -102,6 +102,8 @@ private:
 			int32				fSwitchCount;
 			BStringView*		fChromiumSandbox;
 				// batch 17 (R6): whether Linux Chromium runs sandboxed
+			BStringView*		fFlatpakSandbox;
+				// R5 PR B: whether Flatpak programs run sandboxed
 };
 
 

@@ -174,7 +174,8 @@ run_flatpak_checks()
 			"not-confined\tflatpak-spawn\n"
 			&& none.IsEmpty() && home == "not-confined\thome\n",
 		"marked [%s], with none of them [%s], home [%s]",
-		markedShown.String(), none.String(), home.Trim().String());
+		markedShown.String(), none.String(),
+		BString(home).Trim().String());
 
 	BString repo = BString(kRoot) << "/opt/renguin-data/flatpak/repo/summary";
 	if (access((BString(kRoot) << "/usr/bin/flatpak").String(), X_OK) != 0

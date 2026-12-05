@@ -9,6 +9,7 @@
 #include "FlatpakModel.h"
 #include "RenguinView.h"
 
+#include <Alert.h>
 #include <Button.h>
 #include <Catalog.h>
 #include <LayoutBuilder.h>
@@ -40,7 +41,8 @@ enum {
 	kOpInstall,
 	kOpRemove,
 	kOpPermissions,
-	kOpAddFlathub
+	kOpAddFlathub,
+	kOpPreview		// review of PR #116, finding 3: before an install
 };
 
 
@@ -68,7 +70,8 @@ last_line(const BString& text)
 FlatpakView::FlatpakView()
 	:
 	BGroupView(B_TRANSLATE("Flatpak"), B_VERTICAL),
-	fBusy(false)
+	fBusy(false),
+	fListPending(false)
 {
 	fState = new BStringView("flatpakSandbox", "");
 	fSearchText = new BTextControl("flatpakSearch", NULL, "",
@@ -152,6 +155,12 @@ void
 FlatpakView::Refresh()
 {
 	_ShowState();
+	if (fBusy) {
+		// review of PR #116: an operation is running; the list is read
+		// again when it ends
+		fListPending = true;
+		return;
+	}
 	if (!RenguinFlatpak::Available()) {
 		fStatus->SetText(B_TRANSLATE("Flatpak is not in the Linux system "
 			"(apk add flatpak)."));
@@ -223,6 +232,10 @@ FlatpakView::_Start(uint32 operation, const char* first, const char* second)
 		case kOpAddFlathub:
 			fStatus->SetText(B_TRANSLATE("Adding Flathub" B_UTF8_ELLIPSIS));
 			break;
+		case kOpPreview:
+			fStatus->SetText(B_TRANSLATE("Reading the permissions it asks "
+				"for" B_UTF8_ELLIPSIS));
+			break;
 	}
 	_SetBusy(true);
 	resume_thread(thread);
@@ -236,6 +249,7 @@ FlatpakView::_Worker(void* data)
 	BMessage result(kMsgFinished);
 	result.AddUInt32("operation", job->operation);
 	result.AddString("first", job->first);
+	result.AddString("second", job->second);
 	std::vector<RenguinFlatpak::App> apps;
 	BString output;
 	status_t status = B_ERROR;
@@ -259,6 +273,10 @@ FlatpakView::_Worker(void* data)
 		case kOpAddFlathub:
 			status = RenguinFlatpak::AddFlathub(NULL, output);
 			break;
+		case kOpPreview:
+			status = RenguinFlatpak::Preview(job->second, job->first,
+				output);
+			break;
 	}
 	result.AddInt32("status", status);
 	result.AddString("output", output);
@@ -273,29 +291,76 @@ FlatpakView::_Worker(void* data)
 }
 
 
-//! The tab's words for a RenguinFlatpak::NotConfined() code
+//! The tab's words for a RenguinFlatpak::NotConfined() code, with why
 static BString
-not_confined_text(const BString& code)
+not_confined_text(BString code)
 {
-	if (code == "wayland")
-		return B_TRANSLATE("The Wayland display (Renga's compositor)");
-	if (code == "x11")
-		return B_TRANSLATE("The X11 display");
-	if (code == "pulseaudio")
-		return B_TRANSLATE("Sound (Renga's PipeWire and PulseAudio server)");
-	if (code == "session-bus")
-		return B_TRANSLATE("The whole session bus (Renga's D-Bus bridge)");
-	if (code == "system-bus")
-		return B_TRANSLATE("The whole system bus");
-	if (code == "session-bus-names")
-		return B_TRANSLATE("Named services of the session bus, filtered by "
+	bool readOnly = code.EndsWith(":ro");
+	if (readOnly)
+		code.Truncate(code.Length() - 3);
+	BString text;
+	if (code == "network") {
+		text = B_TRANSLATE("Network: one network for all programs; it "
+			"reaches every service on this computer's loopback");
+	} else if (code == "wayland") {
+		text = B_TRANSLATE("The Wayland display: Renga's compositor, which "
+			"has not been reviewed for sandboxed clients");
+	} else if (code == "x11")
+		text = B_TRANSLATE("The X11 display: other windows' input and contents");
+	else if (code == "pulseaudio") {
+		text = B_TRANSLATE("Sound: Renga's PipeWire and PulseAudio server, "
+			"which has not been reviewed for sandboxed clients");
+	} else if (code == "session-bus" || code == "system-bus") {
+		text = B_TRANSLATE("The whole D-Bus bus: on Renga the session bus is "
+			"the system bus too; its services act with your rights");
+	} else if (code == "session-bus-names" || code == "system-bus-names") {
+		text = B_TRANSLATE("Named D-Bus services (filtered by "
+			"xdg-dbus-proxy): Renga's own act with your rights");
+	} else if (code == "flatpak-spawn") {
+		text = B_TRANSLATE("org.freedesktop.Flatpak: it can start programs "
+			"outside the sandbox (flatpak-spawn --host)");
+	} else if (code == "devices")
+		text = B_TRANSLATE("All devices, disks included (no list checks them)");
+	else if (code == "devices-input") {
+		text = B_TRANSLATE("Input devices: every key typed, in every "
+			"program");
+	} else if (code == "home") {
+		text = B_TRANSLATE("Your home folder: it holds ~/config, so a program "
+			"that can write there can change Renga's settings (also this "
+			"sandbox's switch) and what runs at login");
+	} else if (code == "home-config") {
+		text = B_TRANSLATE("~/config: Renga's settings (also this sandbox's "
+			"switch) and what runs at login");
+	} else if (code == "host" || code == "boot") {
+		text = B_TRANSLATE("Renga's files under /boot: settings, programs, "
+			"and your home");
+	} else if (code == "host-os" || code == "host-etc") {
+		text = B_TRANSLATE("The Linux system's own files (/usr or /etc)");
+	} else if (code == "xdg-run" || code == "tmp") {
+		text = B_TRANSLATE("The runtime folder (/tmp/xdg-runtime, in the "
+			"shared /tmp): the real D-Bus bus and Wayland socket, past "
 			"xdg-dbus-proxy");
-	if (code == "system-bus-names")
-		return B_TRANSLATE("Named services of the system bus, filtered by "
-			"xdg-dbus-proxy");
-	if (code == "devices")
-		return B_TRANSLATE("All devices (not yet checked against a list)");
-	return code;
+	} else
+		text = code;
+	if (readOnly)
+		text << " " << B_TRANSLATE("(read-only)");
+	return text;
+}
+
+
+//! The permission text with what is not confined said below it
+static BString
+permissions_text(const BString& permissions, std::vector<BString>& codes)
+{
+	BString text(permissions);
+	RenguinFlatpak::NotConfined(permissions, codes);
+	if (!codes.empty()) {
+		text << "\n" << B_TRANSLATE("Not confined on Renga (the sandbox does "
+			"not hold these back):") << "\n";
+	}
+	for (size_t i = 0; i < codes.size(); i++)
+		text << "  " << not_confined_text(codes[i]) << "\n";
+	return text;
 }
 
 
@@ -307,24 +372,61 @@ FlatpakView::_Finished(BMessage* message)
 	BString output = message->GetString("output", "");
 	_SetBusy(false);
 
+	BString first = message->GetString("first", "");
 	if (operation == kOpPermissions) {
-		BString text;
-		text << (RenguinFlatpak::SandboxEnforced()
-			? B_TRANSLATE("Enforced by the sandbox.")
-			: B_TRANSLATE("Not enforced: the sandbox is off.")) << "\n\n";
-		text << (status == B_OK ? output : last_line(output));
-		std::vector<BString> codes;
-		if (status == B_OK)
-			RenguinFlatpak::NotConfined(output, codes);
-		if (!codes.empty()) {
-			text << "\n" << B_TRANSLATE("Not confined: these reach Renga's "
-				"own servers, which act with your rights for any program and "
-				"have not yet been reviewed for sandboxed clients:") << "\n";
+		// review of PR #116: only for the application still selected
+		int32 index = fInstalled->CurrentSelection();
+		if (index >= 0 && (size_t)index < fInstalledIDs.size()
+			&& fInstalledIDs[index] == first) {
+			BString text;
+			text << (RenguinFlatpak::SandboxEnforced()
+				? B_TRANSLATE("Enforced by the sandbox.")
+				: B_TRANSLATE("Not enforced: the sandbox is off.")) << "\n\n";
+			std::vector<BString> codes;
+			if (status == B_OK)
+				text << permissions_text(output, codes);
+			else
+				text << last_line(output);
+			fPermissions->SetText(text.String());
 		}
-		for (size_t i = 0; i < codes.size(); i++)
-			text << "  " << not_confined_text(codes[i]) << "\n";
-		fPermissions->SetText(text.String());
 		fStatus->SetText("");
+		_RunPending();
+		return;
+	}
+
+	if (operation == kOpPreview) {
+		// review of PR #116, finding 3: the permissions before the
+		// install; asked about when something is not confined
+		if (status != B_OK) {
+			fStatus->SetText(last_line(output).String());
+			_RunPending();
+			return;
+		}
+		std::vector<BString> codes;
+		BString text(B_TRANSLATE("Asked for by the application to install:"));
+		text << "\n\n" << permissions_text(output, codes);
+		fPermissions->SetText(text.String());
+		if (!codes.empty()) {
+			BString question(B_TRANSLATE("%id% asks for permissions the "
+				"sandbox does not confine on Renga:"));
+			question.ReplaceAll("%id%", first.String());
+			question << "\n\n";
+			for (size_t i = 0; i < codes.size(); i++)
+				question << "\xE2\x80\xA2 " << not_confined_text(codes[i]) << "\n";
+			question << "\n" << B_TRANSLATE("Install it only if you trust it.");
+			BAlert* alert = new BAlert(B_TRANSLATE("Install"),
+				question.String(), B_TRANSLATE("Cancel"),
+				B_TRANSLATE("Install"), NULL, B_WIDTH_AS_USUAL,
+				B_WARNING_ALERT);
+			alert->SetShortcut(0, B_ESCAPE);
+			if (alert->Go() != 1) {
+				fStatus->SetText(B_TRANSLATE("Not installed."));
+				_RunPending();
+				return;
+			}
+		}
+		_Start(kOpInstall, first.String(),
+			message->GetString("second", ""));
 		return;
 	}
 
@@ -360,6 +462,7 @@ FlatpakView::_Finished(BMessage* message)
 		else
 			fStatus->SetText("");
 		_SetBusy(false);
+		_RunPending();
 		return;
 	}
 
@@ -372,6 +475,31 @@ FlatpakView::_Finished(BMessage* message)
 		fStatus->SetText(B_TRANSLATE("Done."));
 	if (operation != kOpAddFlathub)
 		_Start(kOpList, NULL);
+	else
+		_RunPending();
+}
+
+
+//! review of PR #116: what was asked for while an operation ran
+void
+FlatpakView::_RunPending()
+{
+	if (fBusy)
+		return;
+	if (fListPending) {
+		fListPending = false;
+		Refresh();
+		return;
+	}
+	if (!fPendingPermissions.IsEmpty()) {
+		BString id = fPendingPermissions;
+		fPendingPermissions = "";
+		int32 index = fInstalled->CurrentSelection();
+		if (index >= 0 && (size_t)index < fInstalledIDs.size()
+			&& fInstalledIDs[index] == id) {
+			_Start(kOpPermissions, id.String());
+		}
+	}
 }
 
 
@@ -380,11 +508,16 @@ FlatpakView::_InstalledSelected()
 {
 	int32 index = fInstalled->CurrentSelection();
 	_SetBusy(fBusy);
+	// review of PR #116: never the last selection's permissions under a
+	// new one
+	fPermissions->SetText("");
 	if (index < 0 || (size_t)index >= fInstalledIDs.size()) {
-		fPermissions->SetText("");
+		fPendingPermissions = "";
 		return;
 	}
-	if (!fBusy)
+	if (fBusy)
+		fPendingPermissions = fInstalledIDs[index];
+	else
 		_Start(kOpPermissions, fInstalledIDs[index].String());
 }
 
@@ -403,7 +536,8 @@ FlatpakView::MessageReceived(BMessage* message)
 			int32 index = fResults->CurrentSelection();
 			if (fBusy || index < 0 || (size_t)index >= fResultIDs.size())
 				break;
-			_Start(kOpInstall, fResultIDs[index].String(),
+			fInstalled->DeselectAll();
+			_Start(kOpPreview, fResultIDs[index].String(),
 				fResultRemotes[index].String());
 			break;
 		}

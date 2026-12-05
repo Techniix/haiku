@@ -76,8 +76,9 @@ print_status()
 	window->AddChild(view);
 	view->Refresh();
 	// batch 17 (R6): and whether Linux Chromium runs sandboxed
+	// R5 PR B (review of PR #116, finding 4): and whether Flatpak's do
 	const char* names[] = { "layer", "root", "release", "packages",
-		"chromiumSandbox" };
+		"chromiumSandbox", "flatpakSandboxStatus" };
 	for (size_t i = 0; i < B_COUNT_OF(names); i++) {
 		BStringView* line = dynamic_cast<BStringView*>(
 			view->FindView(names[i]));
@@ -99,7 +100,8 @@ flatpak_command(int argc, char** argv)
 	if (argc < 3) {
 		fprintf(stderr, "usage: RenguinManager --flatpak list | search "
 			"<text> | permissions <id> | install <remote> <id> | remove "
-			"<id> | add-flathub [<source>] | sandbox | not-confined\n");
+			"<id> | preview <remote> <id> | add-flathub [<source>] | sandbox "
+			"| not-confined\n");
 		return 2;
 	}
 	const char* operation = argv[2];
@@ -137,6 +139,15 @@ flatpak_command(int argc, char** argv)
 		status = RenguinFlatpak::Permissions(argv[3], output);
 		printf("enforced\t%s\n", RenguinFlatpak::SandboxEnforced()
 			? "yes" : "no");
+		std::vector<BString> codes;
+		if (status == B_OK)
+			RenguinFlatpak::NotConfined(output, codes);
+		for (size_t i = 0; i < codes.size(); i++)
+			printf("not-confined\t%s\n", codes[i].String());
+	} else if (strcmp(operation, "preview") == 0 && argc == 5) {
+		// review of PR #116, finding 3: what the tab shows before an
+		// install
+		status = RenguinFlatpak::Preview(argv[3], argv[4], output);
 		std::vector<BString> codes;
 		if (status == B_OK)
 			RenguinFlatpak::NotConfined(output, codes);

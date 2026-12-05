@@ -50,4 +50,8 @@ DoCatalogs ControlPanel :
 	:
 	ControlPanel.cpp
 	WindowsPage.cpp
+	# review of PR #116: the Renguin page's strings (its catalog entries are
+	# looked up in ControlPanel's catalog when it runs there)
+	RenguinView.cpp
+	FlatpakView.cpp
 ;

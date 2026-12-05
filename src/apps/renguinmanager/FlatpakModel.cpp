@@ -6,14 +6,18 @@
 
 #include "FlatpakModel.h"
 
+#include "FlathubRepo.h"
 #include "RenguinView.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <string>
 
 
 namespace RenguinFlatpak {
@@ -42,25 +46,29 @@ SandboxEnforced()
 }
 
 
-int
-Run(const std::vector<BString>& arguments, BString* output)
+/*!	linux /bin/sh -c '<script>' <name> <arguments>: \a script runs with
+	the arguments as "$@" (no shell parses them). Its exit status (-1: it
+	could not be run or did not exit), its standard output and error in
+	*output.
+*/
+static int
+run_linux(const char* script, const char* name,
+	const std::vector<BString>& arguments, BString* output)
 {
-	// linux /bin/sh -c '<script>' flatpak <arguments>: the script makes
-	// the runtime directory Flatpak wants and runs flatpak with the
-	// arguments as "$@" (no shell parses them)
 	std::vector<const char*> argv;
 	argv.push_back(kLinux);
 	argv.push_back("/bin/sh");
 	argv.push_back("-c");
-	argv.push_back("[ -n \"$XDG_RUNTIME_DIR\" ] && mkdir -p "
-		"\"$XDG_RUNTIME_DIR\"; exec flatpak --user \"$@\"");
-	argv.push_back("flatpak");
+	argv.push_back(script);
+	argv.push_back(name);
 	for (size_t i = 0; i < arguments.size(); i++)
 		argv.push_back(arguments[i].String());
 	argv.push_back(NULL);
 
+	// review of PR #116: close-on-exec, so that no other program the
+	// Manager starts meanwhile keeps the pipe (and this read) open
 	int fds[2];
-	if (pipe(fds) != 0)
+	if (pipe2(fds, O_CLOEXEC) != 0)
 		return -1;
 	pid_t pid = fork();
 	if (pid < 0) {
@@ -74,8 +82,6 @@ Run(const std::vector<BString>& arguments, BString* output)
 			dup2(null, 0);
 		dup2(fds[1], 1);
 		dup2(fds[1], 2);
-		close(fds[0]);
-		close(fds[1]);
 		execv(kLinux, (char* const*)argv.data());
 		_exit(127);
 	}
@@ -88,10 +94,23 @@ Run(const std::vector<BString>& arguments, BString* output)
 			output->Append(buffer, length);
 	}
 	close(fds[0]);
-	int status;
-	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+	int status = 0;
+	pid_t waited;
+	while ((waited = waitpid(pid, &status, 0)) < 0 && errno == EINTR)
 		;
-	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+	if (waited != pid || !WIFEXITED(status))
+		return -1;
+	return WEXITSTATUS(status);
+}
+
+
+int
+Run(const std::vector<BString>& arguments, BString* output)
+{
+	// the script makes the runtime directory Flatpak wants
+	return run_linux("[ -n \"$XDG_RUNTIME_DIR\" ] && mkdir -p "
+		"\"$XDG_RUNTIME_DIR\"; exec flatpak --user \"$@\"", "flatpak",
+		arguments, output);
 }
 
 
@@ -175,6 +194,64 @@ add_code(std::vector<BString>& codes, const char* code)
 }
 
 
+//! Whether \a list (";a;b;" form) has \a item, not taken away ("!item")
+static bool
+has_item(const BString& list, const char* item)
+{
+	BString wanted;
+	wanted << ";" << item << ";";
+	return list.FindFirst(wanted) >= 0;
+}
+
+
+/*!	The mark for one filesystems= entry (NULL: none). Review of PR #116,
+	findings 1 and 2: what reaches Renga's settings (~/config, where the
+	Renguin switches are: an application that can write them can switch
+	its own sandbox off) or programs (/boot), or the real session bus and
+	Wayland socket (in /tmp/xdg-runtime, inside the shared /tmp). xdg-config
+	is ~/.config of the Linux home (/boot/home/.config), not ~/config, and is
+	not marked.
+*/
+static BString
+filesystem_mark(BString entry)
+{
+	if (entry.IsEmpty() || entry[0] == '!')
+		return BString();
+	BString suffix;
+	int32 colon = entry.FindLast(':');
+	if (colon > 0) {
+		BString mode;
+		entry.CopyInto(mode, colon + 1, entry.Length() - colon - 1);
+		if (mode == "ro")
+			suffix = ":ro";
+		entry.Truncate(colon);
+	}
+	if (entry.Length() > 1 && entry.EndsWith("/"))
+		entry.Truncate(entry.Length() - 1);
+	const char* code = NULL;
+	if (entry == "host" || entry == "host-os" || entry == "host-etc"
+		|| entry == "home") {
+		code = entry.String();
+	} else if (entry == "~" || entry == "/boot/home")
+		code = "home";
+	else if (entry == "~/config" || entry.StartsWith("~/config/")
+		|| entry == "/boot/home/config"
+		|| entry.StartsWith("/boot/home/config/")) {
+		code = "home-config";
+	} else if (entry == "/boot" || entry.StartsWith("/boot/"))
+		code = "boot";
+	else if (entry == "xdg-run" || entry.StartsWith("xdg-run/"))
+		code = "xdg-run";
+	else if (entry == "/tmp" || entry.StartsWith("/tmp/"))
+		code = "tmp";
+	if (code == NULL)
+		return BString();
+	BString mark(code);
+	mark << suffix;
+	return mark;
+}
+
+
 void
 NotConfined(const BString& permissions, std::vector<BString>& codes)
 {
@@ -195,16 +272,6 @@ NotConfined(const BString& permissions, std::vector<BString>& codes)
 			section = line;
 			continue;
 		}
-		if (section == "[Session Bus Policy]") {
-			add_code(codes, "session-bus-names");
-			continue;
-		}
-		if (section == "[System Bus Policy]") {
-			add_code(codes, "system-bus-names");
-			continue;
-		}
-		if (section != "[Context]")
-			continue;
 		int32 equals = line.FindFirst('=');
 		if (equals < 0)
 			continue;
@@ -212,11 +279,36 @@ NotConfined(const BString& permissions, std::vector<BString>& codes)
 		line.CopyInto(key, 0, equals);
 		line.CopyInto(values, equals + 1, line.Length() - equals - 1);
 		key.Trim();
+		values.Trim();
+		if (section == "[Session Bus Policy]"
+			|| section == "[System Bus Policy]") {
+			if (values == "none")
+				continue;
+			// finding 9: org.freedesktop.Flatpak's Development interface
+			// starts programs on the host (flatpak-spawn --host)
+			if (section == "[Session Bus Policy]"
+				&& (key == "org.freedesktop.Flatpak"
+					|| key.StartsWith("org.freedesktop.Flatpak."))) {
+				add_code(codes, "flatpak-spawn");
+			} else {
+				add_code(codes, section == "[Session Bus Policy]"
+					? "session-bus-names" : "system-bus-names");
+			}
+			continue;
+		}
+		if (section != "[Context]")
+			continue;
 		// each value ends with ';'; a leading '!' takes the right away
-		values.Prepend(";");
-		if (!values.EndsWith(";"))
-			values << ";";
-		if (key == "sockets") {
+		BString list(";");
+		list << values;
+		if (!list.EndsWith(";"))
+			list << ";";
+		if (key == "shared") {
+			// finding 9: one network stack, the host's loopback (security
+			// model section 4.4)
+			if (has_item(list, "network"))
+				add_code(codes, "network");
+		} else if (key == "sockets") {
 			static const char* const kSockets[][2] = {
 				{ "wayland", "wayland" }, { "x11", "x11" },
 				{ "fallback-x11", "x11" }, { "pulseaudio", "pulseaudio" },
@@ -224,13 +316,30 @@ NotConfined(const BString& permissions, std::vector<BString>& codes)
 				{ "system-bus", "system-bus" } };
 			for (size_t i = 0; i < sizeof(kSockets) / sizeof(kSockets[0]);
 					i++) {
-				BString item;
-				item << ";" << kSockets[i][0] << ";";
-				if (values.FindFirst(item) >= 0)
+				if (has_item(list, kSockets[i][0]))
 					add_code(codes, kSockets[i][1]);
 			}
-		} else if (key == "devices" && values.FindFirst(";all;") >= 0)
-			add_code(codes, "devices");
+		} else if (key == "devices") {
+			if (has_item(list, "all"))
+				add_code(codes, "devices");
+			// finding 9: input devices are not on an allowlist yet
+			if (has_item(list, "input"))
+				add_code(codes, "devices-input");
+		} else if (key == "filesystems") {
+			int32 from = 0;
+			while (from < values.Length()) {
+				int32 to = values.FindFirst(';', from);
+				if (to < 0)
+					to = values.Length();
+				BString entry;
+				values.CopyInto(entry, from, to - from);
+				entry.Trim();
+				from = to + 1;
+				BString mark = filesystem_mark(entry);
+				if (!mark.IsEmpty())
+					add_code(codes, mark.String());
+			}
+		}
 	}
 }
 
@@ -244,6 +353,21 @@ Permissions(const char* id, BString& text)
 	arguments.push_back("--");
 	arguments.push_back(id);
 	return Run(arguments, &text) == 0 ? B_OK : B_ERROR;
+}
+
+
+status_t
+Preview(const char* remote, const char* id, BString& metadata)
+{
+	// review of PR #116, finding 3: the permissions an application asks
+	// for, from its remote, before it is installed
+	std::vector<BString> arguments;
+	arguments.push_back("remote-info");
+	arguments.push_back("--show-metadata");
+	arguments.push_back("--");
+	arguments.push_back(remote);
+	arguments.push_back(id);
+	return Run(arguments, &metadata) == 0 ? B_OK : B_ERROR;
 }
 
 
@@ -274,16 +398,111 @@ Remove(const char* id, BString& output)
 }
 
 
+/*!	Base64 \a text (the .flatpakrepo's GPGKey=) into \a data (binary: a
+	std::string, as BString::Append() stops at a NUL byte)
+*/
+static bool
+decode_base64(const char* text, std::string& data)
+{
+	static const char kAlphabet[]
+		= "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	uint32 bits = 0;
+	int count = 0;
+	for (const char* c = text; *c != '\0' && *c != '\n'; c++) {
+		if (*c == '=')
+			break;
+		const char* found = strchr(kAlphabet, *c);
+		if (found == NULL || *c == '\0')
+			return false;
+		bits = (bits << 6) | (uint32)(found - kAlphabet);
+		count += 6;
+		if (count >= 8) {
+			count -= 8;
+			data.push_back((char)((bits >> count) & 0xff));
+		}
+	}
+	return !data.empty();
+}
+
+
+//! Writes \a length bytes of \a data to \a path (a new file)
+static bool
+write_file(const char* path, const char* data, size_t length)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return false;
+	bool written = write(fd, data, length) == (ssize_t)length;
+	close(fd);
+	return written;
+}
+
+
 status_t
 AddFlathub(const char* source, BString& output)
 {
-	std::vector<BString> arguments;
-	arguments.push_back("remote-add");
-	arguments.push_back("--if-not-exists");
-	arguments.push_back("--");
-	arguments.push_back("flathub");
-	arguments.push_back(source != NULL ? source : kFlathubRepo);
-	return Run(arguments, &output) == 0 ? B_OK : B_ERROR;
+	// review of PR #116, finding 8: the Manager's own pinned copy
+	// (FlathubRepo.h) unless a source is given; a file the Linux side
+	// reads at the same path (the home is shared)
+	BString directory("/boot/home/.cache/renguin");
+	mkdir("/boot/home/.cache", 0700);
+	mkdir(directory.String(), 0700);
+	BString repoFile(directory);
+	repoFile << "/flathub.flatpakrepo";
+	if (source == NULL) {
+		if (!write_file(repoFile.String(), kFlathubRepoFile,
+				strlen(kFlathubRepoFile))) {
+			output << "cannot write " << repoFile;
+			return B_ERROR;
+		}
+		source = repoFile.String();
+	}
+	// there already: not added again (flatpak would read the remote's own
+	// keyring, which may be the part that is gone); its signing key is
+	// imported again if it is missing
+	std::vector<BString> remotes;
+	remotes.push_back("remotes");
+	remotes.push_back("--columns=name");
+	BString names;
+	Run(remotes, &names);
+	names.Prepend("\n");
+	names << "\n";
+	if (names.FindFirst("\nflathub\n") < 0) {
+		std::vector<BString> arguments;
+		arguments.push_back("remote-add");
+		arguments.push_back("--if-not-exists");
+		arguments.push_back("--");
+		arguments.push_back("flathub");
+		arguments.push_back(source);
+		if (Run(arguments, &output) != 0)
+			return B_ERROR;
+	}
+
+	std::vector<BString> none;
+	BString keys;
+	run_linux("exec ostree --repo=\"${FLATPAK_USER_DIR:-$HOME/.local/share/"
+		"flatpak}/repo\" remote gpg-list-keys flathub", "ostree", none, &keys);
+	if (keys.FindFirst("flathub@flathub.org") >= 0)
+		return B_OK;
+	const char* key = strstr(kFlathubRepoFile, "\nGPGKey=");
+	std::string keyData;
+	BString keyFile(directory);
+	keyFile << "/flathub.gpg";
+	if (key == NULL || !decode_base64(key + 8, keyData)
+		|| !write_file(keyFile.String(), keyData.data(), keyData.size())) {
+		output << "\ncannot write Flathub's signing key";
+		return B_ERROR;
+	}
+	// through ostree's import, as remote-add does (flatpak remote-modify
+	// --gpg-import goes through a gpgme export that fails here: "GPGME: No
+	// data")
+	std::vector<BString> import;
+	import.push_back(keyFile);
+	status_t status = run_linux("exec ostree --repo=\"${FLATPAK_USER_DIR:-"
+		"$HOME/.local/share/flatpak}/repo\" remote gpg-import -k \"$1\" "
+		"flathub", "ostree", import, &output) == 0 ? B_OK : B_ERROR;
+	unlink(keyFile.String());
+	return status;
 }
 
 

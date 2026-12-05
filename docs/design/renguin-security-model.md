@@ -928,17 +928,30 @@ off).
   `ServiceUnknown` (`renguin.flatpak.dbus_proxy`, `renguin.flatpak.session_bus`). The proxy filters
   names; it does not review what a reachable service does. A native service is a native helper
   (below), and the Manager marks such a right "not confined".
-- **Flathub.** The Manager adds Flathub from its `.flatpakrepo` file (pinned by SHA-256 in the
-  harness's layer; from `dl.flathub.org` otherwise), with Flathub's GPG key, which the file carries.
-  Apps are verified by flatpak and ostree as on Linux, through gpgme and GnuPG 2.4 (gpg,
-  gpgconf, keyboxd, gpg-agent; pinned with the layer). Without them the key could not be imported
-  and nothing from Flathub would verify. Renga adds no trust of its own.
+- **Flathub.** The Manager adds Flathub from its own copy of Flathub's `.flatpakrepo` (built into
+  the Manager, pinned by SHA-256 as in the harness's layer), so the remote and Flathub's signing key
+  do not depend on a download. If Flathub is there already and its key is gone, the key is imported
+  again. Apps are verified by flatpak and ostree as on Linux, through gpgme and GnuPG 2.4 (gpg,
+  gpgconf, keyboxd, gpg-agent; pinned with the layer). Renga adds no trust of its own.
 - **The Manager's Flatpak tab.** It shows an app's permissions as flatpak reports them, and states
   whether they are enforced: they are only when both "flatpak" and "flatpak_sandbox" are on.
-  Rights that reach Renga's own servers are marked "not confined" until those servers have had
-  their review: Wayland, X11, PulseAudio, the whole session or system bus, named bus services
-  through the proxy, and `devices=all`. The tab runs flatpak as a separate program with its
-  arguments, never through a shell.
+  Before an install it shows the permissions the app asks for (`flatpak remote-info
+  --show-metadata`) and asks first when any is marked "not confined". A right is marked when the
+  sandbox does not hold it back on Renga:
+  - Renga's own servers, not yet reviewed for sandboxed clients: Wayland, X11, PulseAudio, the whole
+    session or system bus (on Renga the session bus is the system bus too), named bus services
+    through the proxy, and `org.freedesktop.Flatpak` (which starts programs on the host).
+  - Renga's settings and programs: `home`, `host`, `host-os`, `host-etc`, `~/config...` and
+    `/boot...`. An app that can write `~/config` can switch its own sandbox off. `xdg-config` is
+    the Linux home's `~/.config`, not `~/config`, and is not marked.
+  - The real buses and Wayland socket: `xdg-run...` and `/tmp...`. They are in `/tmp/xdg-runtime`,
+    inside the shared `/tmp`; an app without these grants sees neither (`renguin.flatpak.
+    runtime_hidden`). Moving them to a per-user directory is a follow-up.
+  - `shared=network` (one stack: the host's loopback, section 4.4), `devices=all`, and
+    `devices=input` (no allowlist yet).
+
+  Switching "flatpak_sandbox" off asks first and turns the Settings tab's status line red. The tab
+  runs flatpak as a separate program with its arguments, never through a shell.
 
 ### 4.4 PID, network, UTS, IPC and cgroup namespaces (R4)
 

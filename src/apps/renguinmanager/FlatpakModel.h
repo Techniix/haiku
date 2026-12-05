@@ -35,14 +35,22 @@ bool		Available();
 // "flatpak_sandbox" both on (Alpine's bubblewrap; off: Renga's shim)
 bool		SandboxEnforced();
 
-/*!	The permissions in \a permissions (flatpak info --show-permissions)
-	that reach a native Renga server, which acts with the user's rights for
-	any client and has not yet had its review (security model, "Native
-	helpers"): the Manager marks them "not confined". Each is a code:
-	"wayland", "x11", "pulseaudio", "session-bus", "system-bus",
-	"session-bus-names" (talk rights through xdg-dbus-proxy),
-	"system-bus-names", "devices" (devices=all: not yet checked against an
-	allowlist).
+/*!	The permissions in \a permissions (flatpak info --show-permissions,
+	or remote-info --show-metadata) that the sandbox does not confine on
+	Renga: they reach a native Renga server (which acts with the user's
+	rights for any client and has not yet had its review: security model,
+	"Native helpers"), Renga's settings or programs, or the host's
+	loopback. The Manager marks them "not confined". Each is a code, in the
+	order the permissions name them:
+	"network" (shared=network: the host's loopback), "wayland", "x11",
+	"pulseaudio", "session-bus", "system-bus" (on Renga the session bus
+	too), "devices" (devices=all), "devices-input", "home", "host",
+	"host-os", "host-etc", "home-config" (~/config...), "boot" (/boot...),
+	"xdg-run" (xdg-run...: the real buses and Wayland), "tmp" (/tmp...: the
+	same, in the shared /tmp), each of the file system ones with ":ro"
+	when read-only, "session-bus-names" and "system-bus-names" (names
+	reached through xdg-dbus-proxy), "flatpak-spawn"
+	(org.freedesktop.Flatpak: programs started on the host).
 */
 void		NotConfined(const BString& permissions,
 				std::vector<BString>& codes);
@@ -55,12 +63,16 @@ status_t	List(std::vector<App>& apps, BString* error = NULL);
 status_t	Search(const char* text, std::vector<App>& apps,
 				BString* error = NULL);
 status_t	Permissions(const char* id, BString& text);
+status_t	Preview(const char* remote, const char* id, BString& metadata);
+	// the permissions an application asks for, from \a remote, before
+	// it is installed (flatpak remote-info --show-metadata)
 status_t	Install(const char* remote, const char* id, BString& output);
 status_t	Remove(const char* id, BString& output);
 
 // The Flathub remote: from \a source, a .flatpakrepo file or URL (NULL:
-// Flathub's own, https://dl.flathub.org/repo/flathub.flatpakrepo, which
-// needs the network); nothing if it is there already
+// the Manager's pinned copy of Flathub's, FlathubRepo.h, no network
+// needed); if it is there already, Flathub's signing key is imported
+// again when it is missing
 status_t	AddFlathub(const char* source, BString& output);
 extern const char* const kFlathubRepo;
 
