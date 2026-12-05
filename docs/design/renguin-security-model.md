@@ -1907,6 +1907,14 @@ program passes, nested ones included, is 32 bits wide and zero-extended, and the
 note 5); such a call is an x86-64 call in every respect, the converted part is reset at its entry, and
 nothing in Renguin assumes that an i386 program's addresses all lie below 4 GiB.
 
+The sizes the converters work with are `size_t`, never a 32-bit sum of a program's value (review of
+#131, finding 1: `recvmsg`'s control buffer was allocated as `msg_controllen + 1` in 32 bits, which
+wrapped to 0 for `0xffffffff`, and the converted messages were written past a 16-byte object). Every
+buffer is bounded by what the kernel produced, not by what the program claims: the converted control
+messages are never longer than the x86-64 ones they come from. Nothing is read twice from the
+program: `recvmmsg` converts its results back with the `msghdr`s it read before the call.
+`i386-net` (`ctrl_huge`, `mmsg_race`) checks both.
+
 ## 7. Refused, deferred or labelled, said plainly
 
 **Refused or not implemented:**
@@ -1973,6 +1981,8 @@ nothing in Renguin assumes that an i386 program's addresses all lie below 4 GiB.
 | An i386 program's address space (R13b) | Everything Renguin maps for it lies below `0xffffe000` (`mmap`, `brk`, its 8 MiB stack); the program cannot reach the kernel-only scratch window above 4 GiB | Linux's compat `TASK_SIZE`. The stack does not grow beyond 8 MiB |
 | `personality(ADDR_NO_RANDOMIZE)` (and every other flag) | `EINVAL` | Linux accepts it and turns address randomization off. gdb warns that it could not disable randomization and goes on; `setarch -R` does not work. Review of #129, point 4 |
 | i386 `sigreturn` and `rt_sigreturn` (R13b PR 3) | Only the 32-bit user code segment for CS and the user data segment for SS; DS and ES that segment or null; FS and GS null (PR 4 adds the thread's TLS selectors); a 32-bit user EIP. Anything else is `SIGSEGV`. EFLAGS takes the arithmetic flags, DF and AC from the frame, never IOPL, NT, VM, VIF, VIP or ID; TF and RF stay as they were. The FPU state goes through the kernel's sanitizing check | Linux loads any selector with RPL 3 and lets IRET fault (a switch to the 64-bit code segment included), and takes TF and RF too. The ABI is chosen by the ELF class, so a sigreturn never changes it (architect, R13b); `i386-signals` (`eflags`, `badcs`) checks it |
+| System V messages of an i386 program (R13b PR 3) | At most 65528 bytes per `msgsnd()` (`EINVAL` above) and per `msgrcv()` (a longer message is `E2BIG`, or cut with `MSG_NOERROR`) | Linux's limit is `msgmax` (8192 by default, settable). The converted message has to fit half of the thread's 128 KiB scratch area (review of #131); `i386-ipc` (`msg`) checks it |
+| `shmat` of an i386 program where Haiku places the segment above 4 GiB (R13b PR 3) | The segment is detached again and the call fails with `ENOMEM` | Linux attaches it below the compat `TASK_SIZE`; Haiku's `shmat()` chooses the address itself. Review of #131 |
 | `set_robust_list` from an i386 program (R13b PR 3) | `ENOSYS` | Linux keeps a 32-bit robust list; glibc goes on without one, so a robust mutex whose owner dies is not recovered. Temporary: R16 (robust lists, with `futex_waitv`) brings it (architect, 2026-12-05) |
 | `SYSENTER` and 32-bit `SYSCALL` of an i386 program (R13b) | Still refused (R13a's fault) | Linux runs them; i386 C libraries use `int $0x80` when there is no `AT_SYSINFO` (R13e adds the i386 vDSO, whose `__kernel_vsyscall` is `int $0x80`) |
 | A confined team signalling a native team | Refused (`EPERM`) in `kill()`, `tgkill()`, `tkill()`, `rt_sigqueueinfo()`, `rt_tgsigqueueinfo()` and `pidfd_send_signal()`; `kill(0)`, `kill(-pgrp)` and (review fix round 2) `kill(-1)` reach the Linux teams only (Haiku's own `kill(-1)` reaches every team but the kernel's) | A Renguin rule; Linux has no native teams (section 6.2) |

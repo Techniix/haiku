@@ -295,7 +295,8 @@ frames; PR 4: `set_thread_area`, `modify_ldt`; PR 5: dynamic programs).
   differs are converted in `ia32.cpp`: `stat64` (`stat64`, `lstat64`, `fstat64`, `fstatat64`), the old
   `struct stat` (`106`-`108`, `EOVERFLOW` when a value does not fit), `statfs`/`statfs64` (size 84
   checked), `iovec` (`readv`, `writev`, `preadv(2)`, `pwritev(2)`), `msghdr`/`cmsghdr` (`sendmsg`,
-  `recvmsg`, `sendmmsg`, `recvmmsg`: at most 8 messages per call; `SCM_RIGHTS` descriptors that do not fit
+  `recvmsg`, `sendmmsg`, `recvmmsg`: at most 8 messages per call, the count so far when a later
+  message cannot be passed back; `SCM_RIGHTS` descriptors that do not fit
   are closed, `MSG_CTRUNC`; `SCM_TIMESTAMP` narrowed), `SO_RCVTIMEO`/`SO_SNDTIMEO`, `timespec`/`timeval`
   (`nanosleep`, `clock_*`, `gettimeofday`, `time`, `utime(s)`, `futimesat`, `utimensat`, `select`,
   `pselect6`, `ppoll`, `futex` waits, timers, timerfd, `sched_rr_get_interval`, `rt_sigtimedwait`,
@@ -304,7 +305,8 @@ frames; PR 4: `set_thread_area`, `modify_ldt`; PR 5: dynamic programs).
   `sigaction` (both), the old 32-bit masks (`sigprocmask`, `sigpending`, `sigsuspend`), `stack_t`,
   `siginfo` (out and queued), `sigevent`, `flock`/`flock64` (`fcntl`, `fcntl64`), the old `dirent`
   (`getdents`), `sendfile`'s `off_t`, `sock_fprog` (`seccomp`, `prctl(PR_SET_SECCOMP)`), System V IPC's
-  `*_ds` structures (`IPC_64` dropped, `IPC_SET` converted, `shm`'s info structures) and `msgbuf`. The
+  `*_ds` structures (`IPC_64` dropped, `IPC_SET` converted, `shm`'s info structures) and `msgbuf` (at
+  most 65528 bytes; a `shmat` above 4 GiB is detached again, `ENOMEM`; security model section 7). The
   `socketcall` and `ipc` multiplexers read their argument arrays once; 64-bit offsets split over two
   registers are joined (`pread64`, `pwrite64`, `truncate64`, `ftruncate64`, `_llseek`, `readahead`,
   `fadvise64(_64)`, `fallocate`, `sync_file_range`, `preadv`); `int` arguments read as 64-bit (pids,
