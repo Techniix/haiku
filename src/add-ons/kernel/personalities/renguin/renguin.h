@@ -212,6 +212,7 @@ struct file_descriptor;
 */
 struct renguin_exec_creds {
 	bool	valid;
+	uint32	persona;			// R13b: personality(), kept across exec
 	uint64	bounding;
 	uint64	inheritable;
 	uint64	permitted;			// before the exec, for no_new_privs
@@ -228,6 +229,9 @@ struct renguin_exec_creds {
 
 // Per-team data owned by the personality, hung off Team::personality_data.
 struct renguin_team {
+	uint32	persona;			// R13b: personality() (PER_LINUX or
+								// PER_LINUX32), inherited at fork and kept
+								// at exec
 	addr_t	executable_base;	// load bias of the main executable
 	addr_t	interpreter_base;	// load bias of the ELF interpreter, or 0
 	addr_t	entry;				// executable entry point (biased)
@@ -1490,6 +1494,8 @@ int64		renguin_sys_sched_setparam(int64 pid, uint64 param);
 int64		renguin_sys_sched_get_priority(uint64 policy, bool maximum);
 int64		renguin_sys_sched_rr_get_interval(int64 pid, uint64 interval);
 int64		renguin_sys_personality(uint64 persona);
+#define RENGUIN_PER_LINUX		0x0000
+#define RENGUIN_PER_LINUX32		0x0008
 
 // poll.cpp
 int64		renguin_sys_poll(uint64 fds, uint64 count, int64 timeoutMillis);

@@ -655,12 +655,24 @@ renguin_sys_sched_rr_get_interval(int64 pid, uint64 interval)
 }
 
 
-/*!	personality(): only Linux's own (PER_LINUX, 0) exists here. A query
-	(0xffffffff) returns it; flags such as ADDR_NO_RANDOMIZE are accepted
-	and ignored, as their effects are not available.
+/*!	personality() (R13b; security model section 7): PER_LINUX (0) and
+	PER_LINUX32 (8, uname() then says "i686", as for setarch i386) are
+	kept per team, inherited at fork and kept at exec; a query
+	(0xffffffff) returns the current value. Every other value, flags such
+	as ADDR_NO_RANDOMIZE included, is EINVAL: their effects are not
+	available, and accepting them would report what is not done (rule
+	2.1). A documented deviation: Linux accepts any value.
 */
 int64
 renguin_sys_personality(uint64 persona)
 {
-	return 0;
+	renguin_team* data = renguin_current_team();
+	uint32 current = data != NULL ? data->persona : RENGUIN_PER_LINUX;
+	if ((uint32)persona == 0xffffffff)
+		return current;
+	if (persona != RENGUIN_PER_LINUX && persona != RENGUIN_PER_LINUX32)
+		return -LX_EINVAL;
+	if (data != NULL)
+		data->persona = (uint32)persona;
+	return current;
 }

@@ -509,6 +509,18 @@ void
 foreign_personality_fault(Thread* thread, int number, int32 code,
 	int32 error, void* address, debug_exception_type exception)
 {
+	// Renga (batch 18, R13b; decisions log 2026-12-05): a general
+	// protection fault (a non-canonical address, a privileged instruction,
+	// a refused 32-bit entry) is SIGSEGV with SI_KERNEL and no address for
+	// a foreign-ABI thread, as Linux's do_general_protection() sends it;
+	// Haiku's own SIGBUS (BUS_OBJERR, the instruction's address) stays for
+	// native threads. The thread's frame keeps the vector and error code.
+	if (exception == B_GENERAL_PROTECTION_FAULT) {
+		number = SIGSEGV;
+		code = FOREIGN_SI_KERNEL;
+		address = NULL;
+	}
+
 	// A record for diagnosing foreign programs: their crashes do not start
 	// the debug server. Capped, since some programs (JITs, garbage
 	// collectors) fault on purpose and handle the signal themselves.

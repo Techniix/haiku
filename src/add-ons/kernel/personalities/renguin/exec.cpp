@@ -1428,6 +1428,7 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 		MutexLocker locker(data->lock);
 		strlcpy(root, data->root, B_PATH_NAME_LENGTH);
 		creds.valid = true;
+		creds.persona = data->persona;
 		creds.bounding = data->cap_bounding;
 		creds.inheritable = data->cap_inheritable;
 		creds.permitted = permitted;

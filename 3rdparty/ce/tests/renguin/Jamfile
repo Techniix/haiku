@@ -175,6 +175,11 @@ programs += [ RenguinLinuxProgram libc-link : libc-link.c : libc
 # non-PIE, so that its 32-bit code and stack lie below 4 GiB.
 programs += [ RenguinLinuxProgram libc-ia32 : libc-ia32.c : libc
 	: -static -no-pie ] ;
+# batch 18 (R13b PR 1): #GP as SIGSEGV with SI_KERNEL, #SS as SIGBUS;
+# personality() with PER_LINUX and PER_LINUX32
+programs += [ RenguinLinuxProgram libc-gp : libc-gp.c : libc : -static ] ;
+programs += [ RenguinLinuxProgram libc-personality : libc-personality.c
+	: libc : -static ] ;
 # not run by renguin_test: linux_apps_test makes an AppImage of it
 programs += [ RenguinLinuxProgram appimage-fake : appimage-fake.c : libc
 	: -static ] ;

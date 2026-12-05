@@ -210,6 +210,12 @@ void		foreign_personality_log_user_stack(const char* prefix);
 	// callers (frame-pointer walk), each as image or mapped file + offset,
 	// for diagnosing foreign programs (fault and fatal-signal records).
 
+#define FOREIGN_SI_KERNEL	0x80
+	// Renga (R13b): the signal code foreign_personality_fault() gives a
+	// fault the kernel itself raised without an address (a general
+	// protection fault): Linux's SI_KERNEL; Haiku has no such code, and
+	// none of Haiku's codes has this value
+
 void		foreign_personality_fault(Thread* thread, int number, int32 code,
 				int32 error, void* address, debug_exception_type exception);
 	// Renga: the fault path for threads with THREAD_FLAGS_FOREIGN_ABI
