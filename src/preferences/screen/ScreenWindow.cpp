@@ -304,6 +304,16 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
 	fWaylandCheckBox->SetToolTip(B_TRANSLATE("Runs the Wayland compositor, "
 		"which shows programs that use Wayland, such as Linux programs and "
 		"some ports, in windows of their own. Takes effect immediately."));
+	// Batch 18 (R12): X11 programs through Xwayland
+	fXWaylandCheckBox = new BCheckBox("xwayland",
+		B_TRANSLATE("Run X11 programs (from the next login)"),
+		new BMessage(kMsgXWaylandChanged));
+	fXWaylandCheckBox->SetValue(xwayland_enabled()
+		? B_CONTROL_ON : B_CONTROL_OFF);
+	fXWaylandCheckBox->SetToolTip(B_TRANSLATE("Starts Xwayland when a "
+		"program that uses X11 opens, so that it shows in windows of its "
+		"own. Off, X11 programs cannot open. Takes effect at the next "
+		"login."));
 
 	// put workspaces slider in a vertical group with a half space above so
 	// if hidden you won't see the extra space.
@@ -312,6 +322,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
 		.Add(workspacesBox)
 		.AddStrut(B_USE_HALF_ITEM_SPACING)
 		.Add(fWaylandCheckBox)
+		.Add(fXWaylandCheckBox)
 		.View();
 
 	// box on the right with screen resolution, etc.
@@ -1059,6 +1070,17 @@ ScreenWindow::MessageReceived(BMessage* message)
 				fprintf(stderr, "Screen: switching the Wayland compositor "
 					"%s failed: %s\n", enabled ? "on" : "off",
 					strerror(status));
+			}
+			break;
+		}
+
+		case kMsgXWaylandChanged:
+		{
+			bool enabled = fXWaylandCheckBox->Value() == B_CONTROL_ON;
+			status_t status = set_xwayland_enabled(enabled);
+			if (status != B_OK) {
+				fprintf(stderr, "Screen: switching X11 programs %s failed: "
+					"%s\n", enabled ? "on" : "off", strerror(status));
 			}
 			break;
 		}

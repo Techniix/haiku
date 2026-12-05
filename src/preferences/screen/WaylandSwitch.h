@@ -19,5 +19,12 @@ bool		wayland_compositor_enabled();
 status_t	set_wayland_compositor_enabled(bool enabled);
 bool		wayland_compositor_running();
 
+// Batch 18 (R12): X11 programs through Xwayland, which the compositor starts
+// on demand; "xwayland true" in the same file turns it on (off by default
+// until the X window manager, R12b, shows X windows). It takes effect at the
+// next login (the compositor's start and DISPLAY).
+bool		xwayland_enabled();
+status_t	set_xwayland_enabled(bool enabled);
+
 
 #endif	// WAYLAND_SWITCH_H

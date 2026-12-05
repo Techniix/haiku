@@ -16,6 +16,7 @@
 #include <OS.h>
 #include <Path.h>
 #include <Roster.h>
+#include <String.h>
 #include <driver_settings.h>
 
 #include <LaunchRoster.h>
@@ -61,24 +62,61 @@ wayland_compositor_running()
 }
 
 
-status_t
-set_wayland_compositor_enabled(bool enabled)
+bool
+xwayland_enabled()
+{
+	BPath path;
+	if (settings_path(path, false) != B_OK)
+		return false;
+	void* handle = load_driver_settings(path.Path());
+	if (handle == NULL)
+		return false;
+	bool enabled = get_driver_boolean_parameter(handle, "xwayland", false,
+		true);
+	unload_driver_settings(handle);
+	return enabled;
+}
+
+
+/*!	Writes both settings: the compositor's ("disabled", read by its
+	launch job at login, data/launch/user_wayland) and, batch 18 (R12),
+	"xwayland" (read by the compositor when it starts, and by
+	SetupEnvironment and the linux command for DISPLAY)
+*/
+static status_t
+write_settings(bool compositor, bool xwayland)
 {
 	BPath path;
 	status_t status = settings_path(path, true);
 	if (status != B_OK)
 		return status;
-
-	// The launch job reads this at login (data/launch/user_wayland).
 	BFile file(path.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
 	status = file.InitCheck();
 	if (status != B_OK)
 		return status;
-	const char* text = enabled
-		? "# Renga: the Wayland compositor (Screen preferences)\n"
-		: "# Renga: the Wayland compositor (Screen preferences)\n"
-			"disabled true\n";
-	file.Write(text, strlen(text));
+	BString text("# Renga: the Wayland compositor (Screen preferences)\n");
+	if (!compositor)
+		text << "disabled true\n";
+	// written either way, so that a choice outlives a new default
+	text << (xwayland ? "xwayland true\n" : "xwayland false\n");
+	file.Write(text.String(), text.Length());
+	return B_OK;
+}
+
+
+status_t
+set_xwayland_enabled(bool enabled)
+{
+	return write_settings(wayland_compositor_enabled(), enabled);
+}
+
+
+status_t
+set_wayland_compositor_enabled(bool enabled)
+{
+	status_t status = write_settings(enabled, xwayland_enabled());
+	if (status != B_OK)
+		return status;
 
 	// Now: through the launch daemon, so that it neither restarts a
 	// stopped service nor runs a second one.

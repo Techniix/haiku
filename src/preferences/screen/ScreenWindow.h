@@ -77,6 +77,7 @@ private:
 			BSpinner*		fColumnsControl;
 			BSpinner*		fRowsControl;
 			BCheckBox*		fWaylandCheckBox;
+			BCheckBox*		fXWaylandCheckBox;
 
 			uint32			fSupportedColorSpaces;
 			BMenuItem*		fUserSelectedColorSpace;

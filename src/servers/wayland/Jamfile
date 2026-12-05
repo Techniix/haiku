@@ -55,6 +55,7 @@ for name in wayland $(protocols) {
 
 local sources =
 	WaylandServer.cpp
+	XWayland.cpp
 	WlResource.cpp
 	WlGlobal.cpp
 	HaikuShm.cpp

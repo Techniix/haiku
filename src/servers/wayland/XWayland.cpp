@@ -1,0 +1,359 @@
+/*
+ * Copyright 2026, Renga contributors.
+ * Distributed under the terms of the MIT License.
+ */
+
+/*!	Batch 18 R12: X11 programs through Xwayland, X.Org's X server as a
+	Wayland client (RengaPorts' xwayland package), started on demand.
+
+	- One X server per user, display 0, its socket only in the user's
+	  private runtime directory: <runtime>/X0, mode 0600. No abstract
+	  socket and no TCP: Xwayland gets the listening socket (-listenfd)
+	  and "-nolisten tcp"; the package is built without the local
+	  (abstract) transport.
+	- Clients find it as DISPLAY=<runtime>/X0 (libxcb 1.17 takes a socket
+	  path) with XAUTHORITY=<runtime>/Xauthority (SetupEnvironment, the
+	  linux command).
+	- Every Xwayland start has a fresh MIT-MAGIC-COOKIE-1 (getentropy()),
+	  written to <runtime>/Xauthority, 0600, made with O_EXCL|O_NOFOLLOW in
+	  the checked runtime directory and moved into place: when the socket
+	  is made, and again each time Xwayland ends, so it is there before a
+	  client (which reads XAUTHORITY before it connects) starts the next
+	  one. Xwayland gets it with -auth, so a client without the cookie is
+	  refused.
+	- The compositor listens; on the first connection it starts Xwayland
+	  (-rootless -terminate 10: it ends 10 s after its last client) with
+	  the listening socket and a Wayland connection of its own
+	  (WAYLAND_SOCKET). While it runs, the compositor does not watch the
+	  socket; when it ends, it does again. At most 3 starts a minute, then
+	  none until the compositor restarts (a syslog line).
+	- Setting "xwayland" in ~/config/settings/Renga/wayland, switched in
+	  the Screen preferences: off, the socket is not made and DISPLAY is
+	  not set. Off by default until R12b: without the X window manager an
+	  X window has no Wayland role and would not show, which is worse
+	  than no X server; R12b turns the default on.
+
+	The window manager (XWM: decorations, titles, menus), the clipboard and
+	HiDPI are R12b.
+*/
+
+
+#include "XWayland.h"
+
+#include "WaylandServer.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <FindDirectory.h>
+#include <OS.h>
+#include <Path.h>
+#include <driver_settings.h>
+
+#include <wayland-server-core.h>
+
+
+static const char* kXwayland = "/boot/system/bin/Xwayland";
+static const int kMaxStarts = 3;
+static const bigtime_t kStartWindow = 60000000;	// 60 s
+
+static struct wl_display* sDisplay = NULL;
+static struct wl_event_source* sSource = NULL;
+static int sListenFD = -1;
+static pid_t sChild = -1;
+static bool sGivenUp = false;
+static bigtime_t sStarts[kMaxStarts];
+static int sStartCount = 0;
+static int sStartNext = 0;
+static char sRuntime[B_PATH_NAME_LENGTH];
+static char sSocketPath[B_PATH_NAME_LENGTH];
+static char sAuthPath[B_PATH_NAME_LENGTH];
+
+
+/*!	The "xwayland" setting of ~/config/settings/Renga/wayland: off unless
+	it says "xwayland true" until the X window manager (R12b) shows X
+	windows; R12b makes it on by default.
+*/
+static bool
+xwayland_enabled()
+{
+	BPath path;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
+		|| path.Append("Renga/wayland") != B_OK) {
+		return false;
+	}
+	void* handle = load_driver_settings(path.Path());
+	if (handle == NULL)
+		return false;
+	bool enabled = get_driver_boolean_parameter(handle, "xwayland", false,
+		true);
+	unload_driver_settings(handle);
+	return enabled;
+}
+
+
+static void
+put16(char*& out, uint16 value)
+{
+	// Xauthority's fields are big-endian
+	*out++ = (char)(value >> 8);
+	*out++ = (char)(value & 0xff);
+}
+
+
+static void
+put_field(char*& out, const void* data, uint16 length)
+{
+	put16(out, length);
+	memcpy(out, data, length);
+	out += length;
+}
+
+
+/*!	A fresh MIT-MAGIC-COOKIE-1 in <runtime>/Xauthority: written to a new
+	file (O_CREAT|O_EXCL|O_NOFOLLOW, 0600) in the runtime directory, then
+	renamed over the old one, so a reader never sees half a file and no
+	link is followed. One FamilyWild entry for display 0: a client with a
+	path-form DISPLAY (libxcb asks for display 0, any address) matches it.
+*/
+static bool
+write_cookie()
+{
+	uint8 cookie[16];
+	if (getentropy(cookie, sizeof(cookie)) != 0) {
+		fprintf(stderr, "wayland: XWayland: no random cookie: %s\n",
+			strerror(errno));
+		return false;
+	}
+	static const char kName[] = "MIT-MAGIC-COOKIE-1";
+	char record[2 + 2 + 2 + 1 + 2 + sizeof(kName) - 1 + 2 + sizeof(cookie)];
+	char* out = record;
+	put16(out, 0xffff);					// FamilyWild
+	put_field(out, "", 0);				// address (any)
+	put_field(out, "0", 1);				// display number
+	put_field(out, kName, sizeof(kName) - 1);
+	put_field(out, cookie, sizeof(cookie));
+
+	char temporary[B_PATH_NAME_LENGTH];
+	if (snprintf(temporary, sizeof(temporary), "%s/.Xauthority-new",
+			sRuntime) >= (int)sizeof(temporary)) {
+		return false;
+	}
+	unlink(temporary);
+	int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW
+		| O_CLOEXEC, 0600);
+	if (fd < 0) {
+		fprintf(stderr, "wayland: XWayland: cannot write %s: %s\n", temporary,
+			strerror(errno));
+		return false;
+	}
+	bool written = write(fd, record, out - record) == out - record;
+	close(fd);
+	if (!written || rename(temporary, sAuthPath) != 0) {
+		unlink(temporary);
+		fprintf(stderr, "wayland: XWayland: cannot write %s\n", sAuthPath);
+		return false;
+	}
+	return true;
+}
+
+
+//! The listening socket <runtime>/X0, 0600; a stale one of ours goes first
+static int
+make_socket()
+{
+	struct stat st;
+	if (lstat(sSocketPath, &st) == 0) {
+		if (!S_ISSOCK(st.st_mode) || st.st_uid != getuid()) {
+			fprintf(stderr, "wayland: XWayland: %s is not our socket\n",
+				sSocketPath);
+			return -1;
+		}
+		unlink(sSocketPath);
+	}
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (fd < 0)
+		return -1;
+	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	struct sockaddr_un address;
+	memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	strlcpy(address.sun_path, sSocketPath, sizeof(address.sun_path));
+	if (bind(fd, (struct sockaddr*)&address, sizeof(address)) != 0
+		|| chmod(sSocketPath, 0600) != 0 || listen(fd, 16) != 0) {
+		fprintf(stderr, "wayland: XWayland: cannot listen on %s: %s\n",
+			sSocketPath, strerror(errno));
+		close(fd);
+		unlink(sSocketPath);
+		return -1;
+	}
+	return fd;
+}
+
+
+static status_t
+wait_thread(void* data)
+{
+	pid_t pid = (pid_t)(addr_t)data;
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	BMessage message(ServerHandler::xwaylandExitedMsg);
+	message.AddInt32("status", status);
+	gServerMessenger.SendMessage(&message);
+	return B_OK;
+}
+
+
+//! Starts Xwayland for the connection waiting on the socket
+static void
+start_xwayland()
+{
+	bigtime_t now = system_time();
+	int recent = 0;
+	for (int i = 0; i < sStartCount; i++) {
+		if (now - sStarts[i] < kStartWindow)
+			recent++;
+	}
+	if (recent >= kMaxStarts) {
+		sGivenUp = true;
+		fprintf(stderr, "wayland: XWayland: %d starts within a minute; not "
+			"starting it again until the compositor restarts\n", recent);
+		debug_printf("wayland: XWayland: %d starts within a minute; not "
+			"starting it again until the compositor restarts\n", recent);
+		return;
+	}
+	sStarts[sStartNext] = now;
+	sStartNext = (sStartNext + 1) % kMaxStarts;
+	if (sStartCount < kMaxStarts)
+		sStartCount++;
+
+	int wayland[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, wayland) != 0)
+		return;
+	fcntl(wayland[0], F_SETFD, FD_CLOEXEC);
+	if (wl_client_create(sDisplay, wayland[0]) == NULL) {
+		close(wayland[0]);
+		close(wayland[1]);
+		return;
+	}
+	pid_t pid = fork();
+	if (pid == 0) {
+		// the child: only the listening socket and its Wayland end
+		fcntl(sListenFD, F_SETFD, 0);
+		fcntl(wayland[1], F_SETFD, 0);
+		char listenText[16], waylandText[16];
+		snprintf(listenText, sizeof(listenText), "%d", sListenFD);
+		snprintf(waylandText, sizeof(waylandText), "%d", wayland[1]);
+		setenv("WAYLAND_SOCKET", waylandText, 1);
+		unsetenv("WAYLAND_DISPLAY");
+		unsetenv("DISPLAY");
+		signal(SIGPIPE, SIG_DFL);
+		execl(kXwayland, "Xwayland", ":0", "-rootless", "-terminate", "10",
+			"-listenfd", listenText, "-auth", sAuthPath, "-nolisten", "tcp",
+			(char*)NULL);
+		_exit(127);
+	}
+	close(wayland[1]);
+	if (pid < 0) {
+		fprintf(stderr, "wayland: XWayland: fork: %s\n", strerror(errno));
+		return;
+	}
+	sChild = pid;
+	// Xwayland accepts on the socket now; the compositor stops watching it
+	wl_event_source_fd_update(sSource, 0);
+	thread_id waiter = spawn_thread(wait_thread, "xwayland wait",
+		B_LOW_PRIORITY, (void*)(addr_t)pid);
+	resume_thread(waiter);
+}
+
+
+static int
+on_connection(int fd, uint32_t mask, void*)
+{
+	if (sChild > 0)
+		return 0;
+	if (sGivenUp) {
+		// refuse rather than leave the client waiting
+		int client = accept(fd, NULL, NULL);
+		if (client >= 0)
+			close(client);
+		return 0;
+	}
+	start_xwayland();
+	return 0;
+}
+
+
+void
+XWaylandInit(struct wl_display* display, const char* runtimeDir)
+{
+	sDisplay = display;
+	if (!xwayland_enabled()) {
+		fprintf(stderr, "wayland: XWayland off (setting)\n");
+		return;
+	}
+	if (access(kXwayland, X_OK) != 0) {
+		fprintf(stderr, "wayland: XWayland: %s is not installed\n",
+			kXwayland);
+		return;
+	}
+	strlcpy(sRuntime, runtimeDir, sizeof(sRuntime));
+	snprintf(sSocketPath, sizeof(sSocketPath), "%s/X0", runtimeDir);
+	snprintf(sAuthPath, sizeof(sAuthPath), "%s/Xauthority", runtimeDir);
+	if (!write_cookie())
+		return;
+	sListenFD = make_socket();
+	if (sListenFD < 0)
+		return;
+	struct wl_event_loop* loop = wl_display_get_event_loop(display);
+	sSource = wl_event_loop_add_fd(loop, sListenFD, WL_EVENT_READABLE,
+		on_connection, NULL);
+	fprintf(stderr, "wayland: XWayland on demand at %s\n", sSocketPath);
+}
+
+
+void
+XWaylandExited(int status)
+{
+	sChild = -1;
+	if (sListenFD < 0)
+		return;	// after XWaylandShutdown(): leave the runtime directory be
+	// a fresh cookie for the next start (the old one dies with this one)
+	if (!write_cookie() && sSource != NULL) {
+		wl_event_source_remove(sSource);
+		sSource = NULL;
+	}
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+		fprintf(stderr, "wayland: XWayland: %s could not be run\n",
+			kXwayland);
+	}
+	if (sSource != NULL)
+		wl_event_source_fd_update(sSource, WL_EVENT_READABLE);
+}
+
+
+void
+XWaylandShutdown()
+{
+	if (sChild > 0)
+		kill(sChild, SIGTERM);
+	if (sSource != NULL)
+		wl_event_source_remove(sSource);
+	sSource = NULL;
+	if (sListenFD >= 0) {
+		close(sListenFD);
+		unlink(sSocketPath);
+		unlink(sAuthPath);
+	}
+	sListenFD = -1;
+}

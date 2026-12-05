@@ -12,6 +12,7 @@ public:
 		checkScreensMsg = 'wlsc',	// Renga: screens added, removed, changed
 		pushClientsMsg = 'wlcl',	// Renga: send the client list to Deskbar
 		flushMsg = 'wlfl',	// Renga: a window thread queued events
+		xwaylandExitedMsg = 'wlxx',	// Renga (R12): Xwayland ended
 	};
 
 	ServerHandler();
