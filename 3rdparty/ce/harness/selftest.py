@@ -2022,9 +2022,15 @@ expect("supervisor: it names its own and the runner's team",
 	re.search(r"^CE-INFO supervisor team \d+$", output, re.M) is not None
 		and re.search(r"^CE-INFO runner team \d+$", output, re.M)
 			is not None, repr(output[:300]))
-status, output = supervise(': > "$CE_RUNNER_DONE"\necho CE-HARNESS END\n')
+status, output = supervise("sh -c 'kill -INT $$; echo sigint-ignored'\n"
+	': > "$CE_RUNNER_DONE"\necho CE-HARNESS END\n')
 expect("supervisor: a runner that reaches its end leaves no report",
 	status == 0 and "runner_crashed" not in output, repr(output[-300:]))
+# The runner and its test programs get SIGINT as usual: a shell's
+# background command would have it ignored, inherited by every test
+# (renguin.dyn.sys_*'s sigint_read failed so with 6c071973c9).
+expect("supervisor: the runner's programs do not ignore SIGINT",
+	"sigint-ignored" not in output, repr(output[-300:]))
 shutil.rmtree(directory)
 
 # infra/runner-crash-report, host side: debug_server's "Killing team" line
