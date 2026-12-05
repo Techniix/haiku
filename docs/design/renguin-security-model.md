@@ -1911,7 +1911,7 @@ threads commit far less than 128 MiB).
 | Feature | State | Effect and reason |
 | --- | --- | --- |
 | `PR_SET_DUMPABLE` | Accepted and ignored; `PR_GET_DUMPABLE` always 1 | Dumpability is a condition of the ptrace check (section 5.1). R7 keeps it. Until then the interim check of `/proc/<pid>/ns/user` treats every Linux team as dumpable (section 4.1) |
-| `personality()` | Returns 0 for every value today | It breaks rule 2.1, though it is harmless for security. R13 makes it report `PER_LINUX`; `personality(0xffffffff)` returns the current value. Refusing unsupported values with `EINVAL` is a **deviation** (Linux accepts them) |
+| `personality()` | Fixed in R13b PR 1: `PER_LINUX` reported, `0xffffffff` returns the current value, `PER_LINUX32` kept (uname `i686`), inherited at fork and kept at exec | Refusing other values (flags such as `ADDR_NO_RANDOMIZE` included) with `EINVAL` is a **deviation** (Linux accepts them; row below) |
 
 **Deviations from Linux:**
 
@@ -1944,6 +1944,7 @@ threads commit far less than 128 MiB).
 | No SSBD or STIBP without `SPEC_ALLOW` | Entering filter mode changes no speculation control | Linux's `arch_seccomp_spec_mitigate()` forces them for a thread that enters filter mode without `SPEC_ALLOW`, but only when booted with `spec_store_bypass_disable=seccomp` or `spectre_v2_user=seccomp`. Linux 6.1's default (`auto`) is `prctl`, which does not (`arch/x86/kernel/cpu/bugs.c`, checked). Haiku's mitigations are not per thread. Section 3.2 |
 | Core files of Linux teams | None is written; the wait status has no core flag | Section 6.3; an open item |
 | `personality()` with unsupported values | Refused (`EINVAL`) | Linux accepts them; section 7 above |
+| General protection fault (`#GP`) of a Linux program | Since R13b PR 1: `SIGSEGV`, `si_code` `SI_KERNEL`, `si_addr` 0, `trapno` 13, as Linux; `#SS` stays `SIGBUS` | Before, Haiku's `SIGBUS` (`BUS_OBJERR`, the instruction's address); native programs keep that |
 | A confined team signalling a native team | Refused (`EPERM`) in `kill()`, `tgkill()`, `tkill()`, `rt_sigqueueinfo()`, `rt_tgsigqueueinfo()` and `pidfd_send_signal()`; `kill(0)`, `kill(-pgrp)` and (review fix round 2) `kill(-1)` reach the Linux teams only (Haiku's own `kill(-1)` reaches every team but the kernel's) | A Renguin rule; Linux has no native teams (section 6.2) |
 | Strict mode and `RDTSC` | `RDTSC` keeps working | Linux disables it (`TIF_NOTSC`); needs per-thread `CR4.TSD` switching. Section 3.2 |
 | Strict-mode kill of the main thread | Ends the whole team | Haiku ends a team with its main thread; Linux ends that thread only. The parent sees `SIGKILL` either way. Section 3.2 |
