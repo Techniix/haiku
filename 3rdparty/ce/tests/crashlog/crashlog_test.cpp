@@ -429,23 +429,31 @@ check_collector()
 }
 
 
-static void
-check_application_crash(const char* self)
+// fix/crash-report-registers: a known value in r12 when the write faults,
+// so the report's registers can be checked
+static const char* kCrashR12 = "0x52656e6761526567";
+
+
+/*!	Runs \a program with "--crash-app" and gives back the path of the
+	crash report debug_server wrote for it (app-<prefix>-*.txt; empty if
+	none appeared within 10 s).
+*/
+static std::string
+crash_and_find_report(const char* program, const char* prefix)
 {
 	std::vector<std::string> before = files_in(CRASH_REPORT_DIRECTORY,
-		"app-crashlog_test-");
+		prefix);
 	pid_t child = fork();
 	if (child == 0) {
-		execl(self, self, "--crash-app", (char*)NULL);
+		execl(program, program, "--crash-app", (char*)NULL);
 		_exit(127);
 	}
 	int status = 0;
 	waitpid(child, &status, 0);
 
-	std::string text;
 	std::vector<std::string> after;
 	for (int i = 0; i < 40; i++) {
-		after = files_in(CRASH_REPORT_DIRECTORY, "app-crashlog_test-");
+		after = files_in(CRASH_REPORT_DIRECTORY, prefix);
 		if (after.size() > before.size())
 			break;
 		snooze(250000);
@@ -458,6 +466,15 @@ check_application_crash(const char* self)
 		if (!old)
 			path = after[i];
 	}
+	return path;
+}
+
+
+static void
+check_application_crash(const char* self)
+{
+	std::string path = crash_and_find_report(self, "app-crashlog_test-");
+	std::string text;
 	text = read_file(path.c_str());
 	report("app_crash_report", !path.empty()
 		&& contains(text, "Renga application crash report")
@@ -467,12 +484,93 @@ check_application_crash(const char* self)
 	report("app_crash_symbol", contains(text, "crash_here"),
 		"the stack trace %s the crashing function",
 		contains(text, "crash_here") ? "names" : "does not name");
+#if defined(__x86_64__)
+	// fix/crash-report-registers: the faulting thread's registers and the
+	// fault address (the write to address 16 in crash_here(), with a known
+	// r12), so that a crash of a long run (the harness runner's bash) can
+	// be told from a bad pointer it computed or a page that changed
+	bool registers = contains(text, "rip: 0x") && contains(text, "rsp: 0x")
+		&& contains(text, "rax: 0x") && contains(text, "rbx: 0x")
+		&& contains(text, "r15: 0x") && contains(text, "rflags: 0x")
+		&& contains(text, (std::string("r12: ") + kCrashR12).c_str());
+	report("app_crash_registers", registers,
+		"the report %s rip, rsp, rflags and the general registers with "
+		"r12 %s", registers ? "has" : "lacks", kCrashR12);
+	report("app_crash_fault_address",
+		contains(text, "fault address: 0x10 (write)"),
+		"the report %s \"fault address: 0x10 (write)\"",
+		contains(text, "fault address: 0x10 (write)") ? "has" : "lacks");
+
+	// PR #117 review: the report is private to the crashed team's real
+	// user (registers may hold secrets), ...
+	struct stat reportStat;
+	bool statted = !path.empty() && stat(path.c_str(), &reportStat) == 0;
+	report("app_crash_report_private", statted
+		&& (reportStat.st_mode & 0777) == 0600
+		&& reportStat.st_uid == getuid(),
+		"mode %o, owner %d (want 600, owner %d)",
+		statted ? (int)(reportStat.st_mode & 0777) : 0,
+		statted ? (int)reportStat.st_uid : -1, (int)getuid());
+
+	// ... and the syslog, which every user can read, has the fault address
+	// and rip and rsp only, not the general registers
+	std::string syslog;
+	size_t at = std::string::npos;
+	for (int i = 0; i < 20 && at == std::string::npos; i++) {
+		syslog = read_file("/var/log/syslog");
+		at = syslog.rfind("fault address: 0x10 (write)");
+		if (at == std::string::npos)
+			snooze(250000);
+	}
+	std::string logged;
+	if (at != std::string::npos) {
+		size_t end = syslog.find("crash report saved", at);
+		logged = syslog.substr(at, end == std::string::npos
+			? std::string::npos : end - at);
+	}
+	report("app_crash_syslog_brief", !logged.empty()
+		&& contains(logged, "rip: 0x") && contains(logged, "rsp: 0x")
+		&& !contains(logged, "rax:") && !contains(logged, "r12:"),
+		"syslog after the fault line: %s",
+		logged.empty() ? "no fault line" : logged.substr(0, 300).c_str());
+
+	// ... and a set-uid or set-gid program's report has no registers at
+	// all: a copy of this program, set-uid to user 1000
+	const char* setuidCopy = "/tmp/crashlog_suid";
+	unlink(setuidCopy);
+	unlink("/tmp/crashlog-suid-euid");
+	std::string copyCommand = std::string("cp ") + self + " " + setuidCopy;
+	bool made = run(copyCommand.c_str()) == 0
+		&& chown(setuidCopy, 1000, 1000) == 0
+		&& chmod(setuidCopy, 04755) == 0;
+	std::string setuidPath = made
+		? crash_and_find_report(setuidCopy, "app-crashlog_suid-") : "";
+	std::string euid = read_file("/tmp/crashlog-suid-euid");
+	std::string setuidText = read_file(setuidPath.c_str());
+	report("app_crash_setuid_no_registers", made && euid == "1000\n"
+		&& contains(setuidText, "Renga application crash report")
+		&& contains(setuidText, "fault address: 0x10 (write)")
+		&& !contains(setuidText, "rip:") && !contains(setuidText, "rax:")
+		&& !contains(setuidText, "r12:")
+		&& contains(setuidText, "registers: left out"),
+		"copy %s, its euid [%s], report %s: %s", made ? "made" : "not made",
+		euid.c_str(), setuidPath.empty() ? "none" : setuidPath.c_str(),
+		contains(setuidText, "rip:") ? "has registers" : "no registers");
+	unlink(setuidCopy);
+	unlink("/tmp/crashlog-suid-euid");
+	if (!setuidPath.empty())
+		unlink(setuidPath.c_str());
+#endif
 }
 
 
 extern "C" void __attribute__((noinline))
 crash_here()
 {
+#if defined(__x86_64__)
+	asm volatile("movabs $0x52656e6761526567, %%r12\n\t"
+		"movl $1, 16" ::: "r12", "memory");
+#endif
 	*(volatile int*)16 = 1;
 }
 
@@ -871,6 +969,12 @@ int
 main(int argc, char** argv)
 {
 	if (argc >= 2 && strcmp(argv[1], "--crash-app") == 0) {
+		if (geteuid() != getuid()) {
+			// the set-uid copy says that the bit took effect
+			char text[32];
+			snprintf(text, sizeof(text), "%d\n", (int)geteuid());
+			write_file("/tmp/crashlog-suid-euid", text);
+		}
 		crash_here();
 		return 0;
 	}
