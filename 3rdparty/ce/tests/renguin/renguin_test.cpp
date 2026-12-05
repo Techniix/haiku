@@ -1294,6 +1294,10 @@ run_chromium_check()
 	                            --unshare-all sandbox (own root, /proc,
 	                            /dev, a tmpfs)
 	  flatpak.ostree_install, flatpak.ostree_app (below) under it
+	  flatpak.runtime_hidden    (review of PR #116) the application sees
+	                            neither the session bus nor the Wayland
+	                            socket of /tmp/xdg-runtime without a grant;
+	                            with --filesystem=/tmp it does
 	  flatpak.sandboxed_app     the test application cannot read a file
 	                            in the home without a permission, and can
 	                            with --filesystem=home
@@ -1440,6 +1444,37 @@ run_flatpak_ostree_checks()
 			&& allowed.find("inner-status=0") != std::string::npos,
 		"no permission: %s; --filesystem=home: %s",
 		last_line(denied, 240).c_str(), last_line(allowed, 240).c_str());
+
+	// review of PR #116, finding 2: Renga's real session bus (also the
+	// system bus) and Wayland socket are in /tmp/xdg-runtime, in the shared
+	// /tmp: an application without a grant of them sees neither (its /tmp
+	// and /run/user are its own); with --filesystem=/tmp it does, which is
+	// why the Manager marks that grant "not confined". Stand-ins are made
+	// only where there is nothing, and removed afterwards.
+	std::string made = run(prefix + "for f in bus wayland-0; do "
+		"[ -e $XDG_RUNTIME_DIR/$f ] || { echo probe > $XDG_RUNTIME_DIR/$f "
+		"&& echo made=$f; }; done' 2>&1");
+	const char* kProbe = "for f in /tmp/xdg-runtime/bus "
+		"/tmp/xdg-runtime/wayland-0 /run/user/*/bus /run/user/*/wayland-0; "
+		"do [ -e \\$f ] && echo seen=\\$f; done; echo inner-done";
+	std::string hidden = run(prefix
+		+ "flatpak --user run --no-session-bus --no-a11y-bus "
+		"--no-documents-portal --command=sh org.renga.Hello -c \"" + kProbe
+		+ "\"; echo run-status=$?' 2>&1");
+	std::string shared = run(prefix
+		+ "flatpak --user run --no-session-bus --no-a11y-bus "
+		"--no-documents-portal --filesystem=/tmp --command=sh "
+		"org.renga.Hello -c \"" + kProbe + "\"; echo run-status=$?' 2>&1");
+	if (made.find("made=bus") != std::string::npos)
+		run(prefix + "rm -f $XDG_RUNTIME_DIR/bus' 2>&1");
+	if (made.find("made=wayland-0") != std::string::npos)
+		run(prefix + "rm -f $XDG_RUNTIME_DIR/wayland-0' 2>&1");
+	report("flatpak.runtime_hidden",
+		hidden.find("inner-done") != std::string::npos
+			&& hidden.find("seen=") == std::string::npos
+			&& shared.find("seen=/tmp/xdg-runtime/bus") != std::string::npos,
+		"no grant: %s; --filesystem=/tmp: %s", last_line(hidden, 240).c_str(),
+		last_line(shared, 240).c_str());
 
 	// R5 PR B: with a session bus, Flatpak puts xdg-dbus-proxy between it
 	// and the application: the application's bus is the proxy's socket

@@ -29,13 +29,22 @@
 	                                permissions and Add Flathub controls
 	  renguin_manager.flatpak_backend (R5 PR B) the tab's operations through
 	                                "--flatpak": the layer's test app
-	                                installed from its local repository,
+	                                previewed (its permissions, none
+	                                marked), installed from its local
+	                                repository,
 	                                listed, its permissions with "enforced
 	                                yes", removed and gone from the list
-	  renguin_manager.flatpak_flathub (R5 PR B) "--flatpak add-flathub" with
-	                                the layer's pinned flathub.flatpakrepo
-	                                (no network): the remote is there with
-	                                Flathub's URL; a second time does no harm
+	  renguin_manager.flatpak_flathub (R5 PR B) "--flatpak add-flathub"
+	                                with the image's pinned
+	                                flathub.flatpakrepo (no network): the
+	                                remote is there with Flathub's URL and
+	                                signing key; a second time, with the
+	                                key removed, imports it again
+	  renguin_manager.flatpak_not_confined (R5 PR B) the permissions marked
+	                                "not confined" (Renga's servers and
+	                                settings, the host's loopback)
+	  renguin_manager.flatpak_sandbox_status (R5 PR B) the Settings tab says
+	                                whether Flatpak's sandbox is on
 */
 
 
@@ -93,6 +102,23 @@ run(const char* command, int* _status = NULL)
 }
 
 
+//! The value of the --status line \a name in \a output
+static BString
+status_line(const BString& output, const char* name)
+{
+	BString key(name);
+	key << "\t";
+	int32 start = output.FindFirst(key);
+	if (start < 0)
+		return BString("(none)");
+	start += key.Length();
+	int32 end = output.FindFirst('\n', start);
+	BString value;
+	output.CopyInto(value, start, (end < 0 ? output.Length() : end) - start);
+	return value;
+}
+
+
 static bool
 has_view(BMessenger& app, const char* view)
 {
@@ -119,24 +145,36 @@ run_flatpak_checks()
 	const char* kManager = "/boot/system/apps/RenguinManager --flatpak";
 	const char* kRoot = "/boot/system/non-packaged/compat/linux";
 
-	// the permissions marked "not confined" (the security model's native
-	// helpers): Renga's servers reached, a right taken away ("!x11") not
-	// marked, and nothing for an app with none of them
-	BString marked = run(BString("printf '[Context]\\nshared=ipc;\\n"
-		"sockets=wayland;!x11;pulseaudio;\\ndevices=all;\\n\\n"
-		"[Session Bus Policy]\\norg.freedesktop.Notifications=talk\\n' | ")
+	// the permissions marked "not confined" (security model: what
+	// reaches Renga's own servers or settings, or the host's loopback):
+	// review of PR #116, findings 1, 2 and 9. A right taken away ("!x11",
+	// "!host") is not marked; ":ro" is kept in the mark.
+	BString marked = run(BString("printf '[Context]\\n"
+		"shared=network;ipc;\\nsockets=wayland;!x11;pulseaudio;\\n"
+		"devices=all;input;\\nfilesystems=home;!host;/tmp;"
+		"xdg-run/pipewire-0;~/config/settings:ro;xdg-download;/boot/home/x;"
+		"host-etc;\\n\\n[Session Bus Policy]\\n"
+		"org.freedesktop.Notifications=talk\\n"
+		"org.freedesktop.Flatpak=talk\\n' | ")
 		<< kManager << " not-confined 2>&1", NULL);
 	BString none = run(BString("printf '[Context]\\nshared=ipc;\\n"
-		"filesystems=home;\\n' | ") << kManager << " not-confined 2>&1",
-		NULL);
+		"filesystems=xdg-download;!home;xdg-config;\\ndevices=dri;\\n' | ")
+		<< kManager << " not-confined 2>&1", NULL);
+	BString home = run(BString("printf '[Context]\\nfilesystems=home;\\n' | ")
+		<< kManager << " not-confined 2>&1", NULL);
 	BString markedShown(marked);
 	markedShown.ReplaceAll("\n", "; ");
 	report("flatpak_not_confined",
-		marked == "not-confined\twayland\nnot-confined\tpulseaudio\n"
-			"not-confined\tdevices\nnot-confined\tsession-bus-names\n"
-			&& none.IsEmpty(),
-		"marked [%s], with none of them [%s]", markedShown.String(),
-		none.String());
+		marked == "not-confined\tnetwork\nnot-confined\twayland\n"
+			"not-confined\tpulseaudio\nnot-confined\tdevices\n"
+			"not-confined\tdevices-input\nnot-confined\thome\n"
+			"not-confined\ttmp\nnot-confined\txdg-run\n"
+			"not-confined\thome-config:ro\nnot-confined\tboot\n"
+			"not-confined\thost-etc\nnot-confined\tsession-bus-names\n"
+			"not-confined\tflatpak-spawn\n"
+			&& none.IsEmpty() && home == "not-confined\thome\n",
+		"marked [%s], with none of them [%s], home [%s]",
+		markedShown.String(), none.String(), home.Trim().String());
 
 	BString repo = BString(kRoot) << "/opt/renguin-data/flatpak/repo/summary";
 	if (access((BString(kRoot) << "/usr/bin/flatpak").String(), X_OK) != 0
@@ -155,6 +193,10 @@ run_flatpak_checks()
 		"--no-gpg-verify renga-test /opt/renguin-data/flatpak/repo && "
 		"ostree --repo=$HOME/.local/share/flatpak/repo config set "
 		"core.min-free-space-size 16MB' 2>&1", NULL);
+	// review of PR #116, finding 3: the permissions before the install
+	int previewStatus = -1;
+	BString preview = run(BString(kManager) << " preview renga-test "
+		"org.renga.Hello 2>&1", &previewStatus);
 	int installStatus = -1;
 	BString install = run(BString(kManager) << " install renga-test "
 		"org.renga.Hello 2>&1", &installStatus);
@@ -167,26 +209,33 @@ run_flatpak_checks()
 	BString after = run(BString(kManager) << " list 2>&1", NULL);
 	BString shown(permissions);
 	shown.ReplaceAll("\n", "; ");
-	report("flatpak_backend", installStatus == 0
+	report("flatpak_backend", previewStatus == 0
+			&& preview.FindFirst("shared=ipc;") >= 0
+			&& preview.FindFirst("not-confined") < 0
+			&& installStatus == 0
 			&& listed.FindFirst("org.renga.Hello\t") >= 0
 			&& permissions.FindFirst("enforced\tyes") >= 0
 			&& permissions.FindFirst("shared=ipc;") >= 0
 			&& permissions.FindFirst("not-confined") < 0
 			&& removeStatus == 0
 			&& after.FindFirst("org.renga.Hello\t") < 0,
-		"install %d, listed %s, permissions [%s], remove %d, after %s",
-		installStatus, listed.FindFirst("org.renga.Hello\t") >= 0
-			? "yes" : "no", shown.String(), removeStatus,
+		"preview %d [%s], install %d, listed %s, permissions [%s], remove %d, "
+		"after %s", previewStatus, preview.Trim().String(), installStatus,
+		listed.FindFirst("org.renga.Hello\t") >= 0 ? "yes" : "no",
+		shown.String(), removeStatus,
 		after.FindFirst("org.renga.Hello\t") >= 0 ? "still listed"
 			: "gone");
 
-	// Flathub from the pinned file (no network needed to add it)
+	// Flathub from the file the image ships (review of PR #116, finding 8:
+	// preferred to the download; no network needed to add it), and a
+	// second time with the key gone: the key is imported again
 	int first = -1, second = -1;
-	BString added = run(BString(kManager) << " add-flathub /opt/renguin-data/"
-		"flatpak/flathub.flatpakrepo 2>&1", &first);
+	BString added = run(BString(kManager) << " add-flathub 2>&1", &first);
 	added.ReplaceAll("\n", "; ");
-	run(BString(kManager) << " add-flathub /opt/renguin-data/flatpak/"
-		"flathub.flatpakrepo 2>&1", &second);
+	run(BString(kLinux) << "rm -f $HOME/.local/share/flatpak/repo/"
+		"flathub.trustedkeys.gpg' 2>&1", NULL);
+	BString again = run(BString(kManager) << " add-flathub 2>&1", &second);
+	again.ReplaceAll("\n", "; ");
 	BString remotes = run(BString(kLinux) << "flatpak --user remotes "
 		"--columns=name,url' 2>&1", NULL);
 	BString remotesShown(remotes);
@@ -199,9 +248,9 @@ run_flatpak_checks()
 			&& remotes.FindFirst("flathub") >= 0
 			&& remotes.FindFirst("https://dl.flathub.org/repo/") >= 0
 			&& keyed,
-		"add %d [%s], again %d; remotes: %s; signing key %s", first,
-		added.String(), second, remotesShown.String(),
-		keyed ? "imported" : "missing");
+		"add %d [%s], again with the key removed %d [%s]; remotes: %s; "
+		"signing key %s", first, added.String(), second, again.String(),
+		remotesShown.String(), keyed ? "imported" : "missing");
 
 	// what the test made goes
 	run(BString(kLinux) << "flatpak --user uninstall --all -y; "
@@ -301,6 +350,23 @@ main()
 		output.FindFirst("switch\tflatpak_sandbox\ton") >= 0 ? "on" : "not on",
 		run("/boot/system/apps/RenguinManager --flatpak sandbox", NULL)
 			.Trim().String());
+	// review of PR #116, finding 4: the sandbox's state said plainly
+	run("printf 'flatpak true\\nflatpak_sandbox false\\n' "
+		"> ~/config/settings/Renguin/settings", NULL);
+	BString sandboxOff = run("/boot/system/apps/RenguinManager --status "
+		"2>/dev/null", NULL);
+	run("printf 'badge false\\nflatpak true\\nchromium_no_sandbox true\\n' "
+		"> ~/config/settings/Renguin/settings", NULL);
+	report("flatpak_sandbox_status",
+		output.FindFirst("flatpakSandboxStatus\tFlatpak programs: off") >= 0
+			&& changed.FindFirst("flatpakSandboxStatus\tFlatpak's sandbox: "
+				"on") >= 0
+			&& sandboxOff.FindFirst("flatpakSandboxStatus\tFlatpak's "
+				"sandbox: off") >= 0,
+		"default [%s], flatpak on [%s], sandbox off [%s]",
+		status_line(output, "flatpakSandboxStatus").String(),
+		status_line(changed, "flatpakSandboxStatus").String(),
+		status_line(sandboxOff, "flatpakSandboxStatus").String());
 	run_flatpak_checks();
 
 	// batch 17 (R6): Linux Chromium's sandbox is on by default and said so;
