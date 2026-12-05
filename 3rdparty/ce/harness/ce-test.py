@@ -3057,6 +3057,7 @@ class SerialReader(threading.Thread):
 			feeder=None, progress=None):
 		threading.Thread.__init__(self, daemon=True)
 		self.feeder = feeder
+		self.runner_killed = False
 		# Progress (restart-safe runs): told about every test program that
 		# finishes; self.lines counts the complete serial lines so far.
 		self.progress = progress
@@ -3124,6 +3125,17 @@ class SerialReader(threading.Thread):
 				text = buffer.decode("latin-1")
 				if "CE-HARNESS END" in text:
 					self.finished.set()
+				elif not self.runner_killed \
+						and RUNNER_KILLED_PATTERN.search(text):
+					# infra/runner-crash-report: the runner is dead; the
+					# supervisor's report and "CE-HARNESS END" follow at
+					# once, else the run ends here, without a stall wait
+					# or a debugger session
+					self.runner_killed = True
+					timer = threading.Timer(RUNNER_KILLED_GRACE,
+						self.finished.set)
+					timer.daemon = True
+					timer.start()
 				if self.kdl_answering:
 					# An announced debugger entry: its output is kept apart
 					# and does not stop the run.
@@ -4173,6 +4185,17 @@ def firmware_stall_checks(report):
 	return checks
 
 
+# debug_server's line when it ends the guest runner (or its supervisor):
+# its arguments, cut at 64 characters, start with the shell and the
+# ce-harness directory (infra/runner-crash-report)
+RUNNER_KILLED_PATTERN = re.compile(r"debug_server: Killing team (\d+) "
+	r"\(/boot/system/bin/sh /boot/system/non-packaged/data/ce-harness/")
+# seconds the host waits for the supervisor's "CE-HARNESS END" after it
+# saw the runner killed, before it stops the machine itself (no stall wait
+# and no kernel debugger session for a dead runner)
+RUNNER_KILLED_GRACE = 30
+
+
 def parse_serial(results_dir, report, parts=()):
 	tests = []
 	suites = {}
@@ -4322,6 +4345,18 @@ def parse_serial(results_dir, report, parts=()):
 					if extra else "")})
 
 	tests += firmware_stall_checks(report)
+
+	# infra/runner-crash-report: the guest runner itself crashed. The
+	# supervisor (guest/supervise.sh) reports it as harness.runner_crashed
+	# with debug_server's crash report; an image without the supervisor, or
+	# a supervisor that did not get to it, still leaves debug_server's line
+	# "Killing team <n> (/boot/system/bin/sh .../ce-harness/r...)".
+	killed = RUNNER_KILLED_PATTERN.search(text)
+	if killed and not any(t["name"] == "harness.runner_crashed"
+			for t in tests):
+		tests.append({"name": "harness.runner_crashed", "pass": False,
+			"detail": "debug_server killed the runner (team %s); no report "
+				"from the supervisor" % killed.group(1)})
 
 	report["tests"] = tests
 	report["suites"] = suites

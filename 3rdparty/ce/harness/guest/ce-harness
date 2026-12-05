@@ -3,7 +3,7 @@
 # once the boot volumes are mounted, independently of any desktop session.
 
 job x-vnd.Haiku-CE-harness {
-	launch /bin/sh /boot/system/non-packaged/data/ce-harness/runner.sh
+	launch /bin/sh /boot/system/non-packaged/data/ce-harness/supervise.sh
 	on initial_volumes_mounted
 	no_safemode
 }
