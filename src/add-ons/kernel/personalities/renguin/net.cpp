@@ -3166,7 +3166,7 @@ control_to_haiku(renguin_scratch* scratch, uint64 control,
 */
 static int64
 control_to_linux(uint64 haikuControl, socklen_t haikuLength, uint64 control,
-	uint64 controlLength, bool* _truncated)
+	uint64 controlLength, bool* _truncated, bool fromKernel = false)
 {
 	*_truncated = false;
 	if (haikuLength == 0 || haikuControl == 0)
@@ -3207,10 +3207,21 @@ control_to_linux(uint64 haikuControl, socklen_t haikuLength, uint64 control,
 				// Linux program sees them
 				type = LX_SCM_CREDENTIALS;
 				memcpy(&credentials, data, sizeof(credentials));
-				credentials.uid = renguin_linux_id(credentials.uid);
-				credentials.gid = renguin_linux_gid(credentials.gid);
-				// R4: the pid as the receiver's PID namespace numbers it
-				credentials.pid = renguin_pid_view(credentials.pid);
+				if (fromKernel) {
+					// fix/udev-chromium-root: a netlink message is the
+					// kernel's (uid 0, gid 0, pid 0 on Linux), not Renga's
+					// user's, whom a normal-user team sees as 1000
+					renguin_team* team = renguin_current_team();
+					credentials.uid = renguin_kernel_id_view(team, false);
+					credentials.gid = renguin_kernel_id_view(team, true);
+					credentials.pid = 0;
+				} else {
+					credentials.uid = renguin_linux_id(credentials.uid);
+					credentials.gid = renguin_linux_gid(credentials.gid);
+					// R4: the pid as the receiver's PID namespace numbers
+					// it
+					credentials.pid = renguin_pid_view(credentials.pid);
+				}
 				data = (const uint8*)&credentials;
 			} else if (type == SCM_TIMESTAMP)
 				type = LX_SO_TIMESTAMP;
@@ -3549,7 +3560,8 @@ do_recvmsg(int fd, uint64 userLinuxMessage, linux_msghdr& message,
 	int64 controlLength = 0;
 	if (control != 0) {
 		controlLength = control_to_linux(control, haiku.msg_controllen,
-			message.msg_control, message.msg_controllen, &truncated);
+			message.msg_control, message.msg_controllen, &truncated,
+			isNetlink);
 		if (controlLength < 0)
 			return controlLength;
 	}

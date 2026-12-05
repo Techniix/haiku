@@ -22,6 +22,11 @@
  *  uevent   NETLINK_KOBJECT_UEVENT: "add@" for input<N> and event<N> in the
  *           kernel's format, from port 0 to group 1
  *  udevfmt  group 2 gets udevd's "libudev" format with ID_INPUT_JOYSTICK
+ *  kcred    (fix/udev-chromium-root) with SO_PASSCRED, a uevent's
+ *           credentials are the kernel's: uid 0, gid 0, pid 0, also for a
+ *           normal-user program (which sees Renga's user, host uid 0, as
+ *           1000). eudev's and systemd's libudev drop a uevent whose
+ *           sender uid is not 0 (Chromium's and SDL's hot-plug)
  *  remove   UI_DEV_DESTROY: "remove@" for event<N>, then input<N>, and the
  *           directory is gone
  *  readonly writing an attribute or making a directory fails
@@ -197,6 +202,12 @@ uevent_socket(unsigned groups)
 }
 
 
+// the credentials of the last uevent wait_uevent() returned, when the
+// socket has SO_PASSCRED (kcred)
+static struct ucred sLastCredentials;
+static int sLastCredentialsValid;
+
+
 /*!	Waits for the uevent "<action>@<devpath>" (kernel format) or, with
 	\a udevFormat, for udevd's format naming that DEVPATH, and returns its
 	properties in \a properties (NUL-separated, \a _length bytes).
@@ -213,15 +224,29 @@ wait_uevent(int fd, const char* action, const char* devpath, int udevFormat,
 		struct sockaddr_nl source;
 		struct iovec iov = { buffer, sizeof(buffer) - 1 };
 		struct msghdr message;
+		union {
+			char buffer[CMSG_SPACE(sizeof(struct ucred))];
+			struct cmsghdr align;
+		} control;
 		memset(&message, 0, sizeof(message));
 		message.msg_name = &source;
 		message.msg_namelen = sizeof(source);
 		message.msg_iov = &iov;
 		message.msg_iovlen = 1;
+		message.msg_control = control.buffer;
+		message.msg_controllen = sizeof(control.buffer);
 		memset(&source, 0, sizeof(source));
 		ssize_t length = recvmsg(fd, &message, 0);
 		if (length <= 0)
 			continue;
+		sLastCredentialsValid = 0;
+		struct cmsghdr* header = CMSG_FIRSTHDR(&message);
+		if (header != NULL && header->cmsg_level == SOL_SOCKET
+			&& header->cmsg_type == SCM_CREDENTIALS) {
+			memcpy(&sLastCredentials, CMSG_DATA(header),
+				sizeof(sLastCredentials));
+			sLastCredentialsValid = 1;
+		}
 		buffer[length] = '\0';
 		char wanted[256];
 		size_t start;
@@ -280,6 +305,9 @@ test_device(void)
 {
 	int kernel = uevent_socket(1);
 	int udev = uevent_socket(2);
+	int on = 1;
+	CHECK(setsockopt(udev, SOL_SOCKET, SO_PASSCRED, &on, sizeof(on)) == 0,
+		"SO_PASSCRED");
 
 	int pad = open("/dev/uinput", O_RDWR | O_CLOEXEC);
 	CHECK(pad >= 0, "open /dev/uinput");
@@ -418,6 +446,13 @@ test_device(void)
 		&& has_property(properties, propertiesLength, wanted),
 		"udev add without ID_INPUT_JOYSTICK");
 	printf("udevfmt\n");
+	CHECK(sLastCredentialsValid, "no SCM_CREDENTIALS with the uevent");
+	CHECK(sLastCredentials.uid == 0 && sLastCredentials.gid == 0
+		&& sLastCredentials.pid == 0, "uevent credentials uid %u gid %u "
+		"pid %d (want the kernel's, 0 0 0; this program's uid %u)",
+		(unsigned)sLastCredentials.uid, (unsigned)sLastCredentials.gid,
+		(int)sLastCredentials.pid, (unsigned)getuid());
+	printf("kcred\n");
 
 	CHECK(ioctl(pad, UI_DEV_DESTROY) == 0, "UI_DEV_DESTROY");
 	CHECK(wait_uevent(kernel, "remove", eventPath, 0, properties,

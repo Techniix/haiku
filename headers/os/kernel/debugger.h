@@ -561,7 +561,19 @@ typedef struct {
 	int						signal;			// the signal that will be sent,
 											// when the thread continues
 											// normally
+	// Renga (fix/crash-report-registers): added at the end; the message
+	// union's size does not change, and older debuggers ignore them
+	void*					fault_address;	// B_SEGMENT_VIOLATION of a page
+											// fault: the address, else NULL
+	uint32					fault_flags;	// B_DEBUG_FAULT_* below
 } debug_exception_occurred;
+
+// fault_flags of debug_exception_occurred (Renga)
+enum {
+	B_DEBUG_FAULT_ADDRESS_VALID	= 0x01,	// fault_address is the fault's
+	B_DEBUG_FAULT_WRITE			= 0x02,	// the access was a write
+	B_DEBUG_FAULT_EXECUTE		= 0x04	// ... an instruction fetch
+};
 
 // B_DEBUGGER_MESSAGE_TEAM_CREATED
 

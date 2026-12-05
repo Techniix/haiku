@@ -16,7 +16,9 @@
 #  - only the en-US locale of Chromium's and other packages' translations,
 #    and no documentation or man pages;
 #  - fontconfig's cache directory exists (/var/cache/fontconfig);
-#  - the test pages from <test page dir> go to /opt/renguin-data/chrome.
+#  - the test pages from <test page dir> go to /opt/renguin-data/chrome;
+#  - /run/udev/control exists, so that eudev's libudev listens for
+#    Renguin's uevents (below).
 set -e
 
 output=$1
@@ -87,6 +89,17 @@ for directory, dirs, files in os.walk(root):
 rm -rf "$root/tmp" "$root/var/tmp"
 mkdir -p "$root/var/cache/fontconfig" "$root/opt/renguin-data/chrome"
 cp "$pages"/* "$root/opt/renguin-data/chrome/"
+
+# eudev's libudev.so.1 (eudev-libs, which chromium needs) replaces the base
+# root's libudev-zero. It opens a "udev" monitor (netlink group 2, where
+# Renguin sends udevd's messages, sysfs.cpp) only when udevd's control
+# socket name exists or /dev is a devtmpfs that name_to_handle_at() can
+# tell (Renguin says EOPNOTSUPP). Without this name the monitor is
+# disabled without an error: no hot-plug for Chromium's gamepads and HID,
+# and renguin.dyn.udev_musl saw no "add". As build-debian-root.sh does for
+# systemd's libudev; nothing listens on it.
+mkdir -p "$root/run/udev"
+: > "$root/run/udev/control"
 
 tar -C "$root" --owner=0 --group=0 --numeric-owner -czf "$output.tmp" .
 mv "$output.tmp" "$output"

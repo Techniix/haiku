@@ -24,9 +24,12 @@ if $(CE_HARNESS) {
 	# and powers the machine off.
 	local guestDir = [ FDirName $(HAIKU_TOP) 3rdparty ce harness guest ] ;
 	local runner = <ce-harness>runner.sh ;
+	local supervisor = <ce-harness>supervise.sh ;
+		# (infra/runner-crash-report: starts the runner, reports its crash)
 	local job = <ce-harness>ce-harness ;
-	SEARCH on $(runner) $(job) = $(guestDir) ;
-	AddFilesToHaikuImage system non-packaged data ce-harness : $(runner) ;
+	SEARCH on $(runner) $(supervisor) $(job) = $(guestDir) ;
+	AddFilesToHaikuImage system non-packaged data ce-harness : $(runner)
+		$(supervisor) ;
 	AddFilesToHaikuImage system settings launch : $(job) ;
 	# The first-login welcome (batch 5) would cover the desktop the GUI
 	# tests look at; welcome_ui_test opens it itself.

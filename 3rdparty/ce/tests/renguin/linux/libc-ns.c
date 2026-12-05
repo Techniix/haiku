@@ -67,11 +67,11 @@
  *                 native team: kill(), tgkill(), rt_sigqueueinfo() EPERM
  *
  * Regressions of the second review of PR A (review fix round 2):
- *  thread_storm   threads made inside a PID namespace until creation fails:
- *                 every one has a TID of the namespace (never 0, all
- *                 different), and the failure is EAGAIN. Renguin's cap
- *                 (32768 numbers) is above Haiku's thread limit, so the
- *                 storm ends at that limit
+ *  thread_storm   3000 threads made inside a PID namespace (fewer if
+ *                 creation fails first, then with EAGAIN): every one has a
+ *                 TID of the namespace (never 0, all different). They wait
+ *                 on a futex, not by polling (the polling of 3000 threads
+ *                 saturated one CPU: 4-48 s, twice past the 60 s timeout)
  *  kill_all       (Renguin only) kill(-1) of a confined team in the first
  *                 PID namespace reaches the other Linux teams (a sibling
  *                 that counts SIGUSR2) and no native team (the run goes on)
@@ -183,6 +183,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <limits.h>
+#include <linux/futex.h>
 #include <unistd.h>
 
 #ifndef CLONE_NEWPID
@@ -1306,13 +1308,28 @@ part_native_signal(void)
 static volatile int sStormStop;
 
 
+/*!	Writes its TID, then sleeps on a futex until the storm ends: no CPU
+	while it waits (each of 3000 threads polling every 20 ms kept one CPU
+	busy, and the last threads made waited seconds to run once)
+*/
 static void*
 storm_thread(void* cookie)
 {
 	*(pid_t*)cookie = (pid_t)syscall(SYS_gettid);
-	while (!sStormStop)
-		sleep_ms(20);
+	while (!sStormStop) {
+		syscall(SYS_futex, (int*)&sStormStop, FUTEX_WAIT_PRIVATE, 0, NULL,
+			NULL, 0);
+	}
 	return NULL;
+}
+
+
+static long
+storm_ms(void)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return now.tv_sec * 1000L + now.tv_nsec / 1000000L;
 }
 
 
@@ -1320,6 +1337,7 @@ static void
 storm_inside(void* cookie)
 {
 	enum { kMax = 3000 };
+	long started = storm_ms();
 	static pthread_t threads[kMax];
 	static pid_t tids[kMax];
 	int count = 0;
@@ -1336,6 +1354,7 @@ storm_inside(void* cookie)
 			break;
 		}
 	}
+	long created = storm_ms();
 	// wait until every thread has written its TID
 	for (int i = 0; i < count; i++) {
 		for (int j = 0; j < 500 && tids[i] == -1; j++)
@@ -1350,9 +1369,18 @@ storm_inside(void* cookie)
 				duplicates++;
 		}
 	}
+	long named = storm_ms();
 	sStormStop = 1;
+	syscall(SYS_futex, (int*)&sStormStop, FUTEX_WAKE_PRIVATE, INT_MAX, NULL,
+		NULL, 0);
 	for (int i = 0; i < count; i++)
 		pthread_join(threads[i], NULL);
+	long joined = storm_ms();
+	char text[200];
+	snprintf(text, sizeof(text), "libc-ns thread_storm: %d threads (error %d); "
+		"created %ld ms, TIDs %ld ms, joined %ld ms\n", count, error,
+		created - started, named - created, joined - named);
+	log_failure(text);
 	cexpect(zero, 0, "threads with a TID of 0 or none");
 	cexpect(duplicates, 0, "TIDs given twice");
 	cexpect_true(count > 10, "threads made");
@@ -1366,8 +1394,13 @@ part_thread_storm(void)
 {
 	if (!entered(enter_user_namespace(CLONE_NEWPID)))
 		return;
+	long started = storm_ms();
 	pid_t pid = spawn(storm_inside, NULL);
 	expect_child(pid, "the threads inside");
+	char text[120];
+	snprintf(text, sizeof(text), "libc-ns thread_storm: part %ld ms\n",
+		storm_ms() - started);
+	log_failure(text);
 }
 
 

@@ -66,6 +66,10 @@ void ServerHandler::MessageReceived(BMessage *msg)
 		// Renga (batch 12): the Deskbar's per-program entries
 		RengaClientsPush();
 		return;
+	case flushMsg:
+		// Renga: a window thread queued events (WaylandRequestFlush());
+		// WaylandLooper::DispatchMessage() flushes after this
+		return;
 	default:
 		break;
 	}
@@ -194,8 +198,9 @@ bool Application::QuitRequested()
 // their threading model: all Wayland state belongs to the "wayland" looper
 // (gWaylandLooper), and window threads enter it through WaylandEnv. A poll
 // thread watches libwayland's event loop and asks the looper to dispatch;
-// events go out at the end of each dispatch and whenever a window thread
-// leaves WaylandEnv (WaylandFlushClients()).
+// events go out at the end of each message the looper dispatches; a window
+// thread leaving WaylandEnv asks for that with a message
+// (WaylandRequestFlush()).
 
 #include <errno.h>
 #include <poll.h>
@@ -213,6 +218,7 @@ static const char* kCompositorSignature
 	= "application/x-vnd.Renga-WaylandCompositor";
 
 static sem_id sDispatchDone = -1;
+static int32 sFlushRequested = 0;
 
 
 /*!	The looper all Wayland state belongs to. Handlers in it (the server
@@ -229,6 +235,8 @@ public:
 
 	void DispatchMessage(BMessage* message, BHandler* handler) override
 	{
+		// (a request made from here on gets a flush of its own)
+		atomic_set(&sFlushRequested, 0);
 		BLooper::DispatchMessage(message, handler);
 		WaylandFlushClients();
 	}
@@ -240,6 +248,42 @@ WaylandFlushClients()
 {
 	if (sDisplay != NULL)
 		wl_display_flush_clients(sDisplay);
+}
+
+
+/*!	fix/wayland-flush-from-window-thread: window threads (WaylandView's
+	Draw(), Pulse(), MessageReceived() inside a WaylandEnv) no longer flush
+	themselves. A flush that finds a client gone destroys it
+	(wl_display_flush_clients() -> wl_client_destroy()), and with it the
+	surface and view that thread was inside: their teardown waits for that
+	thread's own WaylandEnv (WaylandView::RemoveDescendantsAndSelf() ->
+	WaylandEnv::Wait()), which lets go of the server looper in the middle of
+	wl_client_destroy(); the looper's thread could then destroy the same
+	client again from its dispatch, and libwayland freed its resources
+	twice (runs 20261204-124810 and -141715, a Linux Chromium going away).
+	Now only the server looper's thread flushes, after every message it
+	dispatches; a window thread asks for one with a message, at most one
+	waiting at a time.
+*/
+void
+WaylandRequestFlush()
+{
+	if (atomic_test_and_set(&sFlushRequested, 1, 0) != 0)
+		return;
+	BMessage message(ServerHandler::flushMsg);
+	// Review of PR #114: never wait for room in the looper's port. The
+	// caller (~WaylandEnv) holds the server looper's lock, and the looper
+	// that would empty the port needs that lock: an unbounded wait on a
+	// full port could deadlock. With timeout 0 a full port fails at once.
+	if (gServerMessenger.SendMessage(&message, (BHandler*)NULL, 0) == B_OK)
+		return;
+	// The request did not go out: the flag is cleared (the next window
+	// thread asks again), and one later try is made with a one-shot
+	// BMessageRunner (20 ms), so that a client waiting only on a frame
+	// callback is not left without its events until something else wakes
+	// the looper. The runner deletes itself after its one message.
+	atomic_set(&sFlushRequested, 0);
+	BMessageRunner::StartSending(gServerMessenger, &message, 20000, 1);
 }
 
 

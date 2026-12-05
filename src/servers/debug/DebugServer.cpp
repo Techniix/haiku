@@ -221,6 +221,7 @@ private:
 	void _LookupSymbolAddress(debug_symbol_lookup_context *lookupContext,
 		const void *address, char *buffer, int32 bufferSize);
 	void _PrintStackTrace(thread_id thread, BString* report = NULL);
+	BString _FaultAndRegisters(thread_id thread, DebugMessage* message);
 	void _WriteCrashReport(thread_id thread, const char* reason,
 		const BString& stackTrace);
 	void _NotifyAppServer(team_id team);
@@ -863,6 +864,9 @@ TeamDebugHandler::_HandleMessage(DebugMessage *message)
 
 	BString stackTrace;
 	_PrintStackTrace(thread, &stackTrace);
+	// Renga (fix/crash-report-registers): the fault and the registers
+	// come before the stack trace in the report
+	stackTrace.Prepend(_FaultAndRegisters(thread, message));
 	_WriteCrashReport(thread, buffer, stackTrace);
 
 	int32 debugAction = kActionPromptUser;
@@ -1015,6 +1019,83 @@ TeamDebugHandler::_PrintStackTrace(thread_id thread, BString* report)
 }
 
 
+/*!	Renga (fix/crash-report-registers): the fault's address (a page fault's,
+	from the kernel's exception message) and the crashing thread's
+	registers, for the crash report. The harness runner's bash crashed with
+	a corrupted heap in long Chromium runs, and the stack alone could not
+	say which pointer was bad.
+	Registers can hold secrets (PR #117 review): the syslog, which every
+	user can read, gets the fault address, rip and rsp only; the report is
+	private to the team's real user (_WriteCrashReport()); a set-uid or
+	set-gid team's report has no registers at all.
+*/
+BString
+TeamDebugHandler::_FaultAndRegisters(thread_id thread, DebugMessage* message)
+{
+	BString text;
+	if (message->Code() == B_DEBUGGER_MESSAGE_EXCEPTION_OCCURRED) {
+		const debug_exception_occurred& exception
+			= message->Data().exception_occurred;
+		if ((exception.fault_flags & B_DEBUG_FAULT_ADDRESS_VALID) != 0) {
+			text.SetToFormat("fault address: %p (%s)\n",
+				exception.fault_address,
+				(exception.fault_flags & B_DEBUG_FAULT_EXECUTE) != 0
+					? "execute"
+					: (exception.fault_flags & B_DEBUG_FAULT_WRITE) != 0
+						? "write" : "read");
+		}
+	}
+	if (!text.IsEmpty())
+		debug_printf("debug_server: %s", text.String());
+#if defined(__x86_64__)
+	// a set-uid or set-gid team: by its ids now (it may have exec()ed
+	// since the handler started) or by its executable's mode bits
+	team_info info;
+	bool privileged = get_team_info(fTeam, &info) != B_OK
+		|| info.uid != info.real_uid || info.gid != info.real_gid;
+	struct stat executable;
+	if (!privileged && fExecutablePath[0] != '\0'
+		&& stat(fExecutablePath, &executable) == 0
+		&& (executable.st_mode & (S_ISUID | S_ISGID)) != 0) {
+		privileged = true;
+	}
+	debug_cpu_state state;
+	debug_debugger_message code;
+	if (privileged) {
+		text << "registers: left out (a set-uid or set-gid program)\n\n";
+		debug_printf("debug_server: registers left out (a set-uid or "
+			"set-gid program)\n");
+	} else if (debug_get_cpu_state(&fDebugContext, thread, &code, &state)
+			== B_OK) {
+		debug_printf("debug_server: rip: 0x%016" B_PRIx64 ", rsp: 0x%016"
+			B_PRIx64 " (all registers in the crash report)\n", state.rip,
+			state.rsp);
+		BString registers;
+		registers.SetToFormat("registers:\n"
+			"  rip: 0x%016" B_PRIx64 "  rsp: 0x%016" B_PRIx64
+				"  rbp: 0x%016" B_PRIx64 "\n"
+			"  rax: 0x%016" B_PRIx64 "  rbx: 0x%016" B_PRIx64
+				"  rcx: 0x%016" B_PRIx64 "\n"
+			"  rdx: 0x%016" B_PRIx64 "  rsi: 0x%016" B_PRIx64
+				"  rdi: 0x%016" B_PRIx64 "\n"
+			"  r8: 0x%016" B_PRIx64 "  r9: 0x%016" B_PRIx64
+				"  r10: 0x%016" B_PRIx64 "\n"
+			"  r11: 0x%016" B_PRIx64 "  r12: 0x%016" B_PRIx64
+				"  r13: 0x%016" B_PRIx64 "\n"
+			"  r14: 0x%016" B_PRIx64 "  r15: 0x%016" B_PRIx64
+				"  rflags: 0x%016" B_PRIx64 "\n"
+			"  vector: %" B_PRIu64 "  error code: %#" B_PRIx64 "\n\n",
+			state.rip, state.rsp, state.rbp, state.rax, state.rbx, state.rcx,
+			state.rdx, state.rsi, state.rdi, state.r8, state.r9, state.r10,
+			state.r11, state.r12, state.r13, state.r14, state.r15,
+			state.rflags, state.vector, state.error_code);
+		text << registers;
+	}
+#endif
+	return text;
+}
+
+
 /*!	Renga (F-51): keeps a short report of every application crash in
 	/boot/system/var/log/crash (app-<name>-<date>.txt), where the System logs
 	application lists it next to the kernel's crash reports. It has what
@@ -1055,11 +1136,22 @@ TeamDebugHandler::_WriteCrashReport(thread_id thread, const char* reason,
 			CRASH_REPORT_DIRECTORY, name.String(), date, i);
 	}
 
-	int fd = open(path.String(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+	// private to the crashed team's real user (it has the registers)
+	int fd = open(path.String(), O_WRONLY | O_CREAT | O_EXCL, 0600);
 	if (fd < 0) {
 		debug_printf("debug_server: could not write a crash report to %s: "
 			"%s\n", path.String(), strerror(errno));
 		return;
+	}
+	team_info owner;
+	if (get_team_info(fTeam, &owner) != B_OK) {
+		owner.real_uid = fTeamInfo.real_uid;
+		owner.real_gid = fTeamInfo.real_gid;
+	}
+	if (fchown(fd, owner.real_uid, owner.real_gid) != 0) {
+		debug_printf("debug_server: could not give the crash report %s to "
+			"user %d: %s\n", path.String(), (int)owner.real_uid,
+			strerror(errno));
 	}
 
 	char timeString[64];

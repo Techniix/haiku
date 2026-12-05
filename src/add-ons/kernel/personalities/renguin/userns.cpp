@@ -528,6 +528,30 @@ renguin_gid_view(const renguin_team* data, uint32 hostID)
 }
 
 
+/*!	fix/udev-chromium-root: the kernel's credentials (a uevent's or a
+	netlink reply's SCM_CREDENTIALS: GLOBAL_ROOT_UID and _GID on Linux) as
+	\a data sees them. In the first namespace that is 0 also for a
+	normal-user team, which sees Renga's user (host 0) as 1000: the kernel
+	is not that user, and libudev (eudev's, systemd's) drops a uevent from
+	any other uid. In another namespace, Linux's from_kuid_munged(): the
+	ID the map gives Linux's root, or the overflow ID. A namespace that a
+	normal-user team made maps that user (host 0 seen as 1000), not root;
+	there the kernel is unmapped, as for a Linux container (no uevents).
+*/
+uint32
+renguin_kernel_id_view(const renguin_team* data, bool gid)
+{
+	if (data == NULL || data->userns == NULL
+		|| real_ns(data->userns) == &sInitUserNS) {
+		return 0;
+	}
+	if (data->as_user)
+		return kOverflowID;
+	uint32 id;
+	return view(data->userns, false, gid, 0, &id) ? id : kOverflowID;
+}
+
+
 /*!	A Linux ID back to a host ID. In the first namespace this is the
 	batch 11 conversion as before (1000 is host 0 for a normal-user team,
 	everything else itself); in another, the map, and unmapped IDs fail.
