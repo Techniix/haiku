@@ -271,8 +271,19 @@ WaylandRequestFlush()
 	if (atomic_test_and_set(&sFlushRequested, 1, 0) != 0)
 		return;
 	BMessage message(ServerHandler::flushMsg);
-	if (gServerMessenger.SendMessage(&message) != B_OK)
-		atomic_set(&sFlushRequested, 0);
+	// Review of PR #114: never wait for room in the looper's port. The
+	// caller (~WaylandEnv) holds the server looper's lock, and the looper
+	// that would empty the port needs that lock: an unbounded wait on a
+	// full port could deadlock. With timeout 0 a full port fails at once.
+	if (gServerMessenger.SendMessage(&message, (BHandler*)NULL, 0) == B_OK)
+		return;
+	// The request did not go out: the flag is cleared (the next window
+	// thread asks again), and one later try is made with a one-shot
+	// BMessageRunner (20 ms), so that a client waiting only on a frame
+	// callback is not left without its events until something else wakes
+	// the looper. The runner deletes itself after its one message.
+	atomic_set(&sFlushRequested, 0);
+	BMessageRunner::StartSending(gServerMessenger, &message, 20000, 1);
 }
 
 
