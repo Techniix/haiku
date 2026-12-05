@@ -943,6 +943,12 @@ ensure_shared_tmp()
 	"apk add flatpak" brings, is moved aside to /usr/bin/bwrap.alpine. An
 	apk commit hook puts the shim back after apk changes. Off: the shim
 	and the hook go, Alpine's bwrap comes back.
+	R5 (batch 17): Renguin now has the namespaces bubblewrap needs (user,
+	mount, PID, network with loopback per namespace, IPC, UTS, cgroup;
+	seccomp), so Flatpak's programs run sandboxed by Alpine's own bwrap.
+	Setting "flatpak_sandbox" (on by default) keeps Alpine's bwrap at
+	/usr/bin/bwrap; off, the shim is used as before (no sandbox), for a
+	program the sandbox breaks.
 */
 static const char* kBwrapShim = R"shim(#!/bin/sh
 # bwrap for Renguin (written by Renga's "linux" command, switch "flatpak"
@@ -1207,7 +1213,10 @@ ensure_flatpak()
 {
 	std::string bwrap = root_path("/usr/bin/bwrap");
 	std::string alpine = root_path("/usr/bin/bwrap.alpine");
-	if (!linux_setting("flatpak", false)) {
+	// R5: with the sandbox (the default) Alpine's bwrap is the one, as when
+	// Flatpak is off
+	if (!linux_setting("flatpak", false)
+		|| linux_setting("flatpak_sandbox", true)) {
 		unlink(root_path(kFlatpakHookPath).c_str());
 		unlink(root_path("/usr/local/lib/renguin/bwrap").c_str());
 		if (file_contains(bwrap, kBwrapShimMarker)) {

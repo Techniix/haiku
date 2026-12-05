@@ -464,6 +464,102 @@ static struct fd_ops sFileOps = {
 	common_write_stat,
 };
 
+// Renga (R5): a descriptor that refers to a vnode without opening it, as
+// Linux's O_PATH: read, write, seek, ioctl and fcntl(F_SETFL) are
+// B_FILE_ERROR (EBADF); stat works. For a foreign personality's O_PATH
+// open of a file whose open would act (a device: the tty driver refuses
+// /dev/tty without a controlling terminal). See vfs_open_vnode_path().
+// PR #108 review: such a descriptor has no cookie, so fd_vnode() never
+// returns its vnode (no file system hook may run for it: F_SETFL reached
+// devfs_set_flags() with a NULL cookie, a kernel crash);
+// vfs_get_vnode_from_path_fd() is its accessor.
+static status_t
+path_close(struct file_descriptor* descriptor)
+{
+	return B_OK;
+}
+
+
+static status_t
+path_read(struct file_descriptor* descriptor, off_t pos, void* buffer,
+	size_t* length)
+{
+	return B_FILE_ERROR;
+}
+
+
+static status_t
+path_write(struct file_descriptor* descriptor, off_t pos, const void* buffer,
+	size_t* length)
+{
+	return B_FILE_ERROR;
+}
+
+
+static ssize_t
+path_readv(struct file_descriptor* descriptor, off_t pos,
+	const struct iovec* vecs, int count)
+{
+	return B_FILE_ERROR;
+}
+
+
+static ssize_t
+path_writev(struct file_descriptor* descriptor, off_t pos,
+	const struct iovec* vecs, int count)
+{
+	return B_FILE_ERROR;
+}
+
+
+static off_t
+path_seek(struct file_descriptor* descriptor, off_t pos, int seekType)
+{
+	return B_FILE_ERROR;
+}
+
+
+static status_t
+path_ioctl(struct file_descriptor* descriptor, ulong op, void* buffer,
+	size_t length)
+{
+	return B_FILE_ERROR;
+}
+
+
+static status_t
+path_set_flags(struct file_descriptor* descriptor, int flags)
+{
+	return B_FILE_ERROR;
+}
+
+
+static void
+path_free_fd(struct file_descriptor* descriptor)
+{
+	if (descriptor->u.vnode != NULL)
+		put_vnode(descriptor->u.vnode);
+}
+
+
+static struct fd_ops sPathOps = {
+	path_close,
+	path_free_fd,
+	path_read,
+	path_write,
+	path_readv,
+	path_writev,
+	path_seek,
+	path_ioctl,
+	path_set_flags,
+	NULL,		// select()
+	NULL,		// deselect()
+	NULL,		// read_dir()
+	NULL,		// rewind_dir()
+	common_read_stat,
+	NULL,		// write_stat()
+};
+
 static struct fd_ops sDirectoryOps = {
 	dir_close,
 	dir_free_fd,
@@ -2288,7 +2384,10 @@ disconnect_mount_or_vnode_fds(struct fs_mount* mount,
 
 			// if this descriptor points at this mount, we
 			// need to disconnect it to be able to unmount
-			struct vnode* vnode = fd_vnode(descriptor);
+			// (Renga, PR #108 review: a path descriptor's vnode too, which
+			// fd_vnode() keeps to itself; its u.mount is not a mount)
+			struct vnode* vnode = descriptor->ops == &sPathOps
+				? descriptor->u.vnode : fd_vnode(descriptor);
 			if (vnodeToDisconnect != NULL) {
 				if (vnode == vnodeToDisconnect)
 					disconnect_fd(descriptor);
@@ -9765,8 +9864,8 @@ _user_open_entry_ref(dev_t device, ino_t inode, const char* userName,
 	them), as on Linux; seals stay with the file. Only file and directory
 	descriptors can be reopened (sockets and others: ENXIO, as Linux).
 */
-int
-vfs_reopen_fd(int fd, int openMode, bool kernel)
+static int
+reopen_fd(int fd, int openMode, bool kernel, bool newKernel)
 {
 	struct file_descriptor* descriptor
 		= get_fd(get_current_io_context(kernel), fd);
@@ -9794,10 +9893,10 @@ vfs_reopen_fd(int fd, int openMode, bool kernel)
 	inc_vnode_ref_count(vnode);
 	int newFD;
 	if (isDirectory || S_ISDIR(vnode->Type())) {
-		newFD = open_dir_vnode(vnode, kernel);
+		newFD = open_dir_vnode(vnode, newKernel);
 		if (newFD >= 0 && (openMode & O_CLOEXEC) == 0) {
 			// open_dir_vnode() always sets close-on-exec
-			io_context* context = get_current_io_context(kernel);
+			io_context* context = get_current_io_context(newKernel);
 			rw_lock_write_lock(&context->lock);
 			fd_set_close_on_exec(context, newFD, false);
 			rw_lock_write_unlock(&context->lock);
@@ -9805,11 +9904,18 @@ vfs_reopen_fd(int fd, int openMode, bool kernel)
 	} else {
 		newFD = open_vnode(vnode,
 			openMode & ~(O_CREAT | O_EXCL | O_NOFOLLOW | O_NOTRAVERSE),
-			kernel);
+			newKernel);
 	}
 	if (newFD < 0)
 		put_vnode(vnode);
 	return newFD;
+}
+
+
+int
+vfs_reopen_fd(int fd, int openMode, bool kernel)
+{
+	return reopen_fd(fd, openMode, kernel, kernel);
 }
 
 
@@ -9918,6 +10024,46 @@ vfs_open_vnode_any(struct vnode* vnode, int openMode, bool kernel)
 
 
 //!	readlink() of  vnode itself.
+/*!	Renga (PR #108 review): the vnode of descriptor \a fd, a regular one
+	(fd_vnode()) or a path descriptor (sPathOps), with a reference. Only
+	for a foreign personality's fd links (Renguin's /proc/self/fd/<n>):
+	everything else sees no vnode for a path descriptor.
+*/
+status_t
+vfs_get_vnode_from_path_fd(int fd, bool kernel, struct vnode** _vnode)
+{
+	struct file_descriptor* descriptor
+		= get_fd(get_current_io_context(kernel), fd);
+	if (descriptor == NULL)
+		return B_FILE_ERROR;
+	struct vnode* vnode = descriptor->ops == &sPathOps
+		? descriptor->u.vnode : fd_vnode(descriptor);
+	if (vnode != NULL)
+		inc_vnode_ref_count(vnode);
+	put_fd(descriptor);
+	if (vnode == NULL)
+		return B_FILE_ERROR;
+	*_vnode = vnode;
+	return B_OK;
+}
+
+
+/*!	Renga (R5): a descriptor of \a vnode that does not open it (Linux's
+	O_PATH; sPathOps). Only O_CLOEXEC of \a openMode is used. Returns the
+	descriptor or an error.
+*/
+int
+vfs_open_vnode_path(struct vnode* vnode, int openMode, bool kernel)
+{
+	inc_vnode_ref_count(vnode);
+	int newFD = get_new_fd(&sPathOps, NULL, vnode, NULL,
+		O_RDONLY | (openMode & O_CLOEXEC), kernel);
+	if (newFD < 0)
+		put_vnode(vnode);
+	return newFD;
+}
+
+
 status_t
 vfs_read_symlink_vnode(struct vnode* vnode, char* buffer, size_t* _bufferSize)
 {
@@ -9973,6 +10119,37 @@ vfs_set_root_vnode(struct vnode* vnode)
 	context->root = vnode;
 	rw_lock_write_unlock(&sIOContextRootLock);
 	put_vnode(oldRoot);
+	return B_OK;
+}
+
+
+/*!	Renga (PR #108 review, third round): set_cwd() of the kernel's
+	descriptor \a kernelFD (one a personality took from the team's table
+	with a single lookup, dup_foreign_fd()) for the calling team: the same
+	checks (a directory, search permission), the team's I/O context.
+*/
+status_t
+vfs_setcwd_kernel_fd(int kernelFD)
+{
+	VnodePutter vnode;
+	status_t status = fd_and_path_to_vnode(kernelFD, NULL, true, vnode, NULL,
+		true);
+	if (status != B_OK)
+		return status;
+	if (!S_ISDIR(vnode->Type()))
+		return B_NOT_A_DIRECTORY;
+	if (HAS_FS_CALL(vnode, access)) {
+		status = FS_CALL(vnode.Get(), access, X_OK);
+		if (status != B_OK)
+			return status;
+	}
+	struct io_context* context = get_current_io_context(false);
+	rw_lock_write_lock(&context->lock);
+	struct vnode* oldDirectory = context->cwd;
+	context->cwd = vnode.Detach();
+	rw_lock_write_unlock(&context->lock);
+	if (oldDirectory != NULL)
+		put_vnode(oldDirectory);
 	return B_OK;
 }
 

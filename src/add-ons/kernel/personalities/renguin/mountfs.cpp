@@ -299,15 +299,21 @@ renguin_devpts_lookup(renguin_fs_instance* instance, const char* name,
 
 
 int64
-renguin_devpts_register(renguin_fs_instance* instance, int fd)
+renguin_devpts_register(renguin_fs_instance* instance, int fd,
+	bool kernel)
 {
 	if (instance == NULL || instance->kind != RENGUIN_FS_DEVPTS)
 		return -LX_EINVAL;
+	// PR #108 review, second round: \a kernel: a kernel descriptor, not
+	// yet published in the team's table (whose numbers a sibling thread
+	// can give to another open at any time)
 	int32 index;
-	status_t status = renguin_tty_index(fd, &index);
+	status_t status = kernel
+		? renguin_tty_index_kernel(fd, &index)
+		: renguin_tty_index(fd, &index);
 	if (status != B_OK)
 		return renguin_encode(status);
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	file_descriptor* descriptor = get_fd(get_current_io_context(kernel), fd);
 	if (descriptor == NULL)
 		return -LX_EBADF;
 

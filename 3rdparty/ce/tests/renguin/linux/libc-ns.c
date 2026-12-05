@@ -132,6 +132,19 @@
  *                 reading the local address back from the stack) and no
  *                 socket ends up connected off the host (the AF_UNSPEC
  *                 disconnect read from the stack)
+ *  net_loopback   (R5) loopback per network namespace: inside, a TCP and a
+ *                 UDP port bound outside give ECONNREFUSED; the namespace's
+ *                 own work (connect, write, read; sendto, recv); outside,
+ *                 its ports give ECONNREFUSED, and so does its abstract name
+ *                 with the namespace's tag spelled out (UDP and the tag:
+ *                 Renguin only); PR #108 review: a port number bound in
+ *                 the other address family inside does not open the
+ *                 host's (IPv4 and IPv6 each way)
+ *  net_bwrap      (R5) bubblewrap's loopback setup in new user, network and
+ *                 PID namespaces, by the first process: RTM_NEWADDR
+ *                 127.0.0.1/8 and RTM_NEWLINK up on lo are acknowledged
+ *                 with the caller's own pid as nlmsg_pid; another address
+ *                 is EPERM (Renguin only)
  *  depth          nested PID namespaces until the limit: how many, and the
  *                 errno (Linux: 32 below the first, ENOSPC; a host that
  *                 runs the test inside PID namespaces of its own, as WSL2
@@ -142,6 +155,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -150,6 +164,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <net/if.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <sys/ioctl.h>
@@ -1816,6 +1832,9 @@ part_cgroup(void)
 // #pragma mark - review fix round 2 (PR B)
 
 
+static int loopback_socket(int type, struct sockaddr_in* address);
+
+
 static void
 net_unbound_inside(void)
 {
@@ -1828,13 +1847,12 @@ net_unbound_inside(void)
 	cexpect(ntohl(local.sin_addr.s_addr), INADDR_LOOPBACK,
 		"its local address");
 	close(fd);
-	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	// R5: to a port the namespace bound (one it did not is refused)
 	struct sockaddr_in to;
-	memset(&to, 0, sizeof(to));
-	to.sin_family = AF_INET;
-	to.sin_port = htons(9);
-	to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	int receiver = loopback_socket(SOCK_DGRAM, &to);
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	sendto(fd, "x", 1, 0, (struct sockaddr*)&to, sizeof(to));
+	close(receiver);
 	length = sizeof(local);
 	memset(&local, 0, sizeof(local));
 	getsockname(fd, (struct sockaddr*)&local, &length);
@@ -1900,13 +1918,11 @@ part_net_race(void)
 	if (!entered(enter_user_namespace(CLONE_NEWNET)))
 		return;
 	loopback_up();
+	// R5: to a port the namespace bound (one it did not is refused)
+	struct sockaddr_in to;
+	int receiver = loopback_socket(SOCK_DGRAM, &to);
 	pthread_t writer;
 	pthread_create(&writer, NULL, race_writer, NULL);
-	struct sockaddr_in to;
-	memset(&to, 0, sizeof(to));
-	to.sin_family = AF_INET;
-	to.sin_port = htons(9);
-	to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	int escaped = 0, connected = 0;
 	for (int i = 0; i < 3000; i++) {
 		int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -1930,6 +1946,7 @@ part_net_race(void)
 	}
 	sRaceStop = 1;
 	pthread_join(writer, NULL);
+	close(receiver);
 	cexpect(escaped, 0, "connects that reached an address off the host");
 	cexpect_true(connected > 0, "connects to loopback");
 }
@@ -2010,13 +2027,11 @@ part_connect_race(void)
 	sRaceStop = 0;
 	sRaceInSyscall = 0;
 	sRacePaused = 1;
+	// R5: to a port the namespace bound (one it did not is refused)
+	struct sockaddr_in to;
+	int receiver = loopback_socket(SOCK_DGRAM, &to);
 	pthread_t writer;
 	pthread_create(&writer, NULL, race_writer_reactive, NULL);
-	struct sockaddr_in to;
-	memset(&to, 0, sizeof(to));
-	to.sin_family = AF_INET;
-	to.sin_port = htons(9);
-	to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	int unreachable = 0, escaped = 0, connected = 0;
 	for (int i = 0; i < 3000; i++) {
 		int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -2041,6 +2056,7 @@ part_connect_race(void)
 	}
 	sRaceStop = 1;
 	pthread_join(writer, NULL);
+	close(receiver);
 	cexpect(unreachable, 0, "connects to loopback that failed ENETUNREACH");
 	cexpect(escaped, 0, "sockets connected to an address off the host");
 	cexpect_true(connected > 0, "connects to loopback");
@@ -2108,6 +2124,343 @@ part_abstract(void)
 		sChildFailures++;
 	expect_child(outside, "the team outside");
 	close(fd);
+}
+
+
+// #pragma mark - R5: loopback per network namespace, bubblewrap's loopback
+
+
+static struct sockaddr_in sInsideTcp, sInsideUdp;
+static struct sockaddr_in6 sHostTcp6;	// net_loopback: the host's [::1]
+static char sInsideAbstract[80];
+static size_t sInsideAbstractLength;
+
+
+//! A socket of \a type bound to 127.0.0.1 port 0; its address in *address
+static int
+loopback_socket(int type, struct sockaddr_in* address)
+{
+	int fd = socket(AF_INET, type | SOCK_CLOEXEC, 0);
+	memset(address, 0, sizeof(*address));
+	address->sin_family = AF_INET;
+	address->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	socklen_t length = sizeof(*address);
+	if (fd < 0 || bind(fd, (struct sockaddr*)address, sizeof(*address)) != 0
+		|| getsockname(fd, (struct sockaddr*)address, &length) != 0) {
+		sChildFailures++;
+	}
+	if (type == SOCK_STREAM)
+		listen(fd, 4);
+	return fd;
+}
+
+
+static long
+try_connect(int type, const struct sockaddr_in* address)
+{
+	int fd = socket(AF_INET, type | SOCK_CLOEXEC, 0);
+	long result = call(connect(fd, (const struct sockaddr*)address,
+		sizeof(*address)));
+	close(fd);
+	return result;
+}
+
+
+static long
+try_sendto(const struct sockaddr_in* address)
+{
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	long result = call(sendto(fd, "x", 1, 0, (const struct sockaddr*)address,
+		sizeof(*address)));
+	close(fd);
+	return result;
+}
+
+
+//! net_loopback: the team outside, after the namespace's services are up
+static void
+loopback_outside(void)
+{
+	char byte;
+	if (read(sGo[0], &byte, 1) != 1 || read(sGo[0], &sInsideTcp,
+			sizeof(sInsideTcp)) != sizeof(sInsideTcp)
+		|| read(sGo[0], &sInsideUdp, sizeof(sInsideUdp)) != sizeof(sInsideUdp)
+		|| read(sGo[0], &sInsideAbstractLength, sizeof(size_t))
+			!= sizeof(size_t)
+		|| read(sGo[0], sInsideAbstract, sInsideAbstractLength)
+			!= (ssize_t)sInsideAbstractLength) {
+		_exit(1);
+	}
+	cexpect(try_connect(SOCK_STREAM, &sInsideTcp), -ECONNREFUSED,
+		"connect() from outside to a TCP port bound in the namespace");
+	if (!sHost) {
+		// Linux reports a UDP port nobody has later, not at sendto()
+		cexpect(try_sendto(&sInsideUdp), -ECONNREFUSED,
+			"sendto() from outside to a UDP port bound in the namespace");
+		// the abstract name bound inside, with its tag spelled out
+		struct sockaddr_un address;
+		memset(&address, 0, sizeof(address));
+		address.sun_family = AF_UNIX;
+		memcpy(address.sun_path, sInsideAbstract, sInsideAbstractLength);
+		int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		cexpect(call(connect(fd, (struct sockaddr*)&address,
+			offsetof(struct sockaddr_un, sun_path) + sInsideAbstractLength)),
+			-ECONNREFUSED, "connect() from outside to the namespace's "
+			"abstract name, tag included");
+		close(fd);
+	}
+	byte = 'd';
+	if (write(sBack[1], &byte, 1) != 1)
+		sChildFailures++;
+}
+
+
+static void
+part_net_loopback(void)
+{
+	// services on the host's loopback, bound outside
+	struct sockaddr_in hostTcp, hostUdp;
+	int hostTcpFd = loopback_socket(SOCK_STREAM, &hostTcp);
+	int hostUdpFd = loopback_socket(SOCK_DGRAM, &hostUdp);
+	// and a TCP service on the host's [::1] (IPv6 only)
+	int hostTcp6Fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	{
+		int only = 1;
+		setsockopt(hostTcp6Fd, IPPROTO_IPV6, IPV6_V6ONLY, &only,
+			sizeof(only));
+		memset(&sHostTcp6, 0, sizeof(sHostTcp6));
+		sHostTcp6.sin6_family = AF_INET6;
+		sHostTcp6.sin6_addr = in6addr_loopback;
+		socklen_t length = sizeof(sHostTcp6);
+		if (bind(hostTcp6Fd, (struct sockaddr*)&sHostTcp6, sizeof(sHostTcp6))
+				!= 0
+			|| listen(hostTcp6Fd, 4) != 0
+			|| getsockname(hostTcp6Fd, (struct sockaddr*)&sHostTcp6, &length)
+				!= 0) {
+			sChildFailures++;
+		}
+	}
+
+	if (pipe(sGo) != 0 || pipe(sBack) != 0)
+		sChildFailures++;
+	fflush(stdout);
+	pid_t outside = fork();
+	if (outside == 0) {
+		close(sGo[1]);
+		sChildFailures = 0;
+		loopback_outside();
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	close(sGo[0]);
+	if (!entered(enter_user_namespace(CLONE_NEWNET))) {
+		close(sGo[1]);
+		expect_child(outside, "the team outside");
+		return;
+	}
+	loopback_up();
+
+	// the host's services are not the namespace's
+	cexpect(try_connect(SOCK_STREAM, &hostTcp), -ECONNREFUSED,
+		"connect() to a TCP port bound outside");
+	// PR #108 review, HIGH 1: binding the same port number in the other
+	// family (another port space) does not make the host's the
+	// namespace's: [::1]:P bound inside, the host's 127.0.0.1:P stays
+	// refused; and the other way round
+	{
+		int six = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		struct sockaddr_in6 in6;
+		memset(&in6, 0, sizeof(in6));
+		in6.sin6_family = AF_INET6;
+		in6.sin6_addr = in6addr_loopback;
+		in6.sin6_port = hostTcp.sin_port;
+		cexpect(call(bind(six, (struct sockaddr*)&in6, sizeof(in6))), 0,
+			"bind() of [::1] with the host's IPv4 port number");
+		cexpect(try_connect(SOCK_STREAM, &hostTcp), -ECONNREFUSED,
+			"connect() to the host's 127.0.0.1 port after binding it on "
+			"[::1] inside");
+		close(six);
+		int four = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		struct sockaddr_in in4;
+		memset(&in4, 0, sizeof(in4));
+		in4.sin_family = AF_INET;
+		in4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		in4.sin_port = sHostTcp6.sin6_port;
+		cexpect(call(bind(four, (struct sockaddr*)&in4, sizeof(in4))), 0,
+			"bind() of 127.0.0.1 with the host's IPv6 port number");
+		int fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		cexpect(call(connect(fd, (struct sockaddr*)&sHostTcp6,
+			sizeof(sHostTcp6))), -ECONNREFUSED,
+			"connect() to the host's [::1] port after binding it on "
+			"127.0.0.1 inside");
+		close(fd);
+		close(four);
+	}
+	if (!sHost) {
+		cexpect(try_sendto(&hostUdp), -ECONNREFUSED,
+			"sendto() to a UDP port bound outside");
+	}
+
+	// the namespace's own, over loopback
+	struct sockaddr_in insideTcp, insideUdp;
+	int listener = loopback_socket(SOCK_STREAM, &insideTcp);
+	int receiver = loopback_socket(SOCK_DGRAM, &insideUdp);
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	cexpect(call(connect(fd, (struct sockaddr*)&insideTcp, sizeof(insideTcp))),
+		0, "connect() to the namespace's own TCP port");
+	int accepted = accept(listener, NULL, NULL);
+	cexpect_true(accepted >= 0, "accept() inside");
+	char text[4] = "ab";
+	cexpect(call(write(fd, text, 2)), 2, "write() over the connection");
+	char back[4] = "";
+	cexpect(accepted >= 0 ? call(read(accepted, back, 2)) : -1, 2,
+		"read() over the connection");
+	close(accepted);
+	close(fd);
+	cexpect(try_sendto(&insideUdp), 1,
+		"sendto() to the namespace's own UDP port");
+	struct pollfd poller = { receiver, POLLIN, 0 };
+	poll(&poller, 1, 2000);
+	cexpect(call(recv(receiver, back, sizeof(back), MSG_DONTWAIT)), 1,
+		"recv() of it");
+
+	// an abstract name inside, its tagged form for the team outside
+	struct sockaddr_un abstract;
+	socklen_t abstractLength;
+	char name[64];
+	snprintf(name, sizeof(name), "rg-net-lo-%d", (int)getpid());
+	abstract_address(&abstract, &abstractLength, name);
+	int unixFd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	cexpect(call(bind(unixFd, (struct sockaddr*)&abstract, abstractLength)), 0,
+		"bind() of an abstract name inside");
+	listen(unixFd, 4);
+	struct stat nsStat;
+	long inode = stat("/proc/self/ns/net", &nsStat) == 0
+		? (long)nsStat.st_ino : -1;
+	char tagged[80];
+	tagged[0] = '\0';
+	int taggedLength = 1 + snprintf(tagged + 1, sizeof(tagged) - 1,
+		"\x01rn%08lx:%s", inode, name);
+
+	// the team outside tries the namespace's
+	char byte = 'g';
+	size_t length = (size_t)taggedLength;
+	if (write(sGo[1], &byte, 1) != 1
+		|| write(sGo[1], &insideTcp, sizeof(insideTcp)) != sizeof(insideTcp)
+		|| write(sGo[1], &insideUdp, sizeof(insideUdp)) != sizeof(insideUdp)
+		|| write(sGo[1], &length, sizeof(length)) != sizeof(length)
+		|| write(sGo[1], tagged, length) != (ssize_t)length) {
+		sChildFailures++;
+	}
+	if (read(sBack[0], &byte, 1) != 1)
+		sChildFailures++;
+	expect_child(outside, "the team outside");
+	close(unixFd);
+	close(listener);
+	close(receiver);
+	close(hostTcpFd);
+	close(hostUdpFd);
+	close(hostTcp6Fd);
+}
+
+
+//! One rtnetlink request with NLM_F_ACK; the acknowledgement's error (0
+//! for success, -errno), its nlmsg_pid in *_pid; -1000 on no answer
+static int
+rtnl_request(int fd, uint16_t type, uint16_t flags, const void* body,
+	size_t bodyLength, uint32_t* _pid)
+{
+	char buffer[256];
+	memset(buffer, 0, sizeof(buffer));
+	struct nlmsghdr* header = (struct nlmsghdr*)buffer;
+	header->nlmsg_len = NLMSG_LENGTH(bodyLength);
+	header->nlmsg_type = type;
+	header->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | flags;
+	header->nlmsg_seq = 77;
+	memcpy(NLMSG_DATA(header), body, bodyLength);
+	if (send(fd, buffer, header->nlmsg_len, 0) < 0)
+		return -errno;
+	char reply[1024];
+	ssize_t got = recv(fd, reply, sizeof(reply), 0);
+	if (got < (ssize_t)NLMSG_LENGTH(sizeof(struct nlmsgerr)))
+		return -1000;
+	struct nlmsghdr* answer = (struct nlmsghdr*)reply;
+	*_pid = answer->nlmsg_pid;
+	if (answer->nlmsg_type != NLMSG_ERROR)
+		return -1001;
+	return ((struct nlmsgerr*)NLMSG_DATA(answer))->error;
+}
+
+
+//! RTM_NEWADDR of \a address/\a prefix on \a index, as bubblewrap sends it
+static int
+rtnl_new_address(int fd, int index, const char* address, int prefix,
+	uint32_t* _pid)
+{
+	struct {
+		struct ifaddrmsg message;
+		struct rtattr localHeader;
+		struct in_addr local;
+		struct rtattr addressHeader;
+		struct in_addr address;
+	} body;
+	memset(&body, 0, sizeof(body));
+	body.message.ifa_family = AF_INET;
+	body.message.ifa_prefixlen = prefix;
+	body.message.ifa_flags = IFA_F_PERMANENT;
+	body.message.ifa_scope = RT_SCOPE_HOST;
+	body.message.ifa_index = index;
+	body.localHeader.rta_len = RTA_LENGTH(sizeof(struct in_addr));
+	body.localHeader.rta_type = IFA_LOCAL;
+	inet_pton(AF_INET, address, &body.local);
+	body.addressHeader.rta_len = RTA_LENGTH(sizeof(struct in_addr));
+	body.addressHeader.rta_type = IFA_ADDRESS;
+	inet_pton(AF_INET, address, &body.address);
+	return rtnl_request(fd, RTM_NEWADDR, NLM_F_CREATE | NLM_F_EXCL, &body,
+		sizeof(body), _pid);
+}
+
+
+static void
+part_net_bwrap(void)
+{
+	// bubblewrap --unshare-net --unshare-pid: its loopback setup, as its
+	// network.c does it, by the namespace's first process
+	if (!entered(enter_user_namespace(CLONE_NEWNET | CLONE_NEWPID)))
+		return;
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		sChildFailures = 0;
+		int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+		cexpect_true(fd >= 0, "a NETLINK_ROUTE socket");
+		struct sockaddr_nl local;
+		memset(&local, 0, sizeof(local));
+		local.nl_family = AF_NETLINK;
+		cexpect(call(bind(fd, (struct sockaddr*)&local, sizeof(local))), 0,
+			"bind() with port 0");
+		int index = (int)if_nametoindex("lo");
+		cexpect_true(index > 0, "the index of lo");
+		uint32_t pid = 0;
+		cexpect(rtnl_new_address(fd, index, "127.0.0.1", 8, &pid), 0,
+			"RTM_NEWADDR 127.0.0.1/8 on lo");
+		cexpect(pid, getpid(), "the answer's nlmsg_pid (the caller's pid)");
+		struct ifinfomsg link;
+		memset(&link, 0, sizeof(link));
+		link.ifi_family = AF_UNSPEC;
+		link.ifi_index = index;
+		link.ifi_flags = IFF_UP;
+		link.ifi_change = IFF_UP;
+		cexpect(rtnl_request(fd, RTM_NEWLINK, 0, &link, sizeof(link), &pid),
+			0, "RTM_NEWLINK lo up");
+		if (!sHost) {
+			// anything else is still Haiku's network preferences' job
+			cexpect(rtnl_new_address(fd, index, "10.9.8.7", 8, &pid), -EPERM,
+				"RTM_NEWADDR of another address");
+		}
+		close(fd);
+		_exit(sChildFailures > 0 ? 1 : 0);
+	}
+	expect_child(child, "the namespace's first process");
 }
 
 
@@ -2282,6 +2635,8 @@ main(int argc, char** argv)
 	run_part("ipc_checks", part_ipc_checks);
 	run_part("ipc_teardown", part_ipc_teardown);
 	run_part("connect_race", part_connect_race);
+	run_part("net_loopback", part_net_loopback);
+	run_part("net_bwrap", part_net_bwrap);
 	depth();
 
 	rmdir(proc);

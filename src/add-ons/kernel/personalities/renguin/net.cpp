@@ -110,6 +110,7 @@
 #define LX_EADDRNOTAVAIL	99
 #define LX_ENETUNREACH		101
 #define LX_ENOBUFS			105
+#define LX_ECONNREFUSED		111
 #define LX_ENODEV			19
 
 // Address families (linux/socket.h).
@@ -442,6 +443,7 @@ struct linux_rtattr {
 #define LX_IFA_LOCAL		2
 #define LX_IFA_LABEL		3
 #define LX_IFA_BROADCAST	4
+#define LX_IFA_CACHEINFO	6
 #define LX_IFA_FLAGS		8
 
 #define LX_IFA_F_PERMANENT	0x80
@@ -787,15 +789,16 @@ address_from_linux(uint64 userAddress, uint32 length,
 		return result;
 	if (!renguin_netns_active()) {
 		// review fix round 2 (PR B finding 5): outside a network namespace
-		// no abstract name may be bound under a namespace's tag
-		if (create && address->ss_family == AF_UNIX) {
+		// no abstract name may be bound under a namespace's tag; R5: nor
+		// reached (a team that knows the tag got through before)
+		if (address->ss_family == AF_UNIX) {
 			const sockaddr_un* un = (const sockaddr_un*)address;
 			size_t nameLength = un->sun_len
 					> offsetof(sockaddr_un, sun_path)
 				? un->sun_len - offsetof(sockaddr_un, sun_path) : 0;
 			if (nameLength >= 4 && un->sun_path[0] == '\0'
 				&& memcmp(un->sun_path + 1, "\x01rn", 3) == 0) {
-				return -LX_EINVAL;
+				return create ? -LX_EINVAL : -LX_ECONNREFUSED;
 			}
 		}
 		return 0;
@@ -990,6 +993,19 @@ static NetlinkSocket sNetlinkSockets[kMaxNetlinkSockets];
 static mutex sNetlinkLock = MUTEX_INITIALIZER("renguin netlink");
 static int32 sNetlinkCount = 0;
 	// entries in use: read() and write() look only when there are any
+
+
+/*!	R5: the port ID a netlink socket gets when it binds or sends without
+	one: the caller's process ID as the caller sees it (Linux's
+	netlink_autobind(): task_tgid_vnr()), so that inside a PID namespace a
+	program finds its own number in the replies (bubblewrap checks
+	nlmsg_pid against getpid()).
+*/
+static uint32
+renguin_netlink_own_port()
+{
+	return (uint32)renguin_pid_view(thread_get_current_thread()->team->id);
+}
 
 
 static void
@@ -1761,6 +1777,84 @@ netlink_routes(NetlinkWriter& writer, const linux_nlmsghdr* request,
 }
 
 
+/*!	R5: whether \a request (RTM_NEWADDR or RTM_NEWLINK) asks for nothing
+	but what the namespace's loopback already is: 127.0.0.1/8 or ::1/128 on
+	it, or it up. Its index is the one the namespace's interface list
+	shows (collect_interfaces(), "lo" only inside a namespace).
+*/
+static bool
+netlink_loopback_request(const linux_nlmsghdr* request, const uint8* payload,
+	size_t payloadLength)
+{
+	NetInterface interfaces[kMaxInterfaces];
+	int interfaceCount = collect_interfaces(interfaces, kMaxInterfaces);
+	int32 loopbackIndex = -1;
+	for (int i = 0; i < interfaceCount; i++) {
+		if ((interfaces[i].flags & LX_IFF_LOOPBACK) != 0)
+			loopbackIndex = (int32)interfaces[i].index;
+	}
+	if (loopbackIndex < 0)
+		return false;
+
+	if (request->nlmsg_type == LX_RTM_NEWLINK) {
+		if (payloadLength < sizeof(linux_ifinfomsg))
+			return false;
+		const linux_ifinfomsg* info = (const linux_ifinfomsg*)payload;
+		// only IFF_UP may change, and only to up; attributes (a new name,
+		// an MTU) are not accepted
+		return info->ifi_index == loopbackIndex
+			&& (info->ifi_change & ~(uint32)LX_IFF_UP) == 0
+			&& (info->ifi_change == 0
+				|| (info->ifi_flags & LX_IFF_UP) != 0)
+			&& LX_NLMSG_ALIGN(sizeof(linux_ifinfomsg)) >= payloadLength;
+	}
+
+	if (payloadLength < sizeof(linux_ifaddrmsg))
+		return false;
+	const linux_ifaddrmsg* address = (const linux_ifaddrmsg*)payload;
+	if ((int32)address->ifa_index != loopbackIndex)
+		return false;
+	static const uint8 kLoopback4[4] = { 127, 0, 0, 1 };
+	static const uint8 kLoopback6[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 1 };
+	const uint8* expected;
+	size_t expectedLength;
+	if (address->ifa_family == LX_AF_INET && address->ifa_prefixlen == 8) {
+		expected = kLoopback4;
+		expectedLength = sizeof(kLoopback4);
+	} else if (address->ifa_family == LX_AF_INET6
+		&& address->ifa_prefixlen == 128) {
+		expected = kLoopback6;
+		expectedLength = sizeof(kLoopback6);
+	} else
+		return false;
+	// every attribute is IFA_LOCAL or IFA_ADDRESS with that address, or a
+	// harmless one (IFA_FLAGS, IFA_CACHEINFO); at least one address
+	size_t offset = LX_NLMSG_ALIGN(sizeof(linux_ifaddrmsg));
+	bool sawAddress = false;
+	while (offset + 4 <= payloadLength) {
+		uint16 attributeLength = *(const uint16*)(payload + offset);
+		uint16 attributeType = *(const uint16*)(payload + offset + 2);
+		if (attributeLength < 4 || offset + attributeLength > payloadLength)
+			return false;
+		const uint8* value = payload + offset + 4;
+		size_t valueLength = attributeLength - 4;
+		if (attributeType == LX_IFA_LOCAL || attributeType == LX_IFA_ADDRESS) {
+			if (valueLength != expectedLength
+				|| memcmp(value, expected, expectedLength) != 0) {
+				return false;
+			}
+			sawAddress = true;
+		} else if (attributeType != LX_IFA_FLAGS
+			&& attributeType != LX_IFA_CACHEINFO) {
+			return false;
+		}
+		offset += LX_NLMSG_ALIGN(attributeLength);
+	}
+	return sawAddress;
+}
+
+
 /*!	Answers the netlink requests in \a data (\a length bytes, already in
 	the kernel) on \a socket's kernel end.
 */
@@ -1806,6 +1900,21 @@ netlink_handle(NetlinkSocket* socket, const uint8* data, size_t length)
 				break;
 			case LX_NLMSG_NOOP:
 				break;
+			case LX_RTM_NEWADDR:
+			case LX_RTM_NEWLINK:
+				// R5: inside a network namespace, what bubblewrap's
+				// --unshare-net does to bring loopback up (loopback's own
+				// address, link up) is what loopback already is: an
+				// acknowledgement. Anything else stays EPERM.
+				if (renguin_netns_active()
+					&& netlink_loopback_request(request, payload,
+						payloadLength)) {
+					if ((request->nlmsg_flags & LX_NLM_F_ACK) != 0)
+						writer.Error(0, request);
+					break;
+				}
+				writer.Error(LX_EPERM, request);
+				break;
 			default:
 				// Changing interfaces, addresses or routes is Haiku's
 				// network preferences' job; NEW/DEL/SET requests are even
@@ -1837,7 +1946,7 @@ netlink_send(NetlinkSocket* socket, uint64 buffer, uint64 length)
 	if (renguin_copy_in(data, buffer, length) != B_OK)
 		return -LX_EFAULT;
 	if (socket->portID == 0)
-		socket->portID = thread_get_current_thread()->team->id;
+		socket->portID = renguin_netlink_own_port();
 	netlink_handle(socket, data, length);
 	return length;
 }
@@ -1873,7 +1982,7 @@ renguin_netlink_write(int fd, uint64 buffer, uint64 length, bool vector,
 			if (bytes >= 0) {
 				if (netlink->portID == 0) {
 					netlink->portID
-						= thread_get_current_thread()->team->id;
+						= renguin_netlink_own_port();
 				}
 				netlink_handle(netlink, data, bytes);
 			}
@@ -1923,7 +2032,7 @@ netlink_name_out(NetlinkSocket* socket, uint64 userAddress, uint64 userLength,
 	address.nl_family = LX_AF_NETLINK;
 	if (local) {
 		if (socket->portID == 0)
-			socket->portID = thread_get_current_thread()->team->id;
+			socket->portID = renguin_netlink_own_port();
 		address.nl_pid = socket->portID;
 	}
 	uint32 bufferLength;
@@ -2318,6 +2427,261 @@ renguin_sys_socketpair(int64 family, uint64 type, int64 protocol, uint64 fds)
 }
 
 
+// #pragma mark - R5: loopback ports per network namespace
+
+
+/*!	R5: which network namespace an IPv4/IPv6 port on the shared loopback
+	belongs to. Haiku has one network stack, so Renguin keeps the ports
+	that sockets of a network namespace bound (explicitly, or loopback
+	port 0 from netns_bind_unbound()), and refuses, with ECONNREFUSED, a
+	connect(), sendto() or sendmsg() to a loopback port that is not the
+	caller's: inside a namespace, any (protocol, port) the namespace did
+	not bind (the host's services and other namespaces'); outside, one a
+	namespace bound. bubblewrap's --unshare-net gets Linux's answer.
+	An entry holds a reference to the socket's descriptor and lives while
+	the descriptor is open (open_count > 0), as the netlink table does;
+	the reference does not keep the socket bound. When the table is full a
+	new port is not entered: the namespace's own peers then get
+	ECONNREFUSED for it (fails closed; a line in the syslog).
+*/
+struct NetnsPort {
+	file_descriptor*	user;
+	uint32				namespaceInode;		// renguin_netns_inode()
+	int32				family;				// AF_INET or AF_INET6 (PR #108
+											// review: separate port spaces)
+	int32				type;				// SOCK_STREAM or SOCK_DGRAM
+	uint16				port;				// network order
+};
+
+static const int kMaxNetnsPorts = 4096;
+static const int kMaxNetnsPortsPerNamespace = 1024;
+	// PR #108 review: no namespace takes the whole table; second round:
+	// room for browsers and servers (each entry about 24 bytes)
+static NetnsPort sNetnsPorts[kMaxNetnsPorts];
+static mutex sNetnsPortLock = MUTEX_INITIALIZER("renguin netns ports");
+static int32 sNetnsPortCount = 0;
+	// entries in use: a socket outside any namespace looks only when
+	// there are any
+static int32 sNetnsPortHigh = 0;
+	// one past the highest slot ever used: the scans stop there
+
+
+/*!	PR #108 review, second round: the references the table drops, put
+	after sNetnsPortLock is unlocked (a last put_fd() frees the socket,
+	which takes the stack's locks). Not able to grow, an entry is dropped
+	under the lock, as before.
+*/
+struct NetnsDropList {
+	file_descriptor*	stack[32];
+	file_descriptor**	items;
+	int32				count;
+	int32				capacity;
+
+	NetnsDropList() : items(stack), count(0), capacity(32) {}
+
+	~NetnsDropList()
+	{
+		for (int32 i = 0; i < count; i++)
+			put_fd(items[i]);
+		if (items != stack)
+			free(items);
+	}
+
+	//! Takes \a entry's reference out of the table (under the lock).
+	void Take(NetnsPort& entry)
+	{
+		if (count == capacity) {
+			file_descriptor** larger = (file_descriptor**)malloc(
+				sizeof(file_descriptor*) * capacity * 2);
+			if (larger == NULL)
+				put_fd(entry.user);
+			else {
+				memcpy(larger, items, sizeof(file_descriptor*) * count);
+				if (items != stack)
+					free(items);
+				items = larger;
+				capacity *= 2;
+			}
+		}
+		if (count < capacity && entry.user != NULL)
+			items[count++] = entry.user;
+		entry.user = NULL;
+		atomic_add(&sNetnsPortCount, -1);
+	}
+};
+
+
+static void
+netns_ports_collect_locked(NetnsDropList& drops)
+{
+	for (int i = 0; i < sNetnsPortHigh; i++) {
+		NetnsPort& entry = sNetnsPorts[i];
+		if (entry.user != NULL && atomic_get(&entry.user->open_count) <= 0)
+			drops.Take(entry);
+	}
+}
+
+
+//! The socket type (SO_TYPE) of \a fd, read into kernel memory; 0: none
+static int32
+socket_type_of(int fd)
+{
+	int32 type = 0;
+	socklen_t length = sizeof(type);
+	if (socket_getsockopt_kernel(fd, SOL_SOCKET, SO_TYPE, &type, &length)
+			!= B_OK) {
+		return 0;
+	}
+	return type;
+}
+
+
+static uint16
+port_of(const sockaddr_storage& address)
+{
+	return address.ss_family == AF_INET
+		? ((const sockaddr_in&)address).sin_port
+		: ((const sockaddr_in6&)address).sin6_port;
+}
+
+
+/*!	R5: enters the port \a fd is bound to as the calling network
+	namespace's (nothing outside a namespace, for a socket with no port,
+	or of another kind than stream and datagram).
+*/
+static void
+netns_port_register(int fd)
+{
+	if (!renguin_netns_active())
+		return;
+	// PR #108 review, second round: one lookup of \a fd's number (a
+	// sibling thread can give it to another socket at any time): the
+	// description is taken into the kernel's table, and its address, type
+	// and the entry are all of that one description
+	int kernelFD = dup_foreign_fd(team_get_current_team_id(), fd, true);
+	if (kernelFD < 0)
+		return;
+	sockaddr_storage local;
+	memset(&local, 0, sizeof(local));
+	socklen_t length = sizeof(local);
+	int32 type = 0;
+	socklen_t typeLength = sizeof(type);
+	file_descriptor* descriptor = NULL;
+	if (socket_getsockname_kernel_fd(kernelFD, (sockaddr*)&local,
+			&length) == B_OK
+		&& (local.ss_family == AF_INET || local.ss_family == AF_INET6)
+		&& port_of(local) != 0
+		&& socket_getsockopt_kernel_fd(kernelFD, SOL_SOCKET, SO_TYPE, &type,
+			&typeLength) == B_OK
+		&& (type == SOCK_STREAM || type == SOCK_DGRAM)) {
+		descriptor = get_fd(get_current_io_context(true), kernelFD);
+	}
+	_kern_close(kernelFD);
+	if (descriptor == NULL)
+		return;
+	const uint32 namespaceInode = renguin_netns_inode();
+	NetnsDropList drops;
+		// (before the locker: dropped after it unlocks)
+	MutexLocker locker(sNetnsPortLock);
+	netns_ports_collect_locked(drops);
+	NetnsPort* free = NULL;
+	int32 ours = 0;
+	for (int i = 0; i < sNetnsPortHigh; i++) {
+		NetnsPort& entry = sNetnsPorts[i];
+		if (entry.user != NULL && entry.namespaceInode == namespaceInode)
+			ours++;
+		if (entry.user == descriptor) {
+			// bound already (a second bind fails; nothing changes)
+			put_fd(descriptor);
+			return;
+		}
+		if (entry.user == NULL && free == NULL)
+			free = &entry;
+	}
+	if (free == NULL && sNetnsPortHigh < kMaxNetnsPorts)
+		free = &sNetnsPorts[sNetnsPortHigh++];
+	if (free == NULL || ours >= kMaxNetnsPortsPerNamespace) {
+		put_fd(descriptor);
+		static int32 sLogged = 0;
+		if (atomic_add(&sLogged, 1) == 0) {
+			dprintf("renguin: the table of network namespace ports is "
+				"full (%d, %d per namespace); a port is not entered\n",
+				kMaxNetnsPorts, kMaxNetnsPortsPerNamespace);
+		}
+		return;
+	}
+	free->user = descriptor;
+	free->namespaceInode = namespaceInode;
+	free->family = local.ss_family;
+	free->type = type;
+	free->port = port_of(local);
+	atomic_add(&sNetnsPortCount, 1);
+}
+
+
+/*!	PR #108 review: a network namespace that ends takes its ports with it
+	(simplens.cpp), so that a namespace later given its inode number finds
+	none of them.
+*/
+void
+renguin_netns_ports_purge(uint32 namespaceInode)
+{
+	NetnsDropList drops;
+		// (before the locker: dropped after it unlocks)
+	MutexLocker locker(sNetnsPortLock);
+	for (int i = 0; i < sNetnsPortHigh; i++) {
+		NetnsPort& entry = sNetnsPorts[i];
+		if (entry.user != NULL && entry.namespaceInode == namespaceInode)
+			drops.Take(entry);
+	}
+}
+
+
+/*!	R5: whether the loopback destination \a destination may be reached by
+	\a fd's kind of socket from the calling team's network namespace (0),
+	or not (ECONNREFUSED). Destinations off loopback are not this rule's
+	(netns_filter() made them ENETUNREACH inside a namespace).
+*/
+static int64
+netns_loopback_check(int fd, const sockaddr_storage& destination)
+{
+	if (destination.ss_family != AF_INET && destination.ss_family != AF_INET6)
+		return 0;
+	if (!is_loopback(destination) && !is_unspecified(destination))
+		return 0;
+	const bool inNamespace = renguin_netns_active();
+	if (!inNamespace && atomic_get(&sNetnsPortCount) == 0)
+		return 0;
+	const uint16 port = port_of(destination);
+	const int32 type = socket_type_of(fd);
+	const uint32 namespaceInode = inNamespace ? renguin_netns_inode() : 0;
+	bool ours = false, aNamespaces = false;
+	{
+		MutexLocker locker(sNetnsPortLock);
+		for (int i = 0; i < sNetnsPortHigh; i++) {
+			const NetnsPort& entry = sNetnsPorts[i];
+			// a closed socket's entry (collected at the next register)
+			if (entry.user != NULL
+				&& atomic_get(&entry.user->open_count) <= 0) {
+				continue;
+			}
+			// PR #108 review, HIGH 1: Haiku's stack keeps a port space per
+			// family (prepare_mapped() made a v4-mapped destination AF_INET)
+			if (entry.user == NULL || entry.port != port || entry.type != type
+				|| entry.family != destination.ss_family) {
+				continue;
+			}
+			aNamespaces = true;
+			if (inNamespace && entry.namespaceInode == namespaceInode)
+				ours = true;
+		}
+	}
+	if (inNamespace)
+		return ours ? 0 : -LX_ECONNREFUSED;
+	return aNamespaces ? -LX_ECONNREFUSED : 0;
+}
+
+
 /*!	R4 PR B review, finding 1: in a network namespace, an IPv4 or IPv6
 	socket that has no local address yet (unspecified, port 0) is bound to
 	loopback port 0 before listen(), connect(), sendto() and sendmsg(): the
@@ -2356,6 +2720,8 @@ netns_bind_unbound(int fd)
 	}
 	status_t status = socket_bind_kernel(fd, (sockaddr*)&loopback,
 		loopback.ss_len);
+	if (status == B_OK)
+		netns_port_register(fd);		// R5
 	// EINVAL: bound in between by another thread; that bind was filtered
 	return status == B_OK || status == B_BAD_VALUE ? 0 : renguin_encode(status);
 }
@@ -2376,7 +2742,7 @@ renguin_sys_bind(int fd, uint64 address, uint64 length)
 			result = -LX_EINVAL;
 		else {
 			netlink->portID = local.nl_pid != 0 ? local.nl_pid
-				: (uint32)thread_get_current_thread()->team->id;
+				: (uint32)renguin_netlink_own_port();
 			if (netlink->protocol == LX_NETLINK_KOBJECT_UEVENT)
 				netlink->groups = local.nl_groups;
 		}
@@ -2403,6 +2769,8 @@ renguin_sys_bind(int fd, uint64 address, uint64 length)
 		// R4 PR B review, finding 2: the checked address from kernel
 		// memory, never through the user stack
 		bindStatus = socket_bind_kernel(fd, (sockaddr*)&haiku, haikuLength);
+		if (bindStatus == B_OK)
+			netns_port_register(fd);		// R5
 	} else {
 		renguin_scratch scratch;
 		renguin_scratch_init(&scratch);
@@ -2469,6 +2837,10 @@ renguin_sys_connect(int fd, uint64 address, uint64 length)
 	if (result != 0)
 		return result;
 	result = prepare_mapped(fd, haiku, haikuLength);
+	if (result != 0)
+		return result;
+	// R5: loopback ports are the network namespace's own
+	result = netns_loopback_check(fd, haiku);
 	if (result != 0)
 		return result;
 	renguin_scratch scratch;
@@ -2953,7 +3325,7 @@ do_sendmsg(int fd, const linux_msghdr& message, uint64 flags,
 			else {
 				if (netlink->portID == 0) {
 					netlink->portID
-						= thread_get_current_thread()->team->id;
+						= renguin_netlink_own_port();
 				}
 				netlink_handle(netlink, buffer, length);
 				result = length;
@@ -2983,6 +3355,10 @@ do_sendmsg(int fd, const linux_msghdr& message, uint64 flags,
 		if (result != 0)
 			return result;
 		result = prepare_mapped(fd, address, addressLength);
+		if (result != 0)
+			return result;
+		// R5: loopback ports are the network namespace's own
+		result = netns_loopback_check(fd, address);
 		if (result != 0)
 			return result;
 		userAddress = renguin_scratch_put(&scratch, &address, addressLength);
@@ -3249,6 +3625,10 @@ renguin_sys_sendto(int fd, uint64 buffer, uint64 length, uint64 flags,
 	if (result != 0)
 		return result;
 	result = prepare_mapped(fd, haiku, haikuLength);
+	if (result != 0)
+		return result;
+	// R5: loopback ports are the network namespace's own
+	result = netns_loopback_check(fd, haiku);
 	if (result != 0)
 		return result;
 	if (renguin_netns_active()) {

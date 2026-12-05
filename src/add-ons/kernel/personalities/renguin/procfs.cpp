@@ -161,12 +161,17 @@ static const char* const kSysTree[] = {
 	"kernel/", "kernel/osrelease", "kernel/ostype", "kernel/hostname",
 	"kernel/domainname",
 	"kernel/version", "kernel/pid_max", "kernel/threads-max",
-	"kernel/ngroups_max", "kernel/cap_last_cap", "kernel/random/",
+	"kernel/ngroups_max", "kernel/cap_last_cap", "kernel/overflowuid",
+	"kernel/overflowgid", "kernel/random/",
 	"kernel/random/uuid", "kernel/random/boot_id",
 	"kernel/random/entropy_avail", "kernel/yama/", "kernel/yama/ptrace_scope",
 	"vm/", "vm/overcommit_memory",
 	"vm/max_map_count", "fs/", "fs/file-max", "fs/nr_open", "fs/inotify/",
-	"fs/inotify/max_user_watches", "fs/inotify/max_queued_events", NULL
+	"fs/inotify/max_user_watches", "fs/inotify/max_queued_events",
+	"user/", "user/max_user_namespaces", "user/max_mnt_namespaces",
+	"user/max_pid_namespaces", "user/max_net_namespaces",
+	"user/max_uts_namespaces", "user/max_ipc_namespaces",
+	"user/max_cgroup_namespaces", NULL
 };
 
 
@@ -797,6 +802,14 @@ describe_fd(team_id pid, int fd, char* path, size_t size)
 	if (pid == thread_get_current_thread()->team->id) {
 		if (content_names(fd, path, size, NULL, 0))
 			return;
+		// R5: a generated directory (/proc, /sys) inside a mount namespace:
+		// its path there (bubblewrap finds its binds by this name)
+		char procPath[kMaxProcPath];
+		if (renguin_ns_active()
+			&& proc_dir_for_fd(fd, procPath, sizeof(procPath))
+			&& renguin_ns_proc_path(procPath, path, size) == B_OK) {
+			return;
+		}
 		status = vfs_read_stat(fd, NULL, false, &st, false);
 	} else {
 		uint32 cookie = 0;
@@ -823,6 +836,12 @@ describe_fd(team_id pid, int fd, char* path, size_t size)
 			if (status == B_OK)
 				return;
 		}
+	}
+	// R5: a file opened with O_PATH inside a mount namespace: the path the
+	// open() resolved (renguin_install_kernel_fd_marked())
+	if (!S_ISDIR(st.st_mode) && pid == thread_get_current_thread()->team->id
+		&& renguin_ns_active() && renguin_ns_fd_path(fd, path, size)) {
+		return;
 	}
 	if (S_ISDIR(st.st_mode)
 		&& vfs_entry_ref_to_path(st.st_dev, st.st_ino, NULL, false, path,
@@ -1654,6 +1673,19 @@ generate_sys(proc_buffer& out, const char* name)
 		out.Printf("65536\n");
 	else if (strcmp(name, "kernel/cap_last_cap") == 0)
 		out.Printf("40\n");
+	else if (strcmp(name, "kernel/overflowuid") == 0
+		|| strcmp(name, "kernel/overflowgid") == 0) {
+		// R5: the ID unmapped IDs show as in a user namespace (Linux's
+		// default; bubblewrap reads both before it makes one)
+		out.Printf("65534\n");
+	} else if (strcmp(name, "user/max_user_namespaces") == 0) {
+		// R5: the caller's user namespace's (userns.cpp)
+		out.Printf("%" B_PRId32 "\n", renguin_userns_max_namespaces());
+	} else if (strncmp(name, "user/max_", 9) == 0) {
+		// R5: the system-wide limit of each other namespace kind
+		// (pidns.cpp, mountns.cpp, simplens.cpp: 16384 each)
+		out.Printf("16384\n");
+	}
 	else if (strcmp(name, "kernel/random/uuid") == 0) {
 		char uuid[37];
 		random_uuid(uuid);
@@ -2699,9 +2731,12 @@ fill_stat(const proc_node& node, struct stat* st)
 			break;
 		default:
 			st->st_mode = S_IFREG
-				| (node.kind == KIND_PID_FILE
+				| ((node.kind == KIND_PID_FILE
 					&& (strcmp(node.name, "oom_score_adj") == 0
-						|| is_userns_file(node.name)) ? 0644 : 0444);
+						|| is_userns_file(node.name)))
+					|| (node.kind == KIND_SYS
+						&& strcmp(node.name, "user/max_user_namespaces")
+							== 0) ? 0644 : 0444);
 			st->st_nlink = 1;
 			break;
 	}
@@ -2762,17 +2797,68 @@ leads_out(const proc_node& node)
 */
 status_t
 renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode,
-	uint32* _mountFlags, bool* _exact)
+	uint32* _mountFlags, bool* _exact, int32* _recordedMount,
+	char* recordedPath, size_t recordedPathSize)
 {
 	*_mountFlags = 0;
 	*_exact = false;
+	if (_recordedMount != NULL)
+		*_recordedMount = -1;
+	if (recordedPath != NULL && recordedPathSize > 0)
+		recordedPath[0] = '\0';
 	proc_node node;
 	if (!lookup(procPath, false, &node))
 		return B_BAD_TYPE;
-	if (node.type != PROC_LINK || !leads_out(node))
+	if (node.type != PROC_LINK
+		|| (!leads_out(node) && node.kind != KIND_PID_FD)) {
 		return B_BAD_TYPE;
+	}
 	if (node.pid != thread_get_current_thread()->team->id)
 		return B_PERMISSION_DENIED;
+	if (node.kind == KIND_PID_FD) {
+		// R5: /proc/self/fd/<n> of a file or directory leads to it, by
+		// vnode (bubblewrap 0.12 mounts through these links); a generated
+		// directory is renguin_proc_fd_generated()'s, anything else
+		// (sockets, pipes) procfs's
+		char generated[kMaxProcPath];
+		if (proc_dir_for_fd(node.fd, generated, sizeof(generated)))
+			return B_BAD_TYPE;
+		// PR #108 review, third round: the vnode, the flags and the record
+		// all of one open file description (a sibling thread can dup2()
+		// another onto the number between two lookups of it)
+		int pinned = renguin_pin_fd(node.fd);
+		if (pinned < 0)
+			return B_BAD_TYPE;
+		file_descriptor* descriptor = get_fd(get_current_io_context(true),
+			pinned);
+		bool ours = descriptor != NULL && (descriptor->ops == &sDirOps
+			|| descriptor->ops == &sContentOps);
+		if (descriptor != NULL)
+			put_fd(descriptor);
+		struct vnode* vnode;
+		if (descriptor == NULL || ours
+			|| vfs_get_vnode_from_path_fd(pinned, true, &vnode) != B_OK) {
+			_kern_close(pinned);
+			return B_BAD_TYPE;
+		}
+		*_vnode = vnode;
+		// the flags of the mount it was opened through, when the
+		// namespace's walk opened it (renguin_install_kernel_fd_marked())
+		uint32 mountFlags = renguin_fd_mount_flags(pinned, true);
+		if ((mountFlags & RENGUIN_MNT_KNOWN) != 0) {
+			*_mountFlags = mountFlags & ~(uint32)RENGUIN_MNT_KNOWN;
+			*_exact = true;
+		}
+		if (_recordedMount != NULL)
+			*_recordedMount = renguin_ns_fd_mount(pinned, true);
+		if (recordedPath != NULL && recordedPathSize > 0
+			&& !renguin_ns_fd_path(pinned, recordedPath, recordedPathSize,
+				true)) {
+			recordedPath[0] = '\0';
+		}
+		_kern_close(pinned);
+		return B_OK;
+	}
 	renguin_team* data = renguin_current_team();
 	switch (node.kind) {
 		case KIND_PID_EXE:
@@ -2788,6 +2874,37 @@ renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode,
 		default:
 			return renguin_ns_root_vnode(_vnode);
 	}
+}
+
+
+//! R5: the descriptor \a procPath (/proc/<pid>/fd/<n>) names, if the
+//! calling team's own; -1 otherwise
+int
+renguin_proc_fd_of(const char* procPath)
+{
+	proc_node node;
+	if (!lookup(procPath, false, &node) || node.type != PROC_LINK
+		|| node.kind != KIND_PID_FD
+		|| node.pid != thread_get_current_thread()->team->id) {
+		return -1;
+	}
+	return node.fd;
+}
+
+
+/*!	R5: whether \a procPath is the calling team's own /proc/<pid>/fd/<n> of a
+	generated directory (one of /proc or /sys); its path in \a generated
+*/
+bool
+renguin_proc_fd_generated(const char* procPath, char* generated, size_t size)
+{
+	proc_node node;
+	if (!lookup(procPath, false, &node) || node.type != PROC_LINK
+		|| node.kind != KIND_PID_FD
+		|| node.pid != thread_get_current_thread()->team->id) {
+		return false;
+	}
+	return proc_dir_for_fd(node.fd, generated, size);
 }
 
 
@@ -2929,35 +3046,54 @@ renguin_proc_open(const char* procPath, uint64 flags)
 				return renguin_proc_open(reopen, flags);
 			}
 			int fd = ENXIO;
+			// PR #108 review, third round: the flags, the check and the
+			// reopen all of one open file description (a sibling thread
+			// can dup2() another onto the number between two lookups)
+			int pinned = renguin_pin_fd(node.fd);
+			if (pinned < 0)
+				return renguin_encode(pinned);
 			// R3a: the reopened file is still under the mount it was
 			// opened through: a read-only one refuses writing (Linux walks
 			// the magic link to the same mount), and the new descriptor
 			// keeps its flags
-			uint32 mountFlags = renguin_fd_mount_flags(node.fd);
+			uint32 mountFlags = renguin_fd_mount_flags(pinned, true);
 			if ((mountFlags & RENGUIN_MNT_RDONLY) != 0
 				&& (access != LX_O_RDONLY || (flags & LX_O_TRUNC) != 0)) {
 				struct stat st;
-				if (vfs_read_stat(node.fd, NULL, false, &st, false) == B_OK
+				if (vfs_read_stat(pinned, NULL, false, &st, true) == B_OK
 					&& (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)
 						|| S_ISLNK(st.st_mode))) {
+					_kern_close(pinned);
 					return -LX_EROFS;
 				}
 			}
-			if (!renguin_proc_is_dir_fd(node.fd)) {
+			file_descriptor* descriptor = get_fd(
+				get_current_io_context(true), pinned);
+			bool procDir = descriptor != NULL && descriptor->ops == &sDirOps;
+			if (descriptor != NULL)
+				put_fd(descriptor);
+			if (!procDir) {
 				int mode = (int)access
 					| (closeOnExec ? O_CLOEXEC : 0)
 					| ((flags & LX_O_TRUNC) != 0 ? O_TRUNC : 0)
 					| ((flags & LX_O_APPEND) != 0 ? O_APPEND : 0)
 					| ((flags & LX_O_NONBLOCK) != 0 ? O_NONBLOCK : 0);
-				fd = vfs_reopen_fd(node.fd, mode, false);
-				if (fd >= 0)
-					renguin_mark_fd(fd, mountFlags);
+				// PR #108 review, second round: the new descriptor is a
+				// kernel one, marked before it is published in the team's
+				// table (a sibling thread could otherwise give its number to
+				// another open in between)
+				int kernelFD = vfs_reopen_fd(pinned, mode, true);
+				fd = kernelFD >= 0 ? renguin_install_kernel_fd_marked(
+						kernelFD, closeOnExec, mountFlags, false, NULL, -1)
+					: kernelFD;
 			}
 			if (fd == ENXIO) {
-				fd = _user_dup(node.fd);
-				if (fd >= 0 && closeOnExec)
-					_user_fcntl(fd, F_SETFD, FD_CLOEXEC);
+				// a duplicate of the same description (no new rights)
+				fd = renguin_install_kernel_fd(pinned, closeOnExec);
+				pinned = -1;		// closed by renguin_install_kernel_fd()
 			}
+			if (pinned >= 0)
+				_kern_close(pinned);
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
 		if (leads_out(node) && renguin_ns_active()) {
@@ -2968,11 +3104,13 @@ renguin_proc_open(const char* procPath, uint64 flags)
 			int64 result = ns_link_object(procPath, &object, &mountFlags);
 			if (result != 0)
 				return result;
-			int fd = vfs_open_vnode_any(object,
-				O_RDONLY | (closeOnExec ? O_CLOEXEC : 0), false);
+			// PR #108 review, second round: marked before it is published
+			int kernelFD = vfs_open_vnode_any(object,
+				O_RDONLY | (closeOnExec ? O_CLOEXEC : 0), true);
 			vfs_put_vnode(object);
-			if (fd >= 0)
-				renguin_mark_fd(fd, mountFlags);
+			int fd = kernelFD >= 0 ? renguin_install_kernel_fd_marked(kernelFD,
+					closeOnExec, mountFlags, false, NULL, -1)
+				: kernelFD;
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
 		if (leads_out(node)) {
@@ -3029,6 +3167,11 @@ renguin_proc_open(const char* procPath, uint64 flags)
 	if (node.kind == KIND_PID_FILE && is_userns_file(node.name)) {
 		return renguin_userns_proc_open(node.pid, node.name, flags, &st,
 			node.path);
+	}
+	if (node.kind == KIND_SYS
+		&& strcmp(node.name, "user/max_user_namespaces") == 0) {
+		// R5: writable (bubblewrap's --disable-userns)
+		return renguin_userns_max_open(flags, &st, node.path);
 	}
 	// R6: another team's fdinfo, behind the ptrace read check (Linux's
 	// proc_fdinfo_access_allowed())
@@ -3103,7 +3246,9 @@ renguin_proc_access(const char* procPath, int mode, bool followLeaf)
 				|| strcmp(node.name, "mem") == 0
 				|| is_userns_file(node.name)))
 			|| (node.kind == KIND_TASK_FILE
-				&& strcmp(node.name, "mem") == 0))) {
+				&& strcmp(node.name, "mem") == 0)
+			|| (node.kind == KIND_SYS
+				&& strcmp(node.name, "user/max_user_namespaces") == 0))) {
 		return -LX_EACCES;
 	}
 	if ((mode & 1) != 0 && node.type != PROC_DIR)

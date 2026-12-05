@@ -1285,10 +1285,23 @@ run_chromium_check()
 	                            first is still there (the first shim, PR 36,
 	                            removed it and left a link in its place)
 	  flatpak.switch_off        off again: the shim is gone
+	R5 (batch 17): the checks above run with the setting "flatpak_sandbox"
+	off (the shim); with it on, the default, Alpine's bubblewrap is
+	/usr/bin/bwrap and runs Flatpak's programs sandboxed:
+	  flatpak.real_bwrap        /usr/bin/bwrap is not the shim and says
+	                            "bubblewrap 0."
+	  flatpak.real_bwrap_runs   the shim's command under the real
+	                            --unshare-all sandbox (own root, /proc,
+	                            /dev, a tmpfs)
+	  flatpak.ostree_install, flatpak.ostree_app (below) under it
+	  flatpak.sandboxed_app     the test application cannot read a file
+	                            in the home without a permission, and can
+	                            with --filesystem=home
 	While the switch is on, the test application from the Flatpak layer
 	(root/build-flatpak-root.sh: Alpine's flatpak and ostree, and a local
 	OSTree repository built on the build host) is installed with the
-	root's flatpak and run through the shim (run_flatpak_ostree_checks()).
+	root's flatpak and run through it (run_flatpak_ostree_checks(); R5:
+	through Alpine's bwrap).
 */
 //! Whether \a path exists and contains \a text (no grep on minimum images).
 static bool
@@ -1396,6 +1409,31 @@ run_flatpak_ostree_checks()
 			&& output.find("run-status=0") != std::string::npos,
 		"%s%s", noRootBoot ? "" : "the Linux root has a /boot; ",
 		last_line(output, 480).c_str());
+	// R5: the sandbox. A file in the home is not the application's without
+	// a permission for it (Flatpak binds only ~/.var/app/<id> of the home),
+	// and is with --filesystem=home.
+	const char* kSecret = "/boot/home/renga-flatpak-secret.txt";
+	run(std::string("echo renga-secret-text > ") + kSecret);
+	std::string denied = run(prefix
+		+ "flatpak --user run --no-session-bus --no-a11y-bus "
+		"--no-documents-portal --command=sh org.renga.Hello -c "
+		"\"cat " + kSecret + "; echo inner-status=\\$?\"; "
+		"echo run-status=$?' 2>&1");
+	std::string allowed = run(prefix
+		+ "flatpak --user run --no-session-bus --no-a11y-bus "
+		"--no-documents-portal --filesystem=home --command=sh "
+		"org.renga.Hello -c \"cat " + kSecret + "; echo inner-status="
+		"\\$?\"; echo run-status=$?' 2>&1");
+	run(std::string("rm -f ") + kSecret);
+	report("flatpak.sandboxed_app",
+		denied.find("renga-secret-text") == std::string::npos
+			&& denied.find("inner-status=0") == std::string::npos
+			&& denied.find("inner-status=") != std::string::npos
+			&& allowed.find("renga-secret-text") != std::string::npos
+			&& allowed.find("inner-status=0") != std::string::npos,
+		"no permission: %s; --filesystem=home: %s",
+		last_line(denied, 240).c_str(), last_line(allowed, 240).c_str());
+
 	// and the per-application directory "flatpak run" made in the home
 	run("rm -rf " + userDir + " /boot/home/.var/app/org.renga.Hello");
 }
@@ -1451,7 +1489,9 @@ run_flatpak_checks()
 	mkdir(dir.c_str(), 0755);
 	FILE* file = fopen(path.c_str(), "w");
 	if (file != NULL) {
-		fprintf(file, "%s\nflatpak true\n", previous.c_str());
+		// first the shim (R5: the sandbox off)
+		fprintf(file, "%s\nflatpak true\nflatpak_sandbox false\n",
+			previous.c_str());
 		fclose(file);
 	}
 	run("/boot/system/bin/linux --ensure-flatpak 2>&1");
@@ -1472,6 +1512,32 @@ run_flatpak_checks()
 		"%s", one_line(output).c_str());
 
 	run_flatpak_nested_check();
+
+	// R5: the sandbox (the default): Alpine's bubblewrap
+	file = fopen(path.c_str(), "w");
+	if (file != NULL) {
+		fprintf(file, "%s\nflatpak true\n", previous.c_str());
+		fclose(file);
+	}
+	run("/boot/system/bin/linux --ensure-flatpak 2>&1");
+	std::string version = run("cd /tmp && timeout 60 /bin/linux /bin/sh -c "
+		"'bwrap --version' 2>&1");
+	report("flatpak.real_bwrap", !file_has(bwrapPath, "bwrap for Renguin")
+			&& version.find("bubblewrap 0.") != std::string::npos,
+		"/usr/bin/bwrap %s: %s", file_has(bwrapPath, "bwrap for Renguin")
+			? "is the shim" : "is not the shim", one_line(version).c_str());
+	output = run("cd /tmp && timeout 60 /bin/linux /bin/sh -c '"
+		"bwrap --ro-bind /bin /usr/bin --ro-bind /lib /lib --symlink usr/bin "
+		"/bin --tmpfs /work --proc /proc --dev /dev --setenv RG_FLATPAK inside "
+		"--chdir /work --unshare-all --die-with-parent -- /bin/sh -c "
+		"\"echo env=\\$RG_FLATPAK; pwd; [ -d /work ] && [ -e /usr/bin/sh ] "
+		"&& [ ! -e /etc/apk ] && [ -d /proc/self ] && echo own-root\"' "
+		"2>&1");
+	report("flatpak.real_bwrap_runs",
+		output.find("env=inside") != std::string::npos
+			&& output.find("/work") != std::string::npos
+			&& output.find("own-root") != std::string::npos,
+		"%s", one_line(output).c_str());
 	run_flatpak_ostree_checks();
 
 	file = fopen(path.c_str(), "w");

@@ -133,6 +133,11 @@ status_t	vfs_native_proc_open(const char* path, int openMode,
 				// handled (result in *_fd), B_ENTRY_NOT_FOUND if not
 /* Renga (batch 17, R3a): vnode-level calls for Renguin's mount namespaces */
 int			vfs_open_vnode_any(struct vnode* vnode, int openMode, bool kernel);
+int			vfs_open_vnode_path(struct vnode* vnode, int openMode, bool kernel);
+status_t	vfs_get_vnode_from_path_fd(int fd, bool kernel,
+				struct vnode** _vnode);
+				// Renga (PR #108 review): a path descriptor's vnode too
+				// Renga (R5): Linux's O_PATH (a descriptor that does not open)
 status_t	vfs_read_symlink_vnode(struct vnode* vnode, char* buffer,
 				size_t* _bufferSize);
 status_t	vfs_access_vnode(struct vnode* vnode, int mode);
@@ -140,6 +145,8 @@ status_t	vfs_write_stat_vnode(struct vnode* vnode, const struct stat* stat,
 				int statMask);
 status_t	vfs_set_root_vnode(struct vnode* vnode);
 status_t	vfs_set_cwd_vnode(struct vnode* vnode);
+status_t	vfs_setcwd_kernel_fd(int kernelFD);
+				/* Renga: fchdir() of a kernel descriptor for the team */
 status_t	vfs_replace_team_dirs(team_id team, struct vnode* from,
 				struct vnode* to, bool* _cwdMoved);
 				/* Renga (R3b): pivot_root()'s chroot_fs_refs() */
@@ -333,6 +340,11 @@ status_t	socket_getsockname_kernel(int socket, struct sockaddr *address,
 				socklen_t *_addressLength);
 status_t	socket_getsockopt_kernel(int socket, int level, int option,
 				void *value, socklen_t *_length);
+status_t	socket_getsockname_kernel_fd(int socket,
+				struct sockaddr *address, socklen_t *_addressLength);
+status_t	socket_getsockopt_kernel_fd(int socket, int level, int option,
+				void *value, socklen_t *_length);
+				// Renga: the same, of a kernel descriptor
 status_t	_user_getsockopt(int socket, int level, int option, void *value,
 				socklen_t *_length);
 status_t	_user_setsockopt(int socket, int level, int option,
