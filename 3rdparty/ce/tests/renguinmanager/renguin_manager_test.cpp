@@ -102,6 +102,60 @@ run(const char* command, int* _status = NULL)
 }
 
 
+/*!	The "not-confined" lines of \a output, each as its mark's first two
+	fields ("<reason>\t<grant>" for a file system grant, the code alone
+	for the others), one per line
+*/
+static BString
+first_fields(const BString& output)
+{
+	BString result;
+	int32 start = 0;
+	while (start < output.Length()) {
+		int32 end = output.FindFirst('\n', start);
+		if (end < 0)
+			end = output.Length();
+		BString line;
+		output.CopyInto(line, start, end - start);
+		start = end + 1;
+		if (!line.StartsWith("not-confined\t"))
+			continue;
+		line.Remove(0, 13);
+		int32 tab = line.FindFirst('\t');
+		if (tab >= 0) {
+			int32 second = line.FindFirst('\t', tab + 1);
+			if (second >= 0)
+				line.Truncate(second);
+		}
+		result << line << "\n";
+	}
+	return result;
+}
+
+
+//! The mark (without "not-confined\t") of the grant \a grant in \a output
+static BString
+mark_line(const BString& output, const char* grant)
+{
+	BString wanted("\t");
+	wanted << grant << "\t";
+	int32 start = 0;
+	while (start < output.Length()) {
+		int32 end = output.FindFirst('\n', start);
+		if (end < 0)
+			end = output.Length();
+		BString line;
+		output.CopyInto(line, start, end - start);
+		start = end + 1;
+		if (line.StartsWith("not-confined\t") && line.FindFirst(wanted) > 0) {
+			line.Remove(0, 13);
+			return line;
+		}
+	}
+	return BString();
+}
+
+
 //! The value of the --status line \a name in \a output
 static BString
 status_line(const BString& output, const char* name)
@@ -145,49 +199,91 @@ run_flatpak_checks()
 	const char* kManager = "/boot/system/apps/RenguinManager --flatpak";
 	const char* kRoot = "/boot/system/non-packaged/compat/linux";
 
-	// the permissions marked "not confined" (security model: what
-	// reaches Renga's own servers or settings, or the host's loopback):
-	// review of PR #116, findings 1, 2 and 9. A right taken away ("!x11",
-	// "!host") is not marked; ":ro" is kept in the mark.
-	BString marked = run(BString("printf '[Context]\\n"
+	// the permissions marked "not confined": review of PR #116. Round 3:
+	// a file system grant is confined only inside the safe folders
+	// (xdg-download, -documents, -music, -pictures, -videos, -desktop,
+	// -templates, -public-share, their subfolders) or the application's own
+	// ~/.var/app/<id>, after its links are followed; every other one is
+	// marked, with a reason (fails closed). A grant's mark is
+	// "<reason>\t<grant>\t<where it leads>\t<rw|ro>"; the first two fields
+	// are compared (where it leads depends on the image's links). A right
+	// taken away ("!x11", "!home") is not marked.
+	BString marked = first_fields(run(BString("printf '[Context]\\n"
 		"shared=network;ipc;\\nsockets=wayland;!x11;pulseaudio;\\n"
 		"devices=all;input;\\nfilesystems=home;!host;/tmp;"
-		"xdg-run/pipewire-0;~/config/settings:ro;xdg-download;/boot/home/x;"
+		"xdg-run/pipewire-0;~/config/settings:ro;/boot/home/x;"
 		"host-etc;\\n\\n[Session Bus Policy]\\n"
 		"org.freedesktop.Notifications=talk\\n"
 		"org.freedesktop.Flatpak=talk\\n' | ")
-		<< kManager << " not-confined 2>&1", NULL);
+		<< kManager << " not-confined 2>&1", NULL));
 	BString none = run(BString("printf '[Context]\\nshared=ipc;\\n"
-		"filesystems=xdg-download;!home;!xdg-config;\\ndevices=dri;\\n' | ")
+		"filesystems=!home;!xdg-config;\\ndevices=dri;\\n' | ")
 		<< kManager << " not-confined 2>&1", NULL);
-	// review of PR #116, round 2: /var/tmp is a link to the shared /tmp in
-	// the Linux root (resolved, finding A); /var holds it; the cache
-	// (finding B) and the settings of unsandboxed Linux programs: ~/.config
-	// and the shell's dotfiles (finding C; xdg-config was not marked)
-	BString more = run(BString("printf '[Context]\\nfilesystems=/var/tmp;"
+	BString home = first_fields(run(BString("printf '[Context]\\n"
+		"filesystems=home;\\n' | ") << kManager << " not-confined 2>&1",
+		NULL));
+	// round 2: links followed (/var/tmp to the shared /tmp), the cache,
+	// the settings of unsandboxed Linux programs
+	BString moreRaw = run(BString("printf '[Context]\\nfilesystems=/var/tmp;"
 		"/var;xdg-cache;~/.cache/x;xdg-config/git;~/.config;~/.bashrc;"
 		"~/.profile:ro;/boot/home/.zshrc;\\n' | ") << kManager
 		<< " not-confined 2>&1", NULL);
-	BString home = run(BString("printf '[Context]\\nfilesystems=home;\\n' | ")
-		<< kManager << " not-confined 2>&1", NULL);
-	BString markedShown(marked);
-	markedShown.ReplaceAll("\n", "; ");
+	BString more = first_fields(moreRaw);
+	// round 3 (E, F): Haiku's /system and /packages (Renguin's tree falls
+	// through to them), host-root, an unknown grant, xdg-data, /run, the
+	// Linux system's files
+	BString other = first_fields(run(BString("printf '[Context]\\n"
+		"filesystems=/system;/packages/x;host-root;renga-unknown;xdg-data;"
+		"/run;/usr/share/fonts;\\n' | ") << kManager << " not-confined 2>&1",
+		NULL));
+	// the safe folders: unmarked; nested under another writable grant, or
+	// not there yet ("can change": a link can take its place first); out
+	// of them through ".."; the application's own ~/.var/app/<id> (made
+	// here if missing, removed after)
+	bool madeMusic = access("/boot/home/Music", F_OK) != 0;
+	bool madeVar = access("/boot/home/.var/app/org.renga.Hello", F_OK) != 0;
+	run("mkdir -p /boot/home/Music /boot/home/.var/app/org.renga.Hello",
+		NULL);
+	BString safe = first_fields(run(BString("printf '[Context]\\n"
+		"filesystems=xdg-music;xdg-music/sub:ro;xdg-music/..;"
+		"xdg-videos/renga-none;~/.var/app/org.renga.Hello;"
+		"~/.var/app/org.other.App;\\n' | ") << kManager
+		<< " not-confined org.renga.Hello 2>&1", NULL));
+	if (madeMusic)
+		run("rmdir /boot/home/Music", NULL);
+	if (madeVar) {
+		run("rmdir /boot/home/.var/app/org.renga.Hello "
+			"/boot/home/.var/app /boot/home/.var 2>/dev/null", NULL);
+	}
+	// G: the mark says where the grant leads, not only how it is written
+	BString varTmpLine = mark_line(moreRaw, "/var/tmp");
+	bool labelled = !varTmpLine.IsEmpty()
+		&& varTmpLine.FindFirst("\t/var/tmp\t/var/tmp\t") < 0
+		&& varTmpLine.FindFirst("tmp\t/var/tmp\t") == 0;
 	report("flatpak_not_confined",
-		marked == "not-confined\tnetwork\nnot-confined\twayland\n"
-			"not-confined\tpulseaudio\nnot-confined\tdevices\n"
-			"not-confined\tdevices-input\nnot-confined\thome\n"
-			"not-confined\ttmp\nnot-confined\txdg-run\n"
-			"not-confined\thome-config:ro\nnot-confined\tboot\n"
-			"not-confined\thost-etc\nnot-confined\tsession-bus-names\n"
-			"not-confined\tflatpak-spawn\n"
-			&& none.IsEmpty() && home == "not-confined\thome\n"
-			&& more == "not-confined\ttmp\nnot-confined\tvar\n"
-				"not-confined\tcache\nnot-confined\tlinux-settings\n"
-				"not-confined\tlinux-settings:ro\n",
-		"marked [%s], with none of them [%s], home [%s], more [%s]",
-		markedShown.String(), none.String(),
-		BString(home).Trim().String(),
-		BString(more).ReplaceAll("\n", "; ").String());
+		marked == "network\nwayland\npulseaudio\ndevices\ndevices-input\n"
+			"home\thome\ntmp\t/tmp\nxdg-run\txdg-run/pipewire-0\n"
+			"home-config\t~/config/settings\nhome\t/boot/home/x\n"
+			"host-etc\thost-etc\nsession-bus-names\nflatpak-spawn\n"
+			&& none.IsEmpty() && home == "home\thome\n"
+			&& more == "tmp\t/var/tmp\nvar\t/var\ncache\txdg-cache\n"
+				"cache\t~/.cache/x\nlinux-settings\txdg-config/git\n"
+				"linux-settings\t~/.config\nlinux-settings\t~/.bashrc\n"
+				"linux-settings\t~/.profile\nlinux-settings\t/boot/home/.zshrc\n"
+			&& other == "system\t/system\nsystem\t/packages/x\n"
+				"host-root\thost-root\nother\trenga-unknown\ndata\txdg-data\n"
+				"run\t/run\nlinux-system\t/usr/share/fonts\n"
+			&& safe == "may-change\txdg-music/sub\nhome\txdg-music/..\n"
+				"may-change\txdg-videos/renga-none\n"
+				"home\t~/.var/app/org.other.App\n"
+			&& labelled,
+		"marked [%s], none [%s], home [%s], more [%s], other [%s], safe [%s], "
+		"/var/tmp [%s]", BString(marked).ReplaceAll("\n", "; ").String(),
+		none.String(), BString(home).ReplaceAll("\n", "; ").String(),
+		BString(more).ReplaceAll("\n", "; ").String(),
+		BString(other).ReplaceAll("\n", "; ").String(),
+		BString(safe).ReplaceAll("\n", "; ").String(),
+		BString(varTmpLine).ReplaceAll("\t", " | ").String());
 
 	BString repo = BString(kRoot) << "/opt/renguin-data/flatpak/repo/summary";
 	if (access((BString(kRoot) << "/usr/bin/flatpak").String(), X_OK) != 0
