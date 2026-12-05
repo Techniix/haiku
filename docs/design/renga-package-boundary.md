@@ -4,11 +4,16 @@
 - **Merged:**
   - PRs 1-5: #81, #91, #93, #94, #95;
   - PR 6: the deferred items, SoftwareUpdater and drop-in tests, docs.
-- **Open: the build-VM HaikuPorter check (section 7, "Real HaikuPorter").** It is not run. The build
-  VM still boots an image from before M-4 (Renga c86a9e6e, hrev60381+519), whose pkgman has no
-  boundary. Running the check means preparing the VM with a current renga-raw image
-  (`renga-buildvm prepare`), which replaces its system disk, and that is the maintainer's
-  decision.
+- **Done: the build-VM HaikuPorter check (section 7, "Real HaikuPorter"),** 2026-12-05, QEMU Tested
+  (build VM). The VM was prepared with image 2026.12.05-batch17 (Renga 4ff4f4dd32, hrev60381+1072),
+  with the old system disk kept. HaikuPorter 1.5.3 ran `--get-dependencies` for a temporary recipe:
+  - **Method: an equivalent crossing.** No HaikuPorts binary is newer than a Renga build (Renga
+    revisions start at 100), so the literal "higher version" case cannot occur. The recipe instead
+    needed a build only HaikuPorts' package satisfies: `BUILD_REQUIRES` `libsdl2 < 2.32.74`, against
+    Renga's 2.32.74-101 and HaikuPorts' 2.32.10-3.
+  - **Result:** HaikuPorter exited 1 with "kept libsdl2-2.32.74-101 (Renga); HaikuPorts (HaikuPorts)
+    offers libsdl2-2.32.10-3, not taken: --allow-non-renga=libsdl2". libsdl2 stayed 2.32.74-101, and
+    no activation state was made.
 - Originally a design note for batch 17, written before any code.
 
 - **Sources:** maintainer direction M-4 (2026-11-29); decision A-7 (system packages are updated only by
@@ -667,6 +672,8 @@ touches the image's own packages.
 - **Real HaikuPorter.** Once, in the build VM: `haikuporter --get-dependencies` for a recipe that
   needs a higher HaikuPorts version of a Renga package. It must fail and replace nothing. This is
   recorded in the PR as "QEMU Tested (build VM)", not as a harness check.
+  Done 2026-12-05 with an equivalent crossing (a version only HaikuPorts' build satisfies); see the
+  status at the top.
 
 ## 8. Implementation as separate PRs
 
