@@ -2005,7 +2005,7 @@ def supervise(runner_body):
 status, output = supervise("echo CE-INFO running x_test\nkill -SEGV $$\n")
 expect("supervisor: a runner killed by a signal is reported with its crash "
 	"report",
-	status == 1 and "CE-TEST harness.runner_crashed FAIL the runner ended "
+	status == 1 and "CE-TEST harness.supervisor_canary PASS" in output and "CE-TEST harness.runner_crashed FAIL the runner ended "
 		"with signal 11 before CE-HARNESS END" in output
 		and "| fault address 0xdeadbeef" in output
 		and output.rstrip().endswith("CE-HARNESS END"), repr(output[-400:]))
@@ -2041,6 +2041,11 @@ found = runner_crash_checks(["CE-HARNESS START Haiku", killedLine,
 		"before CE-HARNESS END", "CE-HARNESS END"])
 expect("runner crash: the supervisor's report is the one check",
 	len(found) == 1 and "signal 9" in found[0]["detail"], repr(found))
+found = runner_crash_checks(["CE-HARNESS START Haiku",
+	"debug_server: Killing team 116 (/bin/sh "
+		"/boot/system/non-packaged/data/ce-harness/runner.sh)"])
+expect("runner crash: the kill line as the supervisor starts the runner",
+	len(found) == 1 and not found[0]["pass"], repr(found))
 found = runner_crash_checks(["CE-HARNESS START Haiku",
 	"debug_server: Killing team 412 (/boot/system/apps/WebPositive)",
 	"CE-HARNESS END"])
