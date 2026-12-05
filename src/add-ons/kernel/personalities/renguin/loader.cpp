@@ -31,6 +31,7 @@
 
 #include <arch/x86/arch_thread.h>
 #include <arch/x86/64/descriptors.h>
+#include <arch/x86/64/ia32_segments.h>
 #include <arch/x86/arch_cpu.h>
 #include <arch/x86/64/iframe.h>
 #include <image_defs.h>
@@ -1414,6 +1415,10 @@ renguin_enter_userspace(Thread* thread, addr_t entry, addr_t stackPointer)
 		asm volatile("movw %w0, %%ds; movw %w0, %%es"
 			: : "r"(USER_DATA_SELECTOR));
 	}
+	// R13b PR 4: no GDT TLS entries, no LDT, null FS and GS, as a new
+	// program on Linux; the context switch keeps an i386 thread's from now
+	// on (ia32_segments.cpp)
+	x86_ia32_reset_segments(thread, data != NULL && data->ia32);
 	frame.flags = X86_EFLAGS_RESERVED1 | X86_EFLAGS_INTERRUPT;
 	frame.sp = stackPointer;
 	frame.ss = USER_DATA_SELECTOR;

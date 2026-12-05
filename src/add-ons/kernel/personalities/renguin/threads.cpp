@@ -38,6 +38,7 @@
 
 #include <arch/x86/arch_thread.h>
 #include <arch/x86/arch_thread_types.h>
+#include <arch/x86/64/ia32_segments.h>
 #include <arch/x86/64/iframe.h>
 #include <cpu.h>
 #include <kernel.h>
@@ -272,7 +273,17 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 
 	if (newStack != 0 && !IS_USER_ADDRESS((addr_t)newStack))
 		return -LX_EINVAL;
-	if ((flags & LX_CLONE_SETTLS) != 0 && tls != 0
+	// R13b PR 4: an i386 thread's CLONE_SETTLS names a struct user_desc
+	// for one of the new thread's GDT TLS entries (ia32_tls.cpp), read and
+	// checked before anything is created
+	const bool i386Tls = teamData->ia32 && (flags & LX_CLONE_SETTLS) != 0;
+	unsigned tlsSlot = 0;
+	uint64 tlsDescriptor = 0;
+	if (i386Tls) {
+		int64 status = renguin_i386_clone_tls(tls, &tlsSlot, &tlsDescriptor);
+		if (status != 0)
+			return status;
+	} else if ((flags & LX_CLONE_SETTLS) != 0 && tls != 0
 		&& !IS_USER_ADDRESS((addr_t)tls)) {
 		return -LX_EPERM;
 	}
@@ -335,9 +346,14 @@ renguin_create_thread(uint64 flags, uint64 newStack, uint64 parentTid,
 
 	thread->personality_data = data;
 	atomic_or(&thread->flags, THREAD_FLAGS_FOREIGN_ABI);
-	thread->user_local_storage = (flags & LX_CLONE_SETTLS) != 0
+	thread->user_local_storage = (flags & LX_CLONE_SETTLS) != 0 && !i386Tls
 		? (addr_t)tls : parent->user_local_storage;
 	thread->arch_info.user_gs_base = parent->arch_info.user_gs_base;
+	// R13b PR 4: the caller's GDT TLS entries and FS/GS selectors, as
+	// Linux's copy_thread(); then the entry CLONE_SETTLS named
+	x86_ia32_copy_segments(thread);
+	if (i386Tls)
+		x86_ia32_set_tls(thread, tlsSlot, tlsDescriptor);
 
 	// The floating-point state, as Linux's fpu_clone() copies it: the
 	// caller's, saved on entry to this system call. The kernel patch loads

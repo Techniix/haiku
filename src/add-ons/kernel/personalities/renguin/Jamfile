@@ -45,6 +45,7 @@ if $(TARGET_ARCH) = x86_64 {
 		errno.cpp
 		syscall.cpp
 		ia32.cpp
+		ia32_tls.cpp
 		usermem.cpp
 		path.cpp
 		fsshare.cpp

@@ -1849,18 +1849,19 @@ renguin_i386_prepare(renguin_i386_call* call, uint64 args[6],
 			*_result = renguin_sys_sigreturn_i386(true);
 			return false;
 		case RENGUIN_I386_CLONE3:		// (clone_args*, size)
-		{
-			// clone_args' tls is a struct user_desc* on i386: thread areas
-			// come with PR 4
-			uint64 flags;
-			if (!copy_in(&flags, args[0], sizeof(flags))) {
-				status = -LX_EFAULT;
-				break;
-			}
-			if ((flags & 0x00080000) != 0)		// CLONE_SETTLS
-				status = -LX_EINVAL;
+			// clone_args is the same on i386; its tls is a struct
+			// user_desc*, which renguin_create_thread() reads (PR 4)
 			break;
-		}
+
+		case RENGUIN_I386_SET_THREAD_AREA:	// (user_desc*)
+			*_result = renguin_i386_set_thread_area(args[0]);
+			return false;
+		case RENGUIN_I386_GET_THREAD_AREA:	// (user_desc*)
+			*_result = renguin_i386_get_thread_area(args[0]);
+			return false;
+		case RENGUIN_I386_MODIFY_LDT:	// (function, pointer, byte count)
+			*_result = renguin_i386_modify_ldt(args[0], args[1], args[2]);
+			return false;
 	}
 	if (status != 0) {
 		*_result = status;
