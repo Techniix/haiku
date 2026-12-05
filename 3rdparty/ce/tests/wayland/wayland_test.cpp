@@ -17,6 +17,10 @@
 	                      wayland-0 or the bus there
 	  xwayland_default_off (batch 18, R12) no X0 and no DISPLAY by default
 	                      (until the X window manager, R12b)
+	  xwayland_setting_untouched "Screen --wayland on" writes no xwayland
+	                      line (review of #132)
+	  xwayland_bare_line  a bare "xwayland" line: SetupEnvironment sets
+	                      DISPLAY (review of #132)
 	  xwayland_switch_on  "Screen --xwayland on" and a compositor restart
 	                      make <runtime>/X0
 	  xwayland_on_demand  Xwayland's socket <runtime>/X0 is
@@ -26,8 +30,9 @@
 	                      "Renga") and Xwayland runs
 	  xwayland_draw       an X11 client's window and rectangle read back
 	                      (GetImage) in their colours
-	  xwayland_fresh_cookie after Xwayland ends, the next start has a new
-	                      cookie; the old one is refused
+	  xwayland_cookie_kept after Xwayland ends, the cookie is unchanged and
+	                      the next start takes it (one cookie per
+	                      compositor start; review of #132)
 	  xwayland_no_cookie  a client without the cookie is refused
 	  xwayland_other_uid  uid 1001 cannot connect to X0 (EACCES)
 	  xwayland_no_tmp_socket no /tmp/.X11-unix/X0
@@ -2325,6 +2330,50 @@ xwayland_test()
 		"X0 %s, DISPLAY %s", socketAbsent ? "absent" : "present",
 		display != NULL ? display : "unset");
 
+	// review of #132 (1): switching only the compositor records no X11
+	// choice, so a later default (R12b: on) still applies
+	std::string settings = std::string(getenv("HOME") != NULL
+		? getenv("HOME") : "/boot/home") + "/config/settings/Renga/wayland";
+	unlink(settings.c_str());
+	int compositorSwitch = system((std::string(kScreen) + " --wayland on")
+		.c_str());
+	std::string text;
+	if (FILE* file = fopen(settings.c_str(), "r")) {
+		char buffer[512];
+		size_t bytes = fread(buffer, 1, sizeof(buffer) - 1, file);
+		buffer[bytes] = '\0';
+		text = buffer;
+		fclose(file);
+	}
+	report("xwayland_setting_untouched", compositorSwitch == 0
+			&& text.find("xwayland") == std::string::npos,
+		"\"Screen --wayland on\" (exit %d) wrote: %s", compositorSwitch,
+		text.find("xwayland") == std::string::npos ? "no xwayland line"
+			: "an xwayland line");
+
+	// review of #132 (6): a bare "xwayland" line means on, for
+	// SetupEnvironment as for the settings parser
+	if (FILE* file = fopen(settings.c_str(), "w")) {
+		fputs("xwayland\n", file);
+		fclose(file);
+	}
+	std::string environmentDisplay;
+	if (FILE* shell = popen("/bin/sh -c '. /boot/system/boot/SetupEnvironment "
+			">/dev/null 2>&1; echo \"$DISPLAY\"'", "r")) {
+		char buffer[512] = "";
+		if (fgets(buffer, sizeof(buffer), shell) != NULL)
+			environmentDisplay = buffer;
+		pclose(shell);
+		while (!environmentDisplay.empty()
+			&& environmentDisplay.back() == '\n') {
+			environmentDisplay.pop_back();
+		}
+	}
+	unlink(settings.c_str());
+	report("xwayland_bare_line", environmentDisplay == socketPath,
+		"a bare \"xwayland\" line: SetupEnvironment sets DISPLAY \"%s\" "
+		"(want %s)", environmentDisplay.c_str(), socketPath.c_str());
+
 	// on: the setting, then the compositor restarted (it reads it at start)
 	int switched = system((std::string(kScreen) + " --xwayland on").c_str());
 	system((std::string(kScreen) + " --wayland off").c_str());
@@ -2356,8 +2405,9 @@ xwayland_test()
 
 	xwayland_draw_test(socketPath, cookie);
 
-	// a fresh cookie for each start: Xwayland ended, the next client
-	// starts a new one with a new cookie
+	// review of #132 (4): one cookie per compositor start, so a client
+	// that read it just before Xwayland's idle exit still gets in: after
+	// Xwayland ends, the file is unchanged and the next start takes it
 	team_info info;
 	int32 teamCookie = 0;
 	while (get_next_team_info(&teamCookie, &info) == B_OK) {
@@ -2369,17 +2419,13 @@ xwayland_test()
 	for (int i = 0; i < 100 && team_running("Xwayland"); i++)
 		snooze(100000);
 	snooze(500000);
-		// the compositor writes the new cookie when it hears of the end
-	std::string newCookie = read_cookie(authPath.c_str());
-	int oldStatus = x11_setup(socketPath.c_str(), cookie, NULL);
-	int newStatus = x11_setup(socketPath.c_str(), newCookie, &vendor);
-	report("xwayland_fresh_cookie", newCookie.size() == 16
-			&& newCookie != cookie && oldStatus == 0 && newStatus == 1,
-		"after Xwayland ended: cookie %s (%zu bytes); the old one: status "
-		"%d (want 0), the new one: status %d (want 1)",
-		newCookie != cookie ? "new" : "unchanged", newCookie.size(),
-		oldStatus, newStatus);
-	cookie = newCookie;
+		// (the compositor hears of the end)
+	std::string laterCookie = read_cookie(authPath.c_str());
+	int keptStatus = x11_setup(socketPath.c_str(), cookie, &vendor);
+	report("xwayland_cookie_kept", laterCookie == cookie && keptStatus == 1,
+		"after Xwayland ended: cookie file %s; the next start with the "
+		"cookie read before: status %d (want 1)",
+		laterCookie == cookie ? "unchanged" : "changed", keptStatus);
 
 	int refused = x11_setup(socketPath.c_str(), "", NULL);
 	report("xwayland_no_cookie", refused == 0,
