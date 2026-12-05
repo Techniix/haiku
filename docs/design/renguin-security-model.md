@@ -955,9 +955,21 @@ off).
     buses and Wayland socket (`xdg-run`, `/tmp`, `/var/tmp` and `/var`; the Linux root's
     `/var/tmp` links to the shared `/tmp`), `/run`, the Linux system's files, and anything else
     ("outside the safe folders").
-  - A safe grant nested under another writable grant, or not there yet, is marked "can change": a
-    link can take its place before Flatpak binds it. The real fix is to refuse such a bind where
-    it is made (bubblewrap's bind through a link); that is a follow-up.
+  - The safe folders are found where Flatpak finds them: `~/.config/user-dirs.dirs`, read as GLib
+    reads it (`$HOME` expanded, the quoted value), with the usual names as defaults. A safe folder
+    counts only where it really is, its links followed: below the home, not the home itself, and
+    not in `~/config` or a hidden name (`~/.config`, `~/.cache`, `~/.local`, a dotfile, another
+    app's `~/.var/app/...`). Following links fails closed (more than 40 links, a link that cannot
+    be read, any error): such a grant is marked.
+  - A safe grant nested under another writable grant, not there yet, or below the app's own
+    `~/.var/app/<id>`, is marked "can change": a link can take its place before Flatpak binds it.
+    The real fix is to refuse such a bind where it is made (bubblewrap's bind through a link); that
+    is a follow-up.
+  - The other keys fail closed too (round 4): every socket (none is confined on Renga yet: Wayland,
+    X11, PulseAudio, the buses, `ssh-auth`, `gpg-agent`, `cups`, `pcsc`), every device (`dri`
+    too, as no render node has been reviewed), the features `devel`, `bluetooth` and `canbus`,
+    `shared=ipc` (the host's System V IPC), and any key, value or section the Manager does not
+    know. `multiarch`, `per-app-dev-shm`, `persistent` and `[Environment]` are not marked.
   - Renga's own servers, not yet reviewed for sandboxed clients: Wayland, X11, PulseAudio, the
     whole session or system bus (on Renga the session bus is the system bus too), named bus
     services through the proxy, and `org.freedesktop.Flatpak` (which starts programs on the host).

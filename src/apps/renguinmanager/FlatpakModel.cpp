@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -227,51 +228,46 @@ add_code(std::vector<BString>& codes, const char* code)
 }
 
 
-//! Whether \a list (";a;b;" form) has \a item, not taken away ("!item")
-static bool
-has_item(const BString& list, const char* item)
-{
-	BString wanted;
-	wanted << ";" << item << ";";
-	return list.FindFirst(wanted) >= 0;
-}
-
-
 static const char* kLinuxRoot = "/boot/system/non-packaged/compat/linux";
+static const char* kHome = "/boot/home";
+	// the Linux programs' home (linux.cpp: HOME, Haiku's)
 
 
-/*!	Review of PR #116, rounds 2 and 3: \a path (absolute, as Linux
-	programs name it) with its links followed, as Flatpak follows them
-	when it binds a grant, and as Renguin resolves it: in the Linux root,
-	except under /boot, which is Haiku's own, and except a first name the
-	root does not have, which falls through to Haiku's tree (path.cpp:
+/*!	Review of PR #116, rounds 2-4: \a path (absolute, as Linux programs
+	name it) with its links followed into \a _resolved, as Flatpak follows
+	them when it binds a grant, and as Renguin resolves it: in the Linux
+	root, except under /boot, which is Haiku's own, and except a first name
+	the root does not have, which falls through to Haiku's tree (path.cpp:
 	/tmp, Haiku's link to /boot/system/cache/tmp; /system; /packages).
-	Once in Haiku's tree, the rest is Haiku's.
+	Once in Haiku's tree, the rest is Haiku's. A name that does not exist
+	ends the walk (the rest is taken as written). Round 4: fails closed
+	(false) on more than 40 links, a link that cannot be read or is too
+	long, or any other error.
 */
-static BString
-resolve_path(const BString& path)
+static bool
+resolve_path(const BString& path, BString& _resolved)
 {
 	std::vector<BString> pending;
 		// the names still to walk, the next one last
-	auto push = [&pending](const BString& names) {
+	auto push = [&pending](const char* names) {
 		std::vector<BString> parts;
-		int32 from = 0;
-		while (from <= names.Length()) {
-			int32 to = names.FindFirst('/', from);
-			if (to < 0)
-				to = names.Length();
-			BString part;
-			names.CopyInto(part, from, to - from);
-			if (!part.IsEmpty())
-				parts.push_back(part);
-			from = to + 1;
+		const char* from = names;
+		while (*from != '\0') {
+			const char* to = strchr(from, '/');
+			size_t length = to != NULL ? (size_t)(to - from) : strlen(from);
+			if (length > 0)
+				parts.push_back(BString(from, length));
+			from += length;
+			if (*from == '/')
+				from++;
 		}
 		for (size_t i = parts.size(); i > 0; i--)
 			pending.push_back(parts[i - 1]);
 	};
-	push(path);
+	push(path.String());
 	BString resolved;		// "" is "/"
 	bool haiku = false;		// resolved is a path in Haiku's tree
+	bool missing = false;	// a name on the way does not exist
 	int links = 0;
 	while (!pending.empty()) {
 		BString name = pending.back();
@@ -286,6 +282,10 @@ resolve_path(const BString& path)
 		}
 		BString candidate(resolved);
 		candidate << "/" << name;
+		if (missing) {
+			resolved = candidate;
+			continue;
+		}
 		if (candidate == "/boot" || candidate.StartsWith("/boot/"))
 			haiku = true;
 		BString host(candidate);
@@ -298,25 +298,34 @@ resolve_path(const BString& path)
 				host = candidate;
 			}
 		}
-		char target[B_PATH_NAME_LENGTH];
-		ssize_t length;
-		if (links < 40 && lstat(host.String(), &st) == 0 && S_ISLNK(st.st_mode)
-			&& (length = readlink(host.String(), target, sizeof(target) - 1))
-				> 0) {
-			links++;
-			target[length] = '\0';
-			if (target[0] == '/') {
-				// an absolute target is in the link's own tree: a Linux
-				// link's a Linux path (it may fall through again), a Haiku
-				// link's a Haiku path
-				resolved = "";
-			}
-			push(target);
+		if (lstat(host.String(), &st) != 0) {
+			if (errno != ENOENT)
+				return false;
+			missing = true;
+			resolved = candidate;
 			continue;
 		}
-		resolved = candidate;
+		if (!S_ISLNK(st.st_mode)) {
+			resolved = candidate;
+			continue;
+		}
+		if (++links > 40)
+			return false;
+		char target[B_PATH_NAME_LENGTH];
+		ssize_t length = readlink(host.String(), target, sizeof(target));
+		if (length <= 0 || length >= (ssize_t)sizeof(target))
+			return false;
+		target[length] = '\0';
+		if (target[0] == '/') {
+			// an absolute target is in the link's own tree: a Linux
+			// link's a Linux path (it may fall through again), a Haiku
+			// link's a Haiku path
+			resolved = "";
+		}
+		push(target);
 	}
-	return resolved.IsEmpty() ? BString("/") : resolved;
+	_resolved = resolved.IsEmpty() ? BString("/") : resolved;
+	return true;
 }
 
 
@@ -332,25 +341,130 @@ is_under(const BString& path, const char* base)
 }
 
 
-//! The runtime directory as Linux programs get it (linux.cpp)
+/*!	The runtime directory as Linux programs get it: linux.cpp's constant
+	(review of PR #116, round 4; fix/xdg-runtime-private moves it)
+*/
 static BString
 runtime_dir()
 {
-	const char* runtime = getenv("XDG_RUNTIME_DIR");
-	return BString(runtime != NULL && runtime[0] != '\0' ? runtime
-		: "/tmp/xdg-runtime");
+	return BString("/tmp/xdg-runtime");
 }
 
 
-/*!	Review of PR #116, round 3: the folders a grant may name and stay
-	confined (a fixed list, the design fails closed), as the Linux home
-	(/boot/home) has them
+/*!	Round 4: below the home, but in ~/config (Renga's settings), or in a
+	hidden name (~/.config, ~/.cache, ~/.local, a dotfile, another app's
+	~/.var/app/...): no safe folder can be there
 */
-static const char* const kSafeFolders[][2] = {
-	{ "xdg-desktop", "Desktop" }, { "xdg-documents", "Documents" },
-	{ "xdg-download", "Downloads" }, { "xdg-music", "Music" },
-	{ "xdg-pictures", "Pictures" }, { "xdg-public-share", "Public" },
-	{ "xdg-templates", "Templates" }, { "xdg-videos", "Videos" } };
+static bool
+hidden_in_home(const BString& path)
+{
+	if (!is_under(path, kHome) || path == kHome)
+		return false;
+	BString rest(path.String() + strlen(kHome) + 1);
+	if (rest == "config" || rest.StartsWith("config/"))
+		return true;
+	if (rest.StartsWith(".") || rest.FindFirst("/.") >= 0)
+		return true;
+	return false;
+}
+
+
+/*!	Review of PR #116, rounds 3-4: the folders a grant may name and stay
+	confined (a fixed list, the design fails closed), where Flatpak finds
+	them: ~/.config/user-dirs.dirs, read as GLib reads it ($HOME expanded,
+	the quoted value), and these defaults for the ones it does not name
+*/
+static const char* const kSafeFolders[][3] = {
+	{ "xdg-desktop", "Desktop", "DESKTOP" },
+	{ "xdg-documents", "Documents", "DOCUMENTS" },
+	{ "xdg-download", "Downloads", "DOWNLOAD" },
+	{ "xdg-music", "Music", "MUSIC" },
+	{ "xdg-pictures", "Pictures", "PICTURES" },
+	{ "xdg-public-share", "Public", "PUBLICSHARE" },
+	{ "xdg-templates", "Templates", "TEMPLATES" },
+	{ "xdg-videos", "Videos", "VIDEOS" } };
+static const size_t kSafeFolderCount
+	= sizeof(kSafeFolders) / sizeof(kSafeFolders[0]);
+
+
+//! The folders' locations (as written; kSafeFolders' order)
+static std::vector<BString>
+folder_locations()
+{
+	std::vector<BString> locations;
+	for (size_t i = 0; i < kSafeFolderCount; i++) {
+		BString location(kHome);
+		location << "/" << kSafeFolders[i][1];
+		locations.push_back(location);
+	}
+	BString file(kHome);
+	file << "/.config/user-dirs.dirs";
+	FILE* dirs = fopen(file.String(), "r");
+	if (dirs == NULL)
+		return locations;
+	char line[1024];
+	while (fgets(line, sizeof(line), dirs) != NULL) {
+		// GLib's load_user_special_dirs(): XDG_<NAME>_DIR="$HOME/..." or
+		// "/..."
+		char* p = line;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (strncmp(p, "XDG_", 4) != 0)
+			continue;
+		p += 4;
+		size_t index = kSafeFolderCount;
+		for (size_t i = 0; i < kSafeFolderCount; i++) {
+			size_t length = strlen(kSafeFolders[i][2]);
+			if (strncmp(p, kSafeFolders[i][2], length) == 0
+				&& strncmp(p + length, "_DIR", 4) == 0) {
+				index = i;
+				p += length + 4;
+				break;
+			}
+		}
+		if (index == kSafeFolderCount)
+			continue;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (*p != '=')
+			continue;
+		p++;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (*p != '"')
+			continue;
+		p++;
+		bool relative = false;
+		if (strncmp(p, "$HOME", 5) == 0) {
+			p += 5;
+			relative = true;
+			if (*p == '/')
+				p++;
+			else if (*p != '"' && *p != '\0')
+				continue;
+		} else if (*p != '/')
+			continue;
+		char* end = p;
+		while (*end != '\0' && *end != '"') {
+			if (*end == '\\' && end[1] != '\0')
+				end++;
+			end++;
+		}
+		BString value(p, end - p);
+		if (value.Length() > 1 && value.EndsWith("/"))
+			value.Truncate(value.Length() - 1);
+		BString location;
+		if (relative) {
+			location = kHome;
+			if (!value.IsEmpty())
+				location << "/" << value;
+		} else
+			location = value;
+		locations[index] = location;
+	}
+	fclose(dirs);
+	return locations;
+}
 
 
 /*!	A grant as a path (\a _path, "" for an unknown name), and the reason
@@ -358,7 +472,8 @@ static const char* const kSafeFolders[][2] = {
 	decides)
 */
 static void
-expand_grant(const BString& entry, BString& _path, BString& _reason)
+expand_grant(const BString& entry, const std::vector<BString>& folders,
+	BString& _path, BString& _reason)
 {
 	_path = "";
 	_reason = "";
@@ -374,19 +489,17 @@ expand_grant(const BString& entry, BString& _path, BString& _reason)
 		return;
 	}
 	if (base == "~") {
-		_path = "/boot/home";
-		_path << rest;
+		_path << kHome << rest;
 		return;
 	}
-	for (size_t i = 0; i < sizeof(kSafeFolders) / sizeof(kSafeFolders[0]);
-			i++) {
+	for (size_t i = 0; i < kSafeFolderCount; i++) {
 		if (base == kSafeFolders[i][0]) {
-			_path << "/boot/home/" << kSafeFolders[i][1] << rest;
+			_path << folders[i] << rest;
 			return;
 		}
 	}
 	if (base == "home") {
-		_path << "/boot/home" << rest;
+		_path << kHome << rest;
 		_reason = "home";
 	} else if (base == "host" || base == "host-root") {
 		_path << "/" << (rest.IsEmpty() ? "" : rest.String() + 1);
@@ -401,13 +514,13 @@ expand_grant(const BString& entry, BString& _path, BString& _reason)
 		_path << runtime_dir() << rest;
 		_reason = "xdg-run";
 	} else if (base == "xdg-cache") {
-		_path << "/boot/home/.cache" << rest;
+		_path << kHome << "/.cache" << rest;
 		_reason = "cache";
 	} else if (base == "xdg-config") {
-		_path << "/boot/home/.config" << rest;
+		_path << kHome << "/.config" << rest;
 		_reason = "linux-settings";
 	} else if (base == "xdg-data") {
-		_path << "/boot/home/.local/share" << rest;
+		_path << kHome << "/.local/share" << rest;
 		_reason = "data";
 	} else
 		_reason = "other";
@@ -420,7 +533,7 @@ path_reason(const BString& path)
 {
 	if (is_under(path, runtime_dir().String()))
 		return "xdg-run";
-	if (path == "/boot/home")
+	if (path == kHome)
 		return "home";
 	if (is_under(path, "/boot/home/config"))
 		return "home-config";
@@ -438,9 +551,9 @@ path_reason(const BString& path)
 	}
 	if (is_under(path, "/boot/home/.cache"))
 		return "cache";
-	if (is_under(path, "/boot/home/.local/share"))
+	if (is_under(path, "/boot/home/.local"))
 		return "data";
-	if (is_under(path, "/boot/home"))
+	if (is_under(path, kHome))
 		return "home";
 	if (is_under(path, "/boot/system/cache/tmp") || is_under(path, "/tmp")
 		|| is_under(path, "/var/tmp")) {
@@ -478,25 +591,47 @@ place_exists(const BString& path)
 
 struct grant_info {
 	BString	written;
-	BString	resolved;		// "" for an unknown name
+	BString	resolved;		// "" for an unknown name or a failed walk
 	BString	reason;			// "" when confined
 	bool	readOnly;
+	bool	mayChange;		// round 4: inside the app's own folder
 };
 
 
-/*!	The marks of one filesystems= value (round 3: an allowlist). A grant
-	is confined only inside the safe folders or the application's own
+/*!	The marks of one filesystems= value (rounds 3-4: an allowlist). A grant
+	is confined only inside a safe folder or the application's own
 	~/.var/app/<id> (\a appID), its links followed through the Linux root
-	and Haiku's tree; every other one is marked with the best reason there
-	is. A confined grant nested under another writable grant, or not there
-	yet, "may-change": a link can take its place before Flatpak binds it
-	(the real fix, refusing such binds where they are made, is a
-	follow-up). Each mark: "<reason>\t<grant>\t<where it leads>\t<rw|ro>".
+	and Haiku's tree. A safe folder counts only where it really is: below
+	the home, not the home itself, not in ~/config or a hidden name
+	(hidden_in_home()). Every other grant is marked with the best reason
+	there is. A confined grant nested under another writable grant, not
+	there yet, or below the application's own folder, "may-change": a link
+	can take its place before Flatpak binds it (the real fix, refusing such
+	binds where they are made, is a follow-up). Each mark:
+	"<reason>\t<grant>\t<where it leads>\t<rw|ro>".
 */
 static void
 filesystem_marks(const BString& values, const char* appID,
 	std::vector<BString>& codes)
 {
+	std::vector<BString> folders = folder_locations();
+	std::vector<BString> safeFolders;
+	for (size_t i = 0; i < folders.size(); i++) {
+		BString real;
+		if (resolve_path(folders[i], real) && is_under(real, kHome)
+			&& real != kHome && !hidden_in_home(real)) {
+			safeFolders.push_back(real);
+		}
+	}
+	BString own;
+	bool haveOwn = false;
+	if (appID != NULL && appID[0] != '\0' && strchr(appID, '/') == NULL
+		&& strcmp(appID, "..") != 0 && strcmp(appID, ".") != 0) {
+		BString ownPath(kHome);
+		ownPath << "/.var/app/" << appID;
+		haveOwn = resolve_path(ownPath, own) && own == ownPath;
+	}
+
 	std::vector<grant_info> grants;
 	int32 from = 0;
 	while (from < values.Length()) {
@@ -511,6 +646,7 @@ filesystem_marks(const BString& values, const char* appID,
 			continue;
 		grant_info grant;
 		grant.readOnly = false;
+		grant.mayChange = false;
 		int32 colon = entry.FindLast(':');
 		if (colon > 0) {
 			BString mode;
@@ -524,27 +660,23 @@ filesystem_marks(const BString& values, const char* appID,
 			entry.Truncate(entry.Length() - 1);
 		grant.written = entry;
 		BString path, reason;
-		expand_grant(entry, path, reason);
-		grant.resolved = path.IsEmpty() ? BString() : resolve_path(path);
+		expand_grant(entry, folders, path, reason);
+		if (!path.IsEmpty() && !resolve_path(path, grant.resolved)) {
+			grant.resolved = "";
+			reason = "other";		// round 4: fails closed
+		}
 		grant.reason = reason;
 		if (grant.reason.IsEmpty()) {
 			bool safe = false;
-			for (size_t i = 0;
-					i < sizeof(kSafeFolders) / sizeof(kSafeFolders[0]); i++) {
-				BString folder("/boot/home/");
-				folder << kSafeFolders[i][1];
-				BString real = resolve_path(folder);
-				if (real != "/boot/home" && is_under(real, "/boot/home")
-					&& is_under(grant.resolved, real.String())) {
-					safe = true;
+			if (!hidden_in_home(grant.resolved)) {
+				for (size_t i = 0; i < safeFolders.size(); i++) {
+					if (is_under(grant.resolved, safeFolders[i].String()))
+						safe = true;
 				}
 			}
-			if (appID != NULL && appID[0] != '\0'
-				&& strchr(appID, '/') == NULL && strcmp(appID, "..") != 0) {
-				BString own("/boot/home/.var/app/");
-				own << appID;
-				if (is_under(grant.resolved, resolve_path(own).String()))
-					safe = true;
+			if (haveOwn && is_under(grant.resolved, own.String())) {
+				safe = true;
+				grant.mayChange = grant.resolved != own;
 			}
 			if (!safe)
 				grant.reason = path_reason(grant.resolved);
@@ -555,7 +687,7 @@ filesystem_marks(const BString& values, const char* appID,
 		grant_info& grant = grants[i];
 		if (grant.reason.IsEmpty()) {
 			// confined: unless it can change before Flatpak binds it
-			bool nested = false;
+			bool nested = grant.mayChange;
 			for (size_t j = 0; j < grants.size(); j++) {
 				if (j != i && !grants[j].readOnly
 					&& !grants[j].resolved.IsEmpty()
@@ -578,12 +710,45 @@ filesystem_marks(const BString& values, const char* appID,
 }
 
 
+//! The items of a ";"-list value, rights taken away ("!x") left out
+static std::vector<BString>
+list_items(const BString& values)
+{
+	std::vector<BString> items;
+	int32 from = 0;
+	while (from < values.Length()) {
+		int32 to = values.FindFirst(';', from);
+		if (to < 0)
+			to = values.Length();
+		BString item;
+		values.CopyInto(item, from, to - from);
+		item.Trim();
+		from = to + 1;
+		if (!item.IsEmpty() && item[0] != '!')
+			items.push_back(item);
+	}
+	return items;
+}
+
+
+//! "other\t<key>=<item>": what the Manager does not know (round 4)
+static void
+add_other(std::vector<BString>& codes, const BString& key,
+	const BString& item)
+{
+	BString mark("other\t");
+	mark << key << "=" << item;
+	add_code(codes, mark.String());
+}
+
+
 void
 NotConfined(const BString& permissions, std::vector<BString>& codes,
 	const char* appID)
 {
 	codes.clear();
 	BString section;
+	bool knownSection = true;
 	int32 start = 0;
 	while (start <= permissions.Length()) {
 		int32 end = permissions.FindFirst('\n', start);
@@ -597,6 +762,20 @@ NotConfined(const BString& permissions, std::vector<BString>& codes,
 			continue;
 		if (line[0] == '[') {
 			section = line;
+			// round 4: a section the Manager does not know is marked
+			knownSection = section == "[Context]"
+				|| section == "[Session Bus Policy]"
+				|| section == "[System Bus Policy]"
+				|| section == "[Environment]" || section == "[Application]"
+				|| section == "[Runtime]" || section == "[Build]"
+				|| section == "[Instance]" || section == "[ExtensionOf]"
+				|| section == "[Extra Data]"
+				|| section.StartsWith("[Extension ");
+			if (!knownSection) {
+				BString mark("other\t");
+				mark << section;
+				add_code(codes, mark.String());
+			}
 			continue;
 		}
 		int32 equals = line.FindFirst('=');
@@ -625,35 +804,66 @@ NotConfined(const BString& permissions, std::vector<BString>& codes,
 		}
 		if (section != "[Context]")
 			continue;
-		// each value ends with ';'; a leading '!' takes the right away
-		BString list(";");
-		list << values;
-		if (!list.EndsWith(";"))
-			list << ";";
-		if (key == "shared") {
-			// finding 9: one network stack, the host's loopback (security
-			// model section 4.4)
-			if (has_item(list, "network"))
-				add_code(codes, "network");
-		} else if (key == "sockets") {
-			static const char* const kSockets[][2] = {
-				{ "wayland", "wayland" }, { "x11", "x11" },
-				{ "fallback-x11", "x11" }, { "pulseaudio", "pulseaudio" },
-				{ "session-bus", "session-bus" },
-				{ "system-bus", "system-bus" } };
-			for (size_t i = 0; i < sizeof(kSockets) / sizeof(kSockets[0]);
-					i++) {
-				if (has_item(list, kSockets[i][0]))
-					add_code(codes, kSockets[i][1]);
-			}
-		} else if (key == "devices") {
-			if (has_item(list, "all"))
-				add_code(codes, "devices");
-			// finding 9: input devices are not on an allowlist yet
-			if (has_item(list, "input"))
-				add_code(codes, "devices-input");
-		} else if (key == "filesystems")
+		if (key == "filesystems") {
 			filesystem_marks(values, appID, codes);
+			continue;
+		}
+		if (key == "persistent" || key == "unset-environment")
+			continue;		// in the app's own folder; its environment
+		if (key != "shared" && key != "sockets" && key != "devices"
+			&& key != "features") {
+			// a key the Manager does not know (round 4)
+			BString mark("other\t");
+			mark << key;
+			add_code(codes, mark.String());
+			continue;
+		}
+		std::vector<BString> items = list_items(values);
+		for (size_t i = 0; i < items.size(); i++) {
+			const BString& item = items[i];
+			if (key == "shared") {
+				// network: one stack, the host's loopback (section 4.4);
+				// ipc: the host's System V IPC (round 4)
+				if (item == "network" || item == "ipc")
+					add_code(codes, item.String());
+				else
+					add_other(codes, key, item);
+			} else if (key == "sockets") {
+				// round 4: none is confined on Renga yet
+				if (item == "wayland" || item == "inherit-wayland-socket")
+					add_code(codes, "wayland");
+				else if (item == "x11" || item == "fallback-x11")
+					add_code(codes, "x11");
+				else if (item == "pulseaudio" || item == "session-bus"
+					|| item == "system-bus" || item == "ssh-auth"
+					|| item == "gpg-agent" || item == "cups"
+					|| item == "pcsc") {
+					add_code(codes, item.String());
+				} else
+					add_other(codes, key, item);
+			} else if (key == "devices") {
+				// round 4: every device (no render node reviewed yet)
+				if (item == "all")
+					add_code(codes, "devices");
+				else if (item == "input" || item == "dri" || item == "kvm"
+					|| item == "shm" || item == "usb") {
+					BString mark("devices-");
+					mark << item;
+					add_code(codes, mark.String());
+				} else
+					add_other(codes, key, item);
+			} else if (key == "features") {
+				if (item == "multiarch" || item == "per-app-dev-shm")
+					continue;	// 32-bit libraries; a /dev/shm of the app's
+				if (item == "devel" || item == "bluetooth"
+					|| item == "canbus") {
+					BString mark("feature-");
+					mark << item;
+					add_code(codes, mark.String());
+				} else
+					add_other(codes, key, item);
+			}
+		}
 	}
 }
 

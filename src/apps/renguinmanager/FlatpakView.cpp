@@ -383,8 +383,35 @@ not_confined_text(BString code)
 			"sandbox is made (it is inside another writable grant, or not "
 			"there yet): a link can take its place");
 	} else if (code == "other") {
-		text = B_TRANSLATE("Outside the safe folders (Desktop, Documents, "
-			"Downloads, Music, Pictures, Public, Templates, Videos)");
+		text = B_TRANSLATE("Not known to be confined: outside the safe "
+			"folders (Desktop, Documents, Downloads, Music, Pictures, Public, "
+			"Templates, Videos), or a right the Manager does not know");
+	} else if (code == "ipc") {
+		text = B_TRANSLATE("Shared System V IPC: other programs' shared "
+			"memory and semaphores");
+	} else if (code == "ssh-auth") {
+		text = B_TRANSLATE("Your SSH agent: it signs in to servers as you");
+	} else if (code == "gpg-agent") {
+		text = B_TRANSLATE("Your GnuPG agent: it signs and decrypts as you");
+	} else if (code == "cups") {
+		text = B_TRANSLATE("The printing service");
+	} else if (code == "pcsc") {
+		text = B_TRANSLATE("Smart cards (PC/SC)");
+	} else if (code == "devices-dri") {
+		text = B_TRANSLATE("The graphics card (not yet reviewed on Renga)");
+	} else if (code == "devices-kvm") {
+		text = B_TRANSLATE("Virtual machines (KVM)");
+	} else if (code == "devices-shm") {
+		text = B_TRANSLATE("The shared /dev/shm of all programs");
+	} else if (code == "devices-usb") {
+		text = B_TRANSLATE("USB devices");
+	} else if (code == "feature-devel") {
+		text = B_TRANSLATE("Development: debugging other programs (ptrace) "
+			"and more system calls");
+	} else if (code == "feature-bluetooth") {
+		text = B_TRANSLATE("Bluetooth sockets");
+	} else if (code == "feature-canbus") {
+		text = B_TRANSLATE("CAN bus sockets");
 	} else
 		text = code;
 	if (!grant.IsEmpty()) {

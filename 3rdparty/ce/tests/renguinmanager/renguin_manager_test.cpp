@@ -266,7 +266,7 @@ run_flatpak_checks()
 	// sandbox does not confine on Renga, every device (dri as well: no
 	// render node reviewed yet), the features that open the host, shared
 	// ipc, and keys and sections the Manager does not know
-	BString keys = first_fields(run(BString("printf '[Context]\\n"
+	BString rights = first_fields(run(BString("printf '[Context]\\n"
 		"sockets=ssh-auth;gpg-agent;cups;pcsc;inherit-wayland-socket;"
 		"renga-sock;\\ndevices=dri;kvm;shm;usb;renga-dev;\\n"
 		"features=devel;bluetooth;canbus;multiarch;per-app-dev-shm;"
@@ -308,7 +308,7 @@ run_flatpak_checks()
 		run("rmdir /boot/home/.var/app/org.renga.Hello "
 			"/boot/home/.var/app /boot/home/.var 2>/dev/null", NULL);
 	}
-	bool keysOK = keys == "ssh-auth\ngpg-agent\ncups\npcsc\nwayland\n"
+	bool keysOK = rights == "ssh-auth\ngpg-agent\ncups\npcsc\nwayland\n"
 		"other\tsockets=renga-sock\ndevices-dri\ndevices-kvm\n"
 		"devices-shm\ndevices-usb\nother\tdevices=renga-dev\n"
 		"feature-devel\nfeature-bluetooth\nfeature-canbus\n"
@@ -349,7 +349,7 @@ run_flatpak_checks()
 		"other [%s], safe [%s], escape [%s], /tmp [%s], marked [%s], "
 		"more [%s]", markedOK, none.IsEmpty(), home == "home\thome\n",
 		moreOK, otherOK, safeOK, escapeOK, labelled, keysOK, foldersOK,
-		BString(keys).ReplaceAll("\n", "; ").String(),
+		BString(rights).ReplaceAll("\n", "; ").String(),
 		BString(folders).ReplaceAll("\n", "; ").String(),
 		BString(pictures).ReplaceAll("\n", "; ").String(),
 		BString(other).ReplaceAll("\n", "; ").String(),
