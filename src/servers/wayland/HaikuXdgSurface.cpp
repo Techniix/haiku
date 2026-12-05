@@ -67,8 +67,17 @@ void XdgSurfaceHook::HandleCommit()
 			fXdgSurface->fToplevel->fSizeLimitsDirty = false;
 		}
 
+		// Renga (fix/chrome-usable-window): also the window's first buffer,
+		// when the geometry came before it, in a commit without a buffer
+		// (Linux Chromium, sometimes). The window was left at the size
+		// app_server had given the 1x1 window for the client's minimum
+		// size, shown so, and that queued resize went to the client as a
+		// configure: Chromium shrank to its minimum, 590x143.
+		bool firstBuffer = !fXdgSurface->fSurfaceInitalized
+			&& fXdgSurface->Surface()->Bitmap() != NULL;
 		if ((int32_t)fXdgSurface->fToplevel->fResizeSerial - (int32_t)(int32_t)fXdgSurface->fAckSerial > 0) {
-		} else if (!fXdgSurface->fGeometry.Equals(fXdgSurface->fPendingGeometry)) {
+		} else if (!fXdgSurface->fGeometry.Equals(fXdgSurface->fPendingGeometry)
+			|| firstBuffer) {
 			BSize oldSize(fXdgSurface->fToplevel->fWidth - 1, fXdgSurface->fToplevel->fHeight - 1);
 			BSize newSize = oldSize;
 
@@ -80,7 +89,8 @@ void XdgSurfaceHook::HandleCommit()
 			newSize.width = roundf(fXdgSurface->fPendingGeometry.width * scale) - 1;
 			newSize.height = roundf(fXdgSurface->fPendingGeometry.height * scale) - 1;
 
-			if (oldSize != newSize) {
+			if (oldSize != newSize || (firstBuffer
+					&& fXdgSurface->Window()->Size() != newSize)) {
 				fXdgSurface->fToplevel->fSizeChanged = true;
 				fXdgSurface->fToplevel->fWidth = (int32_t)newSize.width + 1;
 				fXdgSurface->fToplevel->fHeight = (int32_t)newSize.height + 1;
