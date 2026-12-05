@@ -1817,6 +1817,41 @@ and native programs linked against a socket-transport libwayland-client.
   scale factors (Haiku has one).
 - x86_64 only (the build replaces libffi with a direct x86-64 call).
 
+### X11 programs (Xwayland)
+
+Batch 18 (R12): X11 programs run on Xwayland, X.Org's X server as a Wayland
+client, from RengaPorts' `xwayland` package. The Wayland compositor starts it
+on demand and ends with it.
+
+- **Off by default** until the X window manager (R12b): without it a mapped
+  X window has no Wayland role and does not show. Screen preferences, "Run
+  X11 programs", or `Screen --xwayland on|off`, writes `xwayland true` or
+  `xwayland false` in `~/config/settings/Renga/wayland`; it takes effect at
+  the next login (the compositor reads it when it starts).
+- **Socket:** `$XDG_RUNTIME_DIR/X0`, mode 0600, display 0. One server per
+  user. No `/tmp/.X11-unix` socket, no abstract name, no TCP.
+- **Environment:** while the switch is on, `SetupEnvironment` (native
+  programs) and the `linux` command (Linux programs) set
+  `DISPLAY=$XDG_RUNTIME_DIR/X0` (the socket-path form, which libxcb 1.17
+  takes) and `XAUTHORITY=$XDG_RUNTIME_DIR/Xauthority`. A port must take
+  `DISPLAY` as it comes; it is not of the form `:0`.
+- **Authorisation:** a FamilyWild MIT-MAGIC-COOKIE-1 entry for display 0 in
+  `$XAUTHORITY`, new for every Xwayland start. A client without it is
+  refused.
+- **Start:** the compositor listens; the first connection starts
+  `Xwayland :0 -rootless -terminate 10 -listenfd <fd> -auth <file>
+  -nolisten tcp` with its own Wayland connection (`WAYLAND_SOCKET`). It ends
+  10 s after its last client. At most 3 starts a minute; then none until the
+  compositor restarts (a system log line).
+- **The server:** Xwayland 24.1.15, vendor "Renga". MIT-SHM on (Renga's
+  System V shared memory); no GLX, glamor, DRI3 or XDMCP. Keymaps from
+  HaikuPorts' `xkeyboard_config`, compiled into the runtime directory.
+- **Native X11 ports:** HaikuPorts' xlibe (`lib:libX11` over the Haiku API)
+  stays as it is; a port that wants the real X server links HaikuPorts'
+  libxcb and uses `DISPLAY`. Moving ports off xlibe is out of scope.
+- **Not yet (R12b):** the window manager (decorations, titles, focus,
+  menus), the clipboard between X11 and native programs, HiDPI.
+
 ### D-Bus session bus
 
 Roadmap F-43 phase D (batch 3). `session_bus`, a system server started at

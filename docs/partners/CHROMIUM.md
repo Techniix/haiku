@@ -8,6 +8,11 @@ Renga's side of the Chromium work is item `F-43` in `RENGA_MASTER_ROADMAP.md`. E
 
 ## Latest
 
+### 2026-12-05: batch 18 (R12): an X server for X11 programs; Chromium stays on Wayland
+
+- Renga can now run X11 programs on Xwayland, which the Wayland compositor starts on demand (`3rdparty/ce/PORTING.md`, "X11 programs (Xwayland)"). It is off by default until its window manager lands (R12b).
+- Nothing changes for Chromium: X11 stays off for it, native or under Renguin; it keeps using Wayland (Ozone). When the switch is on, `DISPLAY` is a socket path in the user's runtime directory with a cookie in `XAUTHORITY`. The check that a sandboxed renderer cannot reach it (`renguin.chrome.sandbox_x11`) comes with R12b, before X11 is on by default.
+
 ### 2026-12-04: batch 17 (R6): Linux Chromium runs with its own sandbox
 
 - Under Renguin, Alpine's Chromium now runs with both of its sandbox layers (namespaces and seccomp-bpf); `/etc/chromium/renguin.conf` no longer passes `--no-sandbox`. `chrome://sandbox` reports "You are adequately sandboxed." (QEMU Tested; hardware pending). The Renguin Manager's switch "chromium_no_sandbox" (off by default) puts `--no-sandbox` back for troubleshooting. Details: `docs/design/renguin-security-model.md` section 9.
