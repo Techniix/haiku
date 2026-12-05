@@ -217,9 +217,10 @@ run_flatpak_checks()
 		"org.freedesktop.Flatpak=talk\\n' | ")
 		<< kManager << " not-confined 2>&1", NULL);
 	BString marked = first_fields(markedRaw);
-	BString none = run(BString("printf '[Context]\\nshared=ipc;\\n"
-		"filesystems=!home;!xdg-config;\\ndevices=dri;\\n' | ")
-		<< kManager << " not-confined 2>&1", NULL);
+	BString none = run(BString("printf '[Context]\\n"
+		"filesystems=!home;!xdg-config;\\nfeatures=multiarch;"
+		"per-app-dev-shm;\\npersistent=.renga\\n\\n[Environment]\\n"
+		"RENGA=1\\n' | ") << kManager << " not-confined 2>&1", NULL);
 	BString home = first_fields(run(BString("printf '[Context]\\n"
 		"filesystems=home;\\n' | ") << kManager << " not-confined 2>&1",
 		NULL));
@@ -261,6 +262,62 @@ run_flatpak_checks()
 		run("rmdir /boot/home/.var/app/org.renga.Hello "
 			"/boot/home/.var/app /boot/home/.var 2>/dev/null", NULL);
 	}
+	// round 4 (5): the other keys fail closed too: every socket the
+	// sandbox does not confine on Renga, every device (dri as well: no
+	// render node reviewed yet), the features that open the host, shared
+	// ipc, and keys and sections the Manager does not know
+	BString rights = first_fields(run(BString("printf '[Context]\\n"
+		"sockets=ssh-auth;gpg-agent;cups;pcsc;inherit-wayland-socket;"
+		"renga-sock;\\ndevices=dri;kvm;shm;usb;renga-dev;\\n"
+		"features=devel;bluetooth;canbus;multiarch;per-app-dev-shm;"
+		"renga-feat;\\nrenga-key=1\\n\\n[USB Devices]\\n"
+		"enumerable-devices=all\\n' | ") << kManager
+		<< " not-confined 2>&1", NULL));
+	// round 4 (1-4): the folders as Flatpak finds them, in
+	// ~/.config/user-dirs.dirs (made here, an existing one kept aside):
+	// Music a link into ~/.config, Videos the home itself, Documents in
+	// ~/.local, a link loop in Pictures (fails closed: "other"); a folder
+	// in the application's own ~/.var/app/<id> "can change"; Pictures, a
+	// real folder, confined
+	run("mkdir -p /boot/home/.config /boot/home/renga-pics && "
+		"[ ! -e /boot/home/.config/user-dirs.dirs ] || mv "
+		"/boot/home/.config/user-dirs.dirs "
+		"/boot/home/.config/user-dirs.dirs.renga-kept; "
+		"ln -sfn /boot/home/.config /boot/home/renga-link-music; "
+		"ln -sfn loop /boot/home/renga-pics/loop; printf "
+		"'XDG_MUSIC_DIR=\"$HOME/renga-link-music\"\\n"
+		"XDG_VIDEOS_DIR=\"$HOME\"\\n"
+		"XDG_PICTURES_DIR=\"$HOME/renga-pics\"\\n"
+		"XDG_DOCUMENTS_DIR=\"/boot/home/.local/renga-docs\"\\n' "
+		"> /boot/home/.config/user-dirs.dirs", NULL);
+	madeVar = access("/boot/home/.var/app/org.renga.Hello", F_OK) != 0;
+	run("mkdir -p /boot/home/.var/app/org.renga.Hello", NULL);
+	BString folders = first_fields(run(BString("printf '[Context]\\n"
+		"filesystems=xdg-music;xdg-videos;xdg-documents;xdg-pictures/loop;"
+		"~/.var/app/org.renga.Hello/x;\\n' | ") << kManager
+		<< " not-confined org.renga.Hello 2>&1", NULL));
+	BString pictures = run(BString("printf '[Context]\\n"
+		"filesystems=xdg-pictures;\\n' | ") << kManager
+		<< " not-confined org.renga.Hello 2>&1", NULL);
+	run("rm -f /boot/home/.config/user-dirs.dirs "
+		"/boot/home/renga-link-music; rm -rf /boot/home/renga-pics; "
+		"[ ! -e /boot/home/.config/user-dirs.dirs.renga-kept ] || mv "
+		"/boot/home/.config/user-dirs.dirs.renga-kept "
+		"/boot/home/.config/user-dirs.dirs", NULL);
+	if (madeVar) {
+		run("rmdir /boot/home/.var/app/org.renga.Hello "
+			"/boot/home/.var/app /boot/home/.var 2>/dev/null", NULL);
+	}
+	bool keysOK = rights == "ssh-auth\ngpg-agent\ncups\npcsc\nwayland\n"
+		"other\tsockets=renga-sock\ndevices-dri\ndevices-kvm\n"
+		"devices-shm\ndevices-usb\nother\tdevices=renga-dev\n"
+		"feature-devel\nfeature-bluetooth\nfeature-canbus\n"
+		"other\tfeatures=renga-feat\nother\trenga-key\n"
+		"other\t[USB Devices]\n";
+	bool foldersOK = folders == "linux-settings\txdg-music\n"
+		"home\txdg-videos\ndata\txdg-documents\nother\txdg-pictures/loop\n"
+		"may-change\t~/.var/app/org.renga.Hello/x\n"
+		&& pictures.IsEmpty();
 	// G: the mark says where the grant leads, not only how it is written:
 	// the Linux /tmp is Haiku's (the root has none), a link to
 	// /boot/system/cache/tmp
@@ -268,7 +325,7 @@ run_flatpak_checks()
 	bool labelled = !varTmpLine.IsEmpty()
 		&& varTmpLine.FindFirst("tmp\t/tmp\t/tmp\t") < 0
 		&& varTmpLine.FindFirst("tmp\t/tmp\t") == 0;
-	bool markedOK = marked == "network\nwayland\npulseaudio\ndevices\n"
+	bool markedOK = marked == "network\nipc\nwayland\npulseaudio\ndevices\n"
 		"devices-input\nhome\thome\ntmp\t/tmp\nxdg-run\txdg-run/pipewire-0\n"
 		"home-config\t~/config/settings\nhome\t/boot/home/x\n"
 		"host-etc\thost-etc\nsession-bus-names\nflatpak-spawn\n";
@@ -286,11 +343,15 @@ run_flatpak_checks()
 	// (which parts failed first: the detail is cut at 600 characters)
 	report("flatpak_not_confined", markedOK && none.IsEmpty()
 			&& home == "home\thome\n" && moreOK && otherOK && safeOK
-			&& escapeOK && labelled,
+			&& escapeOK && labelled && keysOK && foldersOK,
 		"ok: marked %d none %d home %d more %d other %d safe %d escape %d "
-		"label %d; other [%s], safe [%s], escape [%s], /var/tmp [%s], "
-		"marked [%s], more [%s]", markedOK, none.IsEmpty(),
-		home == "home\thome\n", moreOK, otherOK, safeOK, escapeOK, labelled,
+		"label %d keys %d folders %d; keys [%s], folders [%s] [%s], "
+		"other [%s], safe [%s], escape [%s], /tmp [%s], marked [%s], "
+		"more [%s]", markedOK, none.IsEmpty(), home == "home\thome\n",
+		moreOK, otherOK, safeOK, escapeOK, labelled, keysOK, foldersOK,
+		BString(rights).ReplaceAll("\n", "; ").String(),
+		BString(folders).ReplaceAll("\n", "; ").String(),
+		BString(pictures).ReplaceAll("\n", "; ").String(),
 		BString(other).ReplaceAll("\n", "; ").String(),
 		BString(safe).ReplaceAll("\n", "; ").String(),
 		BString(escape).ReplaceAll("\n", "; ").String(),
@@ -331,14 +392,15 @@ run_flatpak_checks()
 	BString after = run(BString(kManager) << " list 2>&1", NULL);
 	BString shown(permissions);
 	shown.ReplaceAll("\n", "; ");
+	// (round 4: shared=ipc, the host's System V IPC, is marked)
 	report("flatpak_backend", previewStatus == 0
 			&& preview.FindFirst("shared=ipc;") >= 0
-			&& preview.FindFirst("not-confined") < 0
+			&& first_fields(preview) == "ipc\n"
 			&& installStatus == 0
 			&& listed.FindFirst("org.renga.Hello\t") >= 0
 			&& permissions.FindFirst("enforced\tyes") >= 0
 			&& permissions.FindFirst("shared=ipc;") >= 0
-			&& permissions.FindFirst("not-confined") < 0
+			&& first_fields(permissions) == "ipc\n"
 			&& removeStatus == 0
 			&& after.FindFirst("org.renga.Hello\t") < 0,
 		"preview %d [%s], install %d, listed %s, permissions [%s], remove %d, "
