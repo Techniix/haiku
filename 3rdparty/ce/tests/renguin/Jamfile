@@ -28,8 +28,19 @@ actions BuildRenguinRawProgram
 # static, non-PIE), branded Linux as the raw ones are
 actions BuildRenguinRaw32Program
 {
+	$(HOST_CC) -m32 -nostdlib -static -ffreestanding -fno-pie -no-pie -O2 -fno-stack-protector -I$(2:D) -o $(1) $(2)
+	printf '\003' | dd of=$(1) bs=1 seek=7 conv=notrunc status=none
+}
+
+# batch 18 (R13b PR 3, review of #130, note 3): hello32 with its entry
+# point (e_entry, offset 24) moved to 0x1000, below its image: the loader
+# must refuse it (the exec fails after the point of no return: the
+# program is killed, 137; Linux would run it and fault)
+actions BuildRenguinRaw32LowEntry
+{
 	$(HOST_CC) -m32 -nostdlib -static -ffreestanding -fno-pie -no-pie -O2 -fno-stack-protector -o $(1) $(2)
 	printf '\003' | dd of=$(1) bs=1 seek=7 conv=notrunc status=none
+	printf '\000\020\000\000' | dd of=$(1) bs=1 seek=24 conv=notrunc status=none
 }
 
 actions BuildRenguinLibcProgram
@@ -48,7 +59,10 @@ rule RenguinLinuxProgram name : source : kind : flags
 		Depends $(target) : <renguin-linux-src>sys.h ;
 		BuildRenguinRawProgram $(target) : $(sourceFile) ;
 	} else if $(kind) = raw32 {
+		Depends $(target) : <renguin-linux-src>sys32.h ;
 		BuildRenguinRaw32Program $(target) : $(sourceFile) ;
+	} else if $(kind) = raw32-lowentry {
+		BuildRenguinRaw32LowEntry $(target) : $(sourceFile) ;
 	} else {
 		RENGUIN_LIBC_FLAGS on $(target) = $(flags) ;
 		BuildRenguinLibcProgram $(target) : $(sourceFile) ;
@@ -56,7 +70,8 @@ rule RenguinLinuxProgram name : source : kind : flags
 	return $(target) ;
 }
 
-SEARCH on <renguin-linux-src>sys.h = $(linuxDir) ;
+SEARCH on <renguin-linux-src>sys.h <renguin-linux-src>sys32.h
+	= $(linuxDir) ;
 
 local programs ;
 for name in hello ebadf enosys exit xmm {
@@ -198,6 +213,13 @@ for name in hello32 write32 {
 programs += [ RenguinLinuxProgram i386-basic : i386-basic.c : raw32 ] ;
 programs += [ RenguinLinuxProgram libc-seccomp-i386 : libc-seccomp-i386.c
 	: libc : -static ] ;
+# batch 18 (R13b PR 3): i386 layouts, multiplexers, split offsets, signal
+# frames and execve with 32-bit arrays (linux/sys32.h); the loader's
+# entry check
+for name in i386-files i386-time i386-net i386-ipc i386-signals i386-exec {
+	programs += [ RenguinLinuxProgram $(name) : $(name).c : raw32 ] ;
+}
+programs += [ RenguinLinuxProgram entry32-low : hello32.S : raw32-lowentry ] ;
 # not run by renguin_test: linux_apps_test makes an AppImage of it
 programs += [ RenguinLinuxProgram appimage-fake : appimage-fake.c : libc
 	: -static ] ;

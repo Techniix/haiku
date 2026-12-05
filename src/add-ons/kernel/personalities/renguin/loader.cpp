@@ -713,9 +713,12 @@ load_elf_image(Team* team, int fd, bool isInterpreter, linux_image_info* info)
 		return B_NOT_AN_EXECUTABLE;
 	}
 	// R13b: an i386 image lies wholly below the 32-bit top
-	if (is32 && (high > RENGUIN_I386_TOP || ehdr.e_entry >= high)) {
-		ERROR("i386 image at %#" B_PRIxADDR "-%#" B_PRIxADDR " does not fit "
-			"below 4 GiB\n", low, high);
+	if (is32 && (high > RENGUIN_I386_TOP || ehdr.e_entry >= high
+			|| ehdr.e_entry < low)) {
+		// review of #130, note 3: the entry lies inside the image
+		ERROR("i386 image at %#" B_PRIxADDR "-%#" B_PRIxADDR " (entry %#"
+			B_PRIx64 ") does not fit below 4 GiB\n", low, high,
+			(uint64)ehdr.e_entry);
 		return B_NOT_AN_EXECUTABLE;
 	}
 

@@ -1034,15 +1034,21 @@ struct StringList {
 		return B_OK;
 	}
 
-	//! Copies a NULL-terminated array of user string pointers.
-	status_t AddUserArray(uint64 userArray, char* buffer)
+	/*!	Copies a NULL-terminated array of user string pointers; with
+		\a pointers32 (an i386 program's execve, R13b PR 3) of 32-bit ones,
+		zero-extended.
+	*/
+	status_t AddUserArray(uint64 userArray, char* buffer,
+		bool pointers32 = false)
 	{
 		if (userArray == 0)
 			return B_OK;	// Linux accepts NULL argv/envp as empty
+		const size_t pointerSize = pointers32 ? sizeof(uint32)
+			: sizeof(uint64);
 		for (uint32 i = 0; ; i++) {
-			uint64 pointer;
-			if (renguin_copy_in(&pointer, userArray + i * sizeof(uint64),
-					sizeof(pointer)) != B_OK) {
+			uint64 pointer = 0;
+			if (renguin_copy_in(&pointer, userArray + i * pointerSize,
+					pointerSize) != B_OK) {
 				return B_BAD_ADDRESS;
 			}
 			if (pointer == 0)
@@ -1188,7 +1194,8 @@ exec_error(status_t status)
 
 
 int64
-renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
+renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp,
+	bool pointers32)
 {
 	// Haiku execs only from the team's main thread (exec_team() returns
 	// B_NOT_ALLOWED otherwise, before anything changes). Answer that here,
@@ -1225,9 +1232,9 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp)
 
 	StringList argv;
 	StringList envp;
-	status_t status = argv.AddUserArray(userArgv, stringBuffer);
+	status_t status = argv.AddUserArray(userArgv, stringBuffer, pointers32);
 	if (status == B_OK)
-		status = envp.AddUserArray(userEnvp, stringBuffer);
+		status = envp.AddUserArray(userEnvp, stringBuffer, pointers32);
 	if (status != B_OK)
 		return exec_error(status);
 

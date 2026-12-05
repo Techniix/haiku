@@ -363,6 +363,9 @@ x86_64_general_protection_fault(iframe* frame)
 		enable_interrupts();
 		if (foreign_personality_int80(frame))
 			return;
+		// review of #130, note 2: declined, so the fault goes on exactly
+		// as on the native path, with interrupts off
+		disable_interrupts();
 	}
 
 	if (debug_debugger_running()) {

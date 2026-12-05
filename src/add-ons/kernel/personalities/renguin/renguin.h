@@ -405,6 +405,15 @@ struct renguin_thread {
 	area_id		scratch_area;		// PR C: the thread's scratch area
 	team_id		scratch_team;		// (usermem.cpp), its team, and its
 	addr_t		scratch_base;		// base; 0: none yet
+	bool		i386_call;			// R13b PR 3: the current (or last) call
+									// came through int $0x80 of an i386
+									// program (syscall.cpp)
+	bool		compat_nested_ok;	// R13b PR 3: this call's converted i386
+									// structures (ia32.cpp) may point into
+									// the scratch they lie in
+	uint32		compat_scratch_used;	// R13b PR 3: bytes at the top of the
+									// scratch area holding them, for this
+									// call (usermem.cpp)
 	struct renguin_confinement confinement;
 		// batch 17 (R1a): this thread's seccomp mode and no_new_privs; R1b:
 		// its filter chain. Changed by the thread itself and by another
@@ -500,7 +509,9 @@ int64		renguin_sys_waitid(int idType, int64 id, uint64 info,
 				uint64 options, uint64 rusage);
 int64		renguin_sys_close_range(uint32 first, uint32 last,
 				uint64 flags);
-int64		renguin_sys_execve(uint64 path, uint64 argv, uint64 envp);
+int64		renguin_sys_execve(uint64 path, uint64 argv, uint64 envp,
+				bool pointers32 = false);
+	// R13b PR 3: with \a pointers32, argv and envp are i386 arrays
 
 // threads.cpp
 status_t	renguin_team_threads_init(struct renguin_team* data);
@@ -1506,10 +1517,68 @@ int64		renguin_sys_sched_get_priority(uint64 policy, bool maximum);
 int64		renguin_sys_sched_rr_get_interval(int64 pid, uint64 interval);
 bool		renguin_syscall32(struct iframe* frame);
 	// R13b: `int $0x80` of an i386 program (foreign_personality.h)
-bool		renguin_frame_is_i386(const struct iframe* frame);
-void		renguin_frame_syscall_args(const struct iframe* frame,
-				uint64 args[6]);
-uint32		renguin_frame_audit_arch(const struct iframe* frame);
+bool		renguin_call_is_i386(const struct renguin_thread* data);
+void		renguin_frame_syscall_args(const struct renguin_thread* data,
+				const struct iframe* frame, uint64 args[6]);
+uint32		renguin_call_audit_arch(const struct renguin_thread* data);
+
+// ia32.cpp (R13b PR 3): i386 structures converted for the x86-64 handlers
+enum {
+	RENGUIN_I386_NONE = 0,
+	RENGUIN_I386_STAT64, RENGUIN_I386_FSTATAT64, RENGUIN_I386_OLDSTAT,
+	RENGUIN_I386_STATFS, RENGUIN_I386_STATFS64, RENGUIN_I386_IOVEC,
+	RENGUIN_I386_TIME, RENGUIN_I386_GETTIMEOFDAY, RENGUIN_I386_TIMESPEC_OUT1,
+	RENGUIN_I386_NANOSLEEP, RENGUIN_I386_CLOCK_NANOSLEEP, RENGUIN_I386_UTIME,
+	RENGUIN_I386_UTIMES, RENGUIN_I386_FUTIMESAT, RENGUIN_I386_UTIMENSAT,
+	RENGUIN_I386_TIMES, RENGUIN_I386_RUSAGE1, RENGUIN_I386_WAIT4,
+	RENGUIN_I386_WAITID, RENGUIN_I386_SYSINFO, RENGUIN_I386_GETRLIMIT,
+	RENGUIN_I386_OLD_GETRLIMIT, RENGUIN_I386_SETRLIMIT,
+	RENGUIN_I386_SETITIMER, RENGUIN_I386_GETITIMER, RENGUIN_I386_SELECT,
+	RENGUIN_I386_PSELECT6, RENGUIN_I386_PSELECT6_64, RENGUIN_I386_PPOLL,
+	RENGUIN_I386_FUTEX, RENGUIN_I386_RT_SIGACTION, RENGUIN_I386_SIGACTION,
+	RENGUIN_I386_SIGPROCMASK, RENGUIN_I386_SIGPENDING,
+	RENGUIN_I386_SIGSUSPEND, RENGUIN_I386_SIGALTSTACK,
+	RENGUIN_I386_SIGTIMEDWAIT, RENGUIN_I386_SIGTIMEDWAIT64,
+	RENGUIN_I386_SIGQUEUEINFO, RENGUIN_I386_TGSIGQUEUEINFO,
+	RENGUIN_I386_TIMER_CREATE, RENGUIN_I386_TIMER_SETTIME,
+	RENGUIN_I386_TIMER_GETTIME, RENGUIN_I386_SENDFILE, RENGUIN_I386_GETDENTS,
+	RENGUIN_I386_FCNTL, RENGUIN_I386_FCNTL64, RENGUIN_I386_SENDMSG,
+	RENGUIN_I386_RECVMSG, RENGUIN_I386_SENDMMSG, RENGUIN_I386_RECVMMSG,
+	RENGUIN_I386_RECVMMSG64, RENGUIN_I386_SETSOCKOPT,
+	RENGUIN_I386_GETSOCKOPT, RENGUIN_I386_SECCOMP, RENGUIN_I386_PRCTL,
+	RENGUIN_I386_SHMCTL, RENGUIN_I386_MSGCTL, RENGUIN_I386_SEMCTL,
+	RENGUIN_I386_MSGSND, RENGUIN_I386_MSGRCV, RENGUIN_I386_SHMAT_IPC,
+	RENGUIN_I386_EXECVE, RENGUIN_I386_SIGRETURN, RENGUIN_I386_RT_SIGRETURN,
+	RENGUIN_I386_CLONE3, RENGUIN_I386_SEMTIMEDOP, RENGUIN_I386_LLSEEK,
+	RENGUIN_I386_SHMAT
+};
+struct renguin_i386_call {
+	int		kind;			// RENGUIN_I386_*
+	bool	nested_ok;		// set by renguin_i386_prepare(): see
+							// renguin_thread::compat_nested_ok
+	uint64	user[2];		// the program's buffers the converter replaced
+	uint64	scratch[2];		// and their x86-64 stand-ins
+	uint64	aux[2];
+	uint8	narrow[8][28];	// the struct msghdrs as the program gave them
+							// (recvmsg: one; recvmmsg: up to 8)
+};
+int			renguin_i386_translate(int number, uint64 args[6],
+				struct renguin_i386_call* call);
+	// syscall.cpp: the x86-64 number for an i386 call, its arguments
+	// rearranged; or a negative errno
+bool		renguin_i386_prepare(struct renguin_i386_call* call, uint64 args[6],
+				int64* _result);
+int64		renguin_i386_finish(struct renguin_i386_call* call, int64 result);
+void		renguin_siginfo_to_i386(const void* in, void* out);
+int64		renguin_sys_sigreturn_i386(bool rt);
+	// signal.cpp: the i386 sigreturn (119) and rt_sigreturn (173)
+uint64		renguin_compat_scratch(size_t size);
+	// usermem.cpp: \a size bytes at the top of the thread's scratch area
+	// for this call, which renguin_scratch_init() then leaves alone
+	// R13b PR 3 (review of #130, note 1): the ABI of the thread's current
+	// call is recorded at entry (renguin_thread::i386_call, as Linux's
+	// TS_COMPAT), never read from the saved code segment, which a tracer
+	// or a sigreturn could change while the call runs
 #define RENGUIN_AUDIT_ARCH_X86_64	0xc000003eu
 #define RENGUIN_AUDIT_ARCH_I386		0x40000003u
 int64		renguin_sys_personality(uint64 persona);
