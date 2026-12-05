@@ -1021,9 +1021,13 @@ TeamDebugHandler::_PrintStackTrace(thread_id thread, BString* report)
 
 /*!	Renga (fix/crash-report-registers): the fault's address (a page fault's,
 	from the kernel's exception message) and the crashing thread's
-	registers, for the crash report; also to the syslog. The harness
-	runner's bash crashed with a corrupted heap in long Chromium runs, and
-	the stack alone could not say which pointer was bad.
+	registers, for the crash report. The harness runner's bash crashed with
+	a corrupted heap in long Chromium runs, and the stack alone could not
+	say which pointer was bad.
+	Registers can hold secrets (PR #117 review): the syslog, which every
+	user can read, gets the fault address, rip and rsp only; the report is
+	private to the team's real user (_WriteCrashReport()); a set-uid or
+	set-gid team's report has no registers at all.
 */
 BString
 TeamDebugHandler::_FaultAndRegisters(thread_id thread, DebugMessage* message)
@@ -1041,10 +1045,31 @@ TeamDebugHandler::_FaultAndRegisters(thread_id thread, DebugMessage* message)
 						? "write" : "read");
 		}
 	}
+	if (!text.IsEmpty())
+		debug_printf("debug_server: %s", text.String());
 #if defined(__x86_64__)
+	// a set-uid or set-gid team: by its ids now (it may have exec()ed
+	// since the handler started) or by its executable's mode bits
+	team_info info;
+	bool privileged = get_team_info(fTeam, &info) != B_OK
+		|| info.uid != info.real_uid || info.gid != info.real_gid;
+	struct stat executable;
+	if (!privileged && fExecutablePath[0] != '\0'
+		&& stat(fExecutablePath, &executable) == 0
+		&& (executable.st_mode & (S_ISUID | S_ISGID)) != 0) {
+		privileged = true;
+	}
 	debug_cpu_state state;
 	debug_debugger_message code;
-	if (debug_get_cpu_state(&fDebugContext, thread, &code, &state) == B_OK) {
+	if (privileged) {
+		text << "registers: left out (a set-uid or set-gid program)\n\n";
+		debug_printf("debug_server: registers left out (a set-uid or "
+			"set-gid program)\n");
+	} else if (debug_get_cpu_state(&fDebugContext, thread, &code, &state)
+			== B_OK) {
+		debug_printf("debug_server: rip: 0x%016" B_PRIx64 ", rsp: 0x%016"
+			B_PRIx64 " (all registers in the crash report)\n", state.rip,
+			state.rsp);
 		BString registers;
 		registers.SetToFormat("registers:\n"
 			"  rip: 0x%016" B_PRIx64 "  rsp: 0x%016" B_PRIx64
@@ -1067,8 +1092,6 @@ TeamDebugHandler::_FaultAndRegisters(thread_id thread, DebugMessage* message)
 		text << registers;
 	}
 #endif
-	if (!text.IsEmpty())
-		debug_printf("debug_server: %s", text.String());
 	return text;
 }
 
@@ -1113,11 +1136,22 @@ TeamDebugHandler::_WriteCrashReport(thread_id thread, const char* reason,
 			CRASH_REPORT_DIRECTORY, name.String(), date, i);
 	}
 
-	int fd = open(path.String(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+	// private to the crashed team's real user (it has the registers)
+	int fd = open(path.String(), O_WRONLY | O_CREAT | O_EXCL, 0600);
 	if (fd < 0) {
 		debug_printf("debug_server: could not write a crash report to %s: "
 			"%s\n", path.String(), strerror(errno));
 		return;
+	}
+	team_info owner;
+	if (get_team_info(fTeam, &owner) != B_OK) {
+		owner.real_uid = fTeamInfo.real_uid;
+		owner.real_gid = fTeamInfo.real_gid;
+	}
+	if (fchown(fd, owner.real_uid, owner.real_gid) != 0) {
+		debug_printf("debug_server: could not give the crash report %s to "
+			"user %d: %s\n", path.String(), (int)owner.real_uid,
+			strerror(errno));
 	}
 
 	char timeString[64];

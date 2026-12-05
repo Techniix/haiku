@@ -551,7 +551,8 @@ check_application_crash(const char* self)
 		&& contains(setuidText, "Renga application crash report")
 		&& contains(setuidText, "fault address: 0x10 (write)")
 		&& !contains(setuidText, "rip:") && !contains(setuidText, "rax:")
-		&& !contains(setuidText, "registers"),
+		&& !contains(setuidText, "r12:")
+		&& contains(setuidText, "registers: left out"),
 		"copy %s, its euid [%s], report %s: %s", made ? "made" : "not made",
 		euid.c_str(), setuidPath.empty() ? "none" : setuidPath.c_str(),
 		contains(setuidText, "rip:") ? "has registers" : "no registers");
