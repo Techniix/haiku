@@ -20,6 +20,9 @@
 #include <thread.h>
 #include <vm/vm_types.h>
 #include <vm/VMAddressSpace.h>
+#ifdef __x86_64__
+#	include <arch/x86/64/ia32_segments.h>
+#endif
 
 #include "paging/X86PagingStructures.h"
 #include "paging/X86VMTranslationMap.h"
@@ -174,6 +177,13 @@ x86_initial_return_to_userland(Thread* thread, iframe* frame)
 
 	get_cpu_struct()->arch.tss.sp0 = thread->kernel_stack_top;
 	x86_set_tls_context(thread);
+#ifdef __x86_64__
+	// Renga (R13b PR 4): an i386 thread's FS and GS selectors again, after
+	// the base writes (a clone() or fork() child's selectors name its GDT
+	// TLS or LDT entries; their bases are the descriptors')
+	if (thread->arch_info.ia32_segments != 0)
+		x86_ia32_context_switch_in(thread);
+#endif
 	x86_set_syscall_stack(thread->kernel_stack_top);
 
 	// return to userland
@@ -187,6 +197,11 @@ x86_initial_return_to_userland(Thread* thread, iframe* frame)
 status_t
 arch_team_init_team_struct(Team* p, bool kernel)
 {
+#ifdef __x86_64__
+	// Renga (R13b PR 4): no LDT (ia32_segments.cpp)
+	p->arch_info.ldt = NULL;
+	p->arch_info.ldt_entries = 0;
+#endif
 	return B_OK;
 }
 
@@ -208,6 +223,16 @@ arch_thread_context_switch(Thread* from, Thread* to)
 	cpuData->arch.tss.sp0 = to->kernel_stack_top;
 	x86_set_syscall_stack(to->kernel_stack_top);
 
+#ifdef __x86_64__
+	// Renga (batch 18, R13b PR 4): the GDT TLS entries, LDT and FS/GS
+	// selectors of a foreign ABI's i386 threads (ia32_segments.cpp). Any
+	// other switch only tests the two flags.
+	const bool ia32Segments = (from->arch_info.ia32_segments
+		| to->arch_info.ia32_segments) != 0;
+	if (ia32Segments)
+		x86_ia32_context_switch_out(from, to);
+#endif
+
 	// set TLS GDT entry to the current thread - since this action is
 	// dependent on the current CPU, we have to do it here. Threads of foreign
 	// ABI teams manage their TLS base themselves, and it may well be 0.
@@ -225,6 +250,9 @@ arch_thread_context_switch(Thread* from, Thread* to)
 		asm volatile("movw %w0, %%ds; movw %w0, %%es"
 			: : "r"(USER_DATA_SELECTOR));
 	}
+	// after the FS/GS base writes, which a non-null selector overrides
+	if (to->arch_info.ia32_segments != 0)
+		x86_ia32_context_switch_in(to);
 #endif
 
 	X86PagingStructures* activePagingStructures
