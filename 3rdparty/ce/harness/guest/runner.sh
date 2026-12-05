@@ -15,6 +15,7 @@ echo "CE-HARNESS START $(uname -a)"
 # The host takes a kill by debug_server for the runner's crash only for
 # this team (a forked subshell has the same command line).
 echo "CE-INFO runner team $$"
+echo "$$" > "${CE_RUNNER_DONE:-/tmp/ce-runner-ended}.team"
 
 # The supervisor (supervise.sh) tells a crash of this runner from its end
 # by this file, written just before "CE-HARNESS END".

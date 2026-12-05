@@ -2007,7 +2007,9 @@ def supervise(runner_body):
 	result = subprocess.run(["sh", supervisor], capture_output=True,
 		text=True, timeout=60, env=env)
 	return result.returncode, result.stdout
-status, output = supervise("echo CE-INFO running x_test\n"
+# (the fake runner writes its team as runner.sh does)
+status, output = supervise("echo $$ > \"$CE_RUNNER_DONE.team\"\n"
+	"echo CE-INFO running x_test\n"
 	"printf 'team: %s\\nfault address: 0xdeadbeef (write)\\n' $$ "
 		"> \"$CE_CRASH_DIR/app-bash-2026-12-04_23-46-46.txt\"\n"
 	"kill -SEGV $$\n")
@@ -2018,10 +2020,14 @@ expect("supervisor: a runner killed by a signal is reported with its crash "
 		and "| fault address: 0xdeadbeef (write)" in output
 		and "0xbad" not in output
 		and output.rstrip().endswith("CE-HARNESS END"), repr(output[-400:]))
-expect("supervisor: it names its own and the runner's team",
+with open(os.path.join(HERE, "guest", "runner.sh")) as runnerFile:
+	runnerText = runnerFile.read()
+expect("supervisor: it names its team, the runner names its own and writes "
+	"it for the supervisor",
 	re.search(r"^CE-INFO supervisor team \d+$", output, re.M) is not None
-		and re.search(r"^CE-INFO runner team \d+$", output, re.M)
-			is not None, repr(output[:300]))
+		and 'echo "CE-INFO runner team $$"' in runnerText
+		and 'echo "$$" > "${CE_RUNNER_DONE:-/tmp/ce-runner-ended}.team"'
+			in runnerText, repr(output[:300]))
 status, output = supervise("sh -c 'kill -INT $$; echo sigint-ignored'\n"
 	': > "$CE_RUNNER_DONE"\necho CE-HARNESS END\n')
 expect("supervisor: a runner that reaches its end leaves no report",

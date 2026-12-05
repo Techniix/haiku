@@ -14,7 +14,8 @@
 # debugger, whose session shows only idle threads.
 #
 # The host takes debug_server's kill line for the runner's crash only for
-# the teams named here ("CE-INFO supervisor team", "CE-INFO runner team"):
+# the teams printed ("CE-INFO supervisor team" here, "CE-INFO runner team"
+# by the runner, which also writes it to $CE_RUNNER_DONE.team):
 # a forked subshell of the runner has the runner's command line. The crash
 # report shown is the one debug_server wrote for the runner's team.
 #
@@ -25,6 +26,7 @@
 
 runner=${CE_RUNNER:-/boot/system/non-packaged/data/ce-harness/runner.sh}
 done_mark=${CE_RUNNER_DONE:-/tmp/ce-runner-ended}
+team_mark=$done_mark.team
 crash_dir=${CE_CRASH_DIR:-/boot/system/var/log/crash}
 
 [ -n "$CE_SUPERVISE_NO_SHUTDOWN" ] || exec >/dev/dprintf 2>&1
@@ -38,14 +40,14 @@ canary=$(head -c 2097152 /dev/zero | tr '\0' 'S')
 canary_sum=$(printf '%s' "$canary" | cksum)
 
 echo "CE-INFO supervisor team $$"
-rm -f "$done_mark"
-# (in the background to know its team; "0<&0" keeps the standard input a
-# background command would lose)
-/bin/sh "$runner" 0<&0 &
-runner_team=$!
-echo "CE-INFO runner team $runner_team"
-wait "$runner_team"
+rm -f "$done_mark" "$team_mark"
+# In the foreground: a background command ("&") of this non-interactive
+# shell would have SIGINT and SIGQUIT ignored, inherited by every test.
+# The runner writes its team to $team_mark.
+/bin/sh "$runner"
 status=$?
+runner_team=
+[ ! -f "$team_mark" ] || read -r runner_team < "$team_mark"
 [ -e "$done_mark" ] && exit 0
 now=$(printf '%s' "$canary" | cksum)
 if [ "$now" = "$canary_sum" ]; then
@@ -65,6 +67,7 @@ echo "CE-TEST harness.runner_crashed FAIL the runner ended with $how before CE-H
 # complete (no grep: the minimum image has none)
 report=
 tries=0
+[ -n "$runner_team" ] || tries=10
 while [ -z "$report" ] && [ "$tries" -lt 10 ]; do
 	for candidate in "$crash_dir"/app-bash-*.txt "$crash_dir"/app-sh-*.txt; do
 		[ -f "$candidate" ] || continue
