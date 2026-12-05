@@ -7,11 +7,16 @@
 # it died: by a signal (the runner's bash crashed in dispose_word in four
 # Chromium runs of batch 17, 20261204-112902, -141715, -143619 and
 # -184107), or by an exit of its own. Then this prints the failed check
-# harness.runner_crashed, the newest crash report debug_server wrote for a
-# bash (its registers and the faulting address, which the serial log does
-# not have), and "CE-HARNESS END", and powers the machine off. Before, the
+# harness.runner_crashed, the crash report debug_server wrote for the
+# runner's team (more than the serial log has), and "CE-HARNESS END", and
+# powers the machine off. Before, the
 # host saw nothing more, waited for its stall limit and entered the kernel
 # debugger, whose session shows only idle threads.
+#
+# The host takes debug_server's kill line for the runner's crash only for
+# the teams named here ("CE-INFO supervisor team", "CE-INFO runner team"):
+# a forked subshell of the runner has the runner's command line. The crash
+# report shown is the one debug_server wrote for the runner's team.
 #
 # The supervisor itself does nothing while the runner runs: one bash
 # waiting in wait(). selftest.py runs this script on the host with a runner
@@ -25,14 +30,21 @@ crash_dir=${CE_CRASH_DIR:-/boot/system/var/log/crash}
 [ -n "$CE_SUPERVISE_NO_SHUTDOWN" ] || exec >/dev/dprintf 2>&1
 
 # A canary in this idle shell too (as in runner.sh): 2 MiB of a pattern,
-# checked once the runner has ended abnormally. This bash only waits; if
-# its canary changed as well, memory of idle native processes changes under
-# them (a kernel bug), not only the runner's heap.
+# checked once the runner has ended abnormally. This bash only waits, so
+# its canary is written once and takes no copy-on-write faults: a change
+# would say that memory of an idle process changed (a kernel bug); an
+# intact one says nothing about the runner's crash.
 canary=$(head -c 2097152 /dev/zero | tr '\0' 'S')
 canary_sum=$(printf '%s' "$canary" | cksum)
 
+echo "CE-INFO supervisor team $$"
 rm -f "$done_mark"
-/bin/sh "$runner"
+# (in the background to know its team; "0<&0" keeps the standard input a
+# background command would lose)
+/bin/sh "$runner" 0<&0 &
+runner_team=$!
+echo "CE-INFO runner team $runner_team"
+wait "$runner_team"
 status=$?
 [ -e "$done_mark" ] && exit 0
 now=$(printf '%s' "$canary" | cksum)
@@ -48,11 +60,25 @@ else
 	how="exit status $status"
 fi
 echo "CE-TEST harness.runner_crashed FAIL the runner ended with $how before CE-HARNESS END"
+# debug_server's report for the runner's team ("team: N"), written before
+# it kills the team; up to 10 s for it to appear, then 1 s for it to be
+# complete (no grep: the minimum image has none)
 report=
-for candidate in $(ls -t "$crash_dir"/app-bash-*.txt "$crash_dir"/app-sh-*.txt 2>/dev/null); do
-	report=$candidate
-	break
+tries=0
+while [ -z "$report" ] && [ "$tries" -lt 10 ]; do
+	for candidate in "$crash_dir"/app-bash-*.txt "$crash_dir"/app-sh-*.txt; do
+		[ -f "$candidate" ] || continue
+		while IFS= read -r report_line; do
+			if [ "$report_line" = "team: $runner_team" ]; then
+				report=$candidate
+				break
+			fi
+		done < "$candidate"
+		[ -z "$report" ] || break
+	done
+	[ -n "$report" ] || { sleep 1; tries=$((tries + 1)); }
 done
+[ -z "$report" ] || sleep 1
 if [ -n "$report" ]; then
 	echo "CE-INFO runner crash report: $report"
 	count=0
