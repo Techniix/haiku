@@ -15,6 +15,9 @@
 	                      shared /tmp: a directory of the user's, 0700; a
 	                      process of another uid cannot connect to
 	                      wayland-0 or the bus there
+	  runtime_checks      (review of PR #121) the runtime directory check:
+	                      the user's 0700 and 0755 (made 0700) are taken,
+	                      0777, a link and another uid's are refused
 	  connect             wl_display_connect() and a roundtrip
 	  globals             wl_compositor, wl_subcompositor, wl_shm, wl_seat,
 	                      wl_data_device_manager, xdg_wm_base, wp_viewporter
@@ -122,6 +125,8 @@
 
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
+
+#include <RuntimeDirectory.h>
 
 
 #define SUITE "wayland"
@@ -1780,6 +1785,57 @@ runtime_private_test()
 }
 
 
+/*!	Review of PR #121: RuntimeDirectory.h's check on directories of its
+	own, under a temporary one: the user's 0700 is taken; the user's 0755
+	is taken and made 0700; the user's 0777 (writable by others, who may
+	have put anything in it) is refused; a link, and another uid's, are
+	refused.
+*/
+static void
+runtime_checks_test()
+{
+	char base[] = "/tmp/rg-runtime-XXXXXX";
+	if (mkdtemp(base) == NULL) {
+		report("runtime_checks", false, "mkdtemp: %s", strerror(errno));
+		return;
+	}
+	std::string own = std::string(base) + "/own";
+	std::string wide = std::string(base) + "/wide";
+	std::string writable = std::string(base) + "/writable";
+	std::string link = std::string(base) + "/link";
+	std::string other = std::string(base) + "/other";
+	mkdir(own.c_str(), 0700);
+	mkdir(wide.c_str(), 0700);
+	chmod(wide.c_str(), 0755);
+	mkdir(writable.c_str(), 0700);
+	chmod(writable.c_str(), 0777);
+	symlink(own.c_str(), link.c_str());
+	mkdir(other.c_str(), 0700);
+	chown(other.c_str(), 1001, 1001);
+	status_t ownStatus = check_runtime_directory(own.c_str());
+	status_t wideStatus = check_runtime_directory(wide.c_str());
+	struct stat st;
+	int wideMode = stat(wide.c_str(), &st) == 0 ? (int)(st.st_mode & 0777)
+		: -1;
+	status_t writableStatus = check_runtime_directory(writable.c_str());
+	status_t linkStatus = check_runtime_directory(link.c_str());
+	status_t otherStatus = check_runtime_directory(other.c_str());
+	unlink(link.c_str());
+	rmdir(own.c_str());
+	rmdir(wide.c_str());
+	rmdir(writable.c_str());
+	rmdir(other.c_str());
+	rmdir(base);
+	report("runtime_checks", ownStatus == B_OK && wideStatus == B_OK
+			&& wideMode == 0700 && writableStatus == B_NOT_ALLOWED
+			&& linkStatus == B_NOT_ALLOWED && otherStatus == B_NOT_ALLOWED,
+		"own 0700 %s; own 0755 %s (now %o); own 0777 %s; link %s; uid 1001's "
+		"%s", strerror(ownStatus), strerror(wideStatus), wideMode,
+		strerror(writableStatus), strerror(linkStatus),
+		strerror(otherStatus));
+}
+
+
 int
 main()
 {
@@ -1818,6 +1874,7 @@ main()
 	report("socket", isSocket, "%s %s", socketPath.c_str(),
 		isSocket ? "is a socket" : strerror(errno));
 	runtime_private_test();
+	runtime_checks_test();
 
 	Client client;
 	client.display = wl_display_connect(NULL);

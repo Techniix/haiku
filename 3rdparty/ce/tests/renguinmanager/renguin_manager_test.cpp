@@ -262,6 +262,11 @@ run_flatpak_checks()
 		run("rmdir /boot/home/.var/app/org.renga.Hello "
 			"/boot/home/.var/app /boot/home/.var 2>/dev/null", NULL);
 	}
+	// review of PR #121 (B): a folder above the runtime directory
+	// (/boot/system/var/run/user/<uid>) holds the real bus and Wayland too
+	BString ancestors = first_fields(run(BString("printf '[Context]\\n"
+		"filesystems=/boot;/boot/system/var;/boot/system/var/run/user;"
+		"\\n' | ") << kManager << " not-confined 2>&1", NULL));
 	// round 4 (5): the other keys fail closed too: every socket the
 	// sandbox does not confine on Renga, every device (dri as well: no
 	// render node reviewed yet), the features that open the host, shared
@@ -341,13 +346,17 @@ run_flatpak_checks()
 		"home\t~/.var/app/org.other.App\n";
 	bool escapeOK = escape == "may-change\txdg-music\nhome\txdg-music/..\n";
 	// (which parts failed first: the detail is cut at 600 characters)
-	report("flatpak_not_confined", markedOK && none.IsEmpty()
+	bool ancestorsOK = ancestors == "xdg-run\t/boot\n"
+		"xdg-run\t/boot/system/var\nxdg-run\t/boot/system/var/run/user\n";
+	report("flatpak_not_confined", ancestorsOK && markedOK && none.IsEmpty()
 			&& home == "home\thome\n" && moreOK && otherOK && safeOK
 			&& escapeOK && labelled && keysOK && foldersOK,
-		"ok: marked %d none %d home %d more %d other %d safe %d escape %d "
+		"ok: ancestors %d [%s] marked %d none %d home %d more %d other %d safe %d escape %d "
 		"label %d keys %d folders %d; keys [%s], folders [%s] [%s], "
 		"other [%s], safe [%s], escape [%s], /tmp [%s], marked [%s], "
-		"more [%s]", markedOK, none.IsEmpty(), home == "home\thome\n",
+		"more [%s]", ancestorsOK,
+		BString(ancestors).ReplaceAll("\n", "; ").String(), markedOK,
+		none.IsEmpty(), home == "home\thome\n",
 		moreOK, otherOK, safeOK, escapeOK, labelled, keysOK, foldersOK,
 		BString(rights).ReplaceAll("\n", "; ").String(),
 		BString(folders).ReplaceAll("\n", "; ").String(),
