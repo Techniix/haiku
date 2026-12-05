@@ -1202,6 +1202,9 @@ run_chromium_sandbox()
 		// (fix/seccomp-status-visible: and no call ran unfiltered in a
 		// thread that already showed Seccomp: 2)
 		&& output.find("RESULT unfiltered_with_seccomp") == std::string::npos
+		// (review of #113: nor one whose seccomp mode was not shown)
+		&& output.find("RESULT unfiltered_seccomp_unknown")
+			== std::string::npos
 		&& errors.find("seccomp-bpf failure in syscall nr=0xa9")
 			!= std::string::npos;
 	std::string results;
