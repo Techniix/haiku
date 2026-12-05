@@ -230,13 +230,26 @@ write_stat_at(int fd, uint64 path, bool traverse, bool emptyPathOK,
 	// R3a: a descriptor opened through a read-only mount (its open file
 	// description keeps the mount's flags) refuses metadata changes, as
 	// Linux's mnt_want_write_file()
-	if (hostPath == NULL && fd != LX_AT_FDCWD
-		&& (renguin_fd_mount_flags(fd) & RENGUIN_MNT_RDONLY) != 0) {
-		struct stat current;
-		if (vfs_read_stat(fd, NULL, false, &current, false) == B_OK
-			&& (S_ISREG(current.st_mode) || S_ISDIR(current.st_mode))) {
-			return -LX_EROFS;
+	// PR #108 review, third round: the check and the change on one open
+	// file description (a kernel descriptor of it), never two lookups of
+	// the number, which a sibling thread can dup2() another onto
+	if (hostPath == NULL && fd != LX_AT_FDCWD) {
+		int pinned = renguin_pin_fd(fd);
+		if (pinned < 0)
+			return renguin_encode(pinned);
+		if ((renguin_fd_mount_flags(pinned, true) & RENGUIN_MNT_RDONLY)
+				!= 0) {
+			struct stat current;
+			if (vfs_read_stat(pinned, NULL, false, &current, true) == B_OK
+				&& (S_ISREG(current.st_mode) || S_ISDIR(current.st_mode))) {
+				_kern_close(pinned);
+				return -LX_EROFS;
+			}
 		}
+		status_t status = _kern_write_stat(pinned, NULL, traverse, &st,
+			sizeof(st), statMask);
+		_kern_close(pinned);
+		return renguin_encode(status);
 	}
 	if (hostPath == NULL && fd == LX_AT_FDCWD) {
 		// futimens(AT_FDCWD) and friends mean the current directory
@@ -740,7 +753,8 @@ renguin_hardlink_settings(bool copy)
 
 static status_t
 copy_instead_of_link(renguin_scratch* scratch, int oldDirFD, uint64 hostOld,
-	bool follow, int newDirFD, uint64 hostNew)
+	bool follow, int newDirFD, uint64 hostNew, int kernelNewDir = -1,
+	const char* kernelNewName = NULL)
 {
 	int source = _user_open(oldDirFD, (const char*)(addr_t)hostOld,
 		O_RDONLY | (follow ? 0 : O_NOTRAVERSE), 0);
@@ -761,8 +775,17 @@ copy_instead_of_link(renguin_scratch* scratch, int oldDirFD, uint64 hostOld,
 		_user_close(source);
 		return status;
 	}
-	int target = _user_open(newDirFD, (const char*)(addr_t)hostNew,
-		O_WRONLY | O_CREAT | O_EXCL, st.st_mode & 07777);
+	// PR #108 review, third round: inside a namespace the copy is made in
+	// the directory the walk found (a kernel descriptor of it), never
+	// through a number of the team's table that a sibling thread can give
+	// to another directory, of a read-only mount, in between
+	int target = kernelNewDir >= 0
+		? _kern_open(kernelNewDir, kernelNewName, O_WRONLY | O_CREAT | O_EXCL,
+			st.st_mode & 07777)
+		: _user_open(newDirFD, (const char*)(addr_t)hostNew,
+			O_WRONLY | O_CREAT | O_EXCL, st.st_mode & 07777);
+	if (kernelNewDir >= 0 && target >= 0)
+		target = renguin_install_kernel_fd(target, true);
 	if (target < 0) {
 		_user_close(source);
 		return target;
@@ -890,10 +913,10 @@ link_in_namespace(int oldDirFD, uint64 oldPath, int newDirFD,
 	if (!sHardlinkCopy)
 		return -LX_EPERM;
 
-	// the copy, through the team's own descriptors of the two directories
+	// the copy: read through the team's own descriptor of the source's
+	// directory, made in the target's through a kernel descriptor
 	int userFrom = vfs_open_vnode_any(from.dir, O_RDONLY | O_CLOEXEC, false);
-	int userTo = userFrom >= 0
-		? vfs_open_vnode_any(to.dir, O_RDONLY | O_CLOEXEC, false) : -1;
+	int userTo = userFrom >= 0 ? renguin_ns_dir_fd(&to) : -1;
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
 	uint64 oldName = renguin_scratch_put(&scratch, from.name,
@@ -904,12 +927,12 @@ link_in_namespace(int oldDirFD, uint64 oldPath, int newDirFD,
 		status = userFrom < 0 ? userFrom : userTo < 0 ? userTo : B_BAD_ADDRESS;
 	else {
 		status = copy_instead_of_link(&scratch, userFrom, oldName, false,
-			userTo, newName);
+			-1, newName, userTo, to.name);
 	}
 	if (userFrom >= 0)
 		_user_close(userFrom);
 	if (userTo >= 0)
-		_user_close(userTo);
+		_kern_close(userTo);
 	return status == B_OK ? 0 : status == B_NOT_SUPPORTED ? -LX_EPERM
 		: renguin_encode(status);
 }

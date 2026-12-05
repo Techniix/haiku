@@ -127,8 +127,6 @@ bool		vfs_vnode_is_write_sealed(struct vnode *vnode);
 int			vfs_reopen_fd(int fd, int openMode, bool kernel);
 				// Renga: Linux's open("/proc/self/fd/N"): a new open file
 				// description for the file or directory behind FD "fd"
-int			vfs_reopen_fd_kernel(int fd, int openMode);
-				// Renga: the same, the new descriptor in the kernel's table
 status_t	vfs_native_proc_open(const char* path, int openMode,
 				int* _fd);
 				// Renga: /dev/fd/N and /proc for native teams; B_OK if
@@ -147,6 +145,8 @@ status_t	vfs_write_stat_vnode(struct vnode* vnode, const struct stat* stat,
 				int statMask);
 status_t	vfs_set_root_vnode(struct vnode* vnode);
 status_t	vfs_set_cwd_vnode(struct vnode* vnode);
+status_t	vfs_setcwd_kernel_fd(int kernelFD);
+				/* Renga: fchdir() of a kernel descriptor for the team */
 status_t	vfs_replace_team_dirs(team_id team, struct vnode* from,
 				struct vnode* to, bool* _cwdMoved);
 				/* Renga (R3b): pivot_root()'s chroot_fs_refs() */

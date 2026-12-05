@@ -118,6 +118,13 @@
  *              before unshare() (no record: a bind of it is EINVAL); after
  *              three seconds the bind of that descriptor is still EINVAL
  *              (a race: best effort, it may miss the window on old code)
+ *  readrace    (PR #108 review, third round; the reviewer's reproducer)
+ *              while one thread dup2()s a writable file and a file of a
+ *              read-only bind onto the same number, another opens
+ *              /proc/self/fd/<n> O_WRONLY for three seconds: the read-only
+ *              file is never opened for writing (on old code the mount's
+ *              flags and the file were looked up separately, from two
+ *              descriptions; best effort)
  */
 
 #define _GNU_SOURCE
@@ -2200,6 +2207,83 @@ fdrace_inside(void)
 }
 
 
+// #pragma mark - readrace
+
+
+static volatile int sReadRaceStop;
+static int sReadRaceRo, sReadRaceRw;
+static const int kReadRaceSlot = 100;
+
+
+static void*
+readrace_swapper(void* /*unused*/)
+{
+	while (!sReadRaceStop) {
+		dup2(sReadRaceRw, kReadRaceSlot);
+		dup2(sReadRaceRo, kReadRaceSlot);
+	}
+	return NULL;
+}
+
+
+static void
+readrace_inside(void)
+{
+	cexpect(enter_namespace(), 0, "enter");
+	cexpect(bind_mount(P("ro"), P("ro"), 0), 0, "bind ro");
+	cexpect(remount_keep(P("ro"), MS_RDONLY), 0, "ro read-only");
+	cexpect(write_file(P("mnt3/w"), "w"), 0, "the writable file");
+	sReadRaceRo = open(P("ro/f"), O_RDONLY | O_CLOEXEC);
+	sReadRaceRw = open(P("mnt3/w"), O_RDONLY | O_CLOEXEC);
+	struct stat victim;
+	cexpect(sReadRaceRo >= 0 && sReadRaceRw >= 0
+		&& fstat(sReadRaceRo, &victim) == 0, 1, "open both");
+	if (sReadRaceRo < 0 || sReadRaceRw < 0)
+		return;
+	// without the race: EROFS
+	char link[64];
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", sReadRaceRo);
+	cexpect(call(open(link, O_WRONLY | O_CLOEXEC)), -EROFS,
+		"the read-only file's link for writing");
+
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", kReadRaceSlot);
+	pthread_t thread;
+	cexpect(pthread_create(&thread, NULL, readrace_swapper, NULL), 0,
+		"swapper thread");
+	long won = 0, opened = 0;
+	struct timespec start, now;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	do {
+		for (int i = 0; i < 200; i++) {
+			int fd = open(link, O_WRONLY | O_CLOEXEC);
+			if (fd < 0)
+				continue;
+			opened++;
+			struct stat got;
+			if (fstat(fd, &got) == 0 && got.st_ino == victim.st_ino
+				&& got.st_dev == victim.st_dev) {
+				won++;
+			}
+			close(fd);
+		}
+		clock_gettime(CLOCK_MONOTONIC, &now);
+	} while (now.tv_sec - start.tv_sec < 3 && won == 0);
+	sReadRaceStop = 1;
+	pthread_join(thread, NULL);
+	if (sLogFd >= 0 && !sHost) {
+		char text[128];
+		snprintf(text, sizeof(text), "libc-mountns2 readrace: %ld opens for "
+			"writing, %ld of the read-only file\n", opened, won);
+		if (write(sLogFd, text, strlen(text)) < 0)
+			;
+	}
+	cexpect(won, 0, "the read-only file opened for writing (WRITABLE)");
+	unlink(P("mnt3/w"));
+	close(sReadRaceRo);
+	close(sReadRaceRw);
+}
+
+
 // #pragma mark - main
 
 
@@ -2301,6 +2385,8 @@ main(int argc, char** argv)
 		run_part("noexecrace", noexecrace_inside);
 	if (wanted("fdrace"))
 		run_part("fdrace", fdrace_inside);
+	if (wanted("readrace"))
+		run_part("readrace", readrace_inside);
 
 	remove_tree();
 	if (sFailures == 0)

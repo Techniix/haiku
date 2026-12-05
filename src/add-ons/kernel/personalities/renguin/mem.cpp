@@ -186,7 +186,9 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		return -LX_EBADF;
 	// R3a: a file opened through a noexec mount is not mapped executable
 	// (Linux's do_mmap(): path_noexec() gives EPERM)
-	const bool noexec = !anonymous
+	// (a first answer; the mapping's own is from its kernel descriptor
+	// below: PR #108 review, third round)
+	bool noexec = !anonymous
 		&& (renguin_fd_mount_flags((int)fd) & RENGUIN_MNT_NOEXEC) != 0;
 	if (noexec && (prot & LX_PROT_EXEC) != 0)
 		return -LX_EPERM;
@@ -257,6 +259,15 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		int kernelFD = dup_foreign_fd(team, (int)fd, true);
 		if (kernelFD < 0)
 			return -LX_EBADF;
+		// PR #108 review, third round: noexec of the description that is
+		// mapped (a sibling thread can dup2() another onto the number
+		// after the first look)
+		noexec = (renguin_fd_mount_flags(kernelFD, true)
+			& RENGUIN_MNT_NOEXEC) != 0;
+		if (noexec && (prot & LX_PROT_EXEC) != 0) {
+			_kern_close(kernelFD);
+			return -LX_EPERM;
+		}
 
 		// MAP_FIXED replaces what is there. Unmap with the program's own
 		// rights first, so that it cannot replace kernel-protected areas;
