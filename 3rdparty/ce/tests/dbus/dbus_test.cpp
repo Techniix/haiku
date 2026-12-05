@@ -781,18 +781,27 @@ test_secrets()
 	printf("CE-HOST screenshot secret_prompt\n");
 	fflush(stdout);
 	snooze(300000);
-	printf("CE-HOST sendkey esc\n");
-	fflush(stdout);
-	bool answered = early || client.WaitFor(reply,
-		[serial](const Message& message) {
-			return message.replySerial == serial; }, 10000000);
+	// Escape answers Deny. On a renga-raw partial run this test runs right
+	// after boot, and the keyboard is still being found then: the Escape
+	// was lost in every such run (the prompt kept waiting, and "Always
+	// allow", later, worked). A lost key does no harm, so it is sent
+	// again, up to three times, until the prompt answers.
+	bool answered = early;
+	int sent = 0;
+	for (; !answered && sent < 3; sent++) {
+		printf("CE-HOST sendkey esc\n");
+		fflush(stdout);
+		answered = client.WaitFor(reply, [serial](const Message& message) {
+			return message.replySerial == serial; }, 3500000);
+	}
 
 	report("secrets.unknown_denied", !early && answered
 			&& reply.type == ERROR
 			&& reply.errorName == "org.freedesktop.DBus.Error.AccessDenied",
-		"answer before the prompt was answered: %s; after Deny: %s %s",
-		early ? "yes (leak)" : "none", answered ? (reply.type == ERROR
-			? "error" : "a result") : "nothing", reply.errorName.String());
+		"answer before the prompt was answered: %s; after Deny: %s %s "
+		"(Escape sent %d times)", early ? "yes (leak)" : "none",
+		answered ? (reply.type == ERROR ? "error" : "a result") : "nothing",
+		reply.errorName.String(), sent);
 
 	// Deny is remembered for this run: no second prompt
 	bigtime_t start = system_time();
