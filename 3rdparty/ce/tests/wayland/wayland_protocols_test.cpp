@@ -642,6 +642,31 @@ static void wm_ping(void*, xdg_wm_base* base, uint32_t serial)
 static const xdg_wm_base_listener kWmBaseListener = { wm_ping };
 
 
+//! fix/chrome-usable-window: the size of the compositor's window \a title
+//! (its content, without Renga's frame); false if there is none.
+static bool
+compositor_window_frame(const char* title, int32* _width, int32* _height)
+{
+	team_id team = be_roster->TeamFor(kCompositorSignature);
+	int32 count = 0;
+	int32* tokens = get_token_list(team, &count);
+	bool found = false;
+	for (int32 i = 0; tokens != NULL && i < count && !found; i++) {
+		client_window_info* info = get_window_info(tokens[i]);
+		if (info == NULL)
+			continue;
+		if (strcmp(info->name, title) == 0 && !info->is_mini) {
+			*_width = info->window_right - info->window_left + 1;
+			*_height = info->window_bottom - info->window_top + 1;
+			found = true;
+		}
+		free(info);
+	}
+	free(tokens);
+	return found;
+}
+
+
 //! The compositor's window with \a title: its tab height, or -1.
 static float
 window_tab_height(const char* title = kTitle)
@@ -2566,6 +2591,138 @@ test_display_scale()
 }
 
 
+// fix/chrome-usable-window: the toplevel configures' sizes
+struct SizeLog {
+	bool		configured = false;
+	uint32		serial = 0;
+	std::vector<std::pair<int32, int32>> sizes;
+};
+static void sl_xs_configure(void* data, xdg_surface*, uint32_t serial)
+{
+	((SizeLog*)data)->configured = true;
+	((SizeLog*)data)->serial = serial;
+}
+static const xdg_surface_listener kSizeLogSurfaceListener = {
+	sl_xs_configure
+};
+static void sl_configure(void* data, xdg_toplevel*, int32_t width,
+	int32_t height, wl_array*)
+{
+	((SizeLog*)data)->sizes.push_back(std::make_pair(width, height));
+}
+static void sl_close(void*, xdg_toplevel*) {}
+static void sl_bounds(void*, xdg_toplevel*, int32_t, int32_t) {}
+static void sl_capabilities(void*, xdg_toplevel*, wl_array*) {}
+static const xdg_toplevel_listener kSizeLogToplevelListener = {
+	sl_configure, sl_close, sl_bounds, sl_capabilities
+};
+
+
+/*!	fix/chrome-usable-window: Linux Chromium (Renga's frame) sets its
+	minimum size before its first buffer, which makes app_server enlarge
+	the not yet shown 1x1 window to it, and its window geometry with the
+	first buffer, usually. Sometimes its geometry comes in an earlier
+	commit, without a buffer. The compositor sized a window with a server
+	frame from its geometry only when the geometry changed, so the first
+	buffer then left the window at its minimum size; the window was shown
+	so, and the queued resize to the minimum was passed on to the client
+	as a configure: Chromium shrank to its minimum (590x143, only its tab
+	strip and toolbar) in 2 of 9 renga-raw Chromium runs, and the page got
+	no frames (chrome.usable_window_size, usable_video,
+	usable_video_file; traced in run 20261204-232302). Here: a minimum
+	size, the geometry in a commit without a buffer, then a 200x120
+	buffer. The window must be 200x120 and no configure may name another
+	size than 0x0 (the client's choice) or 200x120.
+*/
+static void
+test_min_size_before_buffer()
+{
+	Connection connection;
+	if (!connect(connection)) {
+		report("min_size_before_buffer", false, "wl_display_connect failed");
+		return;
+	}
+	wl_compositor* compositor = (wl_compositor*)connection.Bind(
+		"wl_compositor", &wl_compositor_interface, 4);
+	wl_shm* shm = (wl_shm*)connection.Bind("wl_shm", &wl_shm_interface, 1);
+	xdg_wm_base* wmBase = (xdg_wm_base*)connection.Bind("xdg_wm_base",
+		&xdg_wm_base_interface, 6);
+	zxdg_decoration_manager_v1* decorations = (zxdg_decoration_manager_v1*)
+		connection.Bind("zxdg_decoration_manager_v1",
+			&zxdg_decoration_manager_v1_interface, 1);
+	if (compositor == NULL || shm == NULL || wmBase == NULL
+		|| decorations == NULL) {
+		report("min_size_before_buffer", false, "missing globals");
+		wl_display_disconnect(connection.display);
+		return;
+	}
+	xdg_wm_base_add_listener(wmBase, &kWmBaseListener, NULL);
+
+	SizeLog log;
+	wl_surface* surface = wl_compositor_create_surface(compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(wmBase, surface);
+	xdg_surface_add_listener(xdgSurface, &kSizeLogSurfaceListener, &log);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	xdg_toplevel_add_listener(toplevel, &kSizeLogToplevelListener, &log);
+	xdg_toplevel_set_title(toplevel, "Renga Wayland min size test");
+	// as Chromium: client-side asked for (Renga's frame anyway, with
+	// Renguin's "server_frames" on), no window geometry
+	zxdg_toplevel_decoration_v1* decoration
+		= zxdg_decoration_manager_v1_get_toplevel_decoration(decorations,
+			toplevel);
+	zxdg_toplevel_decoration_v1_set_mode(decoration,
+		ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+	xdg_toplevel_set_min_size(toplevel, 100, 50);
+	wl_surface_commit(surface);
+	dispatch_until(connection.display, 10000000, &log.configured);
+	// the window geometry, still without a buffer; time for app_server
+	xdg_surface_ack_configure(xdgSurface, log.serial);
+	xdg_surface_set_window_geometry(xdgSurface, 0, 0, kWidth, kHeight);
+	wl_surface_commit(surface);
+	wl_display_roundtrip(connection.display);
+	snooze(300000);
+	wl_display_roundtrip(connection.display);
+
+	size_t first = log.sizes.size();
+	wl_buffer* buffer = create_buffer(shm);
+	wl_surface_attach(surface, buffer, 0, 0);
+	wl_surface_damage(surface, 0, 0, kWidth, kHeight);
+	wl_surface_commit(surface);
+	dispatch_until(connection.display, 2000000, NULL);
+
+	std::string bad;
+	for (size_t i = 0; i < log.sizes.size(); i++) {
+		int32 width = log.sizes[i].first, height = log.sizes[i].second;
+		if ((width == 0 && height == 0)
+			|| (width == kWidth && height == kHeight)) {
+			continue;
+		}
+		char text[64];
+		snprintf(text, sizeof(text), "%s%dx%d%s", bad.empty() ? "" : ", ",
+			(int)width, (int)height, i < first ? " (before the buffer)" : "");
+		bad += text;
+	}
+	int32 windowWidth = -1, windowHeight = -1;
+	compositor_window_frame("Renga Wayland min size test", &windowWidth,
+		&windowHeight);
+	report("min_size_before_buffer", log.configured && bad.empty()
+			&& windowWidth == kWidth && windowHeight == kHeight,
+		"window %dx%d (want %dx%d); %zu configures, sizes other than 0x0 "
+		"and %dx%d: %s", (int)windowWidth, (int)windowHeight, (int)kWidth,
+		(int)kHeight, log.sizes.size(), (int)kWidth, (int)kHeight,
+		bad.empty() ? "none" : bad.c_str());
+
+	zxdg_toplevel_decoration_v1_destroy(decoration);
+	xdg_toplevel_destroy(toplevel);
+	xdg_surface_destroy(xdgSurface);
+	wl_surface_destroy(surface);
+	if (buffer != NULL)
+		wl_buffer_destroy(buffer);
+	wl_display_roundtrip(connection.display);
+	wl_display_disconnect(connection.display);
+}
+
+
 int
 main()
 {
@@ -2606,6 +2763,7 @@ main()
 	test_unshown_toplevel_gone();
 	test_decoration_twice();
 	test_resize(a);
+	test_min_size_before_buffer();
 	test_display_scale();
 	test_seat(a);
 	test_pointer_motion();
