@@ -111,7 +111,10 @@
 	  chrome.dump_dom          only in images with the Chromium layer
 	                           (ce-test.py --linux-chromium): Alpine's
 	                           Chromium, headless, loads a local page, runs
-	                           its script and prints the DOM;
+	                           its script and prints the DOM (in
+	                           --single-process, an unsupported mode
+	                           that crashes at shutdown also on Linux,
+	                           a SIGSEGV/SIGBUS after the dump passes);
 	                           chrome.dump_dom_multi: the same with
 	                           Chromium's process model, five runs;
 	                           chrome.window_multi (batch 12): plain
@@ -720,11 +723,26 @@ run_chromium_dump(const char* name, const char* extraFlags,
 	if (marker != std::string::npos)
 		status = atoi(output.c_str() + marker + 6);
 	// The page's DOM, with the script's result, is what is checked; the
-	// exit status is reported. (--single-process sometimes ends with
-	// status 191 during shutdown, after the dump; not yet understood.)
-	bool pass = (status == 0 || (status == 191
-			&& strstr(extraFlags, "--single-process") != NULL))
-		&& output.find("renguin-chromium-ok 123 number 42") != std::string::npos;
+	// exit status is reported.
+	// --single-process is not a supported Chromium mode (Chromium's
+	// process-model documentation: for testing only, not supported). After
+	// the dump, its shutdown calls a virtual function of a freed object
+	// (rax 0xefefefefefefefef, PartitionAlloc's freed-memory pattern) at
+	// chromium+0x5a453aa, "call *0x68(%rax)". That is a non-canonical
+	// address, so the CPU raises #GP. Alpine's Chromium 158 does the same on
+	// a Linux host (bwrap in the same root: exit 139, SIGSEGV, 3 of 3 runs,
+	// same instruction). Under Renguin the #GP arrives as SIGBUS (status
+	// 135). Linux sends SIGSEGV with SI_KERNEL for a #GP, which is a
+	// separate, known difference. So for this mode a death by SIGSEGV or
+	// SIGBUS (or the 191 seen before) after a complete dump is Chromium's
+	// own, and the check passes with the status named. The normal process
+	// model (dump_dom_multi) must still exit 0.
+	bool singleProcess = strstr(extraFlags, "--single-process") != NULL;
+	bool domDumped = output.find("renguin-chromium-ok 123 number 42")
+		!= std::string::npos;
+	bool upstreamShutdownCrash = singleProcess && domDumped
+		&& (status == 128 + 11 || status == 128 + 7 || status == 191);
+	bool pass = domDumped && (status == 0 || upstreamShutdownCrash);
 	std::string errors;
 	if (!pass) {
 		// Chromium's own error lines, then the last lines of its child
@@ -746,7 +764,9 @@ run_chromium_dump(const char* name, const char* extraFlags,
 			pass ? "works" : "fails", status, took / 1000000.0,
 			one_line(output).c_str());
 	} else {
-		report(name, pass, "exit %d, %.1f s, output [%s]", status,
+		report(name, pass, "exit %d%s, %.1f s, output [%s]", status,
+			upstreamShutdownCrash ? " (Chromium's own --single-process "
+				"shutdown crash, after the dump; also on Linux)" : "",
 			took / 1000000.0, one_line(output).c_str());
 	}
 	size_t start = 0;
@@ -1236,7 +1256,9 @@ run_chromium_check()
 		return;
 	}
 	// Everything in the browser process (renderer, network and GPU
-	// threads): works under Renguin.
+	// threads): works under Renguin. (An unsupported Chromium mode; its
+	// shutdown crash after the dump is Chromium's own, see
+	// run_chromium_dump().)
 	// (batch 17, R6: the single process has no zygote, so no sandbox:
 	// --no-sandbox here only; every other check runs sandboxed)
 	run_chromium_dump("chrome.dump_dom",
