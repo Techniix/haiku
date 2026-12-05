@@ -3126,12 +3126,12 @@ class SerialReader(threading.Thread):
 				text = buffer.decode("latin-1")
 				# whole lines only: the buffer can start inside one
 				lines = text[text.find("\n") + 1:]
-				# (the kill check first, with the teams known before this
-				# text: a "CE-HARNESS START" in it begins a new boot)
-				killed = not self.runner_killed \
-					and runner_killed_team(lines, self.runner_teams)
+				# (the teams of the boot the text ends in; runner_killed_team()
+				# applies them only after its last start line)
 				self.runner_teams = runner_teams_after_start(lines,
 					self.runner_teams)
+				killed = not self.runner_killed \
+					and runner_killed_team(lines, self.runner_teams)
 				if "CE-HARNESS END" in text:
 					self.finished.set()
 				elif killed:
@@ -4201,6 +4201,7 @@ def firmware_stall_checks(report):
 # (infra/runner-crash-report, PR #115 review).
 RUNNER_KILLED_PATTERN = re.compile(r"^debug_server: Killing team (\d+) ",
 	re.M)
+RUNNER_START_PATTERN = re.compile(r"^CE-HARNESS START", re.M)
 RUNNER_TEAM_PATTERN = re.compile(
 	r"^CE-INFO (?:runner|supervisor) team (\d+)\r?$", re.M)
 
@@ -4210,26 +4211,26 @@ def runner_teams_after_start(text, teams):
 	plus the ones \a text announces, or only those after its last
 	"CE-HARNESS START" when it has one (each boot numbers teams anew:
 	crashlog's phases restart the guest; review of #115)."""
-	start = text.rfind("CE-HARNESS START")
-	if start >= 0:
-		return set(RUNNER_TEAM_PATTERN.findall(text[start:]))
+	starts = list(RUNNER_START_PATTERN.finditer(text))
+	if starts:
+		return set(RUNNER_TEAM_PATTERN.findall(text[starts[-1].start():]))
 	return set(teams) | set(RUNNER_TEAM_PATTERN.findall(text))
 
 
 def runner_killed_team(text, teams=()):
 	"""The team id of the runner (or supervisor) in a debug_server kill
 	line of text, or None. Teams count only within their boot (from one
-	"CE-HARNESS START" to the next). teams: runner teams seen earlier in
-	the same boot (the serial reader keeps only the end of the output)."""
-	known = set(teams)
+	"CE-HARNESS START" at the start of a line to the next). teams: the
+	runner teams of the boot the end of text belongs to (the serial reader
+	keeps only the end of the output); they apply only after text's last
+	start line, or to all of it when it has none (review of #124)."""
 	position = 0
-	for start in re.finditer(r"^CE-HARNESS START", text, re.M):
-		killed = _killed_in(text[position:start.start()], known)
+	for start in RUNNER_START_PATTERN.finditer(text):
+		killed = _killed_in(text[position:start.start()], ())
 		if killed is not None:
 			return killed
-		known = set()
 		position = start.start()
-	return _killed_in(text[position:], known)
+	return _killed_in(text[position:], teams)
 
 
 def _killed_in(text, teams):
