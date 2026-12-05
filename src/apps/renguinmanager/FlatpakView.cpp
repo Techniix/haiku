@@ -295,9 +295,24 @@ FlatpakView::_Worker(void* data)
 static BString
 not_confined_text(BString code)
 {
-	bool readOnly = code.EndsWith(":ro");
-	if (readOnly)
-		code.Truncate(code.Length() - 3);
+	// a file system grant: "<reason>\t<grant>\t<where it leads>\t<rw|ro>"
+	// (review of PR #116, round 3, G: said with where it leads)
+	BString grant, leads;
+	bool readOnly = false;
+	int32 tab = code.FindFirst('\t');
+	if (tab > 0) {
+		BString rest;
+		code.CopyInto(rest, tab + 1, code.Length() - tab - 1);
+		code.Truncate(tab);
+		int32 second = rest.FindFirst('\t');
+		int32 third = second >= 0 ? rest.FindFirst('\t', second + 1) : -1;
+		if (second >= 0 && third >= 0) {
+			rest.CopyInto(grant, 0, second);
+			rest.CopyInto(leads, second + 1, third - second - 1);
+			readOnly = strcmp(rest.String() + third + 1, "ro") == 0;
+		} else
+			grant = rest;
+	}
 	BString text;
 	if (code == "network") {
 		text = B_TRANSLATE("Network: one network for all programs; it "
@@ -351,8 +366,32 @@ not_confined_text(BString code)
 		text = B_TRANSLATE("The runtime folder (/tmp/xdg-runtime, in the "
 			"shared /tmp): the real D-Bus bus and Wayland socket, past "
 			"xdg-dbus-proxy");
+	} else if (code == "host-root") {
+		text = B_TRANSLATE("The whole file system as Linux programs see it");
+	} else if (code == "system") {
+		text = B_TRANSLATE("Haiku's system files (/system, /packages): "
+			"programs, add-ons and the Linux system itself");
+	} else if (code == "data") {
+		text = B_TRANSLATE("Your Linux programs' data (~/.local/share): "
+			"menu entries and what they run");
+	} else if (code == "run") {
+		text = B_TRANSLATE("/run: sockets of the system's services");
+	} else if (code == "linux-system") {
+		text = B_TRANSLATE("The Linux system's files");
+	} else if (code == "may-change") {
+		text = B_TRANSLATE("A safe folder, but it can change before the "
+			"sandbox is made (it is inside another writable grant, or not "
+			"there yet): a link can take its place");
+	} else if (code == "other") {
+		text = B_TRANSLATE("Outside the safe folders (Desktop, Documents, "
+			"Downloads, Music, Pictures, Public, Templates, Videos)");
 	} else
 		text = code;
+	if (!grant.IsEmpty()) {
+		text << ": " << grant;
+		if (!leads.IsEmpty() && leads != "-" && leads != grant)
+			text << " \xE2\x86\x92 " << leads;
+	}
 	if (readOnly)
 		text << " " << B_TRANSLATE("(read-only)");
 	return text;
@@ -361,10 +400,11 @@ not_confined_text(BString code)
 
 //! The permission text with what is not confined said below it
 static BString
-permissions_text(const BString& permissions, std::vector<BString>& codes)
+permissions_text(const BString& permissions, std::vector<BString>& codes,
+	const char* appID)
 {
 	BString text(permissions);
-	RenguinFlatpak::NotConfined(permissions, codes);
+	RenguinFlatpak::NotConfined(permissions, codes, appID);
 	if (!codes.empty()) {
 		text << "\n" << B_TRANSLATE("Not confined on Renga (the sandbox does "
 			"not hold these back):") << "\n";
@@ -395,7 +435,7 @@ FlatpakView::_Finished(BMessage* message)
 				: B_TRANSLATE("Not enforced: the sandbox is off.")) << "\n\n";
 			std::vector<BString> codes;
 			if (status == B_OK)
-				text << permissions_text(output, codes);
+				text << permissions_text(output, codes, first.String());
 			else
 				text << last_line(output);
 			fPermissions->SetText(text.String());
@@ -415,7 +455,7 @@ FlatpakView::_Finished(BMessage* message)
 		}
 		std::vector<BString> codes;
 		BString text(B_TRANSLATE("Asked for by the application to install:"));
-		text << "\n\n" << permissions_text(output, codes);
+		text << "\n\n" << permissions_text(output, codes, first.String());
 		fPermissions->SetText(text.String());
 		if (!codes.empty()) {
 			BString question(B_TRANSLATE("%id% asks for permissions the "

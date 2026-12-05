@@ -101,7 +101,7 @@ flatpak_command(int argc, char** argv)
 		fprintf(stderr, "usage: RenguinManager --flatpak list | search "
 			"<text> | permissions <id> | install <remote> <id> | remove "
 			"<id> | preview <remote> <id> | add-flathub [<source>] | sandbox "
-			"| not-confined\n");
+			"| not-confined [<id>]\n");
 		return 2;
 	}
 	const char* operation = argv[2];
@@ -110,16 +110,17 @@ flatpak_command(int argc, char** argv)
 			? "enforced" : "not enforced");
 		return 0;
 	}
-	if (strcmp(operation, "not-confined") == 0 && argc == 3) {
+	if (strcmp(operation, "not-confined") == 0 && argc <= 4) {
 		// the permissions as flatpak info --show-permissions prints them,
-		// on standard input (the tests check the rules with it)
+		// on standard input (the tests check the rules with it); the
+		// application's ID for its own ~/.var/app/<id>
 		BString text;
 		char buffer[1024];
 		size_t length;
 		while ((length = fread(buffer, 1, sizeof(buffer), stdin)) > 0)
 			text.Append(buffer, length);
 		std::vector<BString> codes;
-		RenguinFlatpak::NotConfined(text, codes);
+		RenguinFlatpak::NotConfined(text, codes, argc == 4 ? argv[3] : NULL);
 		for (size_t i = 0; i < codes.size(); i++)
 			printf("not-confined\t%s\n", codes[i].String());
 		return 0;
@@ -141,7 +142,7 @@ flatpak_command(int argc, char** argv)
 			? "yes" : "no");
 		std::vector<BString> codes;
 		if (status == B_OK)
-			RenguinFlatpak::NotConfined(output, codes);
+			RenguinFlatpak::NotConfined(output, codes, argv[3]);
 		for (size_t i = 0; i < codes.size(); i++)
 			printf("not-confined\t%s\n", codes[i].String());
 	} else if (strcmp(operation, "preview") == 0 && argc == 5) {
@@ -150,7 +151,7 @@ flatpak_command(int argc, char** argv)
 		status = RenguinFlatpak::Preview(argv[3], argv[4], output);
 		std::vector<BString> codes;
 		if (status == B_OK)
-			RenguinFlatpak::NotConfined(output, codes);
+			RenguinFlatpak::NotConfined(output, codes, argv[4]);
 		for (size_t i = 0; i < codes.size(); i++)
 			printf("not-confined\t%s\n", codes[i].String());
 	} else if (strcmp(operation, "install") == 0 && argc == 5)
