@@ -1316,10 +1316,20 @@ storm_thread(void* cookie)
 }
 
 
+static long
+storm_ms(void)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return now.tv_sec * 1000L + now.tv_nsec / 1000000L;
+}
+
+
 static void
 storm_inside(void* cookie)
 {
 	enum { kMax = 3000 };
+	long started = storm_ms();
 	static pthread_t threads[kMax];
 	static pid_t tids[kMax];
 	int count = 0;
@@ -1336,6 +1346,7 @@ storm_inside(void* cookie)
 			break;
 		}
 	}
+	long created = storm_ms();
 	// wait until every thread has written its TID
 	for (int i = 0; i < count; i++) {
 		for (int j = 0; j < 500 && tids[i] == -1; j++)
@@ -1350,9 +1361,16 @@ storm_inside(void* cookie)
 				duplicates++;
 		}
 	}
+	long named = storm_ms();
 	sStormStop = 1;
 	for (int i = 0; i < count; i++)
 		pthread_join(threads[i], NULL);
+	long joined = storm_ms();
+	char text[200];
+	snprintf(text, sizeof(text), "libc-ns thread_storm: %d threads (error %d); "
+		"created %ld ms, TIDs %ld ms, joined %ld ms\n", count, error,
+		created - started, named - created, joined - named);
+	log_failure(text);
 	cexpect(zero, 0, "threads with a TID of 0 or none");
 	cexpect(duplicates, 0, "TIDs given twice");
 	cexpect_true(count > 10, "threads made");
@@ -1366,8 +1384,13 @@ part_thread_storm(void)
 {
 	if (!entered(enter_user_namespace(CLONE_NEWPID)))
 		return;
+	long started = storm_ms();
 	pid_t pid = spawn(storm_inside, NULL);
 	expect_child(pid, "the threads inside");
+	char text[120];
+	snprintf(text, sizeof(text), "libc-ns thread_storm: part %ld ms\n",
+		storm_ms() - started);
+	log_failure(text);
 }
 
 
