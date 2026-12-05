@@ -313,5 +313,5 @@ frames; PR 4: `set_thread_area`, `modify_ldt`; PR 5: dynamic programs).
   FXSAVE image), `sigreturn` (119) and `rt_sigreturn` (173).
 - **Not yet** (`ENOSYS` or `EINVAL`): `set_thread_area`, `get_thread_area`, `modify_ldt` and `clone`
   or `clone3` with `CLONE_SETTLS` (PR 4); `set_robust_list`, `get_robust_list` (an i386 list has 32-bit
-  pointers; glibc goes on without); the vm86 calls, the 16-bit ID calls, `ptrace` of i386 tracees (PR 5),
+  pointers; glibc goes on without; R16 brings them); the vm86 calls, the 16-bit ID calls, `ptrace` of i386 tracees (PR 5),
   `mq_*`, `io_*`, `kexec_*`, the module calls.
