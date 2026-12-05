@@ -642,6 +642,31 @@ static void wm_ping(void*, xdg_wm_base* base, uint32_t serial)
 static const xdg_wm_base_listener kWmBaseListener = { wm_ping };
 
 
+//! fix/chrome-usable-window: the size of the compositor's window \a title
+//! (its content, without Renga's frame); false if there is none.
+static bool
+compositor_window_frame(const char* title, int32* _width, int32* _height)
+{
+	team_id team = be_roster->TeamFor(kCompositorSignature);
+	int32 count = 0;
+	int32* tokens = get_token_list(team, &count);
+	bool found = false;
+	for (int32 i = 0; tokens != NULL && i < count && !found; i++) {
+		client_window_info* info = get_window_info(tokens[i]);
+		if (info == NULL)
+			continue;
+		if (strcmp(info->name, title) == 0 && !info->is_mini) {
+			*_width = info->window_right - info->window_left + 1;
+			*_height = info->window_bottom - info->window_top + 1;
+			found = true;
+		}
+		free(info);
+	}
+	free(tokens);
+	return found;
+}
+
+
 //! The compositor's window with \a title: its tab height, or -1.
 static float
 window_tab_height(const char* title = kTitle)
@@ -2593,18 +2618,21 @@ static const xdg_toplevel_listener kSizeLogToplevelListener = {
 };
 
 
-/*!	fix/chrome-usable-window: Linux Chromium (server frame, no window
-	geometry) sets its minimum size, and changes it, before its first
-	buffer. Each new minimum makes app_server enlarge the not yet shown
-	window (SetSizeLimits()) and queue a B_WINDOW_RESIZED for it; they are
-	handled only once the first buffer shows the window. The compositor
-	took the second of them for a resize by the user and told the client
-	that size: Chromium shrank its window to its minimum (590x143, only
-	its tab strip and toolbar) in 2 of 9 renga-raw Chromium runs, and the
-	page's video stopped (chrome.usable_window_size, usable_video,
-	usable_video_file). Here: two minimum sizes before a 200x120 buffer;
-	afterwards no configure may name a size other than 0x0 (the client's
-	choice) or 200x120.
+/*!	fix/chrome-usable-window: Linux Chromium (Renga's frame) sets its
+	minimum size before its first buffer, which makes app_server enlarge
+	the not yet shown 1x1 window to it, and its window geometry with the
+	first buffer, usually. Sometimes its geometry comes in an earlier
+	commit, without a buffer. The compositor sized a window with a server
+	frame from its geometry only when the geometry changed, so the first
+	buffer then left the window at its minimum size; the window was shown
+	so, and the queued resize to the minimum was passed on to the client
+	as a configure: Chromium shrank to its minimum (590x143, only its tab
+	strip and toolbar) in 2 of 9 renga-raw Chromium runs, and the page got
+	no frames (chrome.usable_window_size, usable_video,
+	usable_video_file; traced in run 20261204-232302). Here: a minimum
+	size, the geometry in a commit without a buffer, then a 200x120
+	buffer. The window must be 200x120 and no configure may name another
+	size than 0x0 (the client's choice) or 200x120.
 */
 static void
 test_min_size_before_buffer()
@@ -2647,8 +2675,9 @@ test_min_size_before_buffer()
 	xdg_toplevel_set_min_size(toplevel, 100, 50);
 	wl_surface_commit(surface);
 	dispatch_until(connection.display, 10000000, &log.configured);
-	// a second minimum, still without a buffer; time for app_server
-	xdg_toplevel_set_min_size(toplevel, 150, 80);
+	// the window geometry, still without a buffer; time for app_server
+	xdg_surface_ack_configure(xdgSurface, log.serial);
+	xdg_surface_set_window_geometry(xdgSurface, 0, 0, kWidth, kHeight);
 	wl_surface_commit(surface);
 	wl_display_roundtrip(connection.display);
 	snooze(300000);
@@ -2656,7 +2685,6 @@ test_min_size_before_buffer()
 
 	size_t first = log.sizes.size();
 	wl_buffer* buffer = create_buffer(shm);
-	xdg_surface_ack_configure(xdgSurface, log.serial);
 	wl_surface_attach(surface, buffer, 0, 0);
 	wl_surface_damage(surface, 0, 0, kWidth, kHeight);
 	wl_surface_commit(surface);
@@ -2674,9 +2702,14 @@ test_min_size_before_buffer()
 			(int)width, (int)height, i < first ? " (before the buffer)" : "");
 		bad += text;
 	}
-	report("min_size_before_buffer", log.configured && bad.empty(),
-		"%zu configures; sizes other than 0x0 and %dx%d: %s",
-		log.sizes.size(), (int)kWidth, (int)kHeight,
+	int32 windowWidth = -1, windowHeight = -1;
+	compositor_window_frame("Renga Wayland min size test", &windowWidth,
+		&windowHeight);
+	report("min_size_before_buffer", log.configured && bad.empty()
+			&& windowWidth == kWidth && windowHeight == kHeight,
+		"window %dx%d (want %dx%d); %zu configures, sizes other than 0x0 "
+		"and %dx%d: %s", (int)windowWidth, (int)windowHeight, (int)kWidth,
+		(int)kHeight, log.sizes.size(), (int)kWidth, (int)kHeight,
 		bad.empty() ? "none" : bad.c_str());
 
 	zxdg_toplevel_decoration_v1_destroy(decoration);
