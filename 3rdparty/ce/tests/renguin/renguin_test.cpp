@@ -221,6 +221,20 @@ report(const char* name, bool pass, const char* format, ...)
 }
 
 
+//! fix/xdg-runtime-private: the user's runtime directory
+static std::string
+runtime_dir()
+{
+	const char* runtime = getenv("XDG_RUNTIME_DIR");
+	if (runtime != NULL && runtime[0] != '\0')
+		return runtime;
+	char path[64];
+	snprintf(path, sizeof(path), "/boot/system/var/run/user/%d",
+		(int)getuid());
+	return path;
+}
+
+
 static std::string
 run(const std::string& command)
 {
@@ -334,8 +348,10 @@ static const RootCheck kRootChecks[] = {
 		"echo $XDG_RUNTIME_DIR $WAYLAND_DISPLAY; "
 		"echo $DBUS_SYSTEM_BUS_ADDRESS'", 0,
 		"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
-		"/sbin/apk\n/tmp/xdg-runtime wayland-0\n"
-		"unix:path=/tmp/xdg-runtime/bus" },
+		"/sbin/apk\n/boot/system/var/run/user/0 wayland-0\n"
+		"unix:path=/boot/system/var/run/user/0/bus" },
+		// (fix/xdg-runtime-private: the user's own runtime directory, out
+		// of the shared /tmp; the harness runs as Haiku's uid 0)
 	// the linux command's locale (batch 3): Linux programs said
 	// "Translation: Unsupported language 'C.UTF-8'" on hardware. C,
 	// POSIX and C.UTF-8 become English; Haiku's language-only names and
@@ -821,10 +837,12 @@ run_chromium_window(const char* name, int seconds)
 	// harness boots have no desktop session: start Renga's compositor
 	// when its socket is missing (it stays: the wayland suites later find
 	// it running, as after the launch daemon started it)
-	const char* socketPath = "/tmp/xdg-runtime/wayland-0";
+	// fix/xdg-runtime-private: the compositor makes the user's runtime
+	// directory itself
+	std::string socketText = runtime_dir() + "/wayland-0";
+	const char* socketPath = socketText.c_str();
 	if (access(socketPath, F_OK) != 0) {
-		run("mkdir -p /tmp/xdg-runtime; XDG_RUNTIME_DIR=/tmp/xdg-runtime "
-			"/boot/system/servers/wayland_compositor > /dev/null 2>&1 &");
+		run("/boot/system/servers/wayland_compositor > /dev/null 2>&1 &");
 		for (int i = 0; i < 100 && access(socketPath, F_OK) != 0; i++)
 			snooze(100000);
 	}
@@ -981,7 +999,8 @@ chromium_faults_logged(bool all = false)
 static void
 run_chromium_usable()
 {
-	const char* socketPath = "/tmp/xdg-runtime/wayland-0";
+	std::string socketText = runtime_dir() + "/wayland-0";
+	const char* socketPath = socketText.c_str();
 	if (access(socketPath, F_OK) != 0) {
 		report("chrome.usable_script", false, "no Wayland compositor (%s "
 			"missing)", socketPath);
@@ -1321,9 +1340,10 @@ run_chromium_check()
 	  flatpak.ostree_install, flatpak.ostree_app (below) under it
 	  flatpak.runtime_hidden    (review of PR #116) the application sees
 	                            neither the session bus nor the Wayland
-	                            socket of /tmp/xdg-runtime without a grant;
-	                            with --filesystem=/tmp it does (what
-	                            --filesystem=/var/tmp shows is recorded)
+	                            socket without a grant, and
+	                            (fix/xdg-runtime-private) not with
+	                            --filesystem=/tmp or /var/tmp either: they
+	                            are in /boot/system/var/run/user/<uid>
 	  flatpak.sandboxed_app     the test application cannot read a file
 	                            in the home without a permission, and can
 	                            with --filesystem=home
@@ -1472,18 +1492,24 @@ run_flatpak_ostree_checks()
 		last_line(denied, 240).c_str(), last_line(allowed, 240).c_str());
 
 	// review of PR #116, finding 2: Renga's real session bus (also the
-	// system bus) and Wayland socket are in /tmp/xdg-runtime, in the shared
-	// /tmp: an application without a grant of them sees neither (its /tmp
-	// and /run/user are its own); with --filesystem=/tmp it does, which is
-	// why the Manager marks that grant "not confined". Stand-ins are made
+	// system bus) and Wayland socket: an application without a grant of
+	// them sees neither (its /tmp and /run/user are its own).
+	// fix/xdg-runtime-private: they are in the user's own
+	// /boot/system/var/run/user/<uid> now, not in the shared /tmp, so a
+	// /tmp (or /var/tmp) grant no longer reaches them either (before, with
+	// /tmp/xdg-runtime, --filesystem=/tmp saw both). Stand-ins are made
 	// only where there is nothing, and removed afterwards.
 	std::string made = run(prefix + "for f in bus wayland-0; do "
 		"[ -e $XDG_RUNTIME_DIR/$f ] || { echo probe > $XDG_RUNTIME_DIR/$f "
 		"&& echo made=$f; }; done' 2>&1");
-	const char* kProbe = "for f in /tmp/xdg-runtime/bus "
+	// fix/xdg-runtime-private: the real directory is
+	// /boot/system/var/run/user/<uid>; the old shared one is probed too
+	std::string probeText = "for f in " + runtime_dir() + "/bus "
+		+ runtime_dir() + "/wayland-0 /tmp/xdg-runtime/bus "
 		"/tmp/xdg-runtime/wayland-0 /var/tmp/xdg-runtime/bus "
 		"/var/tmp/xdg-runtime/wayland-0 /run/user/*/bus /run/user/*/wayland-0; "
 		"do [ -e \\$f ] && echo seen=\\$f; done; echo inner-done";
+	const char* kProbe = probeText.c_str();
 	std::string hidden = run(prefix
 		+ "flatpak --user run --no-session-bus --no-a11y-bus "
 		"--no-documents-portal --command=sh org.renga.Hello -c \"" + kProbe
@@ -1507,8 +1533,11 @@ run_flatpak_ostree_checks()
 	report("flatpak.runtime_hidden",
 		hidden.find("inner-done") != std::string::npos
 			&& hidden.find("seen=") == std::string::npos
-			&& shared.find("seen=/tmp/xdg-runtime/bus") != std::string::npos
-			&& varTmp.find("inner-done") != std::string::npos,
+			// fix/xdg-runtime-private: /tmp no longer holds them
+			&& shared.find("inner-done") != std::string::npos
+			&& shared.find("seen=") == std::string::npos
+			&& varTmp.find("inner-done") != std::string::npos
+			&& varTmp.find("seen=") == std::string::npos,
 		"no grant: %s; --filesystem=/tmp: %s; --filesystem=/var/tmp: %s",
 		last_line(hidden, 240).c_str(), last_line(shared, 240).c_str(),
 		last_line(varTmp, 240).c_str());

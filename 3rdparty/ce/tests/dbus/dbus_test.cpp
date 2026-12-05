@@ -56,7 +56,10 @@ using namespace DBus;
 #define SUITE "dbus"
 
 static const char* kBus = "/boot/system/servers/session_bus";
-static const char* kSocket = "/tmp/xdg-runtime/bus";
+// fix/xdg-runtime-private: the user's own runtime directory, out of the
+// shared /tmp (set in main())
+static char kSocket[80];
+static char sRuntimeDir[64];
 static int sFailures = 0;
 
 
@@ -309,7 +312,6 @@ start_bus()
 	}
 	if (access(kBus, X_OK) != 0)
 		return false;
-	mkdir("/tmp/xdg-runtime", 0700);
 	const char* arguments[] = { kBus, NULL };
 	thread_id thread = load_image(1, arguments, (const char**)environ);
 	if (thread < 0)
@@ -822,6 +824,14 @@ main()
 {
 	printf("CE-SUITE " SUITE " START\n");
 	fflush(stdout);
+	const char* runtime = getenv("XDG_RUNTIME_DIR");
+	if (runtime != NULL && runtime[0] != '\0')
+		strlcpy(sRuntimeDir, runtime, sizeof(sRuntimeDir));
+	else {
+		snprintf(sRuntimeDir, sizeof(sRuntimeDir),
+			"/boot/system/var/run/user/%d", (int)getuid());
+	}
+	snprintf(kSocket, sizeof(kSocket), "%s/bus", sRuntimeDir);
 	if (access(kBus, X_OK) != 0) {
 		printf("CE-INFO dbus: no session bus in this image\n");
 		printf("CE-SUITE " SUITE " DONE failures=0\n");

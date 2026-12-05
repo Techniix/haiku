@@ -9,6 +9,8 @@
 #include "FlathubRepo.h"
 #include "RenguinView.h"
 
+#include <RuntimeDirectory.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -341,13 +343,17 @@ is_under(const BString& path, const char* base)
 }
 
 
-/*!	The runtime directory as Linux programs get it: linux.cpp's constant
-	(review of PR #116, round 4; fix/xdg-runtime-private moves it)
+/*!	The runtime directory as Linux programs get it: linux.cpp's
+	(review of PR #116, round 4), the user's own
+	/boot/system/var/run/user/<uid> since fix/xdg-runtime-private
+	(RuntimeDirectory.h)
 */
 static BString
 runtime_dir()
 {
-	return BString("/tmp/xdg-runtime");
+	char path[B_PATH_NAME_LENGTH];
+	get_runtime_directory(path, sizeof(path));
+	return BString(path);
 }
 
 
@@ -532,6 +538,10 @@ static const char*
 path_reason(const BString& path)
 {
 	if (is_under(path, runtime_dir().String()))
+		return "xdg-run";
+	// review of PR #121 (B): a folder above it holds it too (/ aside,
+	// which is "host-root")
+	if (path != "/" && is_under(runtime_dir(), path.String()))
 		return "xdg-run";
 	if (path == kHome)
 		return "home";

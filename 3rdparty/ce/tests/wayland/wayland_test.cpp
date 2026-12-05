@@ -10,6 +10,14 @@
 	  compositor          the compositor runs (launch_daemon starts it; the
 	                      test starts it itself if the job is off)
 	  socket              $XDG_RUNTIME_DIR/wayland-0 is a socket
+	  runtime_private     (fix/xdg-runtime-private) XDG_RUNTIME_DIR is
+	                      /boot/system/var/run/user/<uid>, not in the
+	                      shared /tmp: a directory of the user's, 0700; a
+	                      process of another uid cannot connect to
+	                      wayland-0 or the bus there
+	  runtime_checks      (review of PR #121) the runtime directory check:
+	                      the user's 0700 and 0755 (made 0700) are taken,
+	                      0777, a link and another uid's are refused
 	  connect             wl_display_connect() and a roundtrip
 	  globals             wl_compositor, wl_subcompositor, wl_shm, wl_seat,
 	                      wl_data_device_manager, xdg_wm_base, wp_viewporter
@@ -106,6 +114,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -116,12 +126,23 @@
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
 
+#include <RuntimeDirectory.h>
+
 
 #define SUITE "wayland"
 
 static const char* kCompositorSignature
 	= "application/x-vnd.Renga-WaylandCompositor";
-static const char* kRuntimeDir = "/tmp/xdg-runtime";
+// The user's runtime directory (fix/xdg-runtime-private): out of the
+// shared /tmp, 0700, the user's own
+static std::string
+runtime_dir_default()
+{
+	char path[64];
+	snprintf(path, sizeof(path), "/boot/system/var/run/user/%d",
+		(int)getuid());
+	return path;
+}
 
 // The window: an unusual colour the desktop does not show anywhere else.
 static const int32 kWidth = 240;
@@ -1689,6 +1710,132 @@ package_test()
 }
 
 
+/*!	fix/xdg-runtime-private: the runtime directory, which holds the
+	compositor's socket and the session bus (also the system bus), is the
+	user's own: /boot/system/var/run/user/<uid>, not under the shared /tmp
+	(a Flatpak application granted /tmp would reach it), a directory and no
+	link, owned by the user, mode 0700. Another uid cannot connect to
+	either socket.
+*/
+static void
+runtime_private_test()
+{
+	const char* runtime = getenv("XDG_RUNTIME_DIR");
+	std::string expected = runtime_dir_default();
+	struct stat st;
+	bool own = runtime != NULL && expected == runtime
+		&& lstat(runtime, &st) == 0 && S_ISDIR(st.st_mode)
+		&& st.st_uid == getuid() && (st.st_mode & 0777) == 0700;
+	char modeText[16] = "none";
+	if (runtime != NULL && lstat(runtime, &st) == 0) {
+		snprintf(modeText, sizeof(modeText), "%o uid %d",
+			(unsigned)(st.st_mode & 07777), (int)st.st_uid);
+	}
+
+	// another uid: a child that gives up the user's ids
+	std::string wayland = std::string(runtime != NULL ? runtime : "")
+		+ "/wayland-0";
+	std::string bus = std::string(runtime != NULL ? runtime : "") + "/bus";
+	int pipeFDs[2];
+	int results[2] = { -1, -1 };
+	int childStatus = -1;
+	if (pipe(pipeFDs) == 0) {
+		pid_t child = fork();
+		if (child == 0) {
+			close(pipeFDs[0]);
+			int answers[2] = { 0, 0 };
+			if (setgid(1001) != 0 || setuid(1001) != 0) {
+				answers[0] = answers[1] = 1;		// not tried
+			} else {
+				const std::string* paths[2] = { &wayland, &bus };
+				for (int i = 0; i < 2; i++) {
+					int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+					struct sockaddr_un address;
+					memset(&address, 0, sizeof(address));
+					address.sun_family = AF_UNIX;
+					strlcpy(address.sun_path, paths[i]->c_str(),
+						sizeof(address.sun_path));
+					answers[i] = connect(fd, (struct sockaddr*)&address,
+						sizeof(address)) == 0 ? 0 : errno;
+					close(fd);
+				}
+			}
+			write(pipeFDs[1], answers, sizeof(answers));
+			_exit(0);
+		}
+		close(pipeFDs[1]);
+		if (child > 0) {
+			read(pipeFDs[0], results, sizeof(results));
+			waitpid(child, &childStatus, 0);
+		}
+		close(pipeFDs[0]);
+	}
+	// (Haiku's errno values are negative: EACCES is B_PERMISSION_DENIED)
+	bool refused = results[0] == EACCES && results[1] == EACCES;
+	report("runtime_private", own && refused,
+		"XDG_RUNTIME_DIR %s (want %s), mode %s; uid 1001 connecting: "
+		"wayland-0 %s, bus %s (answers %d %d, child status %#x)",
+		runtime != NULL ? runtime : "(unset)",
+		expected.c_str(), modeText,
+		results[0] == 0 ? "connected" : results[0] == 1 || results[0] == -1
+			? "not tried" : strerror(results[0]),
+		results[1] == 0 ? "connected" : results[1] == 1 || results[1] == -1
+			? "not tried" : strerror(results[1]), results[0], results[1],
+		childStatus);
+}
+
+
+/*!	Review of PR #121: RuntimeDirectory.h's check on directories of its
+	own, under a temporary one: the user's 0700 is taken; the user's 0755
+	is taken and made 0700; the user's 0777 (writable by others, who may
+	have put anything in it) is refused; a link, and another uid's, are
+	refused.
+*/
+static void
+runtime_checks_test()
+{
+	char base[] = "/tmp/rg-runtime-XXXXXX";
+	if (mkdtemp(base) == NULL) {
+		report("runtime_checks", false, "mkdtemp: %s", strerror(errno));
+		return;
+	}
+	std::string own = std::string(base) + "/own";
+	std::string wide = std::string(base) + "/wide";
+	std::string writable = std::string(base) + "/writable";
+	std::string link = std::string(base) + "/link";
+	std::string other = std::string(base) + "/other";
+	mkdir(own.c_str(), 0700);
+	mkdir(wide.c_str(), 0700);
+	chmod(wide.c_str(), 0755);
+	mkdir(writable.c_str(), 0700);
+	chmod(writable.c_str(), 0777);
+	symlink(own.c_str(), link.c_str());
+	mkdir(other.c_str(), 0700);
+	chown(other.c_str(), 1001, 1001);
+	status_t ownStatus = check_runtime_directory(own.c_str());
+	status_t wideStatus = check_runtime_directory(wide.c_str());
+	struct stat st;
+	int wideMode = stat(wide.c_str(), &st) == 0 ? (int)(st.st_mode & 0777)
+		: -1;
+	status_t writableStatus = check_runtime_directory(writable.c_str());
+	status_t linkStatus = check_runtime_directory(link.c_str());
+	status_t otherStatus = check_runtime_directory(other.c_str());
+	unlink(link.c_str());
+	rmdir(own.c_str());
+	rmdir(wide.c_str());
+	rmdir(writable.c_str());
+	rmdir(other.c_str());
+	rmdir(base);
+	report("runtime_checks", ownStatus == B_OK && wideStatus == B_OK
+			&& wideMode == 0700 && writableStatus == B_NOT_ALLOWED
+			&& linkStatus == B_NOT_ALLOWED && otherStatus == B_NOT_ALLOWED,
+		"own 0700 %s; own 0755 %s (now %o); own 0777 %s; link %s; uid 1001's "
+		"%s", strerror(ownStatus), strerror(wideStatus), wideMode,
+		strerror(writableStatus), strerror(linkStatus),
+		strerror(otherStatus));
+}
+
+
 int
 main()
 {
@@ -1701,7 +1848,7 @@ main()
 	package_test();
 
 	if (getenv("XDG_RUNTIME_DIR") == NULL)
-		setenv("XDG_RUNTIME_DIR", kRuntimeDir, 1);
+		setenv("XDG_RUNTIME_DIR", runtime_dir_default().c_str(), 1);
 	std::string socketPath = std::string(getenv("XDG_RUNTIME_DIR"))
 		+ "/wayland-0";
 
@@ -1726,6 +1873,8 @@ main()
 	bool isSocket = stat(socketPath.c_str(), &st) == 0 && S_ISSOCK(st.st_mode);
 	report("socket", isSocket, "%s %s", socketPath.c_str(),
 		isSocket ? "is a socket" : strerror(errno));
+	runtime_private_test();
+	runtime_checks_test();
 
 	Client client;
 	client.display = wl_display_connect(NULL);

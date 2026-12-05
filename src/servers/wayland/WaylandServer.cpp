@@ -30,6 +30,7 @@
 #include <String.h>
 #include <File.h>
 #include <OS.h>
+#include <RuntimeDirectory.h>
 #include <AppFileInfo.h>
 #include <kernel/image.h>
 
@@ -215,7 +216,6 @@ bool Application::QuitRequested()
 
 static const char* kCompositorSignature
 	= "application/x-vnd.Renga-WaylandCompositor";
-static const char* kDefaultRuntimeDir = "/tmp/xdg-runtime";
 
 static sem_id sDispatchDone = -1;
 static int32 sFlushRequested = 0;
@@ -357,17 +357,36 @@ main(int argc, char** argv)
 {
 	// The socket's directory, as XDG_RUNTIME_DIR names it for clients
 	// (SetupEnvironment sets it); private to the user.
+	// fix/xdg-runtime-private: by default the user's own
+	// /boot/system/var/run/user/<uid> (RuntimeDirectory.h), made safely;
+	// one named in the environment is checked the same way. A directory
+	// that is a link, or someone else's, is refused: the socket is never
+	// made there.
+	char runtime[B_PATH_NAME_LENGTH];
+	char reason[128] = "";
 	const char* runtimeDir = getenv("XDG_RUNTIME_DIR");
+	status_t status;
 	if (runtimeDir == NULL || runtimeDir[0] == '\0') {
-		runtimeDir = kDefaultRuntimeDir;
+		status = make_runtime_directory(runtime, sizeof(runtime), reason,
+			sizeof(reason));
+		runtimeDir = runtime;
 		setenv("XDG_RUNTIME_DIR", runtimeDir, 1);
+	} else {
+		if (mkdir(runtimeDir, 0700) != 0 && errno != EEXIST) {
+			fprintf(stderr, "wayland: cannot create %s: %s\n", runtimeDir,
+				strerror(errno));
+			return 1;
+		}
+		status = check_runtime_directory(runtimeDir, reason, sizeof(reason));
 	}
-	if (mkdir(runtimeDir, 0700) != 0 && errno != EEXIST) {
-		fprintf(stderr, "wayland: cannot create %s: %s\n", runtimeDir,
-			strerror(errno));
+	if (status != B_OK) {
+		// review of PR #121 (D): why, in the system log too
+		fprintf(stderr, "wayland: refusing the runtime directory %s: %s\n",
+			runtimeDir, reason);
+		debug_printf("wayland: refusing the runtime directory %s: %s\n",
+			runtimeDir, reason);
 		return 1;
 	}
-	chmod(runtimeDir, 0700);
 
 	// A client that disappears must not end the compositor.
 	signal(SIGPIPE, SIG_IGN);

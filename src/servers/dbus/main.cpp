@@ -4,8 +4,8 @@
  */
 
 /*!	session_bus: Renga's D-Bus session bus (roadmap F-43 phase D). Listens
-	on $XDG_RUNTIME_DIR/bus (/tmp/xdg-runtime/bus), the address programs
-	find in DBUS_SESSION_BUS_ADDRESS (SetupEnvironment; the linux command
+	on $XDG_RUNTIME_DIR/bus (/boot/system/var/run/user/<uid>/bus), the
+	address programs find in DBUS_SESSION_BUS_ADDRESS (SetupEnvironment; the linux command
 	sets it for Linux programs). Started at login by
 	data/launch/user_session_bus unless ~/config/settings/Renga/dbus says
 	"disabled true". A background application (no Deskbar entry) because
@@ -28,6 +28,7 @@
 #include <LayoutBuilder.h>
 #include <ListView.h>
 #include <OS.h>
+#include <RuntimeDirectory.h>
 #include <ScrollView.h>
 #include <StringView.h>
 #include <Window.h>
@@ -36,7 +37,9 @@
 using namespace DBus;
 
 
-static const char* kDefaultSocket = "/tmp/xdg-runtime/bus";
+// fix/xdg-runtime-private: $XDG_RUNTIME_DIR/bus, in the user's own
+// /boot/system/var/run/user/<uid> (RuntimeDirectory.h), not in /tmp
+static char sDefaultSocket[B_PATH_NAME_LENGTH + 8];
 static const uint32 kShowSecretAccess = 'mngs';
 	// from Notifications preferences: the "Always allow" list
 static const uint32 kRemoveProgram = 'rmpg';
@@ -137,7 +140,20 @@ public:
 
 	virtual void ReadyToRun()
 	{
-		mkdir("/tmp/xdg-runtime", 0700);
+		// the user's own runtime directory, made (or checked) safely: a
+		// directory that is a link, or someone else's, is refused
+		char runtime[B_PATH_NAME_LENGTH];
+		char reason[128] = "";
+		if (make_runtime_directory(runtime, sizeof(runtime), reason,
+				sizeof(reason)) != B_OK) {
+			// review of PR #121 (D): why, in the system log too
+			fprintf(stderr, "session_bus: refusing the runtime directory %s: "
+				"%s\n", runtime, reason);
+			debug_printf("session_bus: refusing the runtime directory %s: "
+				"%s\n", runtime, reason);
+			Quit();
+			return;
+		}
 		status_t status = fBus.Listen(fSocketPath);
 		if (status != B_OK) {
 			fprintf(stderr, "session_bus: cannot listen on %s: %s\n",
@@ -194,9 +210,12 @@ private:
 int
 main(int argc, char** argv)
 {
-	const char* socketPath = kDefaultSocket;
+	char runtime[B_PATH_NAME_LENGTH];
+	get_runtime_directory(runtime, sizeof(runtime));
+	snprintf(sDefaultSocket, sizeof(sDefaultSocket), "%s/bus", runtime);
+	const char* socketPath = sDefaultSocket;
 	if (argc == 2 && strcmp(argv[1], "--address") == 0) {
-		printf("unix:path=%s\n", kDefaultSocket);
+		printf("unix:path=%s\n", sDefaultSocket);
 		return 0;
 	}
 	if (argc == 3 && strcmp(argv[1], "--socket") == 0)

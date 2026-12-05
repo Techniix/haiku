@@ -2730,8 +2730,13 @@ main()
 	fflush(stdout);
 	BApplication application("application/x-vnd.Renga-WaylandProtocolsTest");
 
-	if (getenv("XDG_RUNTIME_DIR") == NULL)
-		setenv("XDG_RUNTIME_DIR", "/tmp/xdg-runtime", 1);
+	if (getenv("XDG_RUNTIME_DIR") == NULL) {
+		// fix/xdg-runtime-private: the user's own runtime directory
+		char runtime[64];
+		snprintf(runtime, sizeof(runtime), "/boot/system/var/run/user/%d",
+			(int)getuid());
+		setenv("XDG_RUNTIME_DIR", runtime, 1);
+	}
 	std::string socketPath = std::string(getenv("XDG_RUNTIME_DIR"))
 		+ "/wayland-0";
 	if (!be_roster->IsRunning(kCompositorSignature))

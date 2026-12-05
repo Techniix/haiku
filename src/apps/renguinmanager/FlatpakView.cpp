@@ -360,12 +360,12 @@ not_confined_text(BString code)
 		text = B_TRANSLATE("Your cache folder (~/.cache), which unsandboxed "
 			"programs read back");
 	} else if (code == "var") {
-		text = B_TRANSLATE("/var: it holds /var/tmp, a link to the shared "
-			"/tmp with the real D-Bus bus and Wayland socket");
-	} else if (code == "xdg-run" || code == "tmp") {
-		text = B_TRANSLATE("The runtime folder (/tmp/xdg-runtime, in the "
-			"shared /tmp): the real D-Bus bus and Wayland socket, past "
-			"xdg-dbus-proxy");
+		text = B_TRANSLATE("/var: the Linux system's variable files");
+	} else if (code == "xdg-run") {
+		text = B_TRANSLATE("The runtime folder: the real D-Bus bus and "
+			"Wayland socket, past xdg-dbus-proxy");
+	} else if (code == "tmp") {
+		text = B_TRANSLATE("The shared /tmp of all programs");
 	} else if (code == "host-root") {
 		text = B_TRANSLATE("The whole file system as Linux programs see it");
 	} else if (code == "system") {
