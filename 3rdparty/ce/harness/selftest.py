@@ -2124,6 +2124,21 @@ if teams is not None:
 	seen = teams("CE-HARNESS START b\nCE-INFO runner team 118\n", seen)
 expect("runner crash: the serial reader forgets the teams at a new start",
 	seen == {"118"}, repr(seen))
+# Review of #124, 1: a start line quoted from a syslog dump ("| KERN: ...")
+# does not begin a new boot
+seen = set()
+if teams is not None:
+	seen = teams("CE-INFO runner team 78\n| KERN: CE-HARNESS START x\n",
+		set())
+expect("runner crash: a quoted start line keeps the teams", seen == {"78"},
+	repr(seen))
+# Review of #124, 2: the live reader's window still holds the boot before;
+# a team id of the new boot does not apply to it
+killed = ce_test.runner_killed_team("CE-INFO runner team 77\n"
+	"debug_server: Killing team 118 (/boot/system/apps/WebPositive)\n"
+	"CE-HARNESS START b\nCE-INFO runner team 118\n", {"118"})
+expect("runner crash: a new boot's team does not match the old boot's kill",
+	killed is None, repr(killed))
 found = runner_crash_checks(["CE-HARNESS START Haiku",
 	"debug_server: Killing team 412 (/boot/system/apps/WebPositive)",
 	"CE-HARNESS END"])
