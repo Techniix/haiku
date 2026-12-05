@@ -46,9 +46,13 @@ bool		SandboxEnforced();
 	"pulseaudio", "session-bus", "system-bus" (on Renga the session bus
 	too), "devices" (devices=all), "devices-input", "home", "host",
 	"host-os", "host-etc", "home-config" (~/config...), "boot" (/boot...),
-	"xdg-run" (xdg-run...: the real buses and Wayland), "tmp" (/tmp...: the
-	same, in the shared /tmp), each of the file system ones with ":ro"
-	when read-only, "session-bus-names" and "system-bus-names" (names
+	"xdg-run" (xdg-run...: the real buses and Wayland), "tmp" (/tmp... and
+	/var/tmp...: the same, in the shared /tmp), "var" (/var, which holds
+	/var/tmp), "cache" (xdg-cache, ~/.cache...), "linux-settings"
+	(xdg-config, ~/.config..., the shell's dotfiles: settings of unsandboxed
+	Linux programs), each of the file system ones with ":ro" when
+	read-only; a path is also checked with its links followed in the Linux
+	root, "session-bus-names" and "system-bus-names" (names
 	reached through xdg-dbus-proxy), "flatpak-spawn"
 	(org.freedesktop.Flatpak: programs started on the host).
 */
@@ -70,10 +74,21 @@ status_t	Install(const char* remote, const char* id, BString& output);
 status_t	Remove(const char* id, BString& output);
 
 // The Flathub remote: from \a source, a .flatpakrepo file or URL (NULL:
-// the Manager's pinned copy of Flathub's, FlathubRepo.h, no network
-// needed); if it is there already, Flathub's signing key is imported
-// again when it is missing
+// Flathub's URL with the key of the Manager's pinned copy, FlathubRepo.h,
+// on standard input; no network and no file needed). There already: its
+// key is imported again when it is missing. B_OK only with Flathub's key
+// alone, not expired (FlathubKeyState())
 status_t	AddFlathub(const char* source, BString& output);
+
+enum FlathubKey {
+	kFlathubKeyOK,
+	kFlathubKeyMissing,		// no key (or no flathub remote)
+	kFlathubKeyOther,		// other keys than Flathub's, or more
+	kFlathubKeyExpired		// Flathub's, past 2027-06-14
+};
+// The flathub remote's signing keys (ostree remote gpg-list-keys, in
+// *listing), checked by Flathub's fingerprint
+FlathubKey	FlathubKeyState(BString* listing = NULL);
 extern const char* const kFlathubRepo;
 
 

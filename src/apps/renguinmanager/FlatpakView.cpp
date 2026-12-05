@@ -336,6 +336,17 @@ not_confined_text(BString code)
 			"and your home");
 	} else if (code == "host-os" || code == "host-etc") {
 		text = B_TRANSLATE("The Linux system's own files (/usr or /etc)");
+	} else if (code == "linux-settings") {
+		text = B_TRANSLATE("Settings of your unsandboxed Linux programs "
+			"(~/.config, the shell's startup files): what they run, such as "
+			"Chromium's native messaging hosts, git's hooks and the linux "
+			"login shell");
+	} else if (code == "cache") {
+		text = B_TRANSLATE("Your cache folder (~/.cache), which unsandboxed "
+			"programs read back");
+	} else if (code == "var") {
+		text = B_TRANSLATE("/var: it holds /var/tmp, a link to the shared "
+			"/tmp with the real D-Bus bus and Wayland socket");
 	} else if (code == "xdg-run" || code == "tmp") {
 		text = B_TRANSLATE("The runtime folder (/tmp/xdg-runtime, in the "
 			"shared /tmp): the real D-Bus bus and Wayland socket, past "

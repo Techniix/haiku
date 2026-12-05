@@ -930,8 +930,12 @@ off).
   (below), and the Manager marks such a right "not confined".
 - **Flathub.** The Manager adds Flathub from its own copy of Flathub's `.flatpakrepo` (built into
   the Manager, pinned by SHA-256 as in the harness's layer), so the remote and Flathub's signing key
-  do not depend on a download. If Flathub is there already and its key is gone, the key is imported
-  again. Apps are verified by flatpak and ostree as on Linux, through gpgme and GnuPG 2.4 (gpg,
+  do not depend on a download. Flathub is added by its URL, and its key goes to `ostree remote
+  gpg-import --stdin` from that copy: no file is written where a sandboxed program granted the
+  cache could swap it. The remote is accepted only with Flathub's key alone (fingerprint
+  `6E5C05D979C76DAF93C081354184DD4D907A7CAE`), not expired; if Flathub is there already and its
+  key is gone, the key is imported again. The key expires on 2027-06-14: the Manager's copy and
+  the harness's pin need Flathub's new key before then. Apps are verified by flatpak and ostree as on Linux, through gpgme and GnuPG 2.4 (gpg,
   gpgconf, keyboxd, gpg-agent; pinned with the layer). Renga adds no trust of its own.
 - **The Manager's Flatpak tab.** It shows an app's permissions as flatpak reports them, and states
   whether they are enforced: they are only when both "flatpak" and "flatpak_sandbox" are on.
@@ -942,11 +946,16 @@ off).
     session or system bus (on Renga the session bus is the system bus too), named bus services
     through the proxy, and `org.freedesktop.Flatpak` (which starts programs on the host).
   - Renga's settings and programs: `home`, `host`, `host-os`, `host-etc`, `~/config...` and
-    `/boot...`. An app that can write `~/config` can switch its own sandbox off. `xdg-config` is
-    the Linux home's `~/.config`, not `~/config`, and is not marked.
-  - The real buses and Wayland socket: `xdg-run...` and `/tmp...`. They are in `/tmp/xdg-runtime`,
-    inside the shared `/tmp`; an app without these grants sees neither (`renguin.flatpak.
-    runtime_hidden`). Moving them to a per-user directory is a follow-up.
+    `/boot...`. An app that can write `~/config` can switch its own sandbox off.
+  - The settings of unsandboxed Linux programs: `xdg-config`, `~/.config...` and the shell's
+    startup files (`~/.profile`, `~/.bashrc`, `~/.zshrc` and the like). What is written there
+    runs outside the sandbox: Chromium's native messaging hosts, git's hooks, the `linux` login
+    shell. Also the cache (`xdg-cache`, `~/.cache...`), which unsandboxed programs read back.
+  - The real buses and Wayland socket: `xdg-run...`, `/tmp...`, `/var/tmp...` and `/var`. They are
+    in `/tmp/xdg-runtime`, inside the shared `/tmp`, and the Linux root's `/var/tmp` is a link
+    there. A path grant is matched with its links followed in the Linux root, as Flatpak follows
+    them. An app without these grants sees neither (`renguin.flatpak.runtime_hidden`). Moving them
+    to a per-user directory is a follow-up.
   - `shared=network` (one stack: the host's loopback, section 4.4), `devices=all`, and
     `devices=input` (no allowlist yet).
 

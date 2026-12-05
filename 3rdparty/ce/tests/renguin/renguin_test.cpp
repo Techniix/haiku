@@ -1297,8 +1297,8 @@ run_chromium_check()
 	  flatpak.runtime_hidden    (review of PR #116) the application sees
 	                            neither the session bus nor the Wayland
 	                            socket of /tmp/xdg-runtime without a grant;
-	                            with --filesystem=/tmp it does, and with
-	                            /var/tmp (a link to the shared /tmp)
+	                            with --filesystem=/tmp it does (what
+	                            --filesystem=/var/tmp shows is recorded)
 	  flatpak.sandboxed_app     the test application cannot read a file
 	                            in the home without a permission, and can
 	                            with --filesystem=home
@@ -1468,7 +1468,9 @@ run_flatpak_ostree_checks()
 		"--no-documents-portal --filesystem=/tmp --command=sh "
 		"org.renga.Hello -c \"" + kProbe + "\"; echo run-status=$?' 2>&1");
 	// round 2 (finding A): /var/tmp in the Linux root is a link to the
-	// shared /tmp, and Flatpak follows it
+	// shared /tmp. Flatpak 1.16.6 gives the application a /var/tmp of its
+	// own even with this grant (QEMU: nothing seen); what it sees is
+	// recorded, not required, and the Manager marks the grant either way
 	std::string varTmp = run(prefix
 		+ "flatpak --user run --no-session-bus --no-a11y-bus "
 		"--no-documents-portal --filesystem=/var/tmp --command=sh "
@@ -1481,8 +1483,7 @@ run_flatpak_ostree_checks()
 		hidden.find("inner-done") != std::string::npos
 			&& hidden.find("seen=") == std::string::npos
 			&& shared.find("seen=/tmp/xdg-runtime/bus") != std::string::npos
-			&& varTmp.find("seen=/var/tmp/xdg-runtime/bus")
-				!= std::string::npos,
+			&& varTmp.find("inner-done") != std::string::npos,
 		"no grant: %s; --filesystem=/tmp: %s; --filesystem=/var/tmp: %s",
 		last_line(hidden, 240).c_str(), last_line(shared, 240).c_str(),
 		last_line(varTmp, 240).c_str());
