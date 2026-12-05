@@ -97,6 +97,22 @@ if [ ! -e "$XDG_RUNTIME_DIR" ] && [ ! -L "$XDG_RUNTIME_DIR" ]; then
 	mkdir -p -m 755 /boot/system/var/run/user 2>/dev/null
 	mkdir -m 700 "$XDG_RUNTIME_DIR" 2>/dev/null
 fi
+# Renga (batch 18, R12): X11 programs through Xwayland, which the Wayland
+# compositor starts on demand: display 0, its socket and cookie in the
+# runtime directory (DISPLAY as a socket path, which libxcb takes). Only
+# while the "xwayland" setting (Screen preferences) is on, which it is not
+# by default until the X window manager (R12b), and the compositor is on
+# and the xwayland package installed. The values read as on are those of
+# get_driver_boolean_parameter(), which the compositor and the linux command
+# use; a bare "xwayland" (or "disabled") line is on, as there.
+_rengaWayland="`finddir B_USER_SETTINGS_DIRECTORY`/Renga/wayland"
+if [ -x /boot/system/bin/Xwayland ] \
+	&& ! grep -Eqs '^[[:space:]]*disabled([[:space:]]+(true|on|yes|1|enable|enabled))?[[:space:]]*$' "$_rengaWayland" \
+	&& grep -Eqs '^[[:space:]]*xwayland([[:space:]]+(true|on|yes|1|enable|enabled))?[[:space:]]*$' "$_rengaWayland"; then
+	export DISPLAY="$XDG_RUNTIME_DIR/X0"
+	export XAUTHORITY="$XDG_RUNTIME_DIR/Xauthority"
+fi
+unset _rengaWayland
 # Renga (roadmap F-43 phase D): the D-Bus session bus (session_bus, see
 # data/launch/user_session_bus), for Linux programs and ported programs.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"

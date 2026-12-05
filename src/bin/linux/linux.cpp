@@ -50,6 +50,9 @@
 #include <string>
 #include <vector>
 
+#include <FindDirectory.h>
+#include <Path.h>
+#include <driver_settings.h>
 #include <FormattingConventions.h>
 #include <Locale.h>
 #include <LocaleRoster.h>
@@ -472,6 +475,32 @@ linux_locale_environment(std::vector<std::string>& environment)
 // #pragma mark -
 
 
+/*!	Batch 18 (R12): whether X11 programs have Xwayland: the package is
+	installed, the compositor is not switched off ("disabled") and
+	"xwayland" is switched on in ~/config/settings/Renga/wayland (off by
+	default until the X window manager, R12b)
+*/
+static bool
+xwayland_available()
+{
+	if (access("/boot/system/bin/Xwayland", X_OK) != 0)
+		return false;
+	BPath path;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
+		|| path.Append("Renga/wayland") != B_OK) {
+		return false;
+	}
+	void* handle = load_driver_settings(path.Path());
+	if (handle == NULL)
+		return false;
+	bool available = !get_driver_boolean_parameter(handle, "disabled", false,
+			true)
+		&& get_driver_boolean_parameter(handle, "xwayland", false, true);
+	unload_driver_settings(handle);
+	return available;
+}
+
+
 static std::vector<std::string>
 linux_environment(const std::string& shell)
 {
@@ -504,6 +533,13 @@ linux_environment(const std::string& shell)
 	}
 	environment.push_back(std::string("XDG_RUNTIME_DIR=") + runtime);
 	environment.push_back("WAYLAND_DISPLAY=wayland-0");
+	// batch 18 (R12): X11 programs through Xwayland (the compositor starts
+	// it on demand), as SetupEnvironment says for native programs
+	if (xwayland_available()) {
+		environment.push_back(std::string("DISPLAY=") + runtime + "/X0");
+		environment.push_back(std::string("XAUTHORITY=") + runtime
+			+ "/Xauthority");
+	}
 	// Renga's session bus (session_bus): notifications, UPower, portals,
 	// Secret Service
 	environment.push_back(std::string("DBUS_SESSION_BUS_ADDRESS=unix:path=")

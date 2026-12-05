@@ -87,6 +87,18 @@ main(int argc, char** argv)
 		return 0;
 	}
 
+	// batch 18 (R12): "Screen --xwayland on|off", the X11 programs switch
+	// (from the next login)
+	if (argc == 3 && strcmp(argv[1], "--xwayland") == 0
+		&& (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+		status_t status = set_xwayland_enabled(strcmp(argv[2], "on") == 0);
+		if (status != B_OK) {
+			fprintf(stderr, "Screen: %s\n", strerror(status));
+			return 1;
+		}
+		return 0;
+	}
+
 	ScreenApplication app;
 	app.Run();
 

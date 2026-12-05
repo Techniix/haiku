@@ -43,6 +43,7 @@ static const uint32 kMsgDisplay = 'dsel';
 static const uint32 kMsgResolution = 'dres';
 static const uint32 kMsgRefresh = 'dref';
 static const uint32 kMsgWayland = 'dwln';
+static const uint32 kMsgXWayland = 'dwxw';
 static const uint32 kMsgWorkspaces = 'dwks';
 static const uint32 kMsgApply = 'dapl';
 static const uint32 kMsgPrimary = 'dpri';
@@ -208,6 +209,10 @@ DisplaysView::DisplaysView()
 
 	fWaylandBox = new BCheckBox("wayland",
 		B_TRANSLATE("Show Wayland programs"), new BMessage(kMsgWayland));
+	// batch 18 (R12)
+	fXWaylandBox = new BCheckBox("xwayland",
+		B_TRANSLATE("Run X11 programs (from the next login)"),
+		new BMessage(kMsgXWayland));
 	fWorkspaces = new BSpinner("workspaces", B_TRANSLATE("Workspaces:"),
 		new BMessage(kMsgWorkspaces));
 	fWorkspaces->SetRange(1, 32);
@@ -250,6 +255,7 @@ DisplaysView::DisplaysView()
 		.Add(_Feature("vrr", fVrrBox, gpuStage))
 		.Add(_Feature("hdr", fHdrBox, gpuStage))
 		.Add(fWaylandBox)
+		.Add(fXWaylandBox)
 		.AddGroup(B_HORIZONTAL)
 			.Add(fWorkspaces)
 			.AddGlue()
@@ -297,6 +303,7 @@ DisplaysView::AttachedToWindow()
 	BView::AttachedToWindow();
 	fDisplayMenu->SetTargetForItems(this);
 	fWaylandBox->SetTarget(this);
+	fXWaylandBox->SetTarget(this);
 	fWorkspaces->SetTarget(this);
 	fApplyButton->SetTarget(this);
 	fPrimaryBox->SetTarget(this);
@@ -306,6 +313,7 @@ DisplaysView::AttachedToWindow()
 
 	fWaylandBox->SetValue(wayland_compositor_enabled()
 		? B_CONTROL_ON : B_CONTROL_OFF);
+	fXWaylandBox->SetValue(xwayland_enabled() ? B_CONTROL_ON : B_CONTROL_OFF);
 	fWorkspaces->SetValue(count_workspaces());
 
 	_ScanDisplays();
@@ -740,6 +748,9 @@ DisplaysView::MessageReceived(BMessage* message)
 		case kMsgWayland:
 			set_wayland_compositor_enabled(
 				fWaylandBox->Value() == B_CONTROL_ON);
+			break;
+		case kMsgXWayland:
+			xwayland_check_box_changed(fXWaylandBox);
 			break;
 		case kMsgWorkspaces:
 			set_workspace_count(fWorkspaces->Value());

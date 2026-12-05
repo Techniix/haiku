@@ -42,6 +42,13 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
 
 ## Not imports (recorded so the line stays clear)
 
+- Xwayland (batch 18, R12) is not in this tree: RengaPorts' `x11-base/xwayland` recipe builds X.Org's
+  xorg-server 24.1.15 (Xwayland; MIT/X11 family, `COPYING`) as a separate program, with private static
+  builds of libX11 1.8.14, libxkbfile 1.2.0, xkbcomp 1.5.0, libxcvt 0.1.3, xorgproto 2026.1 and
+  libdrm 2.4.134 (core only), all MIT/X11 family, nothing GPL. It links HaikuPorts' pixman, libXfont2,
+  libXau, libmd and libxcb, and Renga's libwayland. The tree only starts it (`src/servers/wayland/
+  XWayland.cpp`, Renga's own code).
+
 - `headers/compatibility/gnu/linux/*.h` and `headers/compatibility/gnu/drm/drm_syncobj.h` re-express Linux
   UAPI numbers and structure layouts in Renga's own MIT text; no Linux header text is copied (spot-checked
   2026-11-29: Renga headers and comments, no Linux SPDX lines, copyright lines or comments). New files of

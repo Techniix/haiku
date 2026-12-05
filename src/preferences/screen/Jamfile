@@ -37,4 +37,5 @@ DoCatalogs Screen :
 	RefreshWindow.cpp
 	ScreenApplication.cpp
 	ScreenWindow.cpp
+	WaylandSwitch.cpp
 	;

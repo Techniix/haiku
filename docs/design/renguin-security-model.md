@@ -1644,6 +1644,24 @@ therefore runs again from user mode and goes through the filter again. Restartin
     `xdg-desktop-portal` does on Linux.
   - Until a server has had that review, the Manager's Flatpak permission list marks it "not
     confined".
+- **X11 (Xwayland, batch 18 R12).** X11 has no isolation between clients: any client that connects
+  can read the others' input and windows. So:
+  - there is one Xwayland per user, started by the compositor on demand, and its socket is only
+    `<runtime dir>/X0` (mode 0600, in the 0700 runtime directory). No `/tmp/.X11-unix` socket, no
+    abstract name, no TCP listener; a uid-1001 client gets `EACCES`;
+  - a client needs the MIT-MAGIC-COOKIE-1 in `<runtime dir>/Xauthority` (0600, written with
+    `O_EXCL|O_NOFOLLOW` and renamed into place; a fresh cookie at every compositor start, kept
+    across Xwayland's restarts: the 0600 socket is the boundary, the cookie a second lock). No
+    `xhost +` and no SI-localuser grant;
+  - Xwayland runs as the user, without extra rights; when it crashes, the compositor stays up
+    and starts it again on the next connection (at most 3 starts a minute; beyond that,
+    connections are refused until the minute has passed);
+  - it is off by default until the X window manager (R12b) shows X windows; the Screen
+    preferences switch it on.
+  - Flatpak apps would reach it only with `--socket=x11` or `fallback-x11`, which the Manager
+    already marks "not confined"; a sandbox without that grant has no bind of the runtime
+    directory and so no route to the socket. Checks for the grant and for Chromium's renderer
+    come with R12b, when X11 is on by default.
 - **Native debuggers and the debug server.** A Linux team has no call that reaches Haiku's debugger
   interface or `debug_server`. Renguin's table has no route to `_kern_*` debug calls, and ptrace is
   Renguin's own (section 5).

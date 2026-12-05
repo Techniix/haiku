@@ -15,6 +15,32 @@
 	                      shared /tmp: a directory of the user's, 0700; a
 	                      process of another uid cannot connect to
 	                      wayland-0 or the bus there
+	  xwayland_default_off (batch 18, R12) no X0 and no DISPLAY by default
+	                      (until the X window manager, R12b)
+	  xwayland_setting_untouched "Screen --wayland on" writes no xwayland
+	                      line (review of #132)
+	  xwayland_bare_line  a bare "xwayland" line: SetupEnvironment sets
+	                      DISPLAY (review of #132)
+	  xwayland_switch_on  "Screen --xwayland on" and a compositor restart
+	                      make <runtime>/X0
+	  xwayland_on_demand  Xwayland's socket <runtime>/X0 is
+	                      the user's 0600 socket; no Xwayland runs until
+	                      a client connects; with the cookie from
+	                      <runtime>/Xauthority the setup succeeds (vendor
+	                      "Renga") and Xwayland runs
+	  xwayland_draw       an X11 client's window and rectangle read back
+	                      (GetImage) in their colours
+	  xwayland_cookie_kept after Xwayland ends, the cookie is unchanged and
+	                      the next start takes it (one cookie per
+	                      compositor start; review of #132)
+	  xwayland_no_cookie  a client without the cookie is refused
+	  xwayland_other_uid  uid 1001 cannot connect to X0 (EACCES)
+	  xwayland_no_tmp_socket no /tmp/.X11-unix/X0
+	  xwayland_auth_file  <runtime>/Xauthority is the user's 0600 file with
+	                      a 16-byte cookie
+	  xwayland_switch_off "Screen --xwayland off" and a restart remove X0
+	                      (all four skipped, with a CE-INFO line, without
+	                      RengaPorts' xwayland package in the image)
 	  runtime_checks      (review of PR #121) the runtime directory check:
 	                      the user's 0700 and 0755 (made 0700) are taken,
 	                      0777, a link and another uid's are refused
@@ -114,6 +140,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -1836,6 +1863,628 @@ runtime_checks_test()
 }
 
 
+// #pragma mark - batch 18 (R12): Xwayland
+
+
+//! Whether a team whose arguments start with \a name runs
+static bool
+team_running(const char* name)
+{
+	team_info info;
+	int32 cookie = 0;
+	while (get_next_team_info(&cookie, &info) == B_OK) {
+		const char* base = strrchr(info.args, '/');
+		base = base != NULL ? base + 1 : info.args;
+		if (strncmp(base, name, strlen(name)) == 0)
+			return true;
+	}
+	return false;
+}
+
+
+//! The MIT-MAGIC-COOKIE-1 of the first entry of the Xauthority file \a path
+static std::string
+read_cookie(const char* path)
+{
+	FILE* file = fopen(path, "rb");
+	if (file == NULL)
+		return "";
+	unsigned char data[1024];
+	size_t length = fread(data, 1, sizeof(data), file);
+	fclose(file);
+	size_t at = 2;		// family
+	std::string fields[4];
+	for (int i = 0; i < 4; i++) {
+		if (at + 2 > length)
+			return "";
+		size_t size = (data[at] << 8) | data[at + 1];
+		at += 2;
+		if (at + size > length)
+			return "";
+		fields[i].assign((const char*)data + at, size);
+		at += size;
+	}
+	return fields[2] == "MIT-MAGIC-COOKIE-1" ? fields[3] : "";
+}
+
+
+/*!	X11's connection setup on \a path, with \a cookie (none if empty):
+	the reply's status (1 success, 0 refused, 2 authenticate; -errno
+	without a connection) and, on success, the vendor string
+*/
+static int sConnectError = 0;
+	// errno of x11_setup()'s connect() when it returns -1
+
+
+static int
+x11_setup(const char* path, const std::string& cookie, std::string* vendor,
+	int* keepFD = NULL, std::string* setup = NULL)
+{
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	struct sockaddr_un address;
+	memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	strlcpy(address.sun_path, path, sizeof(address.sun_path));
+	if (connect(fd, (struct sockaddr*)&address, sizeof(address)) != 0) {
+		sConnectError = errno;
+		close(fd);
+		return -1;
+	}
+	static const char kName[] = "MIT-MAGIC-COOKIE-1";
+	std::string request(12, '\0');
+	request[0] = 'l';					// little-endian
+	request[2] = 11;					// protocol 11.0
+	uint16 nameLength = cookie.empty() ? 0 : sizeof(kName) - 1;
+	uint16 dataLength = cookie.size();
+	request[6] = nameLength & 0xff;
+	request[7] = nameLength >> 8;
+	request[8] = dataLength & 0xff;
+	request[9] = dataLength >> 8;
+	if (nameLength > 0) {
+		request.append(kName, nameLength);
+		request.append((4 - nameLength % 4) % 4, '\0');
+		request.append(cookie);
+		request.append((4 - dataLength % 4) % 4, '\0');
+	}
+	if (write(fd, request.data(), request.size()) != (ssize_t)request.size()) {
+		close(fd);
+		return -EIO;
+	}
+	unsigned char header[8];
+	size_t got = 0;
+	// at most 30 s: Xwayland is started for this very connection
+	struct timeval timeout = { 30, 0 };
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+	while (got < sizeof(header)) {
+		ssize_t bytes = read(fd, header + got, sizeof(header) - got);
+		if (bytes <= 0) {
+			close(fd);
+			return -ETIMEDOUT;
+		}
+		got += bytes;
+	}
+	size_t rest = (header[6] | (header[7] << 8)) * 4;
+	std::string body(rest, '\0');
+	got = 0;
+	while (got < rest) {
+		ssize_t bytes = read(fd, &body[got], rest - got);
+		if (bytes <= 0)
+			break;
+		got += bytes;
+	}
+	if (keepFD != NULL && header[0] == 1)
+		*keepFD = fd;
+	else
+		close(fd);
+	if (setup != NULL)
+		*setup = body;
+	if (header[0] == 1 && vendor != NULL && body.size() >= 32) {
+		size_t vendorLength = (unsigned char)body[16]
+			| ((unsigned char)body[17] << 8);
+		if (32 + vendorLength <= body.size())
+			*vendor = body.substr(32, vendorLength);
+	}
+	return header[0];
+}
+
+
+static uint32
+le32(const std::string& data, size_t at)
+{
+	if (at + 4 > data.size())
+		return 0;
+	const unsigned char* bytes = (const unsigned char*)data.data() + at;
+	return bytes[0] | (bytes[1] << 8) | (bytes[2] << 16)
+		| ((uint32)bytes[3] << 24);
+}
+
+
+static void
+put32(std::string& request, uint32 value)
+{
+	for (int i = 0; i < 4; i++)
+		request += (char)((value >> (8 * i)) & 0xff);
+}
+
+
+static void
+put16le(std::string& request, uint16 value)
+{
+	request += (char)(value & 0xff);
+	request += (char)(value >> 8);
+}
+
+
+/*!	Sends \a request and reads its reply (events before it are skipped):
+	the 32-byte header in \a reply, the rest in \a data. False on an X
+	error (described in \a error) or a lost connection.
+*/
+static bool
+x11_request(int fd, const std::string& request, unsigned char* reply,
+	std::string& data, std::string& error)
+{
+	if (write(fd, request.data(), request.size())
+			!= (ssize_t)request.size()) {
+		error = "write failed";
+		return false;
+	}
+	for (int i = 0; i < 64; i++) {
+		size_t got = 0;
+		while (got < 32) {
+			ssize_t bytes = read(fd, reply + got, 32 - got);
+			if (bytes <= 0) {
+				error = "no reply";
+				return false;
+			}
+			got += bytes;
+		}
+		if (reply[0] == 0) {
+			char text[64];
+			snprintf(text, sizeof(text), "X error %u (request %u)", reply[1],
+				reply[10]);
+			error = text;
+			return false;
+		}
+		if (reply[0] != 1)
+			continue;
+		uint32 words = reply[4] | (reply[5] << 8) | (reply[6] << 16)
+			| ((uint32)reply[7] << 24);
+		data.assign(words * 4, '\0');
+		got = 0;
+		while (got < data.size()) {
+			ssize_t bytes = read(fd, &data[got], data.size() - got);
+			if (bytes <= 0)
+				break;
+			got += bytes;
+		}
+		return true;
+	}
+	error = "no reply among the events";
+	return false;
+}
+
+
+//! One pixel of \a drawable by GetImage (ZPixmap), or -1 (and \a error)
+static int64
+x11_pixel(int fd, uint32 drawable, int x, int y, std::string& error)
+{
+	std::string request;
+	request += (char)73;				// GetImage
+	request += (char)2;					// ZPixmap
+	put16le(request, 5);
+	put32(request, drawable);
+	put16le(request, x);
+	put16le(request, y);
+	put16le(request, 1);
+	put16le(request, 1);
+	put32(request, 0xffffffff);
+	unsigned char reply[32];
+	std::string data;
+	if (!x11_request(fd, request, reply, data, error))
+		return -1;
+	if (data.size() < 4) {
+		error = "empty image";
+		return -1;
+	}
+	return le32(data, 0) & 0xffffff;
+}
+
+
+//! "<width>x<height>+<x>+<y>" of \a drawable (GetGeometry), or the error
+static std::string
+x11_geometry(int fd, uint32 drawable)
+{
+	std::string request;
+	request += (char)14;				// GetGeometry
+	request += (char)0;
+	put16le(request, 2);
+	put32(request, drawable);
+	unsigned char reply[32];
+	std::string data, error;
+	if (!x11_request(fd, request, reply, data, error))
+		return error;
+	char text[64];
+	snprintf(text, sizeof(text), "%ux%u%+d%+d", reply[16] | (reply[17] << 8),
+		reply[18] | (reply[19] << 8), (int16)(reply[12] | (reply[13] << 8)),
+		(int16)(reply[14] | (reply[15] << 8)));
+	return text;
+}
+
+
+//! The map state of \a window (0 unmapped, 1 unviewable, 2 viewable), or -1
+static int
+x11_map_state(int fd, uint32 window, std::string& error)
+{
+	std::string request;
+	request += (char)3;					// GetWindowAttributes
+	request += (char)0;
+	put16le(request, 2);
+	put32(request, window);
+	unsigned char reply[32];
+	std::string data;
+	if (!x11_request(fd, request, reply, data, error))
+		return -1;
+	return reply[26];
+}
+
+
+/*!	A real X11 client on Xwayland: a window (background 0x123456) is
+	created and mapped, a 40x40 rectangle (0x65a0c8) drawn into it, and
+	both colours read back with GetImage; the same in a pixmap. The
+	root's children are redirected first (Composite, manual) as R12b's
+	window manager will: rootless Xwayland gives a window its pixmap and
+	its Wayland surface only then. The connection's setup alone
+	shows that Xwayland started with its Wayland connection and a keymap
+	(xkbcomp and xkeyboard_config): it ends at once without them.
+	Showing the window on screen needs the X window manager (R12b).
+*/
+static void
+xwayland_draw_test(const std::string& socketPath, const std::string& cookie)
+{
+	int fd = -1;
+	std::string setup;
+	int status = x11_setup(socketPath.c_str(), cookie, NULL, &fd, &setup);
+	if (status != 1 || fd < 0) {
+		report("xwayland_draw", false, "setup with the cookie: status %d",
+			status);
+		return;
+	}
+	uint32 idBase = le32(setup, 4);
+	size_t vendorLength = setup.size() >= 18
+		? ((unsigned char)setup[16] | ((unsigned char)setup[17] << 8)) : 0;
+	size_t formats = setup.size() >= 22 ? (unsigned char)setup[21] : 0;
+	size_t screen = 32 + ((vendorLength + 3) & ~(size_t)3) + 8 * formats;
+	uint32 root = le32(setup, screen);
+	uint32 window = idBase | 1;
+	uint32 gc = idBase | 2;
+
+	// Rootless Xwayland gives a top-level window its own pixmap and a
+	// Wayland surface only once it is redirected (Composite, manual), which
+	// the X window manager does (R12b); until then this client does it,
+	// as a window manager will.
+	std::string request;
+	static const char kComposite[] = "Composite";
+	request += (char)98;				// QueryExtension
+	request += (char)0;
+	put16le(request, 2 + (sizeof(kComposite) - 1 + 3) / 4);
+	put16le(request, sizeof(kComposite) - 1);
+	put16le(request, 0);
+	request.append(kComposite, sizeof(kComposite) - 1);
+	request.append((4 - (sizeof(kComposite) - 1) % 4) % 4, '\0');
+	unsigned char reply[32];
+	std::string data, compositeError;
+	uint8 composite = 0;
+	if (x11_request(fd, request, reply, data, compositeError) && reply[8] != 0)
+		composite = reply[9];
+	request.clear();
+	if (composite != 0) {
+		request += (char)composite;		// CompositeQueryVersion
+		request += (char)0;
+		put16le(request, 3);
+		put32(request, 0);
+		put32(request, 4);
+		x11_request(fd, request, reply, data, compositeError);
+		request.clear();
+		request += (char)composite;		// CompositeRedirectSubwindows
+		request += (char)2;
+		put16le(request, 3);
+		put32(request, root);
+		request += (char)1;				// manual
+		request.append(3, '\0');
+	}
+
+	request += (char)1;					// CreateWindow
+	request += (char)0;					// depth: CopyFromParent
+	put16le(request, 9);
+	put32(request, window);
+	put32(request, root);
+	put16le(request, 50);
+	put16le(request, 50);
+	put16le(request, 200);
+	put16le(request, 150);
+	put16le(request, 0);
+	put16le(request, 1);				// InputOutput
+	put32(request, 0);					// visual: CopyFromParent
+	put32(request, 0x2);				// BackPixel
+	put32(request, 0x123456);
+	request += (char)8;					// MapWindow
+	request += (char)0;
+	put16le(request, 2);
+	put32(request, window);
+	request += (char)55;				// CreateGC
+	request += (char)0;
+	put16le(request, 5);
+	put32(request, gc);
+	put32(request, window);
+	put32(request, 0x4);				// Foreground
+	put32(request, 0x65a0c8);
+	request += (char)70;				// PolyFillRectangle
+	request += (char)0;
+	put16le(request, 5);
+	put32(request, window);
+	put32(request, gc);
+	put16le(request, 50);
+	put16le(request, 50);
+	put16le(request, 40);
+	put16le(request, 40);
+	bool written = write(fd, request.data(), request.size())
+		== (ssize_t)request.size();
+
+	// the same rectangle in a pixmap of the root's depth
+	uint8 depth = screen + 38 < setup.size() ? (uint8)setup[screen + 38] : 24;
+	uint32 pixmap = idBase | 3;
+	request.clear();
+	request += (char)53;				// CreatePixmap
+	request += (char)depth;
+	put16le(request, 4);
+	put32(request, pixmap);
+	put32(request, window);
+	put16le(request, 64);
+	put16le(request, 64);
+	request += (char)70;				// PolyFillRectangle
+	request += (char)0;
+	put16le(request, 5);
+	put32(request, pixmap);
+	put32(request, gc);
+	put16le(request, 0);
+	put16le(request, 0);
+	put16le(request, 64);
+	put16le(request, 64);
+	written = written && write(fd, request.data(), request.size())
+		== (ssize_t)request.size();
+
+	std::string error;
+	int mapState = written ? x11_map_state(fd, window, error) : -1;
+	int64 inPixmap = written ? x11_pixel(fd, pixmap, 10, 10, error) : -1;
+	std::string windowError;
+	int64 background = written ? x11_pixel(fd, window, 5, 5, windowError) : -1;
+	int64 drawn = background >= 0
+		? x11_pixel(fd, window, 60, 60, windowError) : -1;
+	// the window's own pixmap (Composite NameWindowPixmap): what the
+	// Wayland surface shows
+	uint32 named = idBase | 4;
+	int64 namedBackground = -1, namedDrawn = -1;
+	std::string namedError;
+	if (composite != 0) {
+		request.clear();
+		request += (char)composite;		// CompositeNameWindowPixmap
+		request += (char)6;
+		put16le(request, 3);
+		put32(request, window);
+		put32(request, named);
+		write(fd, request.data(), request.size());
+		printf("CE-INFO wayland: xwayland_draw: window %s, its pixmap %s, "
+			"root %s\n", x11_geometry(fd, window).c_str(),
+			x11_geometry(fd, named).c_str(), x11_geometry(fd, root).c_str());
+		namedBackground = x11_pixel(fd, named, 5, 5, namedError);
+		if (namedBackground >= 0)
+			namedDrawn = x11_pixel(fd, named, 60, 60, namedError);
+	}
+	close(fd);
+	bool windowRead = (background == 0x123456 && drawn == 0x65a0c8)
+		|| (namedBackground == 0x123456 && namedDrawn == 0x65a0c8);
+	printf("CE-INFO wayland: xwayland_draw: the window's pixmap: background "
+		"0x%06" B_PRIx64 ", rectangle 0x%06" B_PRIx64 "%s%s\n",
+		namedBackground, namedDrawn, namedError.empty() ? "" : ": ",
+		namedError.c_str());
+	report("xwayland_draw", composite != 0 && windowRead
+			&& inPixmap == 0x65a0c8,
+		"Composite %s; root 0x%" B_PRIx32 " (depth %u), window 0x%" B_PRIx32
+		" map state "
+		"%d: background 0x%06" B_PRIx64 " (want 123456), rectangle 0x%06"
+		B_PRIx64 " (want 65a0c8)%s%s; pixmap 0x%06" B_PRIx64 " (want "
+		"65a0c8)%s%s", composite != 0 ? "redirected" : "missing", root,
+		depth, window, mapState, background, drawn,
+		windowError.empty() ? "" : ": ", windowError.c_str(), inPixmap,
+		error.empty() ? "" : ": ", error.c_str());
+}
+
+
+/*!	Batch 18 (R12): X11 programs through Xwayland, started by the
+	compositor on demand. Its socket is <runtime>/X0 (the user's 0600
+	socket), nothing runs before a client comes, a client with the cookie
+	from <runtime>/Xauthority (the user's 0600 file) gets the server
+	(vendor "Renga"), one without it is refused, and another uid cannot
+	connect. Off by default until R12b; the test switches it on and off
+	again. Without the xwayland package (RengaPorts) nothing is checked.
+*/
+static void
+xwayland_test()
+{
+	if (access("/boot/system/bin/Xwayland", X_OK) != 0) {
+		printf("CE-INFO wayland: no Xwayland in this image (RengaPorts' "
+			"xwayland package): the xwayland checks are skipped\n");
+		return;
+	}
+	std::string runtime = getenv("XDG_RUNTIME_DIR") != NULL
+		? getenv("XDG_RUNTIME_DIR") : runtime_dir_default();
+	std::string socketPath = runtime + "/X0";
+	std::string authPath = runtime + "/Xauthority";
+	std::string waylandPath = runtime + "/wayland-0";
+
+	// Off by default until the X window manager (R12b): no X socket, no
+	// DISPLAY.
+	bool socketAbsent = access(socketPath.c_str(), F_OK) != 0;
+	const char* display = getenv("DISPLAY");
+	report("xwayland_default_off", socketAbsent && display == NULL,
+		"X0 %s, DISPLAY %s", socketAbsent ? "absent" : "present",
+		display != NULL ? display : "unset");
+
+	// review of #132 (1): switching only the compositor records no X11
+	// choice, so a later default (R12b: on) still applies
+	std::string settings = std::string(getenv("HOME") != NULL
+		? getenv("HOME") : "/boot/home") + "/config/settings/Renga/wayland";
+	unlink(settings.c_str());
+	int compositorSwitch = system((std::string(kScreen) + " --wayland on")
+		.c_str());
+	std::string text;
+	if (FILE* file = fopen(settings.c_str(), "r")) {
+		char buffer[512];
+		size_t bytes = fread(buffer, 1, sizeof(buffer) - 1, file);
+		buffer[bytes] = '\0';
+		text = buffer;
+		fclose(file);
+	}
+	report("xwayland_setting_untouched", compositorSwitch == 0
+			&& text.find("xwayland") == std::string::npos,
+		"\"Screen --wayland on\" (exit %d) wrote: %s", compositorSwitch,
+		text.find("xwayland") == std::string::npos ? "no xwayland line"
+			: "an xwayland line");
+
+	// review of #132 (6): a bare "xwayland" line means on, for
+	// SetupEnvironment as for the settings parser
+	if (FILE* file = fopen(settings.c_str(), "w")) {
+		fputs("xwayland\n", file);
+		fclose(file);
+	}
+	std::string environmentDisplay;
+	if (FILE* shell = popen("/bin/sh -c '. /boot/system/boot/SetupEnvironment "
+			">/dev/null 2>&1; echo \"$DISPLAY\"'", "r")) {
+		char buffer[512] = "";
+		if (fgets(buffer, sizeof(buffer), shell) != NULL)
+			environmentDisplay = buffer;
+		pclose(shell);
+		while (!environmentDisplay.empty()
+			&& environmentDisplay.back() == '\n') {
+			environmentDisplay.pop_back();
+		}
+	}
+	unlink(settings.c_str());
+	report("xwayland_bare_line", environmentDisplay == socketPath,
+		"a bare \"xwayland\" line: SetupEnvironment sets DISPLAY \"%s\" "
+		"(want %s)", environmentDisplay.c_str(), socketPath.c_str());
+
+	// on: the setting, then the compositor restarted (it reads it at start)
+	int switched = system((std::string(kScreen) + " --xwayland on").c_str());
+	system((std::string(kScreen) + " --wayland off").c_str());
+	wait_for(compositor_stopped, NULL, 10);
+	system((std::string(kScreen) + " --wayland on").c_str());
+	bool listening = wait_for(compositor_listening, socketPath.c_str(), 15)
+		&& wait_for(compositor_listening, waylandPath.c_str(), 5);
+	report("xwayland_switch_on", switched == 0 && listening,
+		"Screen --xwayland on: exit %d; after the compositor's restart X0 %s",
+		switched, listening ? "listens" : "is missing");
+	if (!listening)
+		return;
+
+	struct stat st;
+	bool socketOK = lstat(socketPath.c_str(), &st) == 0
+		&& S_ISSOCK(st.st_mode) && st.st_uid == getuid()
+		&& (st.st_mode & 0777) == 0600;
+	bool before = team_running("Xwayland");
+	std::string cookie = read_cookie(authPath.c_str());
+	std::string vendor;
+	int status = x11_setup(socketPath.c_str(), cookie, &vendor);
+	bool after = team_running("Xwayland");
+	report("xwayland_on_demand", socketOK && !before && status == 1
+			&& vendor.find("Renga") != std::string::npos && after,
+		"%s %s; Xwayland before %d, after %d; setup with the cookie (%zu "
+		"bytes): status %d, vendor \"%s\"", socketPath.c_str(),
+		socketOK ? "the user's 0600 socket" : "not the user's 0600 socket",
+		before, after, cookie.size(), status, vendor.c_str());
+
+	xwayland_draw_test(socketPath, cookie);
+
+	// review of #132 (4): one cookie per compositor start, so a client
+	// that read it just before Xwayland's idle exit still gets in: after
+	// Xwayland ends, the file is unchanged and the next start takes it
+	team_info info;
+	int32 teamCookie = 0;
+	while (get_next_team_info(&teamCookie, &info) == B_OK) {
+		const char* base = strrchr(info.args, '/');
+		base = base != NULL ? base + 1 : info.args;
+		if (strncmp(base, "Xwayland", 8) == 0)
+			kill(info.team, SIGTERM);
+	}
+	for (int i = 0; i < 100 && team_running("Xwayland"); i++)
+		snooze(100000);
+	snooze(500000);
+		// (the compositor hears of the end)
+	std::string laterCookie = read_cookie(authPath.c_str());
+	int keptStatus = x11_setup(socketPath.c_str(), cookie, &vendor);
+	report("xwayland_cookie_kept", laterCookie == cookie && keptStatus == 1,
+		"after Xwayland ended: cookie file %s; the next start with the "
+		"cookie read before: status %d (want 1)",
+		laterCookie == cookie ? "unchanged" : "changed", keptStatus);
+
+	int refused = x11_setup(socketPath.c_str(), "", NULL);
+	report("xwayland_no_cookie", refused == 0,
+		"setup without the cookie: status %d (want 0, refused)", refused);
+
+	// another uid
+	int pipeFDs[2];
+	int answer = -1;
+	if (pipe(pipeFDs) == 0) {
+		pid_t child = fork();
+		if (child == 0) {
+			close(pipeFDs[0]);
+			// the connect error, or 0 when it connected
+			int result = -1;
+			if (setgid(1001) == 0 && setuid(1001) == 0) {
+				result = x11_setup(socketPath.c_str(), cookie, NULL) == -1
+					? sConnectError : 0;
+			}
+			write(pipeFDs[1], &result, sizeof(result));
+			_exit(0);
+		}
+		close(pipeFDs[1]);
+		if (child > 0) {
+			read(pipeFDs[0], &answer, sizeof(answer));
+			waitpid(child, NULL, 0);
+		}
+		close(pipeFDs[0]);
+	}
+	bool noTmpSocket = access("/tmp/.X11-unix/X0", F_OK) != 0;
+	report("xwayland_no_tmp_socket", noTmpSocket, "/tmp/.X11-unix/X0 %s",
+		noTmpSocket ? "absent: the socket is only in the runtime directory"
+			: "exists");
+	report("xwayland_other_uid", answer == EACCES,
+		"uid 1001 connecting to X0, with the cookie: %s",
+		answer == -1 ? "not tried" : answer == 0 ? "connected"
+			: strerror(answer));
+
+	bool authOK = lstat(authPath.c_str(), &st) == 0 && S_ISREG(st.st_mode)
+		&& st.st_uid == getuid() && (st.st_mode & 0777) == 0600
+		&& cookie.size() == 16;
+	report("xwayland_auth_file", authOK, "%s: %s, cookie %zu bytes",
+		authPath.c_str(), authOK ? "the user's 0600 file" : "not the user's "
+			"0600 file", cookie.size());
+
+	// off again (the image's default): no X socket after a restart
+	switched = system((std::string(kScreen) + " --xwayland off").c_str());
+	system((std::string(kScreen) + " --wayland off").c_str());
+	wait_for(compositor_stopped, NULL, 10);
+	system((std::string(kScreen) + " --wayland on").c_str());
+	listening = wait_for(compositor_listening, waylandPath.c_str(), 15);
+	snooze(500000);
+	bool gone = access(socketPath.c_str(), F_OK) != 0;
+	report("xwayland_switch_off", switched == 0 && listening && gone,
+		"Screen --xwayland off: exit %d; after the compositor's restart: "
+		"Wayland %s, X0 %s", switched, listening ? "listens" : "missing",
+		gone ? "gone" : "still there");
+}
+
+
 int
 main()
 {
@@ -1875,6 +2524,7 @@ main()
 		isSocket ? "is a socket" : strerror(errno));
 	runtime_private_test();
 	runtime_checks_test();
+	xwayland_test();
 
 	Client client;
 	client.display = wl_display_connect(NULL);

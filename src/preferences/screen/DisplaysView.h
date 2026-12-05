@@ -105,6 +105,7 @@ private:
 			BCheckBox*			fHdrBox;
 			BMenuField*			fColorField;
 			BCheckBox*			fWaylandBox;
+			BCheckBox*			fXWaylandBox;
 			BSpinner*			fWorkspaces;
 			BStringView*		fGpuName;
 			BStringView*		fGpuChipset;

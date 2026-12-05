@@ -18,6 +18,7 @@
 #include "RengaClients.h"
 #include "HaikuGpuSync.h"
 #include "WaylandEnv.h"
+#include "XWayland.h"
 
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
@@ -65,6 +66,10 @@ void ServerHandler::MessageReceived(BMessage *msg)
 	case pushClientsMsg:
 		// Renga (batch 12): the Deskbar's per-program entries
 		RengaClientsPush();
+		return;
+	case xwaylandExitedMsg:
+		// Renga (R12): watch the X socket again (XWayland.cpp)
+		XWaylandExited(msg->GetInt32("status", 0));
 		return;
 	case flushMsg:
 		// Renga: a window thread queued events (WaylandRequestFlush());
@@ -290,6 +295,12 @@ WaylandRequestFlush()
 void
 ServerHandler::DispatchEvents()
 {
+	if (sDisplay == NULL) {
+		// R12: the quit already destroyed the display (Xwayland's end, or
+		// a client's, woke the poll thread once more); nothing to do
+		release_sem(sDispatchDone);
+		return;
+	}
 	struct wl_event_loop* loop = wl_display_get_event_loop(sDisplay);
 	wl_event_loop_dispatch(loop, 0);
 	wl_display_flush_clients(sDisplay);
@@ -411,6 +422,8 @@ main(int argc, char** argv)
 	create_globals(sDisplay);
 	fprintf(stderr, "wayland: listening on %s/%s\n", runtimeDir,
 		socketName);
+	// Renga (R12): X11 programs, Xwayland on demand
+	XWaylandInit(sDisplay, runtimeDir);
 
 	gWaylandLooper->Run();
 
@@ -427,6 +440,7 @@ main(int argc, char** argv)
 
 	// Quit: no more clients; the socket and its lock file go away.
 	gWaylandLooper->Lock();
+	XWaylandShutdown();
 	wl_display_destroy_clients(sDisplay);
 	wl_display_destroy(sDisplay);
 	sDisplay = NULL;
