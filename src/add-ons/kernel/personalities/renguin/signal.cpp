@@ -53,6 +53,7 @@
 #include <thread.h>
 #include <user_timer_defs.h>
 #include <UserTimer.h>
+#include <AutoDeleter.h>
 #include <util/AutoLock.h>
 #include <util/ThreadAutoLock.h>
 
@@ -1816,6 +1817,12 @@ renguin_sys_sigreturn_i386(bool rt)
 	size_t legacySize = kFXSaveSize + (gHasXsave ? kXSaveHeaderSize : 0);
 	uint8 legacy[kFXSaveSize + kXSaveHeaderSize];
 	uint8* state = thread->arch_info.user_fpu_state;
+	// review of #131 (a): the XSAVE extended state is staged here and
+	// copied into the thread's state only once every check has passed, so
+	// that a refused frame changes nothing
+	uint8* extended = NULL;
+	size_t extendedSize = 0;
+	MemoryDeleter extendedDeleter;
 	addr_t fpState = context.fpstate;
 	if (fpState != 0) {
 		uint8 fsave[kI386FsaveSize];
@@ -1831,11 +1838,19 @@ renguin_sys_sigreturn_i386(bool rt)
 			&& fpState < frameEnd + 16;
 		if (magic == kI386FxsrMagic) {
 			size_t readSize = ours ? legacySize : kFXSaveSize;
+			if (ours && fpuSize > legacySize) {
+				extendedSize = fpuSize - legacySize;
+				extended = (uint8*)malloc(extendedSize);
+				extendedDeleter.SetTo(extended);
+				if (extended == NULL) {
+					force_sigsegv(thread, frame, 0);
+					return frame->ax;
+				}
+			}
 			if (renguin_copy_in(legacy, fxState, readSize) != B_OK
-				|| (ours && fpuSize > legacySize
-					&& renguin_copy_in(state + legacySize,
-						fxState + legacySize, fpuSize - legacySize)
-						!= B_OK)) {
+				|| (extended != NULL
+					&& renguin_copy_in(extended, fxState + legacySize,
+						extendedSize) != B_OK)) {
 				force_sigsegv(thread, frame, 0);
 				return frame->ax;
 			}
@@ -1873,6 +1888,8 @@ renguin_sys_sigreturn_i386(bool rt)
 		// not a system call that could be restarted
 
 	if (fpState != 0) {
+		if (extended != NULL)
+			memcpy(state + legacySize, extended, extendedSize);
 		sanitize_fpu_frame(legacy, state);
 		memcpy(state, legacy, legacySize);
 	} else

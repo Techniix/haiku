@@ -1549,7 +1549,8 @@ enum {
 	RENGUIN_I386_SHMCTL, RENGUIN_I386_MSGCTL, RENGUIN_I386_SEMCTL,
 	RENGUIN_I386_MSGSND, RENGUIN_I386_MSGRCV, RENGUIN_I386_SHMAT_IPC,
 	RENGUIN_I386_EXECVE, RENGUIN_I386_SIGRETURN, RENGUIN_I386_RT_SIGRETURN,
-	RENGUIN_I386_CLONE3, RENGUIN_I386_SEMTIMEDOP, RENGUIN_I386_LLSEEK
+	RENGUIN_I386_CLONE3, RENGUIN_I386_SEMTIMEDOP, RENGUIN_I386_LLSEEK,
+	RENGUIN_I386_SHMAT
 };
 struct renguin_i386_call {
 	int		kind;			// RENGUIN_I386_*
@@ -1558,7 +1559,8 @@ struct renguin_i386_call {
 	uint64	user[2];		// the program's buffers the converter replaced
 	uint64	scratch[2];		// and their x86-64 stand-ins
 	uint64	aux[2];
-	uint8	narrow[28];		// a struct msghdr as the program gave it
+	uint8	narrow[8][28];	// the struct msghdrs as the program gave them
+							// (recvmsg: one; recvmmsg: up to 8)
 };
 int			renguin_i386_translate(int number, uint64 args[6],
 				struct renguin_i386_call* call);

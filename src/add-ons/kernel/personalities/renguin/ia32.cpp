@@ -269,6 +269,9 @@ struct i386_msghdr {
 	uint32	msg_flags;
 };
 
+static_assert(sizeof(i386_msghdr) == sizeof(((renguin_i386_call*)NULL)
+	->narrow[0]), "renguin_i386_call::narrow holds an i386 msghdr");
+
 struct x86_msghdr {
 	uint64	msg_name;
 	uint32	msg_namelen;
@@ -429,6 +432,9 @@ struct x86_sock_fprog {
 #define I386_MSG_CTRUNC		0x08
 #define I386_SCM_RIGHTS		1
 #define I386_UIO_MAXIOV		1024
+// review of #131 (b): the longest System V message an i386 program can
+// pass (its 8-byte x86-64 type and text in half of the scratch area)
+static const size_t kI386MessageMax = 64 * 1024 - 8;
 #define I386_RLIM_INFINITY	0xffffffffu
 #define I386_FUTEX_WAIT		0
 #define I386_FUTEX_LOCK_PI	6
@@ -872,13 +878,21 @@ control_in(uint64 in, uint32 length, uint64* _out, uint64* _length)
 
 
 /*!	The x86-64 control messages the kernel wrote (\a length bytes at
-	\a in) into the program's i386 buffer \a out of \a capacity bytes.
+	\a in) into the program's i386 buffer \a out of \a userCapacity bytes.
 	Returns the length written; *_truncated is set when some did not fit.
 	Descriptors of an SCM_RIGHTS message that does not fit are closed, as
 	Linux's scm_detach_fds_compat() never installs them.
+
+	Review of #131, finding 1: every size is a size_t, and the buffer is
+	only as large as what can be written: an i386 message is never longer
+	than the x86-64 one it comes from (a 12-byte header instead of 16,
+	4-byte instead of 8-byte alignment, a timeval of 8 bytes instead of
+	16), so the converted messages take at most \a length bytes, whatever
+	capacity the program claims (0xffffffff made "capacity + 1" 0 in 32
+	bits: a 16-byte object the messages were written past).
 */
 static uint32
-control_out(uint64 in, uint64 length, uint64 out, uint32 capacity,
+control_out(uint64 in, uint64 length, uint64 out, uint32 userCapacity,
 	bool* _truncated)
 {
 	*_truncated = false;
@@ -886,6 +900,7 @@ control_out(uint64 in, uint64 length, uint64 out, uint32 capacity,
 		return 0;
 	if (length > 128 * 1024)
 		length = 128 * 1024;
+	const size_t capacity = min_c((size_t)userCapacity, (size_t)length);
 	uint8* from = (uint8*)malloc(length);
 	uint8* to = (uint8*)calloc(1, capacity + 1);
 	MemoryDeleter fromDeleter(from), toDeleter(to);
@@ -894,7 +909,7 @@ control_out(uint64 in, uint64 length, uint64 out, uint32 capacity,
 		return 0;
 	}
 	uint64 offset = 0;
-	uint32 used = 0;
+	size_t used = 0;
 	while (offset + sizeof(x86_cmsghdr) <= length) {
 		x86_cmsghdr header;
 		memcpy(&header, from + offset, sizeof(header));
@@ -967,7 +982,7 @@ control_out(uint64 in, uint64 length, uint64 out, uint32 capacity,
 	}
 	if (used > 0 && !copy_out(out, to, used))
 		return 0;
-	return used;
+	return (uint32)used;
 }
 
 
@@ -1648,7 +1663,7 @@ renguin_i386_prepare(renguin_i386_call* call, uint64 args[6],
 				&narrow, &wide);
 			if (status != 0)
 				break;
-			memcpy(call->narrow, &narrow, sizeof(narrow));
+			memcpy(call->narrow[0], &narrow, sizeof(narrow));
 			call->scratch[0] = wide;
 			args[1] = wide;
 			call->nested_ok = true;
@@ -1684,6 +1699,10 @@ renguin_i386_prepare(renguin_i386_call* call, uint64 args[6],
 				if (status == 0 && !copy_in(&wide[i].hdr, one,
 						sizeof(x86_msghdr)))
 					status = -LX_EFAULT;
+				// review of #131, finding 1: the finish uses the msghdr
+				// read here, never one read again from the program's
+				// memory (another thread may have changed it)
+				memcpy(call->narrow[i], &narrow, sizeof(narrow));
 			}
 			if (status != 0)
 				break;
@@ -1776,7 +1795,11 @@ renguin_i386_prepare(renguin_i386_call* call, uint64 args[6],
 		}
 		case RENGUIN_I386_MSGSND:		// (id, msgbuf*, size, flags)
 		{
-			if (args[2] > 64 * 1024) {
+			// review of #131 (b): the converted message (an 8-byte type,
+			// then the text) has at most half of the scratch area, 64 KiB;
+			// a longer one is EINVAL, as above Linux's msgmax (security
+			// model section 7)
+			if (args[2] > kI386MessageMax) {
 				status = -LX_EINVAL;
 				break;
 			}
@@ -1801,8 +1824,8 @@ renguin_i386_prepare(renguin_i386_call* call, uint64 args[6],
 		}
 		case RENGUIN_I386_MSGRCV:		// (id, msgbuf*, size, type, flags)
 		{
-			if (args[2] > 64 * 1024)
-				args[2] = 64 * 1024;
+			if (args[2] > kI386MessageMax)
+				args[2] = kI386MessageMax;
 			call->user[0] = args[1];
 			call->aux[0] = args[2];
 			args[3] = (uint64)(int64)(int32)args[3];
@@ -2081,9 +2104,14 @@ renguin_i386_finish(renguin_i386_call* call, int64 result)
 			// d_type in the record's last byte (4-byte aligned)
 			uint32 used = 0;
 			for (int64 offset = 0; offset < result;) {
+				// review of #131 (audit): a record's header must lie in
+				// what was read before its length is used
+				if (offset + (int64)offsetof(linux_dirent64, d_name) > result)
+					break;
 				const linux_dirent64* entry
 					= (const linux_dirent64*)(in + offset);
-				if (entry->d_reclen == 0 || offset + entry->d_reclen > result)
+				if (entry->d_reclen < offsetof(linux_dirent64, d_name)
+					|| offset + entry->d_reclen > result)
 					break;
 				size_t nameLength = strnlen(entry->d_name,
 					entry->d_reclen - offsetof(linux_dirent64, d_name));
@@ -2149,7 +2177,7 @@ renguin_i386_finish(renguin_i386_call* call, int64 result)
 		case RENGUIN_I386_RECVMSG:
 			if (result >= 0) {
 				i386_msghdr narrow;
-				memcpy(&narrow, call->narrow, sizeof(narrow));
+				memcpy(&narrow, call->narrow[0], sizeof(narrow));
 				status = msghdr_out(call->scratch[0], narrow, call->user[0]);
 			}
 			break;
@@ -2159,21 +2187,31 @@ renguin_i386_finish(renguin_i386_call* call, int64 result)
 		{
 			if (result <= 0)
 				break;
+			// review of #131 (d): a copy-back that fails after the first
+			// message gives the count so far, as Linux does (those
+			// messages are consumed); only a failure at the first is
+			// EFAULT
 			for (int64 i = 0; i < result && i < (int64)call->aux[0]; i++) {
 				uint64 wide = call->scratch[0] + i * sizeof(x86_mmsghdr);
 				uint64 narrowAddress = call->user[0] + i * sizeof(i386_mmsghdr);
 				x86_mmsghdr entry;
-				if (!copy_in(&entry, wide, sizeof(entry)))
-					return -LX_EFAULT;
-				if (call->kind != RENGUIN_I386_SENDMMSG) {
+				bool done = copy_in(&entry, wide, sizeof(entry));
+				if (done && call->kind != RENGUIN_I386_SENDMMSG) {
 					i386_msghdr narrow;
-					if (!copy_in(&narrow, narrowAddress, sizeof(narrow))
-						|| msghdr_out(wide, narrow, narrowAddress) != 0)
-						return -LX_EFAULT;
+					memcpy(&narrow, call->narrow[i], sizeof(narrow));
+					done = msghdr_out(wide, narrow, narrowAddress) == 0;
 				}
-				if (!copy_out(narrowAddress + offsetof(i386_mmsghdr, len),
-						&entry.len, sizeof(entry.len)))
-					return -LX_EFAULT;
+				if (done) {
+					done = copy_out(
+						narrowAddress + offsetof(i386_mmsghdr, len),
+						&entry.len, sizeof(entry.len));
+				}
+				if (!done) {
+					if (i == 0)
+						return -LX_EFAULT;
+					result = i;
+					break;
+				}
 			}
 			if (call->kind == RENGUIN_I386_RECVMMSG)
 				timespec_out(call, 1);
@@ -2198,6 +2236,10 @@ renguin_i386_finish(renguin_i386_call* call, int64 result)
 		{
 			if (result < 0)
 				break;
+			// review of #131 (audit): never more than the scratch space
+			// prepare gave the handler
+			if ((uint64)result > call->aux[0])
+				result = call->aux[0];
 			uint8* buffer = (uint8*)malloc(result + 8);
 			MemoryDeleter deleter(buffer);
 			if (buffer == NULL) {
@@ -2226,15 +2268,29 @@ renguin_i386_finish(renguin_i386_call* call, int64 result)
 					result = 0;
 			}
 			break;
+		case RENGUIN_I386_SHMAT:
+			// review of #131 (c): a segment attached where the program
+			// cannot address it is detached again (Haiku chose the
+			// address; there was no room below 4 GiB)
+			if (result >= 0 && (uint64)result > 0xffffffffULL) {
+				renguin_sys_shmdt((uint64)result);
+				status = -LX_ENOMEM;
+			}
+			break;
 		case RENGUIN_I386_SHMAT_IPC:
 			if (result >= 0) {
 				// as Linux's compat ipc(): the address through the third
-				// argument, 0 as the result
+				// argument, 0 as the result; review of #131 (c): detached
+				// again if it lies above 4 GiB or cannot be passed back
 				uint32 address = (uint32)result;
-				if ((uint64)result > 0xffffffffULL
-					|| !copy_out(call->user[0], &address, sizeof(address)))
+				if ((uint64)result > 0xffffffffULL) {
+					renguin_sys_shmdt((uint64)result);
+					status = -LX_ENOMEM;
+				} else if (!copy_out(call->user[0], &address,
+						sizeof(address))) {
+					renguin_sys_shmdt((uint64)result);
 					status = -LX_EFAULT;
-				else
+				} else
 					result = 0;
 			}
 			break;

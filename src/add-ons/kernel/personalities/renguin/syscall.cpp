@@ -1355,7 +1355,7 @@ renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 		case 394:	KIND(RENGUIN_I386_SEMCTL); return LINUX_semctl;
 		case 395:	return LINUX_shmget;
 		case 396:	KIND(RENGUIN_I386_SHMCTL); return LINUX_shmctl;
-		case 397:	return LINUX_shmat;
+		case 397:	KIND(RENGUIN_I386_SHMAT); return LINUX_shmat;
 		case 398:	return LINUX_shmdt;
 		case 399:	return LINUX_msgget;
 		case 400:	KIND(RENGUIN_I386_MSGSND); return LINUX_msgsnd;
