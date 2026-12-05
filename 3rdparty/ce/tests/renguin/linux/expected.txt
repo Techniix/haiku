@@ -49,7 +49,7 @@ libc-pidfd||0|open\npoll\nwaitid\nsignal\nsiginfo\ngetfd\nclone\nerrors\nzombie\
 libc-scratch||0|link_race\nstat_race\nchroot_race\nkwrite_race\nwindow\narea\nmemory\nok
 libc-ia32||0|compat\nint80_exit fault\nint80_write fault\nint80_mkdir fault\nint80_haiku_exit fault\nint80_32 fault\nint80_persona fault\nint80_32_persona fault\nsysenter_64 fault\nsysenter_32 fault\nsyscall32_exit fault\nsyscall32_write fault\nsyscall32_mkdir fault\nsyscall32_haiku_exit fault\nhandler32\nsigreturn_cs\nno_side_effects\nok
 libc-gp||0|gp_noncanonical\ngp_privileged\nss_noncanonical\nsegv_unmapped\nok
-libc-personality||0|query\nlinux32\nfork_exec\nback\nrefused\nok
+libc-personality||0|query\nlinux32\nfork_exec\nback\nrefused\nupper\nok
 hello32||42|hello32
 i386-basic||0|ids\nuname\nmmap2\nbrk\nfiles\nenosys\nok
 libc-seccomp-i386||0|arch_kill\ni386_nr\nptrace_info\nint80_64\npersona\nok
