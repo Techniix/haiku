@@ -257,6 +257,10 @@ void init_user_debug();
 void user_debug_pre_syscall(uint32 syscall, void *args);
 void user_debug_post_syscall(uint32 syscall, void *args, uint64 returnValue);
 bool user_debug_exception_occurred(debug_exception_type exception, int signal);
+bool user_debug_fault_occurred(debug_exception_type exception, int signal,
+	void* address, uint32 flags);
+	// Renga (fix/crash-report-registers): the same, for a page fault, with
+	// its address and B_DEBUG_FAULT_* flags
 bool user_debug_handle_signal(int signal, struct sigaction *handler,
 		siginfo_t *info, bool deadly);
 void user_debug_stop_thread();

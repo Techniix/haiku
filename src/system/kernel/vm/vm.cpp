@@ -4154,8 +4154,10 @@ vm_page_fault(addr_t address, addr_t faultAddress, bool isWrite, bool isExecute,
 			} else if ((sigaction(SIGSEGV, NULL, &action) == 0
 					&& action.sa_handler != SIG_DFL
 					&& action.sa_handler != SIG_IGN)
-				|| user_debug_exception_occurred(B_SEGMENT_VIOLATION,
-					SIGSEGV)) {
+				|| user_debug_fault_occurred(B_SEGMENT_VIOLATION, SIGSEGV,
+					(void*)address, B_DEBUG_FAULT_ADDRESS_VALID
+						| (isWrite ? B_DEBUG_FAULT_WRITE : 0)
+						| (isExecute ? B_DEBUG_FAULT_EXECUTE : 0))) {
 				Signal signal(SIGSEGV,
 					status == B_PERMISSION_DENIED
 						? SEGV_ACCERR : SEGV_MAPERR,

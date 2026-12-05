@@ -221,6 +221,7 @@ private:
 	void _LookupSymbolAddress(debug_symbol_lookup_context *lookupContext,
 		const void *address, char *buffer, int32 bufferSize);
 	void _PrintStackTrace(thread_id thread, BString* report = NULL);
+	BString _FaultAndRegisters(thread_id thread, DebugMessage* message);
 	void _WriteCrashReport(thread_id thread, const char* reason,
 		const BString& stackTrace);
 	void _NotifyAppServer(team_id team);
@@ -863,6 +864,9 @@ TeamDebugHandler::_HandleMessage(DebugMessage *message)
 
 	BString stackTrace;
 	_PrintStackTrace(thread, &stackTrace);
+	// Renga (fix/crash-report-registers): the fault and the registers
+	// come before the stack trace in the report
+	stackTrace.Prepend(_FaultAndRegisters(thread, message));
 	_WriteCrashReport(thread, buffer, stackTrace);
 
 	int32 debugAction = kActionPromptUser;
@@ -1012,6 +1016,60 @@ TeamDebugHandler::_PrintStackTrace(thread_id thread, BString* report)
 		if (lookupContext)
 			debug_delete_symbol_lookup_context(lookupContext);
 	}
+}
+
+
+/*!	Renga (fix/crash-report-registers): the fault's address (a page fault's,
+	from the kernel's exception message) and the crashing thread's
+	registers, for the crash report; also to the syslog. The harness
+	runner's bash crashed with a corrupted heap in long Chromium runs, and
+	the stack alone could not say which pointer was bad.
+*/
+BString
+TeamDebugHandler::_FaultAndRegisters(thread_id thread, DebugMessage* message)
+{
+	BString text;
+	if (message->Code() == B_DEBUGGER_MESSAGE_EXCEPTION_OCCURRED) {
+		const debug_exception_occurred& exception
+			= message->Data().exception_occurred;
+		if ((exception.fault_flags & B_DEBUG_FAULT_ADDRESS_VALID) != 0) {
+			text.SetToFormat("fault address: %p (%s)\n",
+				exception.fault_address,
+				(exception.fault_flags & B_DEBUG_FAULT_EXECUTE) != 0
+					? "execute"
+					: (exception.fault_flags & B_DEBUG_FAULT_WRITE) != 0
+						? "write" : "read");
+		}
+	}
+#if defined(__x86_64__)
+	debug_cpu_state state;
+	debug_debugger_message code;
+	if (debug_get_cpu_state(&fDebugContext, thread, &code, &state) == B_OK) {
+		BString registers;
+		registers.SetToFormat("registers:\n"
+			"  rip: 0x%016" B_PRIx64 "  rsp: 0x%016" B_PRIx64
+				"  rbp: 0x%016" B_PRIx64 "\n"
+			"  rax: 0x%016" B_PRIx64 "  rbx: 0x%016" B_PRIx64
+				"  rcx: 0x%016" B_PRIx64 "\n"
+			"  rdx: 0x%016" B_PRIx64 "  rsi: 0x%016" B_PRIx64
+				"  rdi: 0x%016" B_PRIx64 "\n"
+			"  r8: 0x%016" B_PRIx64 "  r9: 0x%016" B_PRIx64
+				"  r10: 0x%016" B_PRIx64 "\n"
+			"  r11: 0x%016" B_PRIx64 "  r12: 0x%016" B_PRIx64
+				"  r13: 0x%016" B_PRIx64 "\n"
+			"  r14: 0x%016" B_PRIx64 "  r15: 0x%016" B_PRIx64
+				"  rflags: 0x%016" B_PRIx64 "\n"
+			"  vector: %" B_PRIu64 "  error code: %#" B_PRIx64 "\n\n",
+			state.rip, state.rsp, state.rbp, state.rax, state.rbx, state.rcx,
+			state.rdx, state.rsi, state.rdi, state.r8, state.r9, state.r10,
+			state.r11, state.r12, state.r13, state.r14, state.r15,
+			state.rflags, state.vector, state.error_code);
+		text << registers;
+	}
+#endif
+	if (!text.IsEmpty())
+		debug_printf("debug_server: %s", text.String());
+	return text;
 }
 
 

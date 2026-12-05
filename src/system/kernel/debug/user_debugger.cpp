@@ -928,6 +928,19 @@ user_debug_post_syscall(uint32 syscall, void *args, uint64 returnValue)
 bool
 user_debug_exception_occurred(debug_exception_type exception, int signal)
 {
+	return user_debug_fault_occurred(exception, signal, NULL, 0);
+}
+
+
+/*!	Renga (fix/crash-report-registers): user_debug_exception_occurred() for
+	a page fault: the message also carries the faulting address and the
+	kind of access (B_DEBUG_FAULT_*), which debug_server's crash report
+	shows.
+*/
+bool
+user_debug_fault_occurred(debug_exception_type exception, int signal,
+	void* address, uint32 flags)
+{
 	// First check whether there's a signal handler installed for the signal.
 	// If so, we don't want to install a debugger for the team. We always send
 	// the signal instead. An already installed debugger will be notified, if
@@ -942,6 +955,8 @@ user_debug_exception_occurred(debug_exception_type exception, int signal)
 	debug_exception_occurred message;
 	message.exception = exception;
 	message.signal = signal;
+	message.fault_address = address;
+	message.fault_flags = flags;
 
 	status_t result = thread_hit_serious_debug_event(
 		B_DEBUGGER_MESSAGE_EXCEPTION_OCCURRED, &message, sizeof(message));
