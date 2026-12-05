@@ -1057,10 +1057,11 @@ filter_check(Thread* thread, iframe* frame, int number)
 	// R13b: AUDIT_ARCH_I386 and ebx...ebp for an i386 call (int $0x80 of
 	// an i386 program), as Linux's populate_seccomp_data() for a compat
 	// task; the filter sees the i386 number (section 3.4)
-	data.arch = renguin_frame_audit_arch(frame);
+	renguin_thread* callData = (renguin_thread*)thread->personality_data;
+	data.arch = renguin_call_audit_arch(callData);
 	data.instruction_pointer = frame->ip;
 	uint64 arguments[6];
-	renguin_frame_syscall_args(frame, arguments);
+	renguin_frame_syscall_args(callData, frame, arguments);
 	for (int i = 0; i < 6; i++)
 		data.args[i] = arguments[i];
 

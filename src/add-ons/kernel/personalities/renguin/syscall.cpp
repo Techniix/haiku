@@ -777,15 +777,19 @@ replace_window_arguments(int number, uint64* arguments)
 }
 
 
-/*!	R13b: whether \a frame is an i386 call: it came through `int $0x80`
-	from the 32-bit user code segment (renguin_syscall32()). The x86-64
-	entry always records the 64-bit code segment. The ABI is never taken
-	from personality() (review of #129).
+/*!	R13b: whether the thread's current call is an i386 one: it came
+	through `int $0x80` of an i386 program (renguin_syscall32()). The ABI is
+	never taken from personality() (review of #129), and, since PR 3, not
+	from the saved code segment either (review of #130, note 1): it is
+	recorded at entry, as Linux's TS_COMPAT, so a tracer or a sigreturn
+	changing CS during the call cannot make seccomp check one ABI while the
+	other runs. A thread without data of its own makes only x86-64 calls
+	(renguin_syscall32() refuses i386 ones without data).
 */
 bool
-renguin_frame_is_i386(const struct iframe* frame)
+renguin_call_is_i386(const renguin_thread* data)
 {
-	return frame->cs == USER32_CODE_SELECTOR;
+	return data != NULL && data->i386_call;
 }
 
 
@@ -794,9 +798,10 @@ renguin_frame_is_i386(const struct iframe* frame)
 	ebp zero-extended (i386, Linux's do_int80_syscall_32()).
 */
 void
-renguin_frame_syscall_args(const struct iframe* frame, uint64 args[6])
+renguin_frame_syscall_args(const renguin_thread* data,
+	const struct iframe* frame, uint64 args[6])
 {
-	if (renguin_frame_is_i386(frame)) {
+	if (renguin_call_is_i386(data)) {
 		args[0] = (uint32)frame->bx;
 		args[1] = (uint32)frame->cx;
 		args[2] = (uint32)frame->dx;
@@ -815,53 +820,585 @@ renguin_frame_syscall_args(const struct iframe* frame, uint64 args[6])
 
 
 uint32
-renguin_frame_audit_arch(const struct iframe* frame)
+renguin_call_audit_arch(const renguin_thread* data)
 {
-	return renguin_frame_is_i386(frame) ? RENGUIN_AUDIT_ARCH_I386
+	return renguin_call_is_i386(data) ? RENGUIN_AUDIT_ARCH_I386
 		: RENGUIN_AUDIT_ARCH_X86_64;
 }
 
 
-/*!	R13b PR 2: the first i386 calls, as the x86-64 calls that do the same
-	with the same arguments (numbers from FreeBSD's linux32 syscalls.master,
-	BSD-3-Clause; layouts that differ between the ABIs come with PR 3).
-	Returns the x86-64 number, with \a args adjusted (mmap2's offset in
-	pages), or -1: -ENOSYS.
+/*!	R13b: an i386 call as the x86-64 call that does the same (numbers from
+	FreeBSD's linux32 syscalls.master at
+	b50c2ed425e85abfc652f7c5b7d6e2f8537727a1, BSD-3-Clause, facts of the
+	ABI). PR 2 had the first 23; PR 3 has the rest that have an x86-64
+	counterpart, with:
+	- the arguments rearranged: 64-bit offsets split over two registers
+	  (low word first) joined, the socketcall and ipc multiplexers'
+	  sub-calls and their argument arrays read (once), old calls' argument
+	  structures (mmap, select) read;
+	- int arguments the x86-64 handler reads as 64-bit values (pids,
+	  offsets, clock IDs, timeouts) sign-extended, since int $0x80 gives
+	  them zero-extended;
+	- \a call naming the converter for structures whose i386 layout
+	  differs (ia32.cpp).
+	Returns the x86-64 number, or a negative errno: -ENOSYS for calls
+	without a counterpart (the vm86 calls, the 16-bit ID calls) and for
+	those that come with later PRs (set_thread_area, modify_ldt: PR 4).
 */
-static int
-i386_call(int number, uint64 args[6])
+int
+renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 {
+	#define SX(i)	(args[i] = (uint64)(int64)(int32)args[i])
+	#define JOIN(low, high)	((uint64)(uint32)args[low] \
+		| ((uint64)(uint32)args[high] << 32))
+	#define KIND(k)	(call->kind = (k))
+	memset(call, 0, sizeof(*call));
+
 	switch (number) {
 		case 1:		return LINUX_exit;
+		case 2:		return LINUX_fork;
 		case 3:		return LINUX_read;
 		case 4:		return LINUX_write;
 		case 5:		return LINUX_open;
 		case 6:		return LINUX_close;
+		case 7:		// waitpid(pid, status, options)
+			SX(0);
+			args[3] = 0;
+			return LINUX_wait4;
+		case 8:		return LINUX_creat;
+		case 9:		return LINUX_link;
+		case 10:	return LINUX_unlink;
+		case 11:	KIND(RENGUIN_I386_EXECVE); return LINUX_execve;
+		case 12:	return LINUX_chdir;
+		case 13:	KIND(RENGUIN_I386_TIME); return LINUX_time;
+		case 14:	return LINUX_mknod;
+		case 15:	return LINUX_chmod;
+		case 19:	SX(1); return LINUX_lseek;
 		case 20:	return LINUX_getpid;
+		case 21:	return LINUX_mount;
+		case 22:	args[1] = 0; return LINUX_umount2;	// oldumount
+		case 27:	return LINUX_alarm;
+		case 29:	return LINUX_pause;
+		case 30:	KIND(RENGUIN_I386_UTIME); return LINUX_utime;
 		case 33:	return LINUX_access;
+		case 36:	return LINUX_sync;
+		case 37:	SX(0); SX(1); return LINUX_kill;
+		case 38:	return LINUX_rename;
+		case 39:	return LINUX_mkdir;
+		case 40:	return LINUX_rmdir;
+		case 41:	return LINUX_dup;
+		case 42:	return LINUX_pipe;
+		case 43:	KIND(RENGUIN_I386_TIMES); return LINUX_times;
 		case 45:	return LINUX_brk;
 		case 54:	return LINUX_ioctl;
+		case 55:	KIND(RENGUIN_I386_FCNTL); return LINUX_fcntl;
+		case 57:	SX(0); SX(1); return LINUX_setpgid;
+		case 60:	return LINUX_umask;
+		case 61:	return LINUX_chroot;
+		case 63:	return LINUX_dup2;
+		case 64:	return LINUX_getppid;
+		case 65:	return LINUX_getpgrp;
+		case 66:	return LINUX_setsid;
+		case 67:	// sigaction(signal, new, old): rt_sigaction with old
+			KIND(RENGUIN_I386_SIGACTION);	// layouts
+			return LINUX_rt_sigaction;
+		case 72:	// sigsuspend(mask)
+			KIND(RENGUIN_I386_SIGSUSPEND);
+			return LINUX_rt_sigsuspend;
+		case 73:	KIND(RENGUIN_I386_SIGPENDING); return LINUX_rt_sigpending;
+		case 74:	return LINUX_sethostname;
+		case 75:	KIND(RENGUIN_I386_SETRLIMIT); return LINUX_setrlimit;
+		case 76:	// old getrlimit, ugetrlimit (191): prlimit64(0, ...)
+		case 191:
+			KIND(number == 76 ? RENGUIN_I386_OLD_GETRLIMIT
+				: RENGUIN_I386_GETRLIMIT);
+			args[3] = args[1];
+			args[1] = args[0];
+			args[0] = 0;
+			args[2] = 0;
+			return LINUX_prlimit64;
+		case 77:	SX(0); KIND(RENGUIN_I386_RUSAGE1); return LINUX_getrusage;
+		case 78:	KIND(RENGUIN_I386_GETTIMEOFDAY); return LINUX_gettimeofday;
+		case 82:	// old select: a struct of the five arguments
+		{
+			uint32 values[5];
+			if (renguin_copy_in(values, args[0], sizeof(values)) != B_OK)
+				return -LX_EFAULT;
+			for (int i = 0; i < 5; i++)
+				args[i] = values[i];
+			SX(0);
+			KIND(RENGUIN_I386_SELECT);
+			return LINUX_select;
+		}
+		case 83:	return LINUX_symlink;
+		case 85:	return LINUX_readlink;
+		case 90:	// old mmap: a struct of the six arguments
+		{
+			uint32 values[6];
+			if (renguin_copy_in(values, args[0], sizeof(values)) != B_OK)
+				return -LX_EFAULT;
+			if ((values[5] & (B_PAGE_SIZE - 1)) != 0)
+				return -LX_EINVAL;
+			for (int i = 0; i < 6; i++)
+				args[i] = values[i];
+			SX(4);
+			return LINUX_mmap;
+		}
 		case 91:	return LINUX_munmap;
+		case 92:	SX(1); return LINUX_truncate;
+		case 93:	SX(1); return LINUX_ftruncate;
+		case 94:	return LINUX_fchmod;
+		case 95:	return LINUX_fchown;
+		case 96:	SX(1); return LINUX_getpriority;
+		case 97:	SX(1); SX(2); return LINUX_setpriority;
+		case 99:	KIND(RENGUIN_I386_STATFS); return LINUX_statfs;
+		case 100:	KIND(RENGUIN_I386_STATFS); return LINUX_fstatfs;
+		case 102:	// socketcall(call, uint32 args[])
+		{
+			// the sub-call's number among the direct calls (359-373,
+			// 337, 345) and its argument count
+			static const int16 kDirect[21] = { 0, 359, 361, 362, 363,
+				364, 367, 368, 360, 369, 371, 369, 371, 373, 366, 365,
+				370, 372, 364, 337, 345 };
+			static const uint8 kCount[21] = { 0, 3, 3, 3, 2, 3, 3, 3, 4,
+				4, 4, 6, 6, 2, 5, 5, 3, 3, 4, 5, 4 };
+			uint32 subCall = (uint32)args[0];
+			if (subCall < 1 || subCall > 20)
+				return -LX_EINVAL;
+			uint32 values[6] = {};
+			if (renguin_copy_in(values, args[1],
+					kCount[subCall] * sizeof(uint32)) != B_OK) {
+				return -LX_EFAULT;
+			}
+			for (int i = 0; i < 6; i++)
+				args[i] = values[i];
+			if (subCall == 5)		// accept: accept4 without flags
+				args[3] = 0;
+			if (subCall == 9 || subCall == 10) {
+				// send, recv: sendto, recvfrom without an address
+				args[4] = 0;
+				args[5] = 0;
+			}
+			return renguin_i386_translate(kDirect[subCall], args, call);
+		}
+		case 104:	KIND(RENGUIN_I386_SETITIMER); return LINUX_setitimer;
+		case 105:	KIND(RENGUIN_I386_GETITIMER); return LINUX_getitimer;
+		case 106:	KIND(RENGUIN_I386_OLDSTAT); return LINUX_stat;
+		case 107:	KIND(RENGUIN_I386_OLDSTAT); return LINUX_lstat;
+		case 108:	KIND(RENGUIN_I386_OLDSTAT); return LINUX_fstat;
+		case 114:	SX(0); KIND(RENGUIN_I386_WAIT4); return LINUX_wait4;
+		case 116:	KIND(RENGUIN_I386_SYSINFO); return LINUX_sysinfo;
+		case 117:	// ipc(call, first, second, third, ptr, fifth)
+		{
+			uint32 version = (uint32)args[0] >> 16;
+			uint32 subCall = (uint32)args[0] & 0xffff;
+			uint64 first = args[1], second = args[2], third = args[3];
+			uint64 ptr = args[4], fifth = args[5];
+			memset(args, 0, 6 * sizeof(uint64));
+			args[0] = first;
+			switch (subCall) {
+				case 1:		// semop(id, ops, count)
+				case 4:		// semtimedop(id, ops, count, timeout)
+					args[1] = ptr;
+					args[2] = second;
+					args[3] = subCall == 4 ? fifth : 0;
+					KIND(RENGUIN_I386_SEMTIMEDOP);
+					return LINUX_semtimedop;
+				case 2:		// semget(key, count, flags)
+					args[1] = second;
+					args[2] = third;
+					return LINUX_semget;
+				case 3:		// semctl(id, number, command, union*)
+				{
+					uint32 value;
+					if (ptr == 0)
+						return -LX_EINVAL;
+					if (renguin_copy_in(&value, ptr, sizeof(value)) != B_OK)
+						return -LX_EFAULT;
+					args[1] = second;
+					args[2] = third;
+					args[3] = value;
+					KIND(RENGUIN_I386_SEMCTL);
+					return LINUX_semctl;
+				}
+				case 11:	// msgsnd(id, message, size, flags)
+					args[1] = ptr;
+					args[2] = second;
+					args[3] = third;
+					KIND(RENGUIN_I386_MSGSND);
+					return LINUX_msgsnd;
+				case 12:	// msgrcv
+				{
+					if (version == 0) {
+						// ptr: struct ipc_kludge { msgp, msgtyp }
+						uint32 kludge[2];
+						if (ptr == 0)
+							return -LX_EINVAL;
+						if (renguin_copy_in(kludge, ptr, sizeof(kludge))
+								!= B_OK)
+							return -LX_EFAULT;
+						args[1] = kludge[0];
+						args[3] = kludge[1];
+					} else {
+						args[1] = ptr;
+						args[3] = fifth;
+					}
+					args[2] = second;
+					args[4] = third;
+					KIND(RENGUIN_I386_MSGRCV);
+					return LINUX_msgrcv;
+				}
+				case 13:	// msgget(key, flags)
+					args[1] = second;
+					return LINUX_msgget;
+				case 14:	// msgctl(id, command, buffer)
+					args[1] = second;
+					args[2] = ptr;
+					KIND(RENGUIN_I386_MSGCTL);
+					return LINUX_msgctl;
+				case 21:	// shmat(id, address, flags), result in *third
+					if (version == 1)
+						return -LX_EINVAL;	// iBCS2 only
+					args[1] = ptr;
+					args[2] = second;
+					args[3] = third;
+					KIND(RENGUIN_I386_SHMAT_IPC);
+					return LINUX_shmat;
+				case 22:	// shmdt(address)
+					args[0] = ptr;
+					return LINUX_shmdt;
+				case 23:	// shmget(key, size, flags)
+					args[1] = second;
+					args[2] = third;
+					return LINUX_shmget;
+				case 24:	// shmctl(id, command, buffer)
+					args[1] = second;
+					args[2] = ptr;
+					KIND(RENGUIN_I386_SHMCTL);
+					return LINUX_shmctl;
+			}
+			return -LX_EINVAL;
+		}
+		case 118:	return LINUX_fsync;
+		case 119:	KIND(RENGUIN_I386_SIGRETURN); return LINUX_rt_sigreturn;
+		case 120:	// clone(flags, stack, parent_tid, tls, child_tid)
+		{
+			if ((args[0] & 0x00080000) != 0)	// CLONE_SETTLS: PR 4
+				return -LX_EINVAL;
+			uint64 tls = args[3];
+			args[3] = args[4];
+			args[4] = tls;
+			return LINUX_clone;
+		}
+		case 121:	return LINUX_setdomainname;
 		case 122:	return LINUX_uname;
 		case 125:	return LINUX_mprotect;
+		case 126:	KIND(RENGUIN_I386_SIGPROCMASK); return LINUX_rt_sigprocmask;
+		case 132:	SX(0); return LINUX_getpgid;
+		case 133:	return LINUX_fchdir;
 		case 136:	return LINUX_personality;
+		case 138:	return LINUX_setfsuid;
+		case 139:	return LINUX_setfsgid;
+		case 140:	// _llseek(fd, high, low, loff_t* result, whence)
+		{
+			int64 offset = (int64)JOIN(2, 1);
+			uint64 result = args[3];
+			int whence = (int)args[4];
+			args[1] = offset;
+			args[2] = whence;
+			call->user[0] = result;
+			KIND(RENGUIN_I386_LLSEEK);
+			return LINUX_lseek;
+		}
+		case 141:	KIND(RENGUIN_I386_GETDENTS); return LINUX_getdents64;
+		case 142:	SX(0); KIND(RENGUIN_I386_SELECT); return LINUX_select;
+		case 143:	return LINUX_flock;
+		case 144:	return LINUX_msync;
+		case 145:	KIND(RENGUIN_I386_IOVEC); return LINUX_readv;
+		case 146:	KIND(RENGUIN_I386_IOVEC); return LINUX_writev;
+		case 147:	SX(0); return LINUX_getsid;
+		case 148:	return LINUX_fdatasync;
+		case 150:	return LINUX_mlock;
+		case 151:	return LINUX_munlock;
+		case 152:	return LINUX_mlockall;
+		case 153:	return LINUX_munlockall;
+		case 154:	SX(0); return LINUX_sched_setparam;
+		case 155:	SX(0); return LINUX_sched_getparam;
+		case 156:	SX(0); return LINUX_sched_setscheduler;
+		case 157:	SX(0); return LINUX_sched_getscheduler;
+		case 158:	return LINUX_sched_yield;
+		case 159:	return LINUX_sched_get_priority_max;
+		case 160:	return LINUX_sched_get_priority_min;
+		case 161:
+			SX(0);
+			KIND(RENGUIN_I386_TIMESPEC_OUT1);
+			return LINUX_sched_rr_get_interval;
+		case 162:	KIND(RENGUIN_I386_NANOSLEEP); return LINUX_nanosleep;
+		case 163:	return LINUX_mremap;
+		case 168:	SX(2); return LINUX_poll;
+		case 172:	KIND(RENGUIN_I386_PRCTL); return LINUX_prctl;
+		case 173:	KIND(RENGUIN_I386_RT_SIGRETURN); return LINUX_rt_sigreturn;
+		case 174:	KIND(RENGUIN_I386_RT_SIGACTION); return LINUX_rt_sigaction;
 		case 175:	return LINUX_rt_sigprocmask;
+		case 176:	return LINUX_rt_sigpending;
+		case 177:
+			KIND(RENGUIN_I386_SIGTIMEDWAIT);
+			return LINUX_rt_sigtimedwait;
+		case 178:
+			SX(0);
+			KIND(RENGUIN_I386_SIGQUEUEINFO);
+			return LINUX_rt_sigqueueinfo;
+		case 179:	return LINUX_rt_sigsuspend;
+		case 180:	// pread64(fd, buffer, count, low, high)
+		case 181:
+			args[3] = JOIN(3, 4);
+			args[4] = 0;
+			return number == 180 ? LINUX_pread64 : LINUX_pwrite64;
+		case 183:	return LINUX_getcwd;
+		case 184:	return LINUX_capget;
+		case 185:	return LINUX_capset;
+		case 186:	KIND(RENGUIN_I386_SIGALTSTACK); return LINUX_sigaltstack;
+		case 187:	KIND(RENGUIN_I386_SENDFILE); return LINUX_sendfile;
+		case 190:	return LINUX_vfork;
 		case 192:
 			// mmap2: the offset in 4096-byte units; fd and offset as the
 			// i386 program passed them (an fd of -1 is 0xffffffff here,
 			// which the handler reads as int)
 			args[5] = args[5] * 4096;
 			return LINUX_mmap;
+		case 193:	// truncate64(path, low, high)
+		case 194:
+			args[1] = JOIN(1, 2);
+			args[2] = 0;
+			return number == 193 ? LINUX_truncate : LINUX_ftruncate;
+		case 195:	KIND(RENGUIN_I386_STAT64); return LINUX_stat;
+		case 196:	KIND(RENGUIN_I386_STAT64); return LINUX_lstat;
+		case 197:	KIND(RENGUIN_I386_STAT64); return LINUX_fstat;
+		case 198:	return LINUX_lchown;
 		case 199:	return LINUX_getuid;
 		case 200:	return LINUX_getgid;
 		case 201:	return LINUX_geteuid;
 		case 202:	return LINUX_getegid;
+		case 203:	return LINUX_setreuid;
+		case 204:	return LINUX_setregid;
+		case 205:	SX(0); return LINUX_getgroups;
+		case 206:	SX(0); return LINUX_setgroups;
+		case 207:	return LINUX_fchown;
+		case 208:	return LINUX_setresuid;
+		case 209:	return LINUX_getresuid;
+		case 210:	return LINUX_setresgid;
+		case 211:	return LINUX_getresgid;
+		case 212:	return LINUX_chown;
+		case 213:	return LINUX_setuid;
+		case 214:	return LINUX_setgid;
+		case 215:	return LINUX_setfsuid;
+		case 216:	return LINUX_setfsgid;
+		case 217:	return LINUX_pivot_root;
+		case 218:	return LINUX_mincore;
+		case 219:	return LINUX_madvise;
+		case 220:	return LINUX_getdents64;
+		case 221:	KIND(RENGUIN_I386_FCNTL64); return LINUX_fcntl;
 		case 224:	return LINUX_gettid;
+		case 225:	// readahead(fd, low, high, count)
+			args[1] = JOIN(1, 2);
+			args[2] = args[3];
+			args[3] = 0;
+			return LINUX_readahead;
+		case 226:	return LINUX_setxattr;
+		case 227:	return LINUX_lsetxattr;
+		case 228:	return LINUX_fsetxattr;
+		case 229:	return LINUX_getxattr;
+		case 230:	return LINUX_lgetxattr;
+		case 231:	return LINUX_fgetxattr;
+		case 232:	return LINUX_listxattr;
+		case 233:	return LINUX_llistxattr;
+		case 234:	return LINUX_flistxattr;
+		case 235:	return LINUX_removexattr;
+		case 236:	return LINUX_lremovexattr;
+		case 237:	return LINUX_fremovexattr;
+		case 238:	SX(0); return LINUX_tkill;
+		case 239:	return LINUX_sendfile;	// sendfile64: a loff_t*
+		case 240:	KIND(RENGUIN_I386_FUTEX); return LINUX_futex;
+		case 241:	SX(0); return LINUX_sched_setaffinity;
+		case 242:	SX(0); return LINUX_sched_getaffinity;
+		case 250:	// fadvise64(fd, low, high, size_t length, advice)
+			args[1] = JOIN(1, 2);
+			args[2] = (uint32)args[3];
+			args[3] = args[4];
+			args[4] = 0;
+			return LINUX_fadvise64;
 		case 252:	return LINUX_exit_group;
+		case 254:	return LINUX_epoll_create;
+		case 255:	return LINUX_epoll_ctl;		// epoll_event: packed
+		case 256:	SX(2); return LINUX_epoll_wait;	// on both
+		case 258:	return LINUX_set_tid_address;
+		case 259:	SX(0); KIND(RENGUIN_I386_TIMER_CREATE); return LINUX_timer_create;
+		case 260:	KIND(RENGUIN_I386_TIMER_SETTIME); return LINUX_timer_settime;
+		case 261:	KIND(RENGUIN_I386_TIMER_GETTIME); return LINUX_timer_gettime;
+		case 262:	return LINUX_timer_getoverrun;
+		case 263:	return LINUX_timer_delete;
+		case 265:	SX(0); KIND(RENGUIN_I386_TIMESPEC_OUT1); return LINUX_clock_gettime;
+		case 266:	SX(0); KIND(RENGUIN_I386_TIMESPEC_OUT1); return LINUX_clock_getres;
+		case 267:
+			SX(0);
+			KIND(RENGUIN_I386_CLOCK_NANOSLEEP);
+			return LINUX_clock_nanosleep;
+		case 268:	// statfs64(path, size, buffer)
+		case 269:
+			if ((uint32)args[1] != 84)	// sizeof(struct statfs64), i386
+				return -LX_EINVAL;
+			args[1] = args[2];
+			args[2] = 0;
+			KIND(RENGUIN_I386_STATFS64);
+			return number == 268 ? LINUX_statfs : LINUX_fstatfs;
+		case 270:	SX(0); SX(1); return LINUX_tgkill;
+		case 271:	KIND(RENGUIN_I386_UTIMES); return LINUX_utimes;
+		case 272:	// fadvise64_64(fd, low, high, length low, high, advice)
+			args[1] = JOIN(1, 2);
+			args[2] = JOIN(3, 4);
+			args[3] = args[5];
+			args[4] = args[5] = 0;
+			return LINUX_fadvise64;
+		case 284:	SX(1); KIND(RENGUIN_I386_WAITID); return LINUX_waitid;
+		case 291:	return LINUX_inotify_init;
+		case 292:	return LINUX_inotify_add_watch;
+		case 293:	return LINUX_inotify_rm_watch;
 		case 295:	return LINUX_openat;
-		case 403:	return LINUX_clock_gettime;	// clock_gettime64
+		case 296:	return LINUX_mkdirat;
+		case 297:	return LINUX_mknodat;
+		case 298:	return LINUX_fchownat;
+		case 299:	KIND(RENGUIN_I386_FUTIMESAT); return LINUX_futimesat;
+		case 300:	KIND(RENGUIN_I386_FSTATAT64); return LINUX_newfstatat;
+		case 301:	return LINUX_unlinkat;
+		case 302:	return LINUX_renameat;
+		case 303:	return LINUX_linkat;
+		case 304:	return LINUX_symlinkat;
+		case 305:	return LINUX_readlinkat;
+		case 306:	return LINUX_fchmodat;
+		case 307:	return LINUX_faccessat;
+		case 308:	SX(0); KIND(RENGUIN_I386_PSELECT6); return LINUX_pselect6;
+		case 309:	KIND(RENGUIN_I386_PPOLL); return LINUX_ppoll;
+		case 310:	return LINUX_unshare;
+		case 314:	// sync_file_range(fd, low, high, low, high, flags)
+			args[1] = JOIN(1, 2);
+			args[2] = JOIN(3, 4);
+			args[3] = args[5];
+			args[4] = args[5] = 0;
+			return LINUX_sync_file_range;
+		case 318:	return LINUX_getcpu;
+		case 319:	SX(2); return LINUX_epoll_pwait;
+		case 320:	KIND(RENGUIN_I386_UTIMENSAT); return LINUX_utimensat;
+		case 321:	return LINUX_signalfd;
+		case 322:	SX(0); return LINUX_timerfd_create;
+		case 323:	return LINUX_eventfd;
+		case 324:	// fallocate(fd, mode, offset low, high, length low, high)
+			args[2] = JOIN(2, 3);
+			args[3] = JOIN(4, 5);
+			args[4] = args[5] = 0;
+			return LINUX_fallocate;
+		case 325:	KIND(RENGUIN_I386_TIMER_SETTIME); return LINUX_timerfd_settime;
+		case 326:	KIND(RENGUIN_I386_TIMER_GETTIME); return LINUX_timerfd_gettime;
+		case 327:	return LINUX_signalfd4;
+		case 328:	return LINUX_eventfd2;
+		case 329:	return LINUX_epoll_create1;
+		case 330:	return LINUX_dup3;
+		case 331:	return LINUX_pipe2;
+		case 332:	return LINUX_inotify_init1;
+		case 333:	// preadv(fd, iov, count, low, high)
+		case 334:
+			args[3] = JOIN(3, 4);
+			args[4] = 0;
+			KIND(RENGUIN_I386_IOVEC);
+			return number == 333 ? LINUX_preadv : LINUX_pwritev;
+		case 335:
+			SX(0); SX(1);
+			KIND(RENGUIN_I386_TGSIGQUEUEINFO);
+			return LINUX_rt_tgsigqueueinfo;
+		case 337:	KIND(RENGUIN_I386_RECVMMSG); return LINUX_recvmmsg;
+		case 340:	SX(0); return LINUX_prlimit64;
+		case 341:	return LINUX_name_to_handle_at;
+		case 342:	return LINUX_open_by_handle_at;
+		case 344:	return LINUX_syncfs;
+		case 345:	KIND(RENGUIN_I386_SENDMMSG); return LINUX_sendmmsg;
+		case 346:	return LINUX_setns;
+		case 353:	return LINUX_renameat2;
+		case 354:	KIND(RENGUIN_I386_SECCOMP); return LINUX_seccomp;
+		case 355:	return LINUX_getrandom;
+		case 356:	return LINUX_memfd_create;
+		case 359:	return LINUX_socket;
+		case 360:	return LINUX_socketpair;
+		case 361:	return LINUX_bind;
+		case 362:	return LINUX_connect;
+		case 363:	return LINUX_listen;
+		case 364:	return LINUX_accept4;
+		case 365:	KIND(RENGUIN_I386_GETSOCKOPT); return LINUX_getsockopt;
+		case 366:	KIND(RENGUIN_I386_SETSOCKOPT); return LINUX_setsockopt;
+		case 367:	return LINUX_getsockname;
+		case 368:	return LINUX_getpeername;
+		case 369:	return LINUX_sendto;
+		case 370:	KIND(RENGUIN_I386_SENDMSG); return LINUX_sendmsg;
+		case 371:	return LINUX_recvfrom;
+		case 372:	KIND(RENGUIN_I386_RECVMSG); return LINUX_recvmsg;
+		case 373:	return LINUX_shutdown;
+		case 375:	return LINUX_membarrier;
+		case 376:	return LINUX_mlock2;
+		case 377:	return LINUX_copy_file_range;
+		case 378:	// preadv2(fd, iov, count, low, high, flags)
+		case 379:
+			args[3] = JOIN(3, 4);
+			args[4] = 0;
+			KIND(RENGUIN_I386_IOVEC);
+			return number == 378 ? LINUX_preadv2 : LINUX_pwritev2;
+		case 383:	return LINUX_statx;
+		case 386:	return LINUX_rseq;
+		case 393:	return LINUX_semget;
+		case 394:	KIND(RENGUIN_I386_SEMCTL); return LINUX_semctl;
+		case 395:	return LINUX_shmget;
+		case 396:	KIND(RENGUIN_I386_SHMCTL); return LINUX_shmctl;
+		case 397:	return LINUX_shmat;
+		case 398:	return LINUX_shmdt;
+		case 399:	return LINUX_msgget;
+		case 400:	KIND(RENGUIN_I386_MSGSND); return LINUX_msgsnd;
+		case 401:	KIND(RENGUIN_I386_MSGRCV); return LINUX_msgrcv;
+		case 402:	KIND(RENGUIN_I386_MSGCTL); return LINUX_msgctl;
+		// the *_time64 calls take the x86-64 layouts
+		case 403:	SX(0); return LINUX_clock_gettime;
+		case 406:	SX(0); return LINUX_clock_getres;
+		case 407:	SX(0); return LINUX_clock_nanosleep;
+		case 408:	return LINUX_timer_gettime;
+		case 409:	return LINUX_timer_settime;
+		case 410:	return LINUX_timerfd_gettime;
+		case 411:	return LINUX_timerfd_settime;
+		case 412:	return LINUX_utimensat;
+		case 413:
+			SX(0);
+			KIND(RENGUIN_I386_PSELECT6_64);
+			return LINUX_pselect6;
+		case 414:	return LINUX_ppoll;
+		case 417:	KIND(RENGUIN_I386_RECVMMSG64); return LINUX_recvmmsg;
+		case 420:	return LINUX_semtimedop;
+		case 421:
+			KIND(RENGUIN_I386_SIGTIMEDWAIT64);
+			return LINUX_rt_sigtimedwait;
+		case 422:	return LINUX_futex;
+		case 423:	SX(0); return LINUX_sched_rr_get_interval;
+		case 424:	// pidfd_send_signal(fd, signal, info, flags)
+			if (args[2] != 0)
+				KIND(RENGUIN_I386_SIGQUEUEINFO);
+			return LINUX_pidfd_send_signal;
+		case 434:	return LINUX_pidfd_open;
+		case 435:	KIND(RENGUIN_I386_CLONE3); return LINUX_clone3;
+		case 436:	return LINUX_close_range;
+		case 437:	return LINUX_openat2;
+		case 438:	return LINUX_pidfd_getfd;
+		case 439:	return LINUX_faccessat2;
+		case 441:	return LINUX_epoll_pwait2;
+		case 452:	return LINUX_fchmodat2;
 	}
-	return -1;
+	return -LX_ENOSYS;
+	#undef SX
+	#undef JOIN
+	#undef KIND
 }
 
 
@@ -871,6 +1408,13 @@ static void syscall_entry(struct iframe* frame, bool i386);
 void
 renguin_syscall(struct iframe* frame)
 {
+	renguin_thread* data
+		= (renguin_thread*)thread_get_current_thread()->personality_data;
+	if (data != NULL) {
+		data->i386_call = false;
+		data->compat_nested_ok = false;
+		data->compat_scratch_used = 0;
+	}
 	syscall_entry(frame, false);
 }
 
@@ -900,6 +1444,16 @@ renguin_syscall32(struct iframe* frame)
 	frame->ip += 2;
 	// the call number is eax, as Linux's do_int80_syscall_32() reads it
 	frame->orig_rax = (uint32)frame->ax;
+	// review of #130, note 1: the entry ABI is recorded on the thread;
+	// without data of its own to record it in, the call does not run
+	renguin_thread* data = renguin_current_thread_data(true);
+	if (data == NULL) {
+		frame->ax = (uint64)-LX_ENOMEM;
+		return true;
+	}
+	data->i386_call = true;
+	data->compat_nested_ok = false;
+	data->compat_scratch_used = 0;
 	syscall_entry(frame, true);
 	return true;
 }
@@ -979,14 +1533,16 @@ syscall_entry(struct iframe* frame, bool i386)
 	}
 
 	uint64 args[6];
-	renguin_frame_syscall_args(frame, args);
+	renguin_frame_syscall_args(threadData, frame, args);
+	renguin_i386_call i386Call;
+	i386Call.kind = RENGUIN_I386_NONE;
 	if (i386) {
 		// R13b: after the seccomp check and ptrace, which saw the i386
 		// number and arguments; from here the x86-64 call that does the
-		// same
-		int x86Number = i386_call(number, args);
+		// same (PR 3: with the i386 structures converted below)
+		int x86Number = renguin_i386_translate(number, args, &i386Call);
 		if (x86Number < 0) {
-			frame->ax = (uint64)-LX_ENOSYS;
+			frame->ax = (uint64)(int64)x86Number;
 			renguin_ptrace_syscall_exit(frame);
 			return;
 		}
@@ -1029,7 +1585,26 @@ syscall_entry(struct iframe* frame, bool i386)
 		a4 = arguments[3]; a5 = arguments[4]; a6 = arguments[5];
 	}
 
-	if (pidError != 0)
+	// R13b PR 3: an i386 call's structures, converted for the x86-64
+	// handler after the arguments were checked above (ia32.cpp); a
+	// conversion that fails, or a call it handles itself, gives the result
+	bool converted = false;
+	bool convertedResult = false;
+	if (pidError == 0 && i386Call.kind != RENGUIN_I386_NONE) {
+		uint64 arguments[6] = { a1, a2, a3, a4, a5, a6 };
+		converted = renguin_i386_prepare(&i386Call, arguments, &result);
+		if (converted) {
+			a1 = arguments[0]; a2 = arguments[1]; a3 = arguments[2];
+			a4 = arguments[3]; a5 = arguments[4]; a6 = arguments[5];
+			threadData->compat_nested_ok = i386Call.nested_ok;
+		} else
+			convertedResult = true;
+	}
+
+	if (convertedResult) {
+		// the conversion gave the result (an error, or a call it handles
+		// itself: execve, sigreturn)
+	} else if (pidError != 0)
 		result = pidError;
 	else switch (number) {
 		// --- I/O (file.cpp) ---
@@ -1916,6 +2491,12 @@ syscall_entry(struct iframe* frame, bool i386)
 			log_unimplemented((uint32)number);
 			result = -LX_ENOSYS;
 			break;
+	}
+
+	// R13b PR 3: the results back into the i386 structures
+	if (converted) {
+		result = renguin_i386_finish(&i386Call, result);
+		threadData->compat_nested_ok = false;
 	}
 
 	// R4: process group and session IDs come back as the namespace's

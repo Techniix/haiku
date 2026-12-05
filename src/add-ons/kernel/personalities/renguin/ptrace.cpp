@@ -2366,7 +2366,11 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 				info[0] = op;
 				// R13b: AUDIT_ARCH_I386 and the i386 argument registers
 				// for an i386 call
-				uint32 arch = renguin_frame_audit_arch(frame);
+				const renguin_thread* callData
+					= t->thread != NULL
+						? (const renguin_thread*)t->thread->personality_data
+						: NULL;
+				uint32 arch = renguin_call_audit_arch(callData);
 				memcpy(info + 4, &arch, 4);
 				uint64 ip = frame->ip;
 				uint64 sp = frame->sp;
@@ -2375,7 +2379,7 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 				size = 24;
 				if (op == 1 || op == 3) {
 					uint64 arguments[6];
-					renguin_frame_syscall_args(frame, arguments);
+					renguin_frame_syscall_args(callData, frame, arguments);
 					uint64 values[7] = { frame->orig_rax, arguments[0],
 						arguments[1], arguments[2], arguments[3],
 						arguments[4], arguments[5] };
