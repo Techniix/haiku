@@ -74,7 +74,7 @@ Upstream maturity uses the audit's classes: **A** complete/mature, **B** nearly 
 
 **Batch plan 17-20 (maintainer, 2026-11-29, relay A-6 and A-8):** batch 17: Renguin foundations ([renguin-completion.md](docs/design/renguin-completion.md): R1-R9, R13a) with the `F-69` native-API pieces that share their kernel work: one `/proc` for native programs and Renguin (R3b), `statfs`/`getmntent` and `openat2` on the mount table (R3a), pidfd (R4), a `prctl` subset (R1c), `process_vm_readv` (R7). Batch 18: Renguin features (R10-R20), with native `futex()` and robust mutexes from Renguin's futex code (R16); if it runs long, R16's Proton part, R19 and R20 move to batch 19 (A-6). Batch 19: the rest of `F-69` (native Linux/BSD-style APIs, ranked in relay Q-8), then a pass removing now-unneeded patches in RengaPorts and the partner ports. Batch 20: GPU for Linux programs (DRM render node, Vulkan through Quasar; `F-35`, `F-47`), moved from batch 19 by A-8.
 
-**Batch 17 status (2026-12-05, local session; QEMU Tested, nothing Hardware Tested yet):** Renguin foundations ([renguin-completion.md](docs/design/renguin-completion.md)), PRs #71-#122 (#121 open). Sweep: TODO (four-way, tree TODO). Image: TODO.
+**Batch 17 status (2026-12-05, local session; QEMU Tested, nothing Hardware Tested yet):** Renguin foundations ([renguin-completion.md](docs/design/renguin-completion.md)), PRs #71-#127. Sweep (gate `batch17`, `ce/main` `4ff4f4dd32`): default 1773/1773, `--smp 2` 1773/1773, `--firmware uefi` 1770/1770, renga-raw 2453/2453, selftest passed, no known-flaky retries. Image `2026.12.05-batch17` (Renga `4ff4f4dd32`, pre-release on renga-builds).
 - R1 seccomp-bpf: strict and filter modes, `no_new_privs`, TSYNC, non-deferrable SIGSYS (#76, #79, #84; `libc-seccomp*`, `libseccomp-live`).
 - R2 user namespaces and ID maps (#86; `libc-userns`).
 - R3 mount namespaces walked by vnode; tmpfs, proc, devpts, mqueue mounts, `pivot_root`, `MS_MOVE` (#89, #92; `libc-mountns`, `libc-mountns2`).
@@ -2996,7 +2996,7 @@ Upstream behaviours observed and changed for Renga only: upstream adds WebPositi
 | 2026-12-04 | Architect (#101, #102): Renguin's scratch space moves from the user stack to a per-thread kernel-only window in the team's address space; `user_memcpy`, `user_strlcpy` and `user_memset` refuse ranges overlapping it unless the thread holds a permit for its own area (closes every check-then-read-back race) | `vm.cpp`, every user copy |
 | 2026-12-04 | Architect (#109): Linux Chromium runs with its own sandbox by default; `--no-sandbox` only behind the Renguin Manager switch `chromium_no_sandbox` (off) | R6; supersedes the 2026-11-28 `--no-sandbox` default |
 | 2026-12-05 | Architect (#116 review): Flatpak's "not confined" marking is a fail-closed allowlist (file-system grants and every other key) | R5 |
-| 2026-12-05 | Architect (#121, open): `XDG_RUNTIME_DIR` becomes a private per-user 0700 directory (`/boot/system/var/run/user/<uid>`), out of the shared `/tmp` | Session bus, Wayland socket, sandbox grants |
+| 2026-12-05 | Architect (#121, done): `XDG_RUNTIME_DIR` becomes a private per-user 0700 directory (`/boot/system/var/run/user/<uid>`), out of the shared `/tmp` | Session bus, Wayland socket, sandbox grants |
 | 2026-12-05 | Architect: `#GP` delivered to Linux programs as SIGBUS (Linux sends SIGSEGV, `SI_KERNEL`) is deferred to R13b with the ia32 tests' expectations; not batch 17 | R13b |
 
 ---
