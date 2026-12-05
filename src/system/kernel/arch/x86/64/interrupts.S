@@ -295,9 +295,13 @@ STATIC_FUNCTION(intr_bottom_user):
 
 	// If there are no signals pending or we're not debugging, we can avoid
 	// most of the work here, just need to update the kernel time.
+	// Renga (batch 18, R13b): or a foreign personality's `int $0x80` call,
+	// taken from the general protection fault handler, is to be restarted
+	// (foreign_personality_int80()).
 	testl	$(THREAD_FLAGS_DEBUGGER_INSTALLED | THREAD_FLAGS_SIGNALS_PENDING \
 			| THREAD_FLAGS_DEBUG_THREAD | THREAD_FLAGS_BREAKPOINTS_DEFINED \
-			| THREAD_FLAGS_TRAP_FOR_CORE_DUMP) \
+			| THREAD_FLAGS_TRAP_FOR_CORE_DUMP \
+			| THREAD_FLAGS_RESTART_SYSCALL) \
 			, THREAD_flags(%r12)
 	jnz		.Lkernel_exit_work
 
@@ -332,6 +336,15 @@ STATIC_FUNCTION(intr_bottom_user):
 	call	thread_at_kernel_exit_no_signals
 
 .Lkernel_exit_work_done:
+	// Renga (R13b): restart an interrupted `int $0x80` call (after the
+	// signals: a handler without SA_RESTART has cleared the flag). Only
+	// such a call can leave the flag set on this path: native system
+	// calls return through the syscall path.
+	testl	$THREAD_FLAGS_RESTART_SYSCALL, THREAD_flags(%r12)
+	jz		1f
+	movq	%rbp, %rdi
+	call	x86_restart_syscall
+1:
 	// Install breakpoints, if defined.
 	testl	$THREAD_FLAGS_BREAKPOINTS_DEFINED, THREAD_flags(%r12)
 	jz		1f

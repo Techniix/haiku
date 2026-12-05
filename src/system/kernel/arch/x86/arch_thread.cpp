@@ -214,6 +214,18 @@ arch_thread_context_switch(Thread* from, Thread* to)
 	if (to->user_local_storage != 0
 		|| (to->flags & THREAD_FLAGS_FOREIGN_ABI) != 0)
 		x86_set_tls_context(to);
+#ifdef __x86_64__
+	// Renga (batch 18, R13b): a foreign ABI's 32-bit code (Renguin's i386
+	// programs) addresses memory through DS and ES, which must hold the
+	// flat user data segment there (long mode ignores them; an IRET to
+	// user mode nulls a kernel one). Loaded at every switch to a foreign
+	// thread, so that what another thread put into them on this CPU
+	// never reaches it; a thread may still change its own, as on Linux.
+	if ((to->flags & THREAD_FLAGS_FOREIGN_ABI) != 0) {
+		asm volatile("movw %w0, %%ds; movw %w0, %%es"
+			: : "r"(USER_DATA_SELECTOR));
+	}
+#endif
 
 	X86PagingStructures* activePagingStructures
 		= cpuData->arch.active_paging_structures;
