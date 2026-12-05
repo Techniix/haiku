@@ -2028,6 +2028,18 @@ expect("supervisor: it names its team, the runner names its own and writes "
 		and 'echo "CE-INFO runner team $$"' in runnerText
 		and 'echo "$$" > "${CE_RUNNER_DONE:-/tmp/ce-runner-ended}.team"'
 			in runnerText, repr(output[:300]))
+# A report of the runner's team that is older than the runner (a team id
+# of an earlier boot) is not its report (review of #115, low).
+status, output = supervise("echo $$ > \"$CE_RUNNER_DONE.team\"\n"
+	"printf 'team: %s\\nfault address: 0xold (read)\\n' $$ "
+		"> \"$CE_CRASH_DIR/app-bash-2000-01-01_00-00-00.txt\"\n"
+	"touch -t 200001010000 \"$CE_CRASH_DIR/app-bash-2000-01-01_00-00-00.txt\"\n"
+	"kill -SEGV $$\n")
+expect("supervisor: a report older than the runner's team mark is not shown",
+	status == 1 and "0xold" not in output
+		and "CE-INFO runner crash report: none" in output,
+	repr(output[-400:]))
+os.unlink(os.path.join(crashes, "app-bash-2000-01-01_00-00-00.txt"))
 status, output = supervise("sh -c 'kill -INT $$; echo sigint-ignored'\n"
 	': > "$CE_RUNNER_DONE"\necho CE-HARNESS END\n')
 expect("supervisor: a runner that reaches its end leaves no report",
@@ -2095,6 +2107,23 @@ found = runner_crash_checks(["CE-HARNESS START Haiku"] + teamLines + [
 	"CE-HARNESS END"])
 expect("runner crash: a quoted syslog line is not a kill of this run",
 	found == [], repr(found))
+# A boot after a restart (crashlog's phases) numbers its teams anew: the
+# runner team of the boot before is not this boot's runner (review of
+# #115, low: the team set is cleared at each CE-HARNESS START).
+found = runner_crash_checks(["CE-HARNESS START Haiku"] + teamLines + [
+	"CE-INFO crash phase 1", "CE-HARNESS START Haiku",
+	"CE-INFO supervisor team 81", "CE-INFO runner team 118",
+	"debug_server: Killing team 78 (/boot/system/apps/WebPositive)",
+	"CE-HARNESS END"])
+expect("runner crash: a team of the boot before is not this boot's runner",
+	found == [], repr(found))
+teams = getattr(ce_test, "runner_teams_after_start", None)
+seen = set()
+if teams is not None:
+	seen = teams("CE-HARNESS START a\nCE-INFO runner team 78\n", seen)
+	seen = teams("CE-HARNESS START b\nCE-INFO runner team 118\n", seen)
+expect("runner crash: the serial reader forgets the teams at a new start",
+	seen == {"118"}, repr(seen))
 found = runner_crash_checks(["CE-HARNESS START Haiku",
 	"debug_server: Killing team 412 (/boot/system/apps/WebPositive)",
 	"CE-HARNESS END"])
