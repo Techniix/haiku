@@ -1979,6 +1979,99 @@ expect("watchdog: a program that ends keeps its exit status and no report",
 		and "watchdog.quick_test" not in output, repr(output[-300:]))
 shutil.rmtree(directory)
 
+# infra/runner-crash-report: the runner's supervisor (guest/supervise.sh),
+# run on the host. Known bad: a runner that dies of SIGSEGV is reported as
+# harness.runner_crashed with the newest bash crash report and
+# "CE-HARNESS END"; known good: a runner that reaches its end (writes the
+# done file) leaves no report.
+directory = tempfile.mkdtemp()
+crashes = os.path.join(directory, "crash")
+os.mkdir(crashes)
+with open(os.path.join(crashes, "app-bash-2026-12-04_23-46-46.txt"), "w") \
+		as reportFile:
+	reportFile.write("bash crashed\nrip 0x6ab15a48dc dispose_word + 0xc\n"
+		"fault address 0xdeadbeef")
+supervisor = os.path.join(HERE, "guest", "supervise.sh")
+def supervise(runner_body):
+	runner = os.path.join(directory, "runner.sh")
+	with open(runner, "w") as runnerFile:
+		runnerFile.write(runner_body)
+	env = dict(os.environ, CE_RUNNER=runner,
+		CE_RUNNER_DONE=os.path.join(directory, "done"),
+		CE_CRASH_DIR=crashes, CE_SUPERVISE_NO_SHUTDOWN="1")
+	result = subprocess.run(["sh", supervisor], capture_output=True,
+		text=True, timeout=60, env=env)
+	return result.returncode, result.stdout
+status, output = supervise("echo CE-INFO running x_test\nkill -SEGV $$\n")
+expect("supervisor: a runner killed by a signal is reported with its crash "
+	"report",
+	status == 1 and "CE-TEST harness.runner_crashed FAIL the runner ended "
+		"with signal 11 before CE-HARNESS END" in output
+		and "| fault address 0xdeadbeef" in output
+		and output.rstrip().endswith("CE-HARNESS END"), repr(output[-400:]))
+status, output = supervise(': > "$CE_RUNNER_DONE"\necho CE-HARNESS END\n')
+expect("supervisor: a runner that reaches its end leaves no report",
+	status == 0 and "runner_crashed" not in output, repr(output[-300:]))
+shutil.rmtree(directory)
+
+# infra/runner-crash-report, host side: debug_server's "Killing team" line
+# for the runner without the supervisor's report is still a failed check
+# (known bad); with the supervisor's own check there is one check, not two;
+# a run without the line has none (known good).
+def runner_crash_checks(lines):
+	directory = tempfile.mkdtemp()
+	with open(os.path.join(directory, "serial.log"), "w") as serialFile:
+		serialFile.write("\r\n".join(lines) + "\r\n")
+	with open(os.path.join(directory, "serial.timed.log"), "w") as timedFile:
+		timedFile.write("\r\n".join("[   1.000] " + l for l in lines) + "\r\n")
+	report = {"installed_tests": [], "selected_tests": []}
+	ce_test.parse_serial(directory, report)
+	shutil.rmtree(directory)
+	return [t for t in report["tests"] if t["name"] == "harness.runner_crashed"]
+killedLine = ("debug_server: Killing team 78 (/boot/system/bin/sh "
+	"/boot/system/non-packaged/data/ce-harness/r)")
+found = runner_crash_checks(["CE-HARNESS START Haiku",
+	"CE-SUITE renguin DONE failures=2",
+	"debug_server: Thread 78 entered the debugger: Segment violation",
+	killedLine])
+expect("runner crash: debug_server's kill of the runner is a failed check",
+	len(found) == 1 and not found[0]["pass"], repr(found))
+found = runner_crash_checks(["CE-HARNESS START Haiku", killedLine,
+	"CE-TEST harness.runner_crashed FAIL the runner ended with signal 9 "
+		"before CE-HARNESS END", "CE-HARNESS END"])
+expect("runner crash: the supervisor's report is the one check",
+	len(found) == 1 and "signal 9" in found[0]["detail"], repr(found))
+found = runner_crash_checks(["CE-HARNESS START Haiku",
+	"debug_server: Killing team 412 (/boot/system/apps/WebPositive)",
+	"CE-HARNESS END"])
+expect("runner crash: another team killed by debug_server is not the runner",
+	found == [], repr(found))
+
+# infra/runner-crash-report: the runner's canary (the functions between
+# runner.sh's "canary" markers), on the host: unchanged, no report; a
+# changed byte, one failed check (and only one).
+function = runner[runner.index("# canary: begin"):
+	runner.index("# canary: end")]
+directory = tempfile.mkdtemp()
+script = os.path.join(directory, "canary.sh")
+with open(script, "w") as scriptFile:
+	scriptFile.write(function + """
+canary_init
+canary_check first_test
+canary="${canary%?}x"
+canary_check second_test
+canary_check third_test
+echo done
+""")
+result = subprocess.run(["sh", script], capture_output=True, text=True,
+	timeout=120)
+output = result.stdout
+expect("canary: unchanged memory gives no report, a changed byte one",
+	"first_test" not in output and output.count("harness.runner_canary") == 1
+		and "CE-TEST harness.runner_canary FAIL after second_test" in output
+		and output.rstrip().endswith("done"), repr(output[-300:]))
+shutil.rmtree(directory)
+
 # Command-line errors exit USAGE_EXIT_STATUS, not argparse's 2, which is
 # also "partial run, selection passed" (batch 14: renga-test read an
 # unknown test name as a passed selection). Known bad: the plain argparse
