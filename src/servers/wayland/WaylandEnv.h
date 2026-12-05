@@ -30,8 +30,12 @@ public:
 
 	inline ~WaylandEnv()
 	{
-		// Renga: events posted from this thread go out now (socket mode).
-		WaylandFlushClients();
+		// Renga: events posted from this thread go out with the server
+		// looper's next flush, which this asks for (socket mode). Not a
+		// flush here: one that finds a client gone destroys it, its
+		// surfaces and views included, while this thread is inside one
+		// of them (fix/wayland-flush-from-window-thread).
+		WaylandRequestFlush();
 		gServerHandler.UnlockLooper();
 		fHandler->LockLooper();
 

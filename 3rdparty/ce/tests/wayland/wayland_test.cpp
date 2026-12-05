@@ -41,6 +41,11 @@
 	  toplevel_gone_resize (batch 14) a resize queued for a window whose
 	                      xdg_toplevel the client destroyed does not crash
 	                      the compositor
+	  killed_mid_frame    (fix/wayland-flush-from-window-thread) 200
+	                      clients SIGKILLed while they draw: the same
+	                      compositor team lives through them and answers
+	                      (and a CE-INFO line with the frame callback
+	                      latency over 100 frames)
 	  switcher_switch     the Deskbar setting "Window switcher lists Linux
 	                      programs" off: the group goes; on again: it is back
 	  clipboard_to_native a wl_data_source set as the selection lands in the
@@ -104,6 +109,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -518,6 +524,207 @@ toplevel_gone_test(Client& client)
 		"hook armed %d; compositor team %d before, %d after; still answers "
 		"%d", (int)armed.GetBool("armed", false), (int)before, (int)after,
 		(int)answers);
+}
+
+
+// #pragma mark - killed mid-frame (fix/wayland-flush-from-window-thread)
+
+
+/*!	One child's client: a toplevel that draws frames as fast as it can
+	until it is killed. Writes one byte to \a ready once it draws.
+*/
+static void
+mid_frame_child(int ready, int round)
+{
+	Client client;
+	client.display = wl_display_connect(NULL);
+	if (client.display == NULL)
+		_exit(2);
+	client.registry = wl_display_get_registry(client.display);
+	wl_registry_add_listener(client.registry, &kRegistryListener, &client);
+	wl_display_roundtrip(client.display);
+	if (client.compositor == NULL || client.shm == NULL
+		|| client.wmBase == NULL) {
+		_exit(3);
+	}
+	const int32 width = 160, height = 120;
+	size_t size = width * height * 4;
+	int fd = memfd_create("wayland-mid-frame", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, size) != 0)
+		_exit(4);
+	uint32* pixels = (uint32*)mmap(NULL, size, PROT_READ | PROT_WRITE,
+		MAP_SHARED, fd, 0);
+	if (pixels == MAP_FAILED)
+		_exit(5);
+	wl_shm_pool* pool = wl_shm_create_pool(client.shm, fd, size);
+	wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, width, height,
+		width * 4, WL_SHM_FORMAT_XRGB8888);
+	wl_surface* surface = wl_compositor_create_surface(client.compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(client.wmBase,
+		surface);
+	xdg_surface_add_listener(xdgSurface, &kXdgSurfaceListener, &client);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	xdg_toplevel_add_listener(toplevel, &kToplevelListener, &client);
+	xdg_toplevel_set_title(toplevel, "Renga Wayland mid-frame");
+	wl_surface_commit(surface);
+	dispatch_until(client, 5000000, &client.configured);
+	if (!client.configured)
+		_exit(6);
+	xdg_surface_ack_configure(xdgSurface, client.configureSerial);
+	bool told = false;
+	for (uint32 frame = 0;; frame++) {
+		uint32 color = (frame * 2654435761u + round) & 0x00ffffff;
+		for (size_t i = 0; i < size / 4; i++)
+			pixels[i] = color;
+		wl_surface_attach(surface, buffer, 0, 0);
+		wl_surface_damage(surface, 0, 0, width, height);
+		wl_surface_commit(surface);
+		wl_display_flush(client.display);
+		wl_display_dispatch_pending(client.display);
+		if (!told) {
+			char c = 'd';
+			if (write(ready, &c, 1) != 1)
+				_exit(7);
+			told = true;
+		}
+		snooze(1000);
+	}
+}
+
+
+/*!	wayland.killed_mid_frame: 200 clients, one after the other, each
+	SIGKILLed while it draws (after 0-40 ms). The compositor crashed now
+	and then when a Linux Chromium went away during a frame (runs
+	20261204-124810 and -141715: a double free in libwayland's
+	destroy_resource(), under wl_display_flush_clients() called from
+	WaylandView::Draw() in a window thread). The same compositor team must
+	live through all of them and still answer.
+*/
+static void
+killed_mid_frame_test()
+{
+	team_id before = be_roster->TeamFor(kCompositorSignature);
+	const int kRounds = 200;
+	int drawn = 0;
+	int failedChildren = 0;
+	team_id after = before;
+	srand((unsigned)system_time());
+	for (int round = 0; round < kRounds && after == before; round++) {
+		int ready[2];
+		if (pipe(ready) != 0)
+			break;
+		pid_t child = fork();
+		if (child == 0) {
+			close(ready[0]);
+			mid_frame_child(ready[1], round);
+			_exit(0);
+		}
+		close(ready[1]);
+		struct pollfd pollFD = { ready[0], POLLIN, 0 };
+		char c;
+		if (poll(&pollFD, 1, 10000) > 0 && read(ready[0], &c, 1) == 1) {
+			drawn++;
+			snooze((rand() % 41) * 1000);
+		} else
+			failedChildren++;
+		close(ready[0]);
+		kill(child, SIGKILL);
+		waitpid(child, NULL, 0);
+		if (round % 20 == 19) {
+			after = be_roster->TeamFor(kCompositorSignature);
+			printf("CE-INFO wayland killed_mid_frame: %d rounds, compositor "
+				"team %d\n", round + 1, (int)after);
+			fflush(stdout);
+		}
+	}
+	snooze(1000000);
+	after = be_roster->TeamFor(kCompositorSignature);
+	BMessenger compositor(kCompositorSignature);
+	BMessage request(kMsgListWaylandClients);
+	BMessage reply;
+	bool answers = compositor.SendMessage(&request, &reply, 5000000, 5000000)
+			== B_OK && reply.what == kMsgWaylandClients;
+	report("killed_mid_frame", before >= 0 && after == before && answers
+			&& drawn >= kRounds * 9 / 10,
+		"%d of %d clients drew before they were killed (%d did not); "
+		"compositor team %d before, %d after; still answers %d", drawn,
+		kRounds, failedChildren, (int)before, (int)after, (int)answers);
+}
+
+
+static void
+frame_done(void* data, wl_callback* callback, uint32_t)
+{
+	*(bigtime_t*)data = system_time();
+	wl_callback_destroy(callback);
+}
+
+
+static const wl_callback_listener kFrameListener = { frame_done };
+
+
+/*!	Informational (fix/wayland-flush-from-window-thread): the time from a
+	commit with a frame callback to its "done", 100 frames. The callbacks
+	are sent from the window's thread (WaylandView::Pulse() or Draw()), so
+	this shows what that thread's flush costs. A CE-INFO line, not a check.
+*/
+static void
+frame_latency_info(Client& client)
+{
+	const int32 width = 64, height = 64;
+	size_t size = width * height * 4;
+	int fd = memfd_create("wayland-latency", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, size) != 0)
+		return;
+	wl_shm_pool* pool = wl_shm_create_pool(client.shm, fd, size);
+	wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, width, height,
+		width * 4, WL_SHM_FORMAT_XRGB8888);
+	wl_surface* surface = wl_compositor_create_surface(client.compositor);
+	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface(client.wmBase,
+		surface);
+	client.configured = false;
+	xdg_surface_add_listener(xdgSurface, &kXdgSurfaceListener, &client);
+	xdg_toplevel* toplevel = xdg_surface_get_toplevel(xdgSurface);
+	xdg_toplevel_add_listener(toplevel, &kToplevelListener, &client);
+	xdg_toplevel_set_title(toplevel, "Renga Wayland latency");
+	wl_surface_commit(surface);
+	dispatch_until(client, 10000000, &client.configured);
+	xdg_surface_ack_configure(xdgSurface, client.configureSerial);
+	std::vector<bigtime_t> times;
+	for (int i = 0; i < 100; i++) {
+		bigtime_t done = 0;
+		wl_callback* callback = wl_surface_frame(surface);
+		wl_callback_add_listener(callback, &kFrameListener, &done);
+		wl_surface_attach(surface, buffer, 0, 0);
+		wl_surface_damage(surface, 0, 0, width, height);
+		bigtime_t start = system_time();
+		wl_surface_commit(surface);
+		bool got = false;
+		while (!got && system_time() - start < 1000000) {
+			dispatch_until(client, 5000, NULL);
+			got = done != 0;
+		}
+		if (got)
+			times.push_back(done - start);
+	}
+	std::sort(times.begin(), times.end());
+	bigtime_t sum = 0;
+	for (bigtime_t t : times)
+		sum += t;
+	if (!times.empty()) {
+		printf("CE-INFO wayland frame_callback_latency: %d frames, mean %.1f "
+			"ms, median %.1f ms, p95 %.1f ms\n", (int)times.size(),
+			sum / 1000.0 / times.size(), times[times.size() / 2] / 1000.0,
+			times[times.size() * 95 / 100] / 1000.0);
+		fflush(stdout);
+	}
+	xdg_toplevel_destroy(toplevel);
+	xdg_surface_destroy(xdgSurface);
+	wl_surface_destroy(surface);
+	wl_buffer_destroy(buffer);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	wl_display_roundtrip(client.display);
 }
 
 
@@ -1584,6 +1791,8 @@ main()
 	window_test(client);
 	clients_test(client);
 	toplevel_gone_test(client);
+	frame_latency_info(client);
+	killed_mid_frame_test();
 	clipboard_test(client);
 	linux_client_test();
 	linux_sdl_window_test();
