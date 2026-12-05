@@ -83,3 +83,10 @@ PR #85 does A-9 (1): KDE's LGPL server-decoration protocol is removed and xdg-de
 Options: A) accept it: GTK windows draw their own frame, as they do on GNOME; B) keep GTK's tab by describing KDE's protocol in Renga's own MIT XML (only interface, request and enum names and numbers, which are the protocol's facts, as was done for rtprio.h; no KDE text) and implementing it again in the compositor; C) keep KDE's LGPL file with its notice (undo A-9 item 1).
 Recommendation: B. The look stays consistent for GTK 3 apps, and the licence follows the same rule as the other rewrites; I hold PR #85 until you answer (its other fix, windows left behind by clients that close before their first frame, goes in with it).
 If no answer by: the batch 17 image, PR #85 merges as A (GTK draws its own frame) and B can follow later.
+
+## Q-11 (2026-12-05): batch 18 plan, three choices (plan in the batch 17 status PR #123's hand-over)
+Batch 18 (R10-R20) runs on two implementation agents: K (kernel and Renguin module: R13b-e -> R14 -> R16 -> R19 -> R20) and U (userland: R12 -> R10 -> R11 -> R17 -> R15 -> R18), about 36-55 sessions. If it runs long, R16's Proton part, R19 and R20 move to batch 19.
+1. Sound server for Linux programs (R10): A) one native PipeWire per user with a Haiku Media Kit plugin; B) one inside each Linux root. Recommendation: A (one mixer, one device owner, the Media Kit stays in charge).
+2. XWayland (R12): A) native, built in RengaPorts and started by the compositor on demand; B) taken from a Linux root. Recommendation: A (one X server per user, socket in the private runtime directory, isolation reviewed once).
+3. Steam (R15): A) the harness keeps no offline copy of the Steam bootstrap; R15 is checked on hardware plus a QEMU check that the bootstrap starts; B) keep a pinned offline copy for QEMU tests. Recommendation: A (Steam's terms; the network part is hardware-only anyway).
+Working answer meanwhile: the recommendations (M-7).
