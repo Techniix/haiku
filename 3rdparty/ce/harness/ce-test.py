@@ -3126,11 +3126,15 @@ class SerialReader(threading.Thread):
 				text = buffer.decode("latin-1")
 				# whole lines only: the buffer can start inside one
 				lines = text[text.find("\n") + 1:]
-				self.runner_teams.update(RUNNER_TEAM_PATTERN.findall(lines))
+				# (the kill check first, with the teams known before this
+				# text: a "CE-HARNESS START" in it begins a new boot)
+				killed = not self.runner_killed \
+					and runner_killed_team(lines, self.runner_teams)
+				self.runner_teams = runner_teams_after_start(lines,
+					self.runner_teams)
 				if "CE-HARNESS END" in text:
 					self.finished.set()
-				elif not self.runner_killed \
-						and runner_killed_team(lines, self.runner_teams):
+				elif killed:
 					# infra/runner-crash-report: the runner is dead; the
 					# supervisor's report and "CE-HARNESS END" follow at
 					# once, else the run ends here, without a stall wait
@@ -4201,10 +4205,34 @@ RUNNER_TEAM_PATTERN = re.compile(
 	r"^CE-INFO (?:runner|supervisor) team (\d+)\r?$", re.M)
 
 
+def runner_teams_after_start(text, teams):
+	"""The runner (and supervisor) teams known after \a text: \a teams
+	plus the ones \a text announces, or only those after its last
+	"CE-HARNESS START" when it has one (each boot numbers teams anew:
+	crashlog's phases restart the guest; review of #115)."""
+	start = text.rfind("CE-HARNESS START")
+	if start >= 0:
+		return set(RUNNER_TEAM_PATTERN.findall(text[start:]))
+	return set(teams) | set(RUNNER_TEAM_PATTERN.findall(text))
+
+
 def runner_killed_team(text, teams=()):
 	"""The team id of the runner (or supervisor) in a debug_server kill
-	line of text, or None. teams: runner teams seen earlier (the serial
-	reader keeps only the end of the output)."""
+	line of text, or None. Teams count only within their boot (from one
+	"CE-HARNESS START" to the next). teams: runner teams seen earlier in
+	the same boot (the serial reader keeps only the end of the output)."""
+	known = set(teams)
+	position = 0
+	for start in re.finditer(r"^CE-HARNESS START", text, re.M):
+		killed = _killed_in(text[position:start.start()], known)
+		if killed is not None:
+			return killed
+		known = set()
+		position = start.start()
+	return _killed_in(text[position:], known)
+
+
+def _killed_in(text, teams):
 	teams = set(teams) | set(RUNNER_TEAM_PATTERN.findall(text))
 	for match in RUNNER_KILLED_PATTERN.finditer(text):
 		if match.group(1) in teams:
