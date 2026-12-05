@@ -71,6 +71,10 @@ tries=0
 while [ -z "$report" ] && [ "$tries" -lt 10 ]; do
 	for candidate in "$crash_dir"/app-bash-*.txt "$crash_dir"/app-sh-*.txt; do
 		[ -f "$candidate" ] || continue
+		# only reports written since the runner started (a team id of an
+		# earlier boot can come again)
+		# (not older than the team mark; -nt may count whole seconds)
+		[ "$team_mark" -nt "$candidate" ] && continue
 		while IFS= read -r report_line; do
 			if [ "$report_line" = "team: $runner_team" ]; then
 				report=$candidate
