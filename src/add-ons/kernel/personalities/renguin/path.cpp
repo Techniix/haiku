@@ -931,7 +931,9 @@ renguin_exec_keep(team_id team, const char* root,
 	bool special = creds != NULL && creds->valid
 		&& (creds->bounding != RENGUIN_ALL_CAPABILITIES
 			|| creds->inheritable != 0 || creds->securebits != 0
-			|| creds->nosuid);
+			|| creds->nosuid
+			// R13b: a personality() other than PER_LINUX stays too
+			|| creds->persona != RENGUIN_PER_LINUX);
 	exec_root* entry = NULL;
 	if ((root != NULL && root[0] != '\0') || confined || special
 		|| program != NULL) {

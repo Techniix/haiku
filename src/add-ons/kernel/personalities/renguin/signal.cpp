@@ -285,6 +285,9 @@ code_from_haiku(int32 code)
 {
 	if (code < 0)
 		return code;	// already Linux's (SI_TKILL from tgkill())
+	// R13b: a fault the kernel raised without an address (#GP)
+	if (code == FOREIGN_SI_KERNEL)
+		return LX_SI_KERNEL;
 	// R7: a breakpoint (int3) is SIGTRAP with SI_KERNEL on Linux x86
 	// (do_int3_user() sends it with force_sig()); debuggers tell a
 	// breakpoint from a single step (TRAP_TRACE) by it

@@ -943,6 +943,9 @@ renguin_load(foreign_exec_args* args)
 	renguin_simplens_entered(data, team->id);
 	data->exe_vnode = NULL;
 	data->exe_mount_flags = creds.mount_flags;
+	// R13b: personality() stays across the exec (Linux clears only flags
+	// that Renguin does not accept)
+	data->persona = creds.valid ? creds.persona : RENGUIN_PER_LINUX;
 	// PR #103 review (finding 3): from the decision whether the team is
 	// traced (renguin_exec_apply_creds() ignores set-uid bits then) through
 	// the commit of its credentials and data, no ATTACH or TRACEME

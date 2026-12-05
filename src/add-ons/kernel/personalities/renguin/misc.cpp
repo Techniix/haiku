@@ -161,7 +161,11 @@ renguin_sys_uname(uint64 buffer)
 		sizeof(info.domainname));
 	strlcpy(info.release, RENGUIN_LINUX_RELEASE, sizeof(info.release));
 	strlcpy(info.version, RENGUIN_LINUX_VERSION, sizeof(info.version));
-	strlcpy(info.machine, "x86_64", sizeof(info.machine));
+	// R13b: "i686" under PER_LINUX32 (setarch i386, linux32)
+	renguin_team* team = renguin_current_team();
+	strlcpy(info.machine, team != NULL
+			&& team->persona == RENGUIN_PER_LINUX32 ? "i686" : "x86_64",
+		sizeof(info.machine));
 
 	if (renguin_copy_out(buffer, &info, sizeof(info)) != B_OK)
 		return -LX_EFAULT;
