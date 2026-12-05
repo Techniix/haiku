@@ -24,10 +24,23 @@ crash_dir=${CE_CRASH_DIR:-/boot/system/var/log/crash}
 
 [ -n "$CE_SUPERVISE_NO_SHUTDOWN" ] || exec >/dev/dprintf 2>&1
 
+# A canary in this idle shell too (as in runner.sh): 2 MiB of a pattern,
+# checked once the runner has ended abnormally. This bash only waits; if
+# its canary changed as well, memory of idle native processes changes under
+# them (a kernel bug), not only the runner's heap.
+canary=$(head -c 2097152 /dev/zero | tr '\0' 'S')
+canary_sum=$(printf '%s' "$canary" | cksum)
+
 rm -f "$done_mark"
 /bin/sh "$runner"
 status=$?
 [ -e "$done_mark" ] && exit 0
+now=$(printf '%s' "$canary" | cksum)
+if [ "$now" = "$canary_sum" ]; then
+	echo "CE-TEST harness.supervisor_canary PASS 2 MiB pattern in the idle supervisor's memory unchanged"
+else
+	echo "CE-TEST harness.supervisor_canary FAIL checksum $now, want $canary_sum"
+fi
 
 if [ "$status" -gt 128 ]; then
 	how="signal $((status - 128))"

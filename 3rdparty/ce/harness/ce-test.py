@@ -4186,10 +4186,11 @@ def firmware_stall_checks(report):
 
 
 # debug_server's line when it ends the guest runner (or its supervisor):
-# its arguments, cut at 64 characters, start with the shell and the
-# ce-harness directory (infra/runner-crash-report)
+# its arguments, cut at 64 characters, start with the shell ("/bin/sh" as
+# the supervisor starts it, "/boot/system/bin/sh" as launch_daemon did) and
+# the ce-harness directory (infra/runner-crash-report)
 RUNNER_KILLED_PATTERN = re.compile(r"debug_server: Killing team (\d+) "
-	r"\(/boot/system/bin/sh /boot/system/non-packaged/data/ce-harness/")
+	r"\((?:/boot/system)?/bin/sh /boot/system/non-packaged/data/ce-harness/")
 # seconds the host waits for the supervisor's "CE-HARNESS END" after it
 # saw the runner killed, before it stops the machine itself (no stall wait
 # and no kernel debugger session for a dead runner)
