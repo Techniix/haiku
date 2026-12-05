@@ -1075,15 +1075,8 @@ ScreenWindow::MessageReceived(BMessage* message)
 		}
 
 		case kMsgXWaylandChanged:
-		{
-			bool enabled = fXWaylandCheckBox->Value() == B_CONTROL_ON;
-			status_t status = set_xwayland_enabled(enabled);
-			if (status != B_OK) {
-				fprintf(stderr, "Screen: switching X11 programs %s failed: "
-					"%s\n", enabled ? "on" : "off", strerror(status));
-			}
+			xwayland_check_box_changed(fXWaylandCheckBox);
 			break;
-		}
 
 		case kMsgWorkspaceColumnsChanged:
 		{

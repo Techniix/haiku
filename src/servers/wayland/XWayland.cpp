@@ -14,19 +14,21 @@
 	- Clients find it as DISPLAY=<runtime>/X0 (libxcb 1.17 takes a socket
 	  path) with XAUTHORITY=<runtime>/Xauthority (SetupEnvironment, the
 	  linux command).
-	- Every Xwayland start has a fresh MIT-MAGIC-COOKIE-1 (getentropy()),
-	  written to <runtime>/Xauthority, 0600, made with O_EXCL|O_NOFOLLOW in
-	  the checked runtime directory and moved into place: when the socket
-	  is made, and again each time Xwayland ends, so it is there before a
-	  client (which reads XAUTHORITY before it connects) starts the next
-	  one. Xwayland gets it with -auth, so a client without the cookie is
-	  refused.
+	- Every compositor start has a fresh MIT-MAGIC-COOKIE-1
+	  (getentropy()), written to <runtime>/Xauthority, 0600, made with
+	  O_EXCL|O_NOFOLLOW in the checked runtime directory and moved into
+	  place before the socket is made. Xwayland gets it with -auth, so a
+	  client without the cookie is refused. It stays the same across
+	  Xwayland's restarts (review of #132): a client that read it just
+	  before Xwayland's idle exit still gets in; the socket's 0600 in the
+	  0700 directory is the boundary.
 	- The compositor listens; on the first connection it starts Xwayland
 	  (-rootless -terminate 10: it ends 10 s after its last client) with
 	  the listening socket and a Wayland connection of its own
 	  (WAYLAND_SOCKET). While it runs, the compositor does not watch the
-	  socket; when it ends, it does again. At most 3 starts a minute, then
-	  none until the compositor restarts (a syslog line).
+	  socket; when it ends, it does again. At most 3 starts a minute;
+	  beyond that, connections are refused until the oldest of the three
+	  is a minute old (a syslog line).
 	- Setting "xwayland" in ~/config/settings/Renga/wayland, switched in
 	  the Screen preferences: off, the socket is not made and DISPLAY is
 	  not set. Off by default until R12b: without the X window manager an
@@ -54,6 +56,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <vector>
+
 #include <FindDirectory.h>
 #include <OS.h>
 #include <Path.h>
@@ -70,7 +74,7 @@ static struct wl_display* sDisplay = NULL;
 static struct wl_event_source* sSource = NULL;
 static int sListenFD = -1;
 static pid_t sChild = -1;
-static bool sGivenUp = false;
+static bool sLimitLogged = false;
 static bigtime_t sStarts[kMaxStarts];
 static int sStartCount = 0;
 static int sStartNext = 0;
@@ -214,9 +218,9 @@ wait_thread(void* data)
 }
 
 
-//! Starts Xwayland for the connection waiting on the socket
-static void
-start_xwayland()
+//! Whether another start fits the limit (3 a minute); counts it if so
+static bool
+take_start()
 {
 	bigtime_t now = system_time();
 	int recent = 0;
@@ -225,22 +229,64 @@ start_xwayland()
 			recent++;
 	}
 	if (recent >= kMaxStarts) {
-		sGivenUp = true;
-		fprintf(stderr, "wayland: XWayland: %d starts within a minute; not "
-			"starting it again until the compositor restarts\n", recent);
-		debug_printf("wayland: XWayland: %d starts within a minute; not "
-			"starting it again until the compositor restarts\n", recent);
-		return;
+		if (!sLimitLogged) {
+			sLimitLogged = true;
+			fprintf(stderr, "wayland: XWayland: %d starts within a minute; "
+				"refusing X11 connections for now\n", recent);
+			debug_printf("wayland: XWayland: %d starts within a minute; "
+				"refusing X11 connections for now\n", recent);
+		}
+		return false;
 	}
+	sLimitLogged = false;
 	sStarts[sStartNext] = now;
 	sStartNext = (sStartNext + 1) % kMaxStarts;
 	if (sStartCount < kMaxStarts)
 		sStartCount++;
+	return true;
+}
+
+
+/*!	Starts Xwayland for the connection waiting on the socket. Everything
+	the child needs (arguments, environment) is made before fork(): in a
+	multi-threaded process the child may only make async-signal-safe
+	calls. It closes every descriptor above 2 except the two it passes on,
+	so none another thread opened without FD_CLOEXEC yet reaches
+	Xwayland (review of #132).
+*/
+static void
+start_xwayland()
+{
+	if (!take_start())
+		return;
 
 	int wayland[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, wayland) != 0)
 		return;
 	fcntl(wayland[0], F_SETFD, FD_CLOEXEC);
+
+	char listenText[16], waylandText[32];
+	snprintf(listenText, sizeof(listenText), "%d", sListenFD);
+	snprintf(waylandText, sizeof(waylandText), "WAYLAND_SOCKET=%d",
+		wayland[1]);
+	const char* arguments[] = {"Xwayland", ":0", "-rootless", "-terminate",
+		"10", "-listenfd", listenText, "-auth", sAuthPath, "-nolisten", "tcp",
+		NULL};
+	std::vector<const char*> environment;
+	for (char** variable = environ; *variable != NULL; variable++) {
+		if (strncmp(*variable, "WAYLAND_SOCKET=", 15) == 0
+			|| strncmp(*variable, "WAYLAND_DISPLAY=", 16) == 0
+			|| strncmp(*variable, "DISPLAY=", 8) == 0) {
+			continue;
+		}
+		environment.push_back(*variable);
+	}
+	environment.push_back(waylandText);
+	environment.push_back(NULL);
+	int maxFD = getdtablesize();
+	int keepListen = sListenFD;
+	int keepWayland = wayland[1];
+
 	if (wl_client_create(sDisplay, wayland[0]) == NULL) {
 		close(wayland[0]);
 		close(wayland[1]);
@@ -249,18 +295,17 @@ start_xwayland()
 	pid_t pid = fork();
 	if (pid == 0) {
 		// the child: only the listening socket and its Wayland end
-		fcntl(sListenFD, F_SETFD, 0);
-		fcntl(wayland[1], F_SETFD, 0);
-		char listenText[16], waylandText[16];
-		snprintf(listenText, sizeof(listenText), "%d", sListenFD);
-		snprintf(waylandText, sizeof(waylandText), "%d", wayland[1]);
-		setenv("WAYLAND_SOCKET", waylandText, 1);
-		unsetenv("WAYLAND_DISPLAY");
-		unsetenv("DISPLAY");
-		signal(SIGPIPE, SIG_DFL);
-		execl(kXwayland, "Xwayland", ":0", "-rootless", "-terminate", "10",
-			"-listenfd", listenText, "-auth", sAuthPath, "-nolisten", "tcp",
-			(char*)NULL);
+		for (int fd = 3; fd < maxFD; fd++) {
+			if (fd != keepListen && fd != keepWayland)
+				close(fd);
+		}
+		fcntl(keepListen, F_SETFD, 0);
+		fcntl(keepWayland, F_SETFD, 0);
+		struct sigaction action = {};
+		action.sa_handler = SIG_DFL;
+		sigaction(SIGPIPE, &action, NULL);
+		execve(kXwayland, (char* const*)arguments,
+			(char* const*)environment.data());
 		_exit(127);
 	}
 	close(wayland[1]);
@@ -268,12 +313,20 @@ start_xwayland()
 		fprintf(stderr, "wayland: XWayland: fork: %s\n", strerror(errno));
 		return;
 	}
+	thread_id waiter = spawn_thread(wait_thread, "xwayland wait",
+		B_LOW_PRIORITY, (void*)(addr_t)pid);
+	if (waiter < 0 || resume_thread(waiter) != B_OK) {
+		// nobody would reap it or hear of its end (review of #132)
+		fprintf(stderr, "wayland: XWayland: no waiter thread: %s\n",
+			strerror(waiter < 0 ? waiter : B_ERROR));
+		kill(pid, SIGKILL);
+		while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+			;
+		return;
+	}
 	sChild = pid;
 	// Xwayland accepts on the socket now; the compositor stops watching it
 	wl_event_source_fd_update(sSource, 0);
-	thread_id waiter = spawn_thread(wait_thread, "xwayland wait",
-		B_LOW_PRIORITY, (void*)(addr_t)pid);
-	resume_thread(waiter);
 }
 
 
@@ -282,14 +335,15 @@ on_connection(int fd, uint32_t mask, void*)
 {
 	if (sChild > 0)
 		return 0;
-	if (sGivenUp) {
-		// refuse rather than leave the client waiting
+	start_xwayland();
+	if (sChild <= 0) {
+		// not started (the limit, or an error): refuse the connection
+		// rather than leave the client waiting, and the next one is tried
+		// afresh
 		int client = accept(fd, NULL, NULL);
 		if (client >= 0)
 			close(client);
-		return 0;
 	}
-	start_xwayland();
 	return 0;
 }
 
@@ -327,12 +381,7 @@ XWaylandExited(int status)
 {
 	sChild = -1;
 	if (sListenFD < 0)
-		return;	// after XWaylandShutdown(): leave the runtime directory be
-	// a fresh cookie for the next start (the old one dies with this one)
-	if (!write_cookie() && sSource != NULL) {
-		wl_event_source_remove(sSource);
-		sSource = NULL;
-	}
+		return;	// after XWaylandShutdown()
 	if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
 		fprintf(stderr, "wayland: XWayland: %s could not be run\n",
 			kXwayland);

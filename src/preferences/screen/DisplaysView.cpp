@@ -750,7 +750,7 @@ DisplaysView::MessageReceived(BMessage* message)
 				fWaylandBox->Value() == B_CONTROL_ON);
 			break;
 		case kMsgXWayland:
-			set_xwayland_enabled(fXWaylandBox->Value() == B_CONTROL_ON);
+			xwayland_check_box_changed(fXWaylandBox);
 			break;
 		case kMsgWorkspaces:
 			set_workspace_count(fWorkspaces->Value());

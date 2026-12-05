@@ -26,5 +26,9 @@ bool		wayland_compositor_running();
 bool		xwayland_enabled();
 status_t	set_xwayland_enabled(bool enabled);
 
+class BCheckBox;
+void		xwayland_check_box_changed(BCheckBox* box);
+	// saves the check box's state; reverts it with an alert on failure
+
 
 #endif	// WAYLAND_SWITCH_H

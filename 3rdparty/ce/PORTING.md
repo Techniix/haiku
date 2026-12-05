@@ -1836,13 +1836,15 @@ on demand and ends with it.
   takes) and `XAUTHORITY=$XDG_RUNTIME_DIR/Xauthority`. A port must take
   `DISPLAY` as it comes; it is not of the form `:0`.
 - **Authorisation:** a FamilyWild MIT-MAGIC-COOKIE-1 entry for display 0 in
-  `$XAUTHORITY`, new for every Xwayland start. A client without it is
-  refused.
+  `$XAUTHORITY`, new at every compositor start and kept across
+  Xwayland's restarts (so a client that read it just before Xwayland's
+  idle exit still gets in). A client without it is refused.
 - **Start:** the compositor listens; the first connection starts
   `Xwayland :0 -rootless -terminate 10 -listenfd <fd> -auth <file>
   -nolisten tcp` with its own Wayland connection (`WAYLAND_SOCKET`). It ends
-  10 s after its last client. At most 3 starts a minute; then none until the
-  compositor restarts (a system log line).
+  10 s after its last client. At most 3 starts a minute; beyond that,
+  connections are refused until the oldest of the three is a minute old (a
+  system log line).
 - **The server:** Xwayland 24.1.15, vendor "Renga". MIT-SHM on (Renga's
   System V shared memory); no GLX, glamor, DRI3 or XDMCP. Keymaps from
   HaikuPorts' `xkeyboard_config`, compiled into the runtime directory.
