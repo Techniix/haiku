@@ -110,6 +110,17 @@ Open follow-ups (from `~/renga/notes/batch17-followups.md`):
 - **Harness:** the runner's bash crash in `dispose_word` (#115's supervisor and #117's registers wait for the next one); #115 lows (clear the team set at CE-HARNESS START, report newer than the team mark); #117 nit (`fchown` guard); `/tmp` temp-dir leak in `ce-test.py`; guest syslog for boot-service failures and for programs that print FAIL but exit 0; "Renga PR checks" CI has not run since about #93; stale wayland-protocols files (`linux-dmabuf-v1`, `tablet-v2`, `xdg-toplevel-icon-v1`).
 - **Watch in the sweep (not on `KNOWN_FLAKY`):** audio intermittents (host load from the build VM; run the sweep with the VM idle), `libc-mountns` beneath (reopen #104 if it recurs), `media_drift.estimate`; `media_usb.unplug_fallback` may come off `KNOWN_FLAKY`.
 
+Batch 18 plan (R10-R20, A-8; draft in `~/renga/notes/batch18-plan.md`, open choices in relay Q-11 with the recommendations as working answers):
+- Sizes (sessions): R10 L, R11 M, R12 M, R13b-e XL, R14 M, R15 L (mostly hardware), R16 L, R17 L, R18 M, R19 L, R20 M; about 36-55 in all.
+- Dependencies: R13 → R14 → R16 (Wine); R12 → R16 window test, R17 for X11 programs, R15; R10, R12, R14 → R15; R17 → R18 (last); R19 → R20.
+- Two implementation agents on separate files:
+  - K (kernel and Renguin module, protected): R13b-e → R14 → R16 (`futex_waitv`, `modify_ldt`, native `futex()` and robust mutexes) → R19 → R20.
+  - U (servers, ports, apps): R12 → R10 → R11 → R17 → R15 → R18.
+- Shared files: R11's kernel side in a new `v4l2.cpp` with one hook line K reviews; one block per item in `renguin_test.cpp`; U owns the Renguin Manager, K the security model and `COVERAGE.md`.
+- R13 also brings `#GP` as SIGSEGV (`SI_KERNEL`) with libc-ia32's expectations, and `personality()` reporting `PER_LINUX`.
+- Highest security review: R13 (entry, seccomp arch for i386, LDT); then the R17 FileChooser portal, the R10/R11 capture prompts and R12's X11 isolation.
+- Fallback: if the batch runs long, R16's Proton part, R19 and R20 move to batch 19 (completion plan).
+
 Upstream-report candidates (the maintainer writes them in his own words):
 - multi_audio clock leap when an output stops or restarts (#70).
 - AMD CSTAR kernel crash, and the sigreturn kernel-CS hole (#72).
