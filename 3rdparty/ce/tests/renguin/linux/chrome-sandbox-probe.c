@@ -459,6 +459,13 @@ renderer_forbidden_call(const char* session, pid_t pid, long nr,
 					// the gap the review of #111 named: a thread already
 					// in filter mode whose changed call ran: a hole
 					printf("RESULT unfiltered_with_seccomp %d\n", (int)pid);
+				} else if (seccompMode < 0) {
+					// review of #113: without the thread's Seccomp: line
+					// (not shown to this tracer, or the status unreadable)
+					// a call that ran cannot be told from a hole; Renguin
+					// shows it to a tracer, so this is a failure
+					printf("RESULT unfiltered_seccomp_unknown %d\n",
+						(int)pid);
 				}
 				outcome = CALL_UNFILTERED;
 			}
