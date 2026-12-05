@@ -136,6 +136,14 @@ Commit identifiers are abbreviated as the importing commits record them; the imp
 (`8094426681` LinuxKPI, `9e1e5fa13b` and `ee4a05a795` Renguin, `18c31b13f1` Wayland, `f7e13ae851`
 gamepads) carry the detail.
 
+- Batch 18 R13b (i386 programs under Renguin: `loader.cpp`'s ELF32 path and i386 stack, `syscall.cpp`'s
+  `int $0x80` entry and first i386 call table): nothing imported. FreeBSD's Linuxulator at
+  `b50c2ed425e85abfc652f7c5b7d6e2f8537727a1` (`freebsd-src` `main`, 2026-12-05) is the model:
+  `sys/amd64/linux32/linux32_sysvec.c` (the i386 initial stack and auxiliary vector),
+  `sys/amd64/linux32/syscalls.master` and `linux32_syscall.h` (the i386 call numbers, which are facts of the
+  ABI), `linux.h` (layouts, for PR 3), all BSD-3-Clause; no FreeBSD text is copied. Later R13 pieces that
+  take code from these files list it under "Imports" with the same commit.
+
 ## Open items
 
 Decided and closed under A-9 and A-10 (2026-11-29): `sys/rtprio.h` (replaced by Renga's MIT header), the mt76
