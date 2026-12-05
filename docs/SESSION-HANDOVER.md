@@ -87,6 +87,49 @@ Batch 11 (2026-11-21) is finished. Commits: Renga Depot decision (`f3b1ae0c`), b
 
 Open, queued by the coordinator in batch 11 and not done: the large-font UI audit of every Renga window with a harness mode (Control Panel sidebar width, resizable window, minimum size; only the Windows page menus done); Linux Chromium zygote and separate GPU process (flags work around it); the initial-size mismatch of Linux Chromium's window (needs a hardware retest with the scale fix); several inputs at once (no buffers reach the mixer); AppImage through the roster; Open with copy flaky; ptrace, sysfs/udev, V4L2, Debian/Arch roots, Renguin badge on window tab/list; Chrome 10 of 10; system bus socket in the Linux root.
 
+## Batch 17: continue from here
+
+**Local session, 2026-12-05.** Batch 17 (Renguin foundations, A-6) is done; QEMU Tested unless marked. Status lines: roadmap "Batch 17 status"; decisions: roadmap 10.3 (2026-11-29 to 2026-12-05).
+
+- **Sweep** (gate `batch17`, tree key `49d4073e3d818279`, `ce/main` `4ff4f4dd32`, the merge of #127, 2026-12-05): selftest passed; default 1773/1773 (20261205-014740), `--smp 2` 1773/1773 (-020041), `--firmware uefi` 1770/1770 (-021302), renga-raw 2453/2453 (-022642); no known-flaky retries.
+- **Image:** `2026.12.05-batch17`, Renga `4ff4f4dd32`, branch `build/2026.12.05-batch17` on renga-builds, published as a pre-release by the "Publish build" workflow.
+- **Merged:** #71-#127 (#73 is the batch 16 hand-over): security model (#71), R13a (#72), M-3/M-4 packages (#74, #75, #78, #81, #87, #88, #90, #91, #93-#95, #97), FPU state (#77, #82), R1 (#76, #79, #84), Wayland decorations (#85), R2 (#86), R3 (#89, #92), R4 (#96, #98), R8/R9 (#99, #119), scratch window (#101, #102), R7 (#103, #106), R5 (#108, #116), R6 (#109-#113), private per-user `XDG_RUNTIME_DIR` (#121), fixes and harness (#100, #104, #105, #107, #114, #115, #117, #118, #120, #122, #124-#127).
+
+Hardware tests to ask of the maintainer:
+- Linux Chromium for a day of browsing, video, downloads, and `chrome://sandbox` showing both layers.
+- A real Flathub app installed and run sandboxed from the Renguin Manager's Flatpak tab.
+- R8: a USB pad in a Debian SDL2 game (start, hot-plug, removal); `/sys/class/input` and `bus/usb` entries; a USB audio `card<N>` and its "add" uevent.
+- Not needed on hardware: gdb and strace (R7).
+
+Open follow-ups (from `~/renga/notes/batch17-followups.md`):
+- **Kernel and FPU:** a debugger's FPU write at a first-entry stop is lost (`CLEAR_FPU_STATE` ignores `frame->fpu`); the kernel runs under the program's MXCSR (no kernel SSE arithmetic may rely on masked exceptions); NMI and #MC have no IST stack; `#GP` as SIGBUS for Linux programs goes to R13b.
+- **Renguin, seccomp and namespaces:** ELF core files for confined teams (base: FreeBSD `linux_elf.c`); libseccomp bpf-sim tests need bash in the root; no stress test races TSYNC against exec; `renguin_team::lock` held across `brk` and `_user_sigaction`; R2 leftovers (0-byte map write returns 0, not EPERM; memfd created named then unlinked; `/proc` directory placeholder in `/boot/system/cache/tmp`; user-namespace limit shared by all host-uid-0 teams); R3 lows (sibling namespaces not summed in limits, ramfs rename overshoot of one entry, root/cwd matched by vnode only, NO_XDEV deviation row, flags after a remount to rw, pre-unshare descriptors); R4 (thread exit walks every namespace, 8 KB tables per namespace, pidfd_getfd dumpable check, thread-ID wrap reuse, unreachable lazy numbering); R5 (abstract names with a namespace tag not refused on connect, user-dirs lines over 1024 bytes, key names for "other" marks); #108 EROFS vs EPERM on a locked remount; #119 kernel-credential view should follow the namespace map (kcred case under a normal-user map); Linux roots installed by users lack `/run/udev/control`; R8 minors (unlocked `sUSBInitialScan`, `register_driver` retry, more than 64 USB devices, queue and teardown tests); per-syscall pointer-position table and the scratch window placement (#102); `/proc` per-team budget floor; #110 and #111 suggestions (Seccomp lines and `chrome.sandbox_sigsys`; the `Seccomp: -1` case is done in #126).
+- **Native F-69 carried to batch 19 (A-8; batch 18 is R10-R20):** shared `/proc`, `statfs`/`getmntent`, `openat2`, the `prctl` subset.
+- **Wayland and session:** `WaylandEnv::Wait()` releases the looper during `wl_client_destroy` (possible use-after-free); libwayland double free when a client goes away (runs 20261204-124810, -141715); #121 follow-ups (refuse a group- or world-writable runtime dir, warn on grants of its ancestors, check parents by descriptor, say why the session bus refused).
+- **Packages (M-3, M-4):** OpenCE strict marker date 2027-01-15 needs a partner note; buildvm-ports should quarantine unmarked packages with a RengaPorts name; M-4 PR 2 `counts_for_rule3` for foreign updates; no harness test for KeepPendingPackagesInactive and the Replace-anyway check; the build VM gets the batch 17 image, then the HaikuPorter refusal check.
+- **Harness:** the runner's bash crash in `dispose_word` (#115's supervisor and #117's registers wait for the next one); `/tmp` temp-dir leak in `ce-test.py`; guest syslog for boot-service failures and for programs that print FAIL but exit 0; "Renga PR checks" CI has not run since about #93; stale wayland-protocols files (`linux-dmabuf-v1`, `tablet-v2`, `xdg-toplevel-icon-v1`).
+- **Watch in the sweep (not on `KNOWN_FLAKY`):** audio intermittents (host load from the build VM; run the sweep with the VM idle), `libc-mountns` beneath (reopen #104 if it recurs), `media_drift.estimate`; `media_usb.unplug_fallback` may come off `KNOWN_FLAKY`.
+
+Batch 18 plan (R10-R20, A-8; draft in `~/renga/notes/batch18-plan.md`, open choices in relay Q-11 with the recommendations as working answers):
+- Sizes (sessions): R10 L, R11 M, R12 M, R13b-e XL, R14 M, R15 L (mostly hardware), R16 L, R17 L, R18 M, R19 L, R20 M; about 36-55 in all.
+- Dependencies: R13 → R14 → R16 (Wine); R12 → R16 window test, R17 for X11 programs, R15; R10, R12, R14 → R15; R17 → R18 (last); R19 → R20.
+- Two implementation agents on separate files:
+  - K (kernel and Renguin module, protected): R13b-e → R14 → R16 (`futex_waitv`, `modify_ldt`, native `futex()` and robust mutexes) → R19 → R20.
+  - U (servers, ports, apps): R12 → R10 → R11 → R17 → R15 → R18.
+- Shared files: R11's kernel side in a new `v4l2.cpp` with one hook line K reviews; one block per item in `renguin_test.cpp`; U owns the Renguin Manager, K the security model and `COVERAGE.md`.
+- R13 also brings `#GP` as SIGSEGV (`SI_KERNEL`) with libc-ia32's expectations, and `personality()` reporting `PER_LINUX`.
+- Highest security review: R13 (entry, seccomp arch for i386, LDT); then the R17 FileChooser portal, the R10/R11 capture prompts and R12's X11 isolation.
+- Fallback: if the batch runs long, R16's Proton part, R19 and R20 move to batch 19 (completion plan).
+
+Upstream-report candidates (the maintainer writes them in his own words):
+- multi_audio clock leap when an output stops or restarts (#70).
+- AMD CSTAR kernel crash, and the sigreturn kernel-CS hole (#72).
+- Native sigreturn crashes from a bad RIP or a bad FPU area (#72).
+- x87 control word in signal frames (#77).
+- FPU control words reset at signal delivery, at sigreturn, and on every system call on AVX-512 CPUs (#82).
+- EntryCache torn read: `open()`/`stat()` of a name being renamed in can fail with `B_ERROR` on SMP (#104).
+- A debugger's FPU write at a first-entry stop is lost (not fixed in Renga yet).
+
 ## Batch 16: continue from here
 
 **Local session, 2026-11-29.** Batch 16 is done (order: maintainer A-4). QEMU Tested unless marked.
