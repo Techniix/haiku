@@ -979,7 +979,9 @@ off).
   `/boot/system/var/run/user/<uid>`, mode 0700, not in the shared `/tmp`
   (fix/xdg-runtime-private): a `/tmp` grant no longer reaches them, and another uid cannot connect
   (`wayland.runtime_private`). The servers and the `linux` command make and check it with one
-  helper (`RuntimeDirectory.h`) and refuse one that is a link or someone else's.
+  helper (`RuntimeDirectory.h`) and refuse one that is a link, someone else's, or writable by
+  others (review of PR #121: its contents could be anyone's), walking its parents by descriptor
+  without following links, and log why. A grant of a folder above it is marked like `xdg-run`.
 
   Switching "flatpak_sandbox" off asks first and turns the Settings tab's status line red. The tab
   runs flatpak as a separate program with its arguments, never through a shell.

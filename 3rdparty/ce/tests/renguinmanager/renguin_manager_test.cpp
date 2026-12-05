@@ -338,7 +338,9 @@ run_flatpak_checks()
 		"cache\t~/.cache/x\nlinux-settings\txdg-config/git\n"
 		"linux-settings\t~/.config\nlinux-settings\t~/.bashrc\n"
 		"linux-settings\t~/.profile\nlinux-settings\t/boot/home/.zshrc\n";
-	bool otherOK = other == "system\t/system\nsystem\t/packages/x\n"
+	// (/system is Haiku's /boot/system, above the runtime directory: PR
+	// #121 (B) marks it like xdg-run)
+	bool otherOK = other == "xdg-run\t/system\nsystem\t/packages/x\n"
 		"host-root\thost-root\nother\trenga-unknown\ndata\txdg-data\n"
 		"run\t/run\nlinux-system\t/usr/share/fonts\n";
 	bool safeOK = safe == "may-change\txdg-music/sub\n"

@@ -496,9 +496,11 @@ linux_environment(const std::string& shell)
 	// missing; not the shared /tmp. One that is a link or someone else's is
 	// refused by the servers, which then do not listen there.
 	char runtime[B_PATH_NAME_LENGTH];
-	if (make_runtime_directory(runtime, sizeof(runtime)) != B_OK) {
-		fprintf(stderr, "linux: %s is not a runtime directory of this "
-			"user's; the session bus and Wayland are not there\n", runtime);
+	char reason[128] = "";
+	if (make_runtime_directory(runtime, sizeof(runtime), reason,
+			sizeof(reason)) != B_OK) {
+		fprintf(stderr, "linux: the runtime directory %s is refused (%s); "
+			"the session bus and Wayland are not there\n", runtime, reason);
 	}
 	environment.push_back(std::string("XDG_RUNTIME_DIR=") + runtime);
 	environment.push_back("WAYLAND_DISPLAY=wayland-0");

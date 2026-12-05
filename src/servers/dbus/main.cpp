@@ -143,10 +143,14 @@ public:
 		// the user's own runtime directory, made (or checked) safely: a
 		// directory that is a link, or someone else's, is refused
 		char runtime[B_PATH_NAME_LENGTH];
-		if (make_runtime_directory(runtime, sizeof(runtime)) != B_OK) {
-			fprintf(stderr, "session_bus: %s is not a runtime directory of "
-				"this user's (a link, someone else's, or not a directory)\n",
-				runtime);
+		char reason[128] = "";
+		if (make_runtime_directory(runtime, sizeof(runtime), reason,
+				sizeof(reason)) != B_OK) {
+			// review of PR #121 (D): why, in the system log too
+			fprintf(stderr, "session_bus: refusing the runtime directory %s: "
+				"%s\n", runtime, reason);
+			debug_printf("session_bus: refusing the runtime directory %s: "
+				"%s\n", runtime, reason);
 			Quit();
 			return;
 		}

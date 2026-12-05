@@ -539,6 +539,10 @@ path_reason(const BString& path)
 {
 	if (is_under(path, runtime_dir().String()))
 		return "xdg-run";
+	// review of PR #121 (B): a folder above it holds it too (/ aside,
+	// which is "host-root")
+	if (path != "/" && is_under(runtime_dir(), path.String()))
+		return "xdg-run";
 	if (path == kHome)
 		return "home";
 	if (is_under(path, "/boot/home/config"))

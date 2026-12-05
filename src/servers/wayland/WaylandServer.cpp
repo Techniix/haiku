@@ -363,10 +363,12 @@ main(int argc, char** argv)
 	// that is a link, or someone else's, is refused: the socket is never
 	// made there.
 	char runtime[B_PATH_NAME_LENGTH];
+	char reason[128] = "";
 	const char* runtimeDir = getenv("XDG_RUNTIME_DIR");
 	status_t status;
 	if (runtimeDir == NULL || runtimeDir[0] == '\0') {
-		status = make_runtime_directory(runtime, sizeof(runtime));
+		status = make_runtime_directory(runtime, sizeof(runtime), reason,
+			sizeof(reason));
 		runtimeDir = runtime;
 		setenv("XDG_RUNTIME_DIR", runtimeDir, 1);
 	} else {
@@ -375,12 +377,14 @@ main(int argc, char** argv)
 				strerror(errno));
 			return 1;
 		}
-		status = check_runtime_directory(runtimeDir);
+		status = check_runtime_directory(runtimeDir, reason, sizeof(reason));
 	}
 	if (status != B_OK) {
-		fprintf(stderr, "wayland: %s is not a runtime directory of this "
-			"user's (a link, someone else's, or not a directory)\n",
-			runtimeDir);
+		// review of PR #121 (D): why, in the system log too
+		fprintf(stderr, "wayland: refusing the runtime directory %s: %s\n",
+			runtimeDir, reason);
+		debug_printf("wayland: refusing the runtime directory %s: %s\n",
+			runtimeDir, reason);
 		return 1;
 	}
 
