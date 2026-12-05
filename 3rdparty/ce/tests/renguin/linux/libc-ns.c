@@ -67,11 +67,11 @@
  *                 native team: kill(), tgkill(), rt_sigqueueinfo() EPERM
  *
  * Regressions of the second review of PR A (review fix round 2):
- *  thread_storm   threads made inside a PID namespace until creation fails:
- *                 every one has a TID of the namespace (never 0, all
- *                 different), and the failure is EAGAIN. Renguin's cap
- *                 (32768 numbers) is above Haiku's thread limit, so the
- *                 storm ends at that limit
+ *  thread_storm   3000 threads made inside a PID namespace (fewer if
+ *                 creation fails first, then with EAGAIN): every one has a
+ *                 TID of the namespace (never 0, all different). They wait
+ *                 on a futex, not by polling (the polling of 3000 threads
+ *                 saturated one CPU: 4-48 s, twice past the 60 s timeout)
  *  kill_all       (Renguin only) kill(-1) of a confined team in the first
  *                 PID namespace reaches the other Linux teams (a sibling
  *                 that counts SIGUSR2) and no native team (the run goes on)
@@ -183,6 +183,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <limits.h>
+#include <linux/futex.h>
 #include <unistd.h>
 
 #ifndef CLONE_NEWPID
@@ -1306,12 +1308,18 @@ part_native_signal(void)
 static volatile int sStormStop;
 
 
+/*!	Writes its TID, then sleeps on a futex until the storm ends: no CPU
+	while it waits (each of 3000 threads polling every 20 ms kept one CPU
+	busy, and the last threads made waited seconds to run once)
+*/
 static void*
 storm_thread(void* cookie)
 {
 	*(pid_t*)cookie = (pid_t)syscall(SYS_gettid);
-	while (!sStormStop)
-		sleep_ms(20);
+	while (!sStormStop) {
+		syscall(SYS_futex, (int*)&sStormStop, FUTEX_WAIT_PRIVATE, 0, NULL,
+			NULL, 0);
+	}
 	return NULL;
 }
 
@@ -1363,6 +1371,8 @@ storm_inside(void* cookie)
 	}
 	long named = storm_ms();
 	sStormStop = 1;
+	syscall(SYS_futex, (int*)&sStormStop, FUTEX_WAKE_PRIVATE, INT_MAX, NULL,
+		NULL, 0);
 	for (int i = 0; i < count; i++)
 		pthread_join(threads[i], NULL);
 	long joined = storm_ms();
