@@ -182,19 +182,26 @@ run_flatpak_checks()
 
 	// Flathub from the pinned file (no network needed to add it)
 	int first = -1, second = -1;
-	run(BString(kManager) << " add-flathub /opt/renguin-data/flatpak/"
-		"flathub.flatpakrepo 2>&1", &first);
+	BString added = run(BString(kManager) << " add-flathub /opt/renguin-data/"
+		"flatpak/flathub.flatpakrepo 2>&1", &first);
+	added.ReplaceAll("\n", "; ");
 	run(BString(kManager) << " add-flathub /opt/renguin-data/flatpak/"
 		"flathub.flatpakrepo 2>&1", &second);
 	BString remotes = run(BString(kLinux) << "flatpak --user remotes "
 		"--columns=name,url' 2>&1", NULL);
 	BString remotesShown(remotes);
 	remotesShown.ReplaceAll("\n", "; ");
+	// Flathub's signing key imported (gpg through gpgme: R5 PR B)
+	BString keys = run(BString(kLinux) << "ostree --repo=$HOME/.local/share/"
+		"flatpak/repo remote gpg-list-keys flathub' 2>&1", NULL);
+	bool keyed = keys.FindFirst("flathub@flathub.org") >= 0;
 	report("flatpak_flathub", first == 0 && second == 0
 			&& remotes.FindFirst("flathub") >= 0
-			&& remotes.FindFirst("https://dl.flathub.org/repo/") >= 0,
-		"add %d, again %d; remotes: %s", first, second,
-		remotesShown.String());
+			&& remotes.FindFirst("https://dl.flathub.org/repo/") >= 0
+			&& keyed,
+		"add %d [%s], again %d; remotes: %s; signing key %s", first,
+		added.String(), second, remotesShown.String(),
+		keyed ? "imported" : "missing");
 
 	// what the test made goes
 	run(BString(kLinux) << "flatpak --user uninstall --all -y; "

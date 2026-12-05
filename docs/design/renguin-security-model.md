@@ -930,7 +930,9 @@ off).
   (below), and the Manager marks such a right "not confined".
 - **Flathub.** The Manager adds Flathub from its `.flatpakrepo` file (pinned by SHA-256 in the
   harness's layer; from `dl.flathub.org` otherwise), with Flathub's GPG key, which the file carries.
-  Apps are verified by flatpak and ostree as on Linux. Renga adds no trust of its own.
+  Apps are verified by flatpak and ostree as on Linux, through gpgme and GnuPG 2.4 (gpg,
+  gpgconf, keyboxd, gpg-agent; pinned with the layer). Without them the key could not be imported
+  and nothing from Flathub would verify. Renga adds no trust of its own.
 - **The Manager's Flatpak tab.** It shows an app's permissions as flatpak reports them, and states
   whether they are enforced: they are only when both "flatpak" and "flatpak_sandbox" are on.
   Rights that reach Renga's own servers are marked "not confined" until those servers have had

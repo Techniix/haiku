@@ -3,9 +3,11 @@
 # the shared libraries they load, as "apk add flatpak" brings them, and
 # bubblewrap (R5: the sandbox; the "linux" command puts Renga's shim in its
 # place only with the setting "flatpak_sandbox" off), except the other helper
-# programs Flatpak only starts (fuse3; the gpg, gpg-agent and gpgsm programs
-# gpgme runs; desktop-file-utils, gtk-update-icon-cache and shared-mime-info
-# for the install triggers). R5 PR B: xdg-dbus-proxy, which Flatpak puts
+# programs Flatpak only starts (fuse3; gpgsm, dirmngr and pinentry;
+# desktop-file-utils, gtk-update-icon-cache and shared-mime-info for the
+# install triggers). R5 PR B: gpg, gpgconf (how gpgme finds it), keyboxd
+# (GnuPG 2.4's key store) and gpg-agent with their libraries, which import
+# and check a remote's signing key (Flathub's); xdg-dbus-proxy, which Flatpak puts
 # between a program and the session bus, and dbus (dbus-daemon, dbus-send and
 # dbus-test-tool for the tests' session bus) with dbus-libs. busybox-static is
 # not installed into the root: it is the test runtime's shell
@@ -61,3 +63,11 @@ main dbus-1.16.2-r2.apk 37edd2a31bf599bda68cf223e8f2353b1713dbf5f770fc39399d654a
 main dbus-libs-1.16.2-r2.apk 105f6ba17454c587ca9345f9deb348012d1950588a22da42120c954d396c99b6
 community xdg-dbus-proxy-0.1.9-r0.apk 6cb89ffec2f8ec428706ba95b4a5477c683271af44aac9da4ad41fb4d1919d4a
 main busybox-static-1.37.0-r31.apk b0d6cfc585d7fdd12df359cc5d38d5e45894e9e9e78c4059eb41577d022ec734
+main gpg-2.4.9-r1.apk 1e89d877891d8ae01e68abde2144a2749395bce143a1ed4a6a3f569d4f9df758
+main gnupg-gpgconf-2.4.9-r1.apk bb4bc4670567fe9880deac2ed0984a317f65ba8650c0c8deaa6494f2100bca9f
+main gnupg-keyboxd-2.4.9-r1.apk 0308bd31e5776b0881908e6bc84ac010bbd8d18da29ccf737e90c1b4dee9a2bd
+main gpg-agent-2.4.9-r1.apk 9e15e6d5edf60f44ac2079e3e9a1f3c5468fec6319311c6e39de32f6728883ec
+main libgcrypt-1.12.2-r0.apk e7dd4be813331a5a42d433b2e2a0ce6ebf4e1f0752ce2bdf7e81a38f88a6517d
+main npth-1.8-r0.apk d92e7427c7e054467162218eee78589d94407bf34faf82aaf8f60dd3bd321521
+main sqlite-libs-3.53.4-r0.apk a8a216e53d22faa3f04d2e3650c1991af66f8d0b42fadff5afcdb9afb60b19e5
+main libksba-1.7.0-r0.apk 6604a6fb30ae9e19ebb2ba50e34603a9726cf88eb705b7f19cd7780e83abb738
