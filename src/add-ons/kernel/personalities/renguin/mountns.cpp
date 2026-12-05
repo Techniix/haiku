@@ -1231,12 +1231,13 @@ renguin_ns_cwd_vnode(struct vnode** _vnode, uint32* _mountFlags)
 
 
 status_t
-renguin_ns_set_cwd(int fd, uint32 mountFlags)
+renguin_ns_set_cwd(int fd, uint32 mountFlags, bool kernel)
 {
 	renguin_team* data = renguin_current_team();
 	team_id team = thread_get_current_thread()->team->id;
 	MutexLocker locker(data != NULL ? &data->lock : NULL);
-	status_t status = _user_setcwd(fd, NULL);
+	status_t status = kernel ? vfs_setcwd_kernel_fd(fd)
+		: _user_setcwd(fd, NULL);
 	if (status != B_OK)
 		return status;
 	dev_t device;
@@ -1486,6 +1487,7 @@ struct walk_context {
 	uint32			flags;
 	int				links;
 	bool			confined;	// a namespace's table (not the first's view)
+	char*			fd_path;	// walk_buffers::fd_path (set by walk())
 };
 
 // R3b: walk_dotdot() stopped at a mount point on a /proc path (in
@@ -1937,6 +1939,10 @@ struct walk_buffers {
 	char	scratch[B_PATH_NAME_LENGTH * 2];
 	char	proc[B_PATH_NAME_LENGTH];
 	char	path[B_PATH_NAME_LENGTH];		// the namespace path so far
+	char	fd_path[B_PATH_NAME_LENGTH];
+		// PR #108 review, third round: the recorded namespace path of the
+		// descriptor a /proc/self/fd/<n> link just followed led to, from
+		// the same lookup as its object (proc_object()); "": none
 };
 
 
@@ -1964,8 +1970,8 @@ path_pop(char* path)
 
 
 static status_t proc_object(ns_table* table, const char* procPath,
-	struct vnode** _vnode, uint32* _flags, int32* _index);
-static int32 ns_fd_mount(int fd);
+	struct vnode** _vnode, uint32* _flags, int32* _index, char* fdPath,
+	size_t fdPathSize);
 static int32 find_mount(const ns_table* table, int32 id);
 
 
@@ -1985,7 +1991,7 @@ follow_proc_link(walk_context& context, walk_pos& pos, const char* procPath,
 	uint32 objectFlags;
 	int32 index;
 	status_t status = proc_object(context.table, procPath, &object,
-		&objectFlags, &index);
+		&objectFlags, &index, context.fd_path, B_PATH_NAME_LENGTH);
 	if (status != B_OK)
 		return status;
 	if ((context.flags & RENGUIN_NS_NO_MAGICLINKS) != 0
@@ -2030,6 +2036,8 @@ walk(walk_context& context, walk_pos pos, const char* path,
 	const uint32 flags = context.flags;
 	char* pending = buffers->pending;
 	char* nsPath = buffers->path;
+	context.fd_path = buffers->fd_path;
+	buffers->fd_path[0] = '\0';
 	char* procPath = buffers->proc;
 		// the caller's: "" or a /proc directory the walk starts in
 	bool inPts = false;
@@ -2195,7 +2203,6 @@ walk(walk_context& context, walk_pos pos, const char* path,
 				}
 				if (status != B_OK)
 					break;
-				const int linkFd = renguin_proc_fd_of(procPath);
 				procPath[0] = '\0';
 				pos_put(dir);
 				struct stat linkStat;
@@ -2204,10 +2211,12 @@ walk(walk_context& context, walk_pos pos, const char* path,
 					// R5: a file through fd/<n>: the path its O_PATH open()
 					// resolved (a file has no ".." to name it by), and its
 					// name, for a bind's root inside its volume
-					if (linkFd < 0 || !renguin_ns_fd_path(linkFd, nsPath,
-							B_PATH_NAME_LENGTH)) {
+					// (PR #108 review, third round: from the lookup that
+					// gave the object, follow_proc_link()'s)
+					if (buffers->fd_path[0] != '\0')
+						strlcpy(nsPath, buffers->fd_path, B_PATH_NAME_LENGTH);
+					else
 						strcpy(nsPath, "(unreachable)");
-					}
 					const char* slash = strrchr(nsPath, '/');
 					strlcpy(result->name, slash != NULL ? slash + 1 : nsPath,
 						sizeof(result->name));
@@ -2710,13 +2719,20 @@ proc_links(const char* procPath, bool follow, bool* _plain, bool* _magic)
 */
 static status_t
 proc_object(ns_table* table, const char* procPath, struct vnode** _vnode,
-	uint32* _flags, int32* _index)
+	uint32* _flags, int32* _index, char* fdPath, size_t fdPathSize)
 {
 	struct vnode* object;
 	uint32 flags;
 	bool exact;
+	int32 recorded = -1;
+	char recordedPath[B_PATH_NAME_LENGTH];
+	recordedPath[0] = '\0';
+	if (fdPath != NULL && fdPathSize > 0)
+		fdPath[0] = '\0';
+	// PR #108 review, third round: the object, its flags, and its record
+	// (mount and path) from one lookup of the descriptor
 	status_t status = renguin_proc_link_vnode(procPath, &object, &flags,
-		&exact);
+		&exact, &recorded, recordedPath, sizeof(recordedPath));
 	if (status != B_OK)
 		return status;
 	int32 index = -1;
@@ -2730,8 +2746,6 @@ proc_object(ns_table* table, const char* procPath, struct vnode** _vnode,
 		// file description (renguin_install_kernel_fd_marked()). Its flags come
 		// from the descriptor (exact), and bind_mount() keeps, and locks,
 		// any restrictive flag the source has beyond its mount's.
-		int fd = renguin_proc_fd_of(procPath);
-		int32 recorded = fd >= 0 ? ns_fd_mount(fd) : -1;
 		if (recorded >= 0)
 			index = find_mount(table, recorded);
 		// PR #108 review, finding 3: no record (opened before the
@@ -2742,6 +2756,8 @@ proc_object(ns_table* table, const char* procPath, struct vnode** _vnode,
 		flags |= index >= 0 ? public_flags(table->mounts[index].flags)
 			: UNDER_NO_MOUNT_FLAGS;
 	}
+	if (fdPath != NULL && fdPathSize > 0)
+		strlcpy(fdPath, recordedPath, fdPathSize);
 	*_vnode = object;
 	*_flags = flags;
 	*_index = index;
@@ -2755,8 +2771,10 @@ proc_object(ns_table* table, const char* procPath, struct vnode** _vnode,
 */
 static status_t
 proc_result(renguin_mntns* ns, ns_table* table, uint32 flags,
-	renguin_ns_path* result)
+	renguin_ns_path* result, char* fdPath = NULL, size_t fdPathSize = 0)
 {
+	if (fdPath != NULL && fdPathSize > 0)
+		fdPath[0] = '\0';
 	const bool follow = (flags & RENGUIN_NS_FOLLOW) != 0;
 	bool plain, magic;
 	proc_links(result->proc_path, follow, &plain, &magic);
@@ -2787,7 +2805,7 @@ proc_result(renguin_mntns* ns, ns_table* table, uint32 flags,
 	uint32 objectFlags;
 	int32 index;
 	status_t status = proc_object(table, result->proc_path, &object,
-		&objectFlags, &index);
+		&objectFlags, &index, fdPath, fdPathSize);
 	if (status == B_BAD_TYPE)
 		return B_OK;		// not one of them: procfs answers
 	if (status != B_OK)
@@ -2812,7 +2830,7 @@ renguin_ns_proc_object(const char* procPath, struct vnode** _vnode,
 	ns_table* table = get_table(ns);
 	int32 index;
 	status_t status = proc_object(table, procPath, _vnode, _mountFlags,
-		&index);
+		&index, NULL, 0);
 	table_put(table);
 	return status;
 }
@@ -2916,8 +2934,10 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 		strlcpy(buffers->path, procBase, sizeof(buffers->path));
 		status = walk(context, start, path, result, buffers);
 		pos_put(context.root);
-		if (status == B_OK && result->in_proc)
-			status = proc_result(ns, table, flags, result);
+		if (status == B_OK && result->in_proc) {
+			status = proc_result(ns, table, flags, result, buffers->fd_path,
+				sizeof(buffers->fd_path));
+		}
 		if (status != B_OK)
 			renguin_ns_path_put(result);
 		return status;
@@ -2927,11 +2947,17 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 		if (dirfd == LX_AT_FDCWD)
 			status = renguin_ns_cwd_vnode(&startVnode, &startFlags);
 		else {
-			status = vfs_get_vnode_from_fd(dirfd, false, &startVnode);
+			// PR #108 review, third round: the directory and its flags
+			// from one lookup of the number
+			int pinned = renguin_pin_fd(dirfd);
+			status = pinned >= 0 ? vfs_get_vnode_from_fd(pinned, true,
+				&startVnode) : pinned;
 			if (status == B_FILE_ERROR || status == B_BAD_VALUE)
 				status = EBADF;
 			if (status == B_OK)
-				startFlags = renguin_fd_mount_flags(dirfd);
+				startFlags = renguin_fd_mount_flags(pinned, true);
+			if (pinned >= 0)
+				_kern_close(pinned);
 		}
 		if (status != B_OK) {
 			pos_put(context.root);
@@ -2989,7 +3015,8 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 	if (status == B_OK && result->in_proc) {
 		char linkPath[RENGUIN_PROC_PATH_MAX];
 		strlcpy(linkPath, result->proc_path, sizeof(linkPath));
-		status = proc_result(ns, table, flags, result);
+		status = proc_result(ns, table, flags, result, buffers->fd_path,
+			sizeof(buffers->fd_path));
 		if (status == B_OK && (flags & RENGUIN_NS_PATH) != 0) {
 			// R5: a magic link followed: the path is its object's (a new
 			// mount through /proc/self/fd/<n> shows in mountinfo where its
@@ -3002,12 +3029,15 @@ lookup_in(renguin_mntns* ns, int dirfd, const char* path, uint32 flags,
 				}
 			} else if (result->vnode != NULL
 				&& node_stat(result->vnode, &st) == B_OK) {
-				int fd = renguin_proc_fd_of(linkPath);
 				if (S_ISDIR(st.st_mode)) {
 					renguin_ns_vnode_path(result->vnode, buffers->path,
 						sizeof(buffers->path));
-				} else if (fd < 0 || !renguin_ns_fd_path(fd, buffers->path,
-						sizeof(buffers->path))) {
+				} else if (buffers->fd_path[0] != '\0') {
+					// (PR #108 review, third round: from proc_result()'s
+					// lookup of the descriptor)
+					strlcpy(buffers->path, buffers->fd_path,
+						sizeof(buffers->path));
+				} else {
 					// no name known (fail closed: an unreachable name)
 					strlcpy(buffers->path, "(unreachable)",
 						sizeof(buffers->path));
@@ -3184,9 +3214,9 @@ note_descriptor(file_descriptor* descriptor, const char* path, int32 mountID)
 
 
 bool
-renguin_ns_fd_path(int fd, char* buffer, size_t size)
+renguin_ns_fd_path(int fd, char* buffer, size_t size, bool kernel)
 {
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	file_descriptor* descriptor = get_fd(get_current_io_context(kernel), fd);
 	if (descriptor == NULL)
 		return false;
 	const fd_record* record = (const fd_record*)atomic_pointer_get(
@@ -3200,10 +3230,10 @@ renguin_ns_fd_path(int fd, char* buffer, size_t size)
 
 
 //! The mount the namespace's open() of \a fd resolved through (-1: none)
-static int32
-ns_fd_mount(int fd)
+int32
+renguin_ns_fd_mount(int fd, bool kernel)
 {
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	file_descriptor* descriptor = get_fd(get_current_io_context(kernel), fd);
 	if (descriptor == NULL)
 		return -1;
 	const fd_record* record = (const fd_record*)atomic_pointer_get(
@@ -3214,10 +3244,21 @@ ns_fd_mount(int fd)
 }
 
 
-uint32
-renguin_fd_mount_flags(int fd)
+int
+renguin_pin_fd(int fd)
 {
-	file_descriptor* descriptor = get_fd(get_current_io_context(false), fd);
+	int kernelFD = dup_foreign_fd(thread_get_current_thread()->team->id, fd,
+		true);
+	return kernelFD >= 0 ? kernelFD
+		: kernelFD == B_FILE_ERROR || kernelFD == B_BAD_VALUE ? EBADF
+		: kernelFD;
+}
+
+
+uint32
+renguin_fd_mount_flags(int fd, bool kernel)
+{
+	file_descriptor* descriptor = get_fd(get_current_io_context(kernel), fd);
 	if (descriptor == NULL)
 		return 0;
 	int32 mode = descriptor->open_mode;
@@ -4895,11 +4936,13 @@ renguin_sys_pivot_root(uint64 userNewRoot, uint64 userPutOld)
 	uint32 cwdFlags;
 	if (renguin_ns_cwd_vnode(&cwd, &cwdFlags) == B_OK) {
 		if (same_node(cwd, root.vnode)) {
+			// (a kernel descriptor: PR #108 review, third round)
 			int fd = vfs_open_vnode_any(newRoot.vnode, O_RDONLY | O_CLOEXEC,
-				false);
+				true);
 			if (fd >= 0) {
-				renguin_ns_set_cwd(fd, newRoot.flags | RENGUIN_MNT_KNOWN);
-				_user_close(fd);
+				renguin_ns_set_cwd(fd, newRoot.flags | RENGUIN_MNT_KNOWN,
+					true);
+				_kern_close(fd);
 			}
 		}
 		vfs_put_vnode(cwd);
@@ -5144,12 +5187,13 @@ renguin_mntns_join(renguin_mntns* ns)
 	int32 index = root_index(table);
 	if (index >= 0 && table->mounts[index].root != NULL
 		&& table->mounts[index].root_is_dir) {
+		// (a kernel descriptor: PR #108 review, third round)
 		int fd = vfs_open_vnode_any(table->mounts[index].root, O_RDONLY,
-			false);
+			true);
 		if (fd >= 0) {
 			renguin_ns_set_cwd(fd, mount_file_flags(table->mounts[index])
-				| RENGUIN_MNT_KNOWN);
-			_user_close(fd);
+				| RENGUIN_MNT_KNOWN, true);
+			_kern_close(fd);
 		}
 	}
 	table_put(table);

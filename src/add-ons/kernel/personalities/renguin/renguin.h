@@ -811,7 +811,13 @@ int			renguin_ns_dir_fd(const struct renguin_ns_path* result);
 	// a kernel descriptor of result->dir (close it with _kern_close())
 int			renguin_ns_node_fd(struct vnode* vnode);
 	// a kernel descriptor of a file or directory (read-only)
-uint32		renguin_fd_mount_flags(int fd);
+uint32		renguin_fd_mount_flags(int fd, bool kernel = false);
+int			renguin_pin_fd(int fd);
+	// PR #108 review, third round: a kernel descriptor of the calling
+	// team's \a fd's open file description, from one lookup of the number
+	// (a sibling thread can give it to another description at any time):
+	// read its marks and act on it, never on the number again; close it
+	// with _kern_close()
 int			renguin_install_kernel_fd_marked(int kernelFD, bool closeOnExec,
 				uint32 mountFlags, bool record, const char* path,
 				int32 mountID);
@@ -988,12 +994,17 @@ status_t	renguin_ns_proc_object(const char* procPath, struct vnode** _vnode,
 status_t	renguin_ns_cwd_vnode(struct vnode** _vnode, uint32* _mountFlags);
 	// the working directory, with the flags of the mount it was entered
 	// through (0 when not known)
-status_t	renguin_ns_set_cwd(int fd, uint32 mountFlags);
+status_t	renguin_ns_set_cwd(int fd, uint32 mountFlags,
+				bool kernel = false);
 	// chdir() and fchdir(): the working directory becomes \a fd's
 	// directory (_user_setcwd()), with \a mountFlags recorded beside it
 int64		renguin_ns_getcwd(char* buffer, size_t size);
 	// getcwd() inside a namespace: the length with the NUL, or -errno
-bool		renguin_ns_fd_path(int fd, char* buffer, size_t size);
+bool		renguin_ns_fd_path(int fd, char* buffer, size_t size,
+				bool kernel = false);
+int32		renguin_ns_fd_mount(int fd, bool kernel = false);
+	// the mount (-1: none) and namespace path (O_PATH) the namespace's
+	// open() of \a fd recorded
 int			renguin_proc_fd_of(const char* procPath);
 void		renguin_netns_ports_purge(uint32 namespaceInode);
 bool		renguin_proc_fd_generated(const char* procPath, char* generated,
@@ -1362,11 +1373,16 @@ bool		renguin_proc_dir_path(int fd, char* path, size_t size);
 	// R3a: the /proc path of an open /proc directory of the calling team
 bool		renguin_proc_is_dir_fd(int fd);
 status_t	renguin_proc_link_vnode(const char* procPath,
-				struct vnode** _vnode, uint32* _mountFlags, bool* _exact);
+				struct vnode** _vnode, uint32* _mountFlags, bool* _exact,
+				int32* _recordedMount = NULL, char* recordedPath = NULL,
+				size_t recordedPathSize = 0);
 	// R3a: the object /proc/<pid>/exe, cwd or root leads to, by vnode
 	// (B_BAD_TYPE: procPath is not one of them), with mount flags: the
 	// object's own when *_exact (exe), else what to add to those of the
-	// mount the table finds it in (the working directory's)
+	// mount the table finds it in (the working directory's). For
+	// /proc/self/fd/<n>, the mount and namespace path its open() recorded
+	// (-1, "": none), all from one lookup of the descriptor
+	// (renguin_pin_fd())
 bool		renguin_proc_dirfd_refused(int dirfd);
 	// (file.cpp) true if dirfd is a /proc directory: the *at() calls that
 	// create or change things refuse it with EACCES

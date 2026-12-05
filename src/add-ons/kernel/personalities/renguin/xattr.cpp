@@ -102,13 +102,15 @@ new_attribute_type(const char* name)
 
 struct xattr_call {
 	renguin_scratch	scratch;
-	int				fd;			// the file's descriptor, or -1
+	int				fd;			// a kernel descriptor of the file (PR #108
+								// review, third round: never the team's
+								// number, which a sibling thread can give
+								// to another file), or -1
 	uint64			path;		// user copy of the host path, or 0
 	int				traverse;	// 0 or O_NOTRAVERSE
 	char			name[B_ATTR_NAME_LENGTH];
 	uint64			userName;	// user copy of name
-	int				owned;		// R3a: a descriptor of the node the walk
-								// found inside a namespace (closed here)
+	int				owned;		// the kernel descriptor in fd (closed here)
 	bool			no_node;	// R3a: a link or special file there: no
 								// attributes of its own
 
@@ -116,7 +118,7 @@ struct xattr_call {
 	~xattr_call()
 	{
 		if (owned >= 0)
-			_user_close(owned);
+			_kern_close(owned);
 	}
 };
 
@@ -133,10 +135,14 @@ prepare_target(xattr_call& call, xattr_target target, uint64 file,
 	call.path = 0;
 	call.traverse = target == XATTR_LINK ? O_NOTRAVERSE : 0;
 	if (target == XATTR_FD) {
-		call.fd = (int)file;
+		// the file and its mount's flags from one lookup of the number
+		call.owned = renguin_pin_fd((int)file);
+		if (call.owned < 0)
+			return renguin_encode(call.owned);
+		call.fd = call.owned;
 		// R3a: a descriptor opened through a read-only mount
-		if (write && (renguin_fd_mount_flags(call.fd) & RENGUIN_MNT_RDONLY)
-				!= 0) {
+		if (write && (renguin_fd_mount_flags(call.fd, true)
+				& RENGUIN_MNT_RDONLY) != 0) {
 			return -LX_EROFS;
 		}
 		return 0;
@@ -161,7 +167,7 @@ prepare_target(xattr_call& call, xattr_target target, uint64 file,
 			call.no_node = true;
 		else {
 			call.owned = vfs_open_vnode_any(found.vnode,
-				O_RDONLY | O_CLOEXEC, false);
+				O_RDONLY | O_CLOEXEC, true);
 			if (call.owned < 0)
 				result = renguin_encode(call.owned);
 			call.fd = call.owned;
@@ -218,7 +224,15 @@ missing_error(xattr_call& call, status_t status)
 static int
 open_attribute(xattr_call& call, uint32 type, int openMode)
 {
-	return _user_open_attr(call.fd, (const char*)(addr_t)call.path,
+	if (call.fd >= 0) {
+		// opened on the kernel descriptor of the file, then given to the
+		// team (its later number gives no rights it did not have)
+		int attribute = _kern_open_attr(call.fd, NULL, call.name, type,
+			openMode | call.traverse);
+		return attribute >= 0 ? renguin_install_kernel_fd(attribute, true)
+			: attribute;
+	}
+	return _user_open_attr(-1, (const char*)(addr_t)call.path,
 		(const char*)(addr_t)call.userName, type, openMode | call.traverse);
 }
 
@@ -369,7 +383,8 @@ renguin_sys_removexattr(xattr_target target, uint64 file, uint64 userName)
 			return renguin_encode(fd);
 		opened = true;
 	}
-	status_t status = _user_remove_attr(fd, (const char*)(addr_t)call.userName);
+	status_t status = call.fd >= 0 ? _kern_remove_attr(call.fd, call.name)
+		: _user_remove_attr(fd, (const char*)(addr_t)call.userName);
 	if (opened)
 		_user_close(fd);
 	if (status == B_ENTRY_NOT_FOUND)
@@ -391,8 +406,15 @@ renguin_sys_listxattr(xattr_target target, uint64 file, uint64 list,
 	if (call.no_node)
 		return 0;		// R3a: a link or special file
 
-	int directory = _user_open_attr_dir(call.fd,
-		(const char*)(addr_t)call.path, call.traverse == 0);
+	int directory;
+	if (call.fd >= 0) {
+		directory = _kern_open_attr_dir(call.fd, NULL, true);
+		if (directory >= 0)
+			directory = renguin_install_kernel_fd(directory, true);
+	} else {
+		directory = _user_open_attr_dir(-1, (const char*)(addr_t)call.path,
+			call.traverse == 0);
+	}
 	if (directory < 0)
 		return renguin_encode(directory);
 

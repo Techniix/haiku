@@ -9919,18 +9919,6 @@ vfs_reopen_fd(int fd, int openMode, bool kernel)
 }
 
 
-/*!	vfs_reopen_fd() of the calling team's \a fd, the new descriptor in the
-	kernel's table: a personality marks it before it publishes it in the
-	team's (Renguin, PR #108 review: a number in the team's table can be
-	given to another open by a sibling thread at any time).
-*/
-int
-vfs_reopen_fd_kernel(int fd, int openMode)
-{
-	return reopen_fd(fd, openMode, false, true);
-}
-
-
 //	#pragma mark - Renga: Renguin's mount namespaces (batch 17, R3a)
 
 
@@ -10131,6 +10119,37 @@ vfs_set_root_vnode(struct vnode* vnode)
 	context->root = vnode;
 	rw_lock_write_unlock(&sIOContextRootLock);
 	put_vnode(oldRoot);
+	return B_OK;
+}
+
+
+/*!	Renga (PR #108 review, third round): set_cwd() of the kernel's
+	descriptor \a kernelFD (one a personality took from the team's table
+	with a single lookup, dup_foreign_fd()) for the calling team: the same
+	checks (a directory, search permission), the team's I/O context.
+*/
+status_t
+vfs_setcwd_kernel_fd(int kernelFD)
+{
+	VnodePutter vnode;
+	status_t status = fd_and_path_to_vnode(kernelFD, NULL, true, vnode, NULL,
+		true);
+	if (status != B_OK)
+		return status;
+	if (!S_ISDIR(vnode->Type()))
+		return B_NOT_A_DIRECTORY;
+	if (HAS_FS_CALL(vnode, access)) {
+		status = FS_CALL(vnode.Get(), access, X_OK);
+		if (status != B_OK)
+			return status;
+	}
+	struct io_context* context = get_current_io_context(false);
+	rw_lock_write_lock(&context->lock);
+	struct vnode* oldDirectory = context->cwd;
+	context->cwd = vnode.Detach();
+	rw_lock_write_unlock(&context->lock);
+	if (oldDirectory != NULL)
+		put_vnode(oldDirectory);
 	return B_OK;
 }
 

@@ -919,13 +919,16 @@ renguin_sys_chdir(uint64 path)
 		status = vfs_access_vnode(found.vnode, X_OK);
 		if (status != B_OK)
 			return renguin_encode(status);
-		int fd = vfs_open_vnode_any(found.vnode, O_RDONLY | O_CLOEXEC, false);
+		// PR #108 review, third round: a kernel descriptor (a number in the
+		// team's table can be given to another description in between)
+		int fd = vfs_open_vnode_any(found.vnode, O_RDONLY | O_CLOEXEC, true);
 		if (fd < 0)
 			return renguin_encode(fd);
 		// security review of R3a: the mount it was entered through goes
 		// with it, as Linux's fs->pwd.mnt
-		status = renguin_ns_set_cwd(fd, found.flags | RENGUIN_MNT_KNOWN);
-		_user_close(fd);
+		status = renguin_ns_set_cwd(fd, found.flags | RENGUIN_MNT_KNOWN,
+			true);
+		_kern_close(fd);
 		if (status == B_OK)
 			renguin_fs_share_changed();
 		return renguin_encode(status);
@@ -950,8 +953,15 @@ renguin_sys_fchdir(int fd)
 {
 	status_t status;
 	if (renguin_ns_active()) {
-		// the descriptor's mount goes with it (security review of R3a)
-		status = renguin_ns_set_cwd(fd, renguin_fd_mount_flags(fd));
+		// the descriptor's mount goes with it (security review of R3a); the
+		// directory and its flags from one lookup of the number (PR #108
+		// review, third round)
+		int pinned = renguin_pin_fd(fd);
+		if (pinned < 0)
+			return renguin_encode(pinned);
+		status = renguin_ns_set_cwd(pinned,
+			renguin_fd_mount_flags(pinned, true), true);
+		_kern_close(pinned);
 	} else
 		status = _user_setcwd(fd, NULL);
 	// R6: a clone(CLONE_FS) relative sees it too (fsshare.cpp)

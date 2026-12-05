@@ -2797,10 +2797,15 @@ leads_out(const proc_node& node)
 */
 status_t
 renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode,
-	uint32* _mountFlags, bool* _exact)
+	uint32* _mountFlags, bool* _exact, int32* _recordedMount,
+	char* recordedPath, size_t recordedPathSize)
 {
 	*_mountFlags = 0;
 	*_exact = false;
+	if (_recordedMount != NULL)
+		*_recordedMount = -1;
+	if (recordedPath != NULL && recordedPathSize > 0)
+		recordedPath[0] = '\0';
 	proc_node node;
 	if (!lookup(procPath, false, &node))
 		return B_BAD_TYPE;
@@ -2818,17 +2823,40 @@ renguin_proc_link_vnode(const char* procPath, struct vnode** _vnode,
 		char generated[kMaxProcPath];
 		if (proc_dir_for_fd(node.fd, generated, sizeof(generated)))
 			return B_BAD_TYPE;
-		struct vnode* vnode;
-		if (vfs_get_vnode_from_path_fd(node.fd, false, &vnode) != B_OK)
+		// PR #108 review, third round: the vnode, the flags and the record
+		// all of one open file description (a sibling thread can dup2()
+		// another onto the number between two lookups of it)
+		int pinned = renguin_pin_fd(node.fd);
+		if (pinned < 0)
 			return B_BAD_TYPE;
+		file_descriptor* descriptor = get_fd(get_current_io_context(true),
+			pinned);
+		bool ours = descriptor != NULL && (descriptor->ops == &sDirOps
+			|| descriptor->ops == &sContentOps);
+		if (descriptor != NULL)
+			put_fd(descriptor);
+		struct vnode* vnode;
+		if (descriptor == NULL || ours
+			|| vfs_get_vnode_from_path_fd(pinned, true, &vnode) != B_OK) {
+			_kern_close(pinned);
+			return B_BAD_TYPE;
+		}
 		*_vnode = vnode;
 		// the flags of the mount it was opened through, when the
 		// namespace's walk opened it (renguin_install_kernel_fd_marked())
-		uint32 mountFlags = renguin_fd_mount_flags(node.fd);
+		uint32 mountFlags = renguin_fd_mount_flags(pinned, true);
 		if ((mountFlags & RENGUIN_MNT_KNOWN) != 0) {
 			*_mountFlags = mountFlags & ~(uint32)RENGUIN_MNT_KNOWN;
 			*_exact = true;
 		}
+		if (_recordedMount != NULL)
+			*_recordedMount = renguin_ns_fd_mount(pinned, true);
+		if (recordedPath != NULL && recordedPathSize > 0
+			&& !renguin_ns_fd_path(pinned, recordedPath, recordedPathSize,
+				true)) {
+			recordedPath[0] = '\0';
+		}
+		_kern_close(pinned);
 		return B_OK;
 	}
 	renguin_team* data = renguin_current_team();
@@ -3018,21 +3046,33 @@ renguin_proc_open(const char* procPath, uint64 flags)
 				return renguin_proc_open(reopen, flags);
 			}
 			int fd = ENXIO;
+			// PR #108 review, third round: the flags, the check and the
+			// reopen all of one open file description (a sibling thread
+			// can dup2() another onto the number between two lookups)
+			int pinned = renguin_pin_fd(node.fd);
+			if (pinned < 0)
+				return renguin_encode(pinned);
 			// R3a: the reopened file is still under the mount it was
 			// opened through: a read-only one refuses writing (Linux walks
 			// the magic link to the same mount), and the new descriptor
 			// keeps its flags
-			uint32 mountFlags = renguin_fd_mount_flags(node.fd);
+			uint32 mountFlags = renguin_fd_mount_flags(pinned, true);
 			if ((mountFlags & RENGUIN_MNT_RDONLY) != 0
 				&& (access != LX_O_RDONLY || (flags & LX_O_TRUNC) != 0)) {
 				struct stat st;
-				if (vfs_read_stat(node.fd, NULL, false, &st, false) == B_OK
+				if (vfs_read_stat(pinned, NULL, false, &st, true) == B_OK
 					&& (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)
 						|| S_ISLNK(st.st_mode))) {
+					_kern_close(pinned);
 					return -LX_EROFS;
 				}
 			}
-			if (!renguin_proc_is_dir_fd(node.fd)) {
+			file_descriptor* descriptor = get_fd(
+				get_current_io_context(true), pinned);
+			bool procDir = descriptor != NULL && descriptor->ops == &sDirOps;
+			if (descriptor != NULL)
+				put_fd(descriptor);
+			if (!procDir) {
 				int mode = (int)access
 					| (closeOnExec ? O_CLOEXEC : 0)
 					| ((flags & LX_O_TRUNC) != 0 ? O_TRUNC : 0)
@@ -3042,16 +3082,18 @@ renguin_proc_open(const char* procPath, uint64 flags)
 				// kernel one, marked before it is published in the team's
 				// table (a sibling thread could otherwise give its number to
 				// another open in between)
-				int kernelFD = vfs_reopen_fd_kernel(node.fd, mode);
+				int kernelFD = vfs_reopen_fd(pinned, mode, true);
 				fd = kernelFD >= 0 ? renguin_install_kernel_fd_marked(
 						kernelFD, closeOnExec, mountFlags, false, NULL, -1)
 					: kernelFD;
 			}
 			if (fd == ENXIO) {
-				fd = _user_dup(node.fd);
-				if (fd >= 0 && closeOnExec)
-					_user_fcntl(fd, F_SETFD, FD_CLOEXEC);
+				// a duplicate of the same description (no new rights)
+				fd = renguin_install_kernel_fd(pinned, closeOnExec);
+				pinned = -1;		// closed by renguin_install_kernel_fd()
 			}
+			if (pinned >= 0)
+				_kern_close(pinned);
 			return fd >= 0 ? fd : renguin_encode(fd);
 		}
 		if (leads_out(node) && renguin_ns_active()) {

@@ -902,7 +902,14 @@ off).
   team's table (second round of the review: marked by number afterwards, a sibling thread could
   close that number and `dup2()` another description onto it in between, and the bind of that one
   then used a read-write mount; `libc-mountns2 fdrace`). The same holds for a reopen through
-  `/proc/self/fd/<n>` and a devpts pty's registration. **Deviation:** the recorded path is the name
+  `/proc/self/fd/<n>` and a devpts pty's registration. The reading side is the same (third round):
+  every call that checks a descriptor's mount flags or record and then acts on the descriptor
+  takes it once into the kernel's table (`renguin_pin_fd()`) and does both on that one
+  description. This covers the reopen and the walk through `/proc/self/fd/<n>` (object, flags and
+  record together), the start directory of `openat()` and friends, `fchdir()`, `chdir()`, `fchmod()`
+  and the other metadata changes by descriptor, `mmap()`'s noexec check, extended attributes, and
+  the copy that stands in for a hard link. Before, a sibling thread's `dup2()` between two lookups
+  let a file of a read-only bind open for writing (`libc-mountns2 readrace`). **Deviation:** the recorded path is the name
   at the open; a rename afterwards is not followed (the mount and the vnode stay right).
 - **O_PATH.** Inside a namespace, `O_PATH` of a device, FIFO or socket is a descriptor that does not
   open it (Haiku's path-only descriptor, `vfs_open_vnode_path()`), as on Linux: opening `/dev/tty`
