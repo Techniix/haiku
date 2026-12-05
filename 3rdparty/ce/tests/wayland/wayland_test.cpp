@@ -1526,13 +1526,14 @@ runtime_private_test()
 	std::string bus = std::string(runtime != NULL ? runtime : "") + "/bus";
 	int pipeFDs[2];
 	int results[2] = { -1, -1 };
+	int childStatus = -1;
 	if (pipe(pipeFDs) == 0) {
 		pid_t child = fork();
 		if (child == 0) {
 			close(pipeFDs[0]);
 			int answers[2] = { 0, 0 };
 			if (setgid(1001) != 0 || setuid(1001) != 0) {
-				answers[0] = answers[1] = -2;
+				answers[0] = answers[1] = 1;		// not tried
 			} else {
 				const std::string* paths[2] = { &wayland, &bus };
 				for (int i = 0; i < 2; i++) {
@@ -1553,19 +1554,22 @@ runtime_private_test()
 		close(pipeFDs[1]);
 		if (child > 0) {
 			read(pipeFDs[0], results, sizeof(results));
-			waitpid(child, NULL, 0);
+			waitpid(child, &childStatus, 0);
 		}
 		close(pipeFDs[0]);
 	}
-	bool refused = results[0] > 0 && results[1] > 0;
+	// (Haiku's errno values are negative: EACCES is B_PERMISSION_DENIED)
+	bool refused = results[0] == EACCES && results[1] == EACCES;
 	report("runtime_private", own && refused,
 		"XDG_RUNTIME_DIR %s (want %s), mode %s; uid 1001 connecting: "
-		"wayland-0 %s, bus %s", runtime != NULL ? runtime : "(unset)",
+		"wayland-0 %s, bus %s (answers %d %d, child status %#x)",
+		runtime != NULL ? runtime : "(unset)",
 		expected.c_str(), modeText,
-		results[0] == 0 ? "connected" : results[0] > 0
-			? strerror(results[0]) : "not tried",
-		results[1] == 0 ? "connected" : results[1] > 0
-			? strerror(results[1]) : "not tried");
+		results[0] == 0 ? "connected" : results[0] == 1 || results[0] == -1
+			? "not tried" : strerror(results[0]),
+		results[1] == 0 ? "connected" : results[1] == 1 || results[1] == -1
+			? "not tried" : strerror(results[1]), results[0], results[1],
+		childStatus);
 }
 
 

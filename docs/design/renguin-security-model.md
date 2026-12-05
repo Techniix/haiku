@@ -952,8 +952,7 @@ off).
     startup files: Chromium's native messaging hosts, git's hooks and the `linux` login shell run
     what is written there), the cache and `xdg-data`, `host`, `host-root`, `host-os`, `host-etc`,
     `/boot`, Haiku's `/system` and `/packages` (Renguin's tree falls through to them), the real
-    buses and Wayland socket (`xdg-run`, `/tmp`, `/var/tmp` and `/var`; the Linux root's
-    `/var/tmp` links to the shared `/tmp`), `/run`, the Linux system's files, and anything else
+    buses and Wayland socket (`xdg-run`), the shared `/tmp`, `/var/tmp` and `/var`, `/run`, the Linux system's files, and anything else
     ("outside the safe folders").
   - The safe folders are found where Flatpak finds them: `~/.config/user-dirs.dirs`, read as GLib
     reads it (`$HOME` expanded, the quoted value), with the usual names as defaults. A safe folder
@@ -975,8 +974,12 @@ off).
     services through the proxy, and `org.freedesktop.Flatpak` (which starts programs on the host).
   - `shared=network` (one stack: the host's loopback, section 4.4), `devices=all`, and
     `devices=input` (no allowlist yet).
-  An app without the runtime-directory grants sees neither the real bus nor the Wayland socket
-  (`renguin.flatpak.runtime_hidden`). Moving them out of `/tmp` is a follow-up.
+  An app without the runtime-directory grant sees neither the real bus nor the Wayland socket
+  (`renguin.flatpak.runtime_hidden`). They are in the user's own runtime directory,
+  `/boot/system/var/run/user/<uid>`, mode 0700, not in the shared `/tmp`
+  (fix/xdg-runtime-private): a `/tmp` grant no longer reaches them, and another uid cannot connect
+  (`wayland.runtime_private`). The servers and the `linux` command make and check it with one
+  helper (`RuntimeDirectory.h`) and refuse one that is a link or someone else's.
 
   Switching "flatpak_sandbox" off asks first and turns the Settings tab's status line red. The tab
   runs flatpak as a separate program with its arguments, never through a shell.

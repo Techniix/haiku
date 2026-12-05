@@ -71,7 +71,7 @@ updates this file in the same commit.
 | Gamepads as Linux evdev devices (`/dev/input/event*`, FF rumble), virtual devices (`/dev/input/uinput`), raw HID for game controllers (`/dev/hidraw*`) | `<linux/input.h>`, `<linux/uinput.h>`, `<linux/hidraw.h>` (gnu) | (nothing extra) | Missing (BJoystick only, 360 pads read-only) | Available (not yet tried with real pads) |
 | `BGamepad`: standard layout, SDL mapping database, rumble, player number, battery, hot-plug | `<Gamepad.h>` | libdevice | Missing | Available |
 | Socket libwayland for ports (package `renga_wayland`: `libwayland-client-renga`, `libwayland-server-renga`, headers, `.pc` files) | `<wayland-client.h>` in `develop/headers/renga_wayland` | `pkg-config wayland-client-renga` | Missing | Available (x86_64) |
-| A Wayland compositor with a socket (`$XDG_RUNTIME_DIR/wayland-0`, `XDG_RUNTIME_DIR=/tmp/xdg-runtime`): xdg-shell, wl_shm (memfd), subsurfaces, viewporter, xdg-activation, text-input-v3, server-side decorations (KDE protocol), seat, one wl_output, clipboard both ways with the system clipboard | (Wayland protocol over the socket) | a socket-transport libwayland-client (Linux programs: their own) | HaikuPorts' in-process server only (no socket) | Available (x86_64; switch in Screen preferences, on by default) |
+| A Wayland compositor with a socket (`$XDG_RUNTIME_DIR/wayland-0`, `XDG_RUNTIME_DIR=/boot/system/var/run/user/<uid>`): xdg-shell, wl_shm (memfd), subsurfaces, viewporter, xdg-activation, text-input-v3, server-side decorations (KDE protocol), seat, one wl_output, clipboard both ways with the system clipboard | (Wayland protocol over the socket) | a socket-transport libwayland-client (Linux programs: their own) | HaikuPorts' in-process server only (no socket) | Available (x86_64; switch in Screen preferences, on by default) |
 
 All descriptors below are real file descriptors: they work with `select()`,
 `poll()` and `wait_for_objects()`, are inherited by `fork()`, and honour
@@ -1680,9 +1680,12 @@ connect: Linux programs under Renguin with their own libwayland-client,
 and native programs linked against a socket-transport libwayland-client.
 
 - Socket: `$XDG_RUNTIME_DIR/wayland-0`. `SetupEnvironment` sets
-  `XDG_RUNTIME_DIR=/tmp/xdg-runtime` (mode 0700); `WAYLAND_DISPLAY` is not
-  set (libwayland's default is `wayland-0`). Linux programs see the same
-  path: Renguin's Linux root has no `/tmp` of its own.
+  `XDG_RUNTIME_DIR=/boot/system/var/run/user/<uid>`, the user's own
+  directory, mode 0700 (until fix/xdg-runtime-private it was
+  `/tmp/xdg-runtime`, in the shared `/tmp`); `WAYLAND_DISPLAY` is not set
+  (libwayland's default is `wayland-0`). Linux programs get the same path
+  from the `linux` command. A port should take the directory from
+  `XDG_RUNTIME_DIR`, never a fixed path.
 - Globals: `wl_compositor`, `wl_subcompositor`, `wl_shm` (ARGB8888,
   XRGB8888; the pool's descriptor, a memfd for example, is mapped into an
   area and shown through a `BBitmap` without a copy), `wp_viewporter`,
@@ -1818,7 +1821,9 @@ and native programs linked against a socket-transport libwayland-client.
 
 Roadmap F-43 phase D (batch 3). `session_bus`, a system server started at
 login (`data/launch/user_session_bus`), is a D-Bus message bus on
-`unix:path=/tmp/xdg-runtime/bus`; `DBUS_SESSION_BUS_ADDRESS` is set for
+`unix:path=$XDG_RUNTIME_DIR/bus` (`/boot/system/var/run/user/<uid>/bus`;
+`/tmp/xdg-runtime/bus` before fix/xdg-runtime-private);
+`DBUS_SESSION_BUS_ADDRESS` is set for
 native programs (SetupEnvironment) and Linux programs (the `linux`
 command).
 

@@ -15,7 +15,8 @@
 	  HOME, TERM, USER and LOGNAME from Haiku (defaults when unset),
 	  LANG, LANGUAGE and the formatting LC_* from Haiku's Locale settings
 	  in the form Linux C libraries know (see linux_locale_environment()),
-	  XDG_RUNTIME_DIR=/tmp/xdg-runtime and WAYLAND_DISPLAY=wayland-0 (Renga's
+	  XDG_RUNTIME_DIR=/boot/system/var/run/user/<uid> (the user's own, 0700;
+	  fix/xdg-runtime-private) and WAYLAND_DISPLAY=wayland-0 (Renga's
 	  Wayland compositor), DBUS_SESSION_BUS_ADDRESS and (batch 12)
 	  DBUS_SYSTEM_BUS_ADDRESS (both Renga's session bus), SHELL.
 	The interactive shell shows that it is Linux: the Terminal window is
@@ -53,6 +54,7 @@
 #include <Locale.h>
 #include <LocaleRoster.h>
 #include <Message.h>
+#include <RuntimeDirectory.h>
 #include <String.h>
 
 
@@ -489,17 +491,26 @@ linux_environment(const std::string& shell)
 	linux_locale_environment(environment);
 	environment.push_back(std::string("USER=") + user);
 	environment.push_back(std::string("LOGNAME=") + user);
-	environment.push_back("XDG_RUNTIME_DIR=/tmp/xdg-runtime");
+	// fix/xdg-runtime-private: the user's own runtime directory,
+	// /boot/system/var/run/user/<uid>, 0700 (RuntimeDirectory.h), made if
+	// missing; not the shared /tmp. One that is a link or someone else's is
+	// refused by the servers, which then do not listen there.
+	char runtime[B_PATH_NAME_LENGTH];
+	if (make_runtime_directory(runtime, sizeof(runtime)) != B_OK) {
+		fprintf(stderr, "linux: %s is not a runtime directory of this "
+			"user's; the session bus and Wayland are not there\n", runtime);
+	}
+	environment.push_back(std::string("XDG_RUNTIME_DIR=") + runtime);
 	environment.push_back("WAYLAND_DISPLAY=wayland-0");
 	// Renga's session bus (session_bus): notifications, UPower, portals,
 	// Secret Service
-	environment.push_back(
-		"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/xdg-runtime/bus");
+	environment.push_back(std::string("DBUS_SESSION_BUS_ADDRESS=unix:path=")
+		+ runtime + "/bus");
 	// batch 12: and as the system bus. Renga has no other, and UPower, a
 	// system service on Linux, is on this one; without it programs looked
 	// for /run/dbus/system_bus_socket (Chromium logged it missing)
-	environment.push_back(
-		"DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/xdg-runtime/bus");
+	environment.push_back(std::string("DBUS_SYSTEM_BUS_ADDRESS=unix:path=")
+		+ runtime + "/bus");
 	environment.push_back("SHELL=" + shell);
 	// batch 11: HiDPI from Renga's font size (linux-apps theme writes the
 	// scale); what the user set in the environment wins

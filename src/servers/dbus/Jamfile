@@ -4,7 +4,7 @@ SubDir HAIKU_TOP src servers dbus ;
 # the notification, UPower, portal (settings, open URI) and Secret Service
 # services inside it, for Linux programs under Renguin and ported programs.
 
-UsePrivateHeaders device ;
+UsePrivateHeaders device shared ;
 
 Application session_bus :
 	main.cpp
