@@ -680,6 +680,9 @@ void		renguin_userns_enter_new(struct renguin_team* child, Team* team);
 	// capabilities and confinement flag
 uint32		renguin_userns_level(const struct renguin_team* data);
 uint32		renguin_uid_view(const struct renguin_team* data, uint32 hostID);
+uint32		renguin_kernel_id_view(const struct renguin_team* data, bool gid);
+				// fix/udev-chromium-root: the kernel's own credentials
+				// (Linux's GLOBAL_ROOT_UID/GID) as \a data sees them
 uint32		renguin_gid_view(const struct renguin_team* data, uint32 hostID);
 	// a host ID as the team sees it: the overflow ID 65534 when unmapped
 bool		renguin_uid_host(const struct renguin_team* data, uint32 linuxID,
