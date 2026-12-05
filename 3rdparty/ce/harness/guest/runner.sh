@@ -12,6 +12,59 @@
 exec >/dev/dprintf 2>&1
 
 echo "CE-HARNESS START $(uname -a)"
+# The host takes a kill by debug_server for the runner's crash only for
+# this team (a forked subshell has the same command line).
+echo "CE-INFO runner team $$"
+echo "$$" > "${CE_RUNNER_DONE:-/tmp/ce-runner-ended}.team"
+
+# The supervisor (supervise.sh) tells a crash of this runner from its end
+# by this file, written just before "CE-HARNESS END".
+runner_done=${CE_RUNNER_DONE:-/tmp/ce-runner-ended}
+
+# A canary in this shell's own memory (infra/runner-crash-report): 2 MiB of
+# a known pattern in a variable, compared with its checksum after every
+# test program and then rewritten with the next pattern (R, u, n, e, r in
+# turn), so that its heap pages, shared with the forked test programs,
+# take copy-on-write faults like the rest of the shell's heap. The expected
+# checksum comes from a separate pipeline, not from the shell's memory.
+# The runner's bash crashed with a corrupted heap (dispose_word, batch 17
+# Chromium runs). A changed canary says memory changed under the shell (a
+# kernel bug, such as a copy-on-write or page reclaim error); an intact one
+# says little: it is one variable, and a bad write elsewhere in the heap
+# misses it. Reported as the failed check harness.runner_canary.
+# selftest.py runs these functions on the host (between the two "canary"
+# marker lines).
+# canary: begin
+canary_fill() {
+	canary_sum=$(head -c 2097152 /dev/zero | tr '\0' "$1" | cksum)
+	canary=$(head -c 2097152 /dev/zero | tr '\0' "$1")
+}
+
+canary_init() {
+	canary_round=0
+	canary_reported=no
+	canary_fill R
+}
+
+canary_check() {
+	[ "$canary_reported" = no ] || return 0
+	now=$(printf '%s' "$canary" | cksum)
+	if [ "$now" != "$canary_sum" ]; then
+		echo "CE-TEST harness.runner_canary FAIL after $1: checksum $now, want $canary_sum (length ${#canary})"
+		canary_reported=yes
+		return 0
+	fi
+	canary_round=$(((canary_round + 1) % 5))
+	case $canary_round in
+	0) canary_fill R ;;
+	1) canary_fill u ;;
+	2) canary_fill n ;;
+	3) canary_fill e ;;
+	*) canary_fill r ;;
+	esac
+}
+# canary: end
+canary_init
 
 # Keep this to tools in every image: the minimum image has no grep.
 echo "CE-INFO devices:"
@@ -139,6 +192,7 @@ if [ -f "$crash_phase" ] && [ -x "$final_tests/crashlog_test" ]; then
 	echo "CE-INFO running crashlog_test"
 	run_watched "$final_tests/crashlog_test"
 	echo "CE-INFO crashlog_test exited with $?"
+	: > "$runner_done"
 	echo "CE-HARNESS END"
 	sync
 	shutdown -q
@@ -159,6 +213,7 @@ for test in /boot/system/non-packaged/bin/ce-tests/*; do
 		test_status=$?
 		echo "CE-INFO $(basename "$test") exited with $test_status"
 		[ "$test_status" -eq 0 ] || dump_guest_syslog "$(basename "$test")" "$test_status"
+		canary_check "$(basename "$test")"
 	fi
 done
 
@@ -193,6 +248,7 @@ for test in "$media_tests"/*; do
 	test_status=$?
 	echo "CE-INFO $(basename "$test") exited with $test_status"
 	[ "$test_status" -eq 0 ] || dump_guest_syslog "$(basename "$test")" "$test_status"
+	canary_check "$(basename "$test")"
 done
 
 # Last: the tests that end the boot (ce-tests-final). crashlog_test --crash
@@ -218,6 +274,11 @@ done
 
 echo "CE-INFO /dev after tests:"
 ls -R /dev/audio 2>&1
+canary_check "the last test"
+if [ "$canary_reported" = no ]; then
+	echo "CE-TEST harness.runner_canary PASS 2 MiB pattern in the runner's memory unchanged after every test program"
+fi
+: > "$runner_done"
 echo "CE-HARNESS END"
 sync
 shutdown -q
