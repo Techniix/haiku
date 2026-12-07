@@ -26,9 +26,12 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#include <string>
 
 
 #define SUITE "socket_ext"
@@ -353,6 +356,224 @@ test_other_descriptors()
 }
 
 
+// #pragma mark - SCM_RIGHTS on stream sockets (fix/unix-scm-rights-boundary)
+
+
+//! The number of open descriptors of this team (0 .. 4095)
+static int
+open_descriptors()
+{
+	int count = 0;
+	for (int fd = 0; fd < 4096; fd++) {
+		if (fcntl(fd, F_GETFD) != -1)
+			count++;
+	}
+	return count;
+}
+
+
+/*!	Sends \a data with \a count new descriptors: duplicates of \a source
+	(or of /dev/null when it is -1); 0 or errno
+*/
+static int
+send_with_fds(int socket, const char* data, int count, int source = -1)
+{
+	int fds[64];
+	for (int i = 0; i < count; i++)
+		fds[i] = source >= 0 ? dup(source) : open("/dev/null", O_RDONLY);
+	char control[CMSG_SPACE(sizeof(fds))];
+	memset(control, 0, sizeof(control));
+	struct iovec iov = { (void*)data, strlen(data) };
+	struct msghdr message = {};
+	message.msg_iov = &iov;
+	message.msg_iovlen = 1;
+	message.msg_control = control;
+	message.msg_controllen = CMSG_SPACE(count * sizeof(int));
+	struct cmsghdr* header = CMSG_FIRSTHDR(&message);
+	header->cmsg_level = SOL_SOCKET;
+	header->cmsg_type = SCM_RIGHTS;
+	header->cmsg_len = CMSG_LEN(count * sizeof(int));
+	memcpy(CMSG_DATA(header), fds, count * sizeof(int));
+	ssize_t sent = sendmsg(socket, &message, 0);
+	int error = sent < 0 ? errno : 0;
+	for (int i = 0; i < count; i++)
+		close(fds[i]);
+	return error;
+}
+
+
+struct Received {
+	std::string data;
+	int fds = 0;
+	bool truncated = false;
+	int error = 0;
+};
+
+
+/*!	One recvmsg with room for \a room descriptors (libwayland has 28); the
+	descriptors received are closed
+*/
+static Received
+receive_with_fds(int socket, int room)
+{
+	Received received;
+	char buffer[256];
+	char control[CMSG_SPACE(64 * sizeof(int))];
+	memset(control, 0, sizeof(control));
+	struct iovec iov = { buffer, sizeof(buffer) };
+	struct msghdr message = {};
+	message.msg_iov = &iov;
+	message.msg_iovlen = 1;
+	message.msg_control = control;
+	message.msg_controllen = CMSG_SPACE(room * sizeof(int));
+	ssize_t bytes = recvmsg(socket, &message, MSG_DONTWAIT);
+	if (bytes < 0) {
+		received.error = errno;
+		return received;
+	}
+	received.data.assign(buffer, bytes);
+	received.truncated = (message.msg_flags & MSG_CTRUNC) != 0;
+	for (struct cmsghdr* header = CMSG_FIRSTHDR(&message); header != NULL;
+			header = CMSG_NXTHDR(&message, header)) {
+		if (header->cmsg_level != SOL_SOCKET
+			|| header->cmsg_type != SCM_RIGHTS) {
+			continue;
+		}
+		int count = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+		int* fds = (int*)CMSG_DATA(header);
+		for (int i = 0; i < count; i++)
+			close(fds[i]);
+		received.fds += count;
+	}
+	return received;
+}
+
+
+/*!	fix/unix-scm-rights-boundary: Haiku merged the descriptors of several
+	writes into one read of a stream socket, so a reader with room for 28
+	(libwayland) lost some (truncated) and its data and descriptors went out
+	of step (Xwayland was killed with "file descriptor expected"). As on
+	Linux, a read now stops before a second write that carries descriptors.
+	A single write with more descriptors than the reader has room for still
+	delivers the descriptors that fit with MSG_CTRUNC, and closes the rest
+	(they are not leaked). A full descriptor table is handled the same way:
+	the data is delivered, not lost.
+*/
+static void
+test_scm_rights_boundary()
+{
+	int pair[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+		report("scm_rights_boundary", false, "socketpair: %s",
+			strerror(errno));
+		return;
+	}
+	int baseline = open_descriptors();
+	int first = send_with_fds(pair[0], "AAAA", 20);
+	int second = send_with_fds(pair[0], "BBBB", 20);
+	Received one = receive_with_fds(pair[1], 28);
+	Received two = receive_with_fds(pair[1], 28);
+	report("scm_rights_boundary", first == 0 && second == 0
+			&& one.data == "AAAA" && one.fds == 20 && !one.truncated
+			&& two.data == "BBBB" && two.fds == 20 && !two.truncated,
+		"two writes with 20 descriptors each, reads with room for 28: "
+		"\"%s\" with %d%s, then \"%s\" with %d%s (want \"AAAA\" 20, "
+		"\"BBBB\" 20, none truncated)", one.data.c_str(), one.fds,
+		one.truncated ? " TRUNCATED" : "", two.data.c_str(), two.fds,
+		two.truncated ? " TRUNCATED" : "");
+
+	// a write without descriptors after one with: may join the first read
+	// (as on Linux), but not cross into the next write with descriptors
+	first = send_with_fds(pair[0], "CCCC", 4);
+	write(pair[0], "DDDD", 4);
+	second = send_with_fds(pair[0], "EEEE", 4);
+	Received three = receive_with_fds(pair[1], 28);
+	Received four = receive_with_fds(pair[1], 28);
+	report("scm_rights_boundary_mixed", first == 0 && second == 0
+			&& three.fds == 4 && three.data.find("EEEE") == std::string::npos
+			&& three.data.compare(0, 4, "CCCC") == 0
+			&& (three.data + four.data) == "CCCCDDDDEEEE"
+			&& four.fds == 4,
+		"\"%s\" with %d, then \"%s\" with %d (want CCCC[DDDD] with 4, the "
+		"rest with 4)", three.data.c_str(), three.fds, four.data.c_str(),
+		four.fds);
+
+	// one write with 30 descriptors (of a pipe's write end), room for 28
+	// (a message carries at most 32 on Haiku): the data comes with the 28
+	// that fit and MSG_CTRUNC, as on Linux; the other 2 are closed (after
+	// closing the 28, the pipe's reader sees the end of the file)
+	int pipeFDs[2];
+	pipe(pipeFDs);
+	int third = send_with_fds(pair[0], "FFFF", 30, pipeFDs[1]);
+	close(pipeFDs[1]);
+	Received five = receive_with_fds(pair[1], 28);
+	fcntl(pipeFDs[0], F_SETFL, O_NONBLOCK);
+	char byte;
+	bool closedAll = read(pipeFDs[0], &byte, 1) == 0;
+	close(pipeFDs[0]);
+	close(pair[0]);
+	close(pair[1]);
+	snooze(100000);
+	int after = open_descriptors();
+	report("scm_rights_truncated", third == 0 && five.truncated
+			&& five.fds == 28 && five.data == "FFFF" && closedAll
+			&& after == baseline - 2,
+		"one write with 30 (send error %s), room for 28: \"%s\" with %d, "
+		"MSG_CTRUNC %s, error %s; the passed pipe end %s; descriptors open "
+		"%d after, %d before (want FFFF with 28 and MSG_CTRUNC, 2 fewer "
+		"open: the pair)", strerror(third), five.data.c_str(), five.fds,
+		five.truncated ? "set" : "NOT set", strerror(five.error),
+		closedAll ? "closed everywhere" : "STILL OPEN (leaked)", after,
+		baseline);
+
+	// the receiver's descriptor table is nearly full: the data still comes
+	// with the descriptors that fit and MSG_CTRUNC (Linux), the others
+	// are closed, and the next message is intact
+	baseline = open_descriptors();
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0)
+		return;
+	pipe(pipeFDs);
+	int sent = send_with_fds(pair[0], "GGGG", 20, pipeFDs[1]);
+	close(pipeFDs[1]);
+	int next = send_with_fds(pair[0], "HHHH", 2);
+	int highest = 0;
+	for (int fd = 0; fd < 4096; fd++) {
+		if (fcntl(fd, F_GETFD) != -1)
+			highest = fd;
+	}
+	struct rlimit saved;
+	getrlimit(RLIMIT_NOFILE, &saved);
+	struct rlimit tight = saved;
+	tight.rlim_cur = highest + 4;
+		// room for 3 descriptors after the highest one (and any free
+		// slot below it)
+	int room = (int)tight.rlim_cur - open_descriptors();
+	bool limited = setrlimit(RLIMIT_NOFILE, &tight) == 0;
+	Received full = receive_with_fds(pair[1], 28);
+	setrlimit(RLIMIT_NOFILE, &saved);
+	Received following = receive_with_fds(pair[1], 28);
+	fcntl(pipeFDs[0], F_SETFL, O_NONBLOCK);
+	closedAll = read(pipeFDs[0], &byte, 1) == 0;
+	close(pipeFDs[0]);
+	close(pair[0]);
+	close(pair[1]);
+	snooze(100000);
+	after = open_descriptors();
+	report("scm_rights_table_full", sent == 0 && next == 0 && limited
+			&& full.data == "GGGG" && full.truncated && full.fds == room
+			&& closedAll && following.data == "HHHH" && following.fds == 2
+			&& after == baseline,
+		"limit %s; with room for %d: \"%s\" with %d, MSG_CTRUNC %s, error %s; "
+		"the passed pipe end %s; next: \"%s\" with %d; descriptors open %d "
+		"after, %d before (want GGGG with that many and MSG_CTRUNC, "
+		"closed, then HHHH with 2, none leaked)",
+		limited ? "set" : "NOT set", room, full.data.c_str(), full.fds,
+		full.truncated ? "set" : "NOT set", strerror(full.error),
+		closedAll ? "closed everywhere" : "STILL OPEN (leaked)",
+		following.data.c_str(), following.fds, after, baseline);
+}
+
+
 int
 main()
 {
@@ -366,6 +587,7 @@ main()
 	test_half_close("tcp", tcp_pair);
 	test_half_close("unix", unix_pair);
 	test_other_descriptors();
+	test_scm_rights_boundary();
 
 	printf("CE-SUITE " SUITE " DONE failures=%d\n", sFailures);
 	fflush(stdout);

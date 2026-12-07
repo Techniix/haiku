@@ -94,6 +94,8 @@ private:
 
 	typedef DoublyLinkedList<AncillaryDataEntry> AncillaryDataList;
 
+			size_t				_DescriptorBoundary() const;
+
 	struct DatagramEntry : DoublyLinkedListLinkImpl<DatagramEntry> {
 		DatagramEntry() : size(0), ancillaryData(NULL) {}
 		struct sockaddr_storage	address;
