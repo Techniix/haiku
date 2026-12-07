@@ -23,7 +23,7 @@ Application getdents_test :
 # getpeereid() (libbsd), POLLRDHUP/EPOLLRDHUP on stream sockets.
 Application socket_ext_test :
 	socket_ext_test.cpp
-	: libbsd.so libgnu.so network
+	: libbsd.so libgnu.so network [ TargetLibstdc++ ]
 ;
 
 Application inotify_test :
