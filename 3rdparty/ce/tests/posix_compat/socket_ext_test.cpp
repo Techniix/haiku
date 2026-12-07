@@ -28,8 +28,12 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+#include <unix_credentials.h>
 
 #include <string>
 
@@ -574,6 +578,197 @@ test_scm_rights_boundary()
 }
 
 
+// #pragma mark - credentials and MSG_PEEK (fix/unix-creds-boundary)
+
+
+struct CredentialsReceived {
+	std::string data;
+	pid_t pid = -1;
+		// -1: no credentials
+	int fds = 0;
+	int error = 0;
+};
+
+
+/*!	One recvmsg of at most \a size bytes with room for the credentials and
+	8 descriptors; the descriptors received are closed
+*/
+static CredentialsReceived
+receive_credentials(int socket, size_t size, int flags = 0)
+{
+	CredentialsReceived received;
+	char buffer[256];
+	char control[CMSG_SPACE(sizeof(ucred)) + CMSG_SPACE(8 * sizeof(int))];
+	memset(control, 0, sizeof(control));
+	struct iovec iov = { buffer, size < sizeof(buffer) ? size : sizeof(buffer) };
+	struct msghdr message = {};
+	message.msg_iov = &iov;
+	message.msg_iovlen = 1;
+	message.msg_control = control;
+	message.msg_controllen = sizeof(control);
+	ssize_t bytes = recvmsg(socket, &message, flags | MSG_DONTWAIT);
+	if (bytes < 0) {
+		received.error = errno;
+		return received;
+	}
+	received.data.assign(buffer, bytes);
+	for (struct cmsghdr* header = CMSG_FIRSTHDR(&message); header != NULL;
+			header = CMSG_NXTHDR(&message, header)) {
+		if (header->cmsg_level != SOL_SOCKET)
+			continue;
+		if (header->cmsg_type == SCM_CREDENTIALS_PRIVATE) {
+			ucred credentials;
+			memcpy(&credentials, CMSG_DATA(header), sizeof(credentials));
+			received.pid = credentials.pid;
+		} else if (header->cmsg_type == SCM_RIGHTS) {
+			int count = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+			int* fds = (int*)CMSG_DATA(header);
+			for (int i = 0; i < count; i++)
+				close(fds[i]);
+			received.fds += count;
+		}
+	}
+	return received;
+}
+
+
+//! Writes \a data to \a socket from a child process; returns its pid
+static pid_t
+write_from_child(int socket, const char* data)
+{
+	pid_t child = fork();
+	if (child == 0) {
+		write(socket, data, strlen(data));
+		_exit(0);
+	}
+	if (child > 0)
+		waitpid(child, NULL, 0);
+	return child;
+}
+
+
+/*!	fix/unix-creds-boundary: with SO_PASSCRED_PRIVATE, a stream read
+	joined the writes of different senders and returned the first one's
+	credentials for all of the data (in the remainder case: the second
+	sender's for data the first wrote). As on Linux, a read now never joins
+	writes with different credentials; data left over from a partly read
+	write comes without credentials and is not joined with a later write.
+	Also (review of #137, finding 1): MSG_PEEK clones only the ancillary
+	data of the bytes it returns.
+*/
+static void
+test_credentials_boundary()
+{
+	int pair[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+		report("scm_creds_glue", false, "socketpair: %s", strerror(errno));
+		return;
+	}
+	int on = 1;
+	setsockopt(pair[1], SOL_SOCKET, SO_PASSCRED_PRIVATE, &on, sizeof(on));
+	pid_t self = getpid();
+
+	// two senders, one after the other
+	write(pair[0], "PPPP", 4);
+	pid_t child = write_from_child(pair[0], "CCCC");
+	CredentialsReceived one = receive_credentials(pair[1], 64);
+	CredentialsReceived two = receive_credentials(pair[1], 64);
+	report("scm_creds_glue", child > 0 && one.data == "PPPP"
+			&& one.pid == self && two.data == "CCCC" && two.pid == child,
+		"\"%s\" from %d, then \"%s\" from %d (want PPPP from %d, then CCCC "
+		"from %d)", one.data.c_str(), (int)one.pid, two.data.c_str(),
+		(int)two.pid, (int)self, (int)child);
+
+	// the rest of a partly read write, then another sender's write
+	write(pair[0], "PPPPpppp", 8);
+	child = write_from_child(pair[0], "CCCC");
+	CredentialsReceived first = receive_credentials(pair[1], 4);
+	CredentialsReceived rest = receive_credentials(pair[1], 64);
+	CredentialsReceived next = receive_credentials(pair[1], 64);
+	report("scm_creds_remainder", child > 0 && first.data == "PPPP"
+			&& first.pid == self && rest.data == "pppp"
+			&& (rest.pid == -1 || rest.pid == self)
+			&& next.data == "CCCC" && next.pid == child,
+		"\"%s\" from %d, \"%s\" from %d, \"%s\" from %d (want PPPP from %d, "
+		"pppp from none or %d, CCCC from %d)", first.data.c_str(),
+		(int)first.pid, rest.data.c_str(), (int)rest.pid, next.data.c_str(),
+		(int)next.pid, (int)self, (int)self, (int)child);
+
+	// MSG_PEEK: credentials-only writes at 0 and 15, descriptors at 25
+	char fifteen[16], ten[11];
+	memset(fifteen, 'a', 15);
+	fifteen[15] = '\0';
+	memset(ten, 'b', 10);
+	ten[10] = '\0';
+	write(pair[0], fifteen, 15);
+	write(pair[0], ten, 10);
+	int sent = send_with_fds(pair[0], "CCCC", 2);
+	CredentialsReceived peeked = receive_credentials(pair[1], 64, MSG_PEEK);
+	CredentialsReceived read = receive_credentials(pair[1], 64);
+	CredentialsReceived last = receive_credentials(pair[1], 64);
+	report("scm_peek_offsets", sent == 0 && peeked.data.size() == 25
+			&& peeked.fds == 0 && peeked.pid == self
+			&& read.data == peeked.data && read.fds == 0
+			&& last.data == "CCCC" && last.fds == 2,
+		"peek %d bytes with %d descriptors, read %d with %d, then \"%s\" "
+		"with %d (want 25/0, 25/0, CCCC/2)", (int)peeked.data.size(),
+		peeked.fds, (int)read.data.size(), read.fds, last.data.c_str(),
+		last.fds);
+
+	close(pair[0]);
+	close(pair[1]);
+}
+
+
+/*!	fix/unix-creds-boundary (review of #137, finding 3): when the control
+	data cannot be copied to the caller (EFAULT), the descriptors already
+	installed for it are closed, not left in the caller's table.
+*/
+static void
+test_recvmsg_fault()
+{
+	int pair[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+		report("recvmsg_fault_closes", false, "socketpair: %s",
+			strerror(errno));
+		return;
+	}
+	int pipeFDs[2];
+	pipe(pipeFDs);
+	int before = open_descriptors();
+	int sent = send_with_fds(pair[0], "FFFF", 4, pipeFDs[1]);
+	close(pipeFDs[1]);
+	before--;
+		// the pipe's write end, closed above
+
+	void* readOnly = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS,
+		-1, 0);
+	char buffer[16];
+	struct iovec iov = { buffer, sizeof(buffer) };
+	struct msghdr message = {};
+	message.msg_iov = &iov;
+	message.msg_iovlen = 1;
+	message.msg_control = readOnly;
+	message.msg_controllen = CMSG_SPACE(8 * sizeof(int));
+	ssize_t bytes = recvmsg(pair[1], &message, MSG_DONTWAIT);
+	int error = bytes < 0 ? errno : 0;
+	int after = open_descriptors();
+	fcntl(pipeFDs[0], F_SETFL, O_NONBLOCK);
+	char byte;
+	bool closedAll = read(pipeFDs[0], &byte, 1) == 0;
+	munmap(readOnly, 4096);
+	close(pipeFDs[0]);
+	close(pair[0]);
+	close(pair[1]);
+	report("recvmsg_fault_closes", sent == 0 && readOnly != MAP_FAILED
+			&& bytes < 0 && error == EFAULT && after == before && closedAll,
+		"recvmsg into a read-only control buffer: %zd (%s); descriptors open "
+		"%d after, %d before; the passed pipe end %s (want EFAULT, none "
+		"left open)", bytes, strerror(error), after, before,
+		closedAll ? "closed everywhere" : "STILL OPEN (leaked)");
+}
+
+
 int
 main()
 {
@@ -588,6 +783,8 @@ main()
 	test_half_close("unix", unix_pair);
 	test_other_descriptors();
 	test_scm_rights_boundary();
+	test_credentials_boundary();
+	test_recvmsg_fault();
 
 	printf("CE-SUITE " SUITE " DONE failures=%d\n", sFailures);
 	fflush(stdout);
