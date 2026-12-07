@@ -90,3 +90,9 @@ Batch 18 (R10-R20) runs on two implementation agents: K (kernel and Renguin modu
 2. XWayland (R12): A) native, built in RengaPorts and started by the compositor on demand; B) taken from a Linux root. Recommendation: A (one X server per user, socket in the private runtime directory, isolation reviewed once).
 3. Steam (R15): A) the harness keeps no offline copy of the Steam bootstrap; R15 is checked on hardware plus a QEMU check that the bootstrap starts; B) keep a pinned offline copy for QEMU tests. Recommendation: A (Steam's terms; the network part is hardware-only anyway).
 Working answer meanwhile: the recommendations (M-7).
+
+## Q-12 (2026-12-07): Wine for Linux Windows programs (R16): in the image or optional?
+R16 brings i386 Wine (Debian 13's wine64 + wine32:i386, the path Proton needs first; WoW64 follows in batch 19 with its own brief). Its extracted size is estimated at 300-450 MB (to be measured).
+Options: A) not in the renga-* images: an optional layer installed from the Renguin Manager (one click, with its size shown), tested in the harness through its extra-package path; B) in the renga-* images by default.
+Recommendation: A (lean by design; most users never run Windows programs; the image stays small and the download is opt-in).
+Working answer meanwhile: A (M-7).
