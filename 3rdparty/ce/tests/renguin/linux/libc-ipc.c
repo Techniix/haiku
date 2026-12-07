@@ -274,7 +274,13 @@ test_sem(void)
 		struct sembuf wait = { 0, -1, 0 };
 		_exit(semop(id, &wait, 1) == 0 ? 0 : 2);
 	}
-	usleep(100000);
+	// (up to 5 s for the child to block: a fixed 100 ms failed under load
+	// in run 20261205-045119, and the parent's exit then left the child
+	// blocked and the runner waiting for it)
+	for (int i = 0; i < 500 && semctl(id, 0, GETNCNT) != 1; i++)
+		usleep(10000);
+	if (semctl(id, 0, GETNCNT) != 1)
+		kill(child, SIGKILL);
 	CHECK(semctl(id, 0, GETNCNT) == 1, "GETNCNT %d",
 		semctl(id, 0, GETNCNT));
 	struct sembuf post = { 0, 1, 0 };

@@ -259,12 +259,23 @@ whole of `A`.
 | Field of `struct seccomp_data` | Value |
 | --- | --- |
 | `nr` | `(int)orig_rax`: the low 32 bits. This is how Linux 6.1, the version Renguin reports, reads it: `do_syscall_64(struct pt_regs *regs, int nr)` (checked). Dispatch uses the same value (R1a) |
-| `arch` | `AUDIT_ARCH_X86_64` (`0xc000003e`). R13b adds `AUDIT_ARCH_I386` (`0x40000003`) for 32-bit entries |
+| `arch` | `AUDIT_ARCH_X86_64` (`0xc000003e`), or `AUDIT_ARCH_I386` (`0x40000003`) for an i386 program's `int $0x80` (R13b). The ABI of the call is recorded on the thread at entry (`renguin_thread::i386_call`, as Linux's `TS_COMPAT`), never read from the saved code segment, which a tracer or a sigreturn could change while the call runs (review of #130, note 1) |
 | `instruction_pointer` | The address after the `syscall` instruction |
 | `args[0..5]` | `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, all 64 bits |
 
 The x32 bit (`__X32_SYSCALL_BIT`, `0x40000000`) is passed through unchanged in `nr`. Renguin has no
 x32 table, so such a call returns `ENOSYS` after the filter, as on a Linux kernel built without x32.
+
+A filter that does not check `arch` can be bypassed by executing an i386 program, whose calls carry
+other numbers (review of #130, note 4). This is so on Linux too, and the seccomp documentation tells
+filter writers to check `arch` first; filters are inherited across that exec, so a filter that checks
+`arch` (and kills or refuses on a mismatch) holds. `libc-seccomp-i386` (`arch_kill`) checks the case.
+
+i386 calls (R13b PR 3): the filter sees the i386 number and `ebx`...`ebp` before anything is decoded.
+The `socketcall` and `ipc` multiplexers are seen as such (number 102 or 117, their first argument the
+sub-call), as on Linux; their argument arrays are read once, after the filter. Structures are converted
+after the filter and the argument checks (`ia32.cpp`), into the calling thread's kernel-only scratch
+area (section 6.4), so no converted value passes back through the program's memory.
 
 ### 3.5 Evaluation and actions
 
@@ -1915,6 +1926,26 @@ The racing tests are `libc-scratch` `link_race`, `stat_race`, `chroot_race` (two
 area), with `area` (the protections, the fork()ed child, `madvise()`, exec) and `memory` (1000
 threads commit far less than 128 MiB).
 
+**i386 conversions (R13b PR 3).** An i386 call's structures are converted into x86-64 ones at the top
+of the calling thread's own scratch area (`renguin_compat_scratch()`); `renguin_scratch_init()` starts
+below them for the rest of the call, and the next call starts over. They may point at each other: a
+`msghdr`'s `iovec` array and control buffer lie there too, so the nested-pointer check of
+`renguin_in_scratch_window()` lets a pointer through only when the converter asked for it
+(`renguin_thread::compat_nested_ok`, set for the message calls) and the range lies wholly inside this
+call's converted part of the caller's own area. A program cannot aim there: every pointer an i386
+program passes, nested ones included, is 32 bits wide and zero-extended, and the window lies above
+4 GiB. An i386 program can still far-jump to the 64-bit code segment and use `syscall` (review of #130,
+note 5); such a call is an x86-64 call in every respect, the converted part is reset at its entry, and
+nothing in Renguin assumes that an i386 program's addresses all lie below 4 GiB.
+
+The sizes the converters work with are `size_t`, never a 32-bit sum of a program's value (review of
+#131, finding 1: `recvmsg`'s control buffer was allocated as `msg_controllen + 1` in 32 bits, which
+wrapped to 0 for `0xffffffff`, and the converted messages were written past a 16-byte object). Every
+buffer is bounded by what the kernel produced, not by what the program claims: the converted control
+messages are never longer than the x86-64 ones they come from. Nothing is read twice from the
+program: `recvmmsg` converts its results back with the `msghdr`s it read before the call.
+`i386-net` (`ctrl_huge`, `mmsg_race`) checks both.
+
 ## 7. Refused, deferred or labelled, said plainly
 
 **Refused or not implemented:**
@@ -1980,6 +2011,10 @@ threads commit far less than 128 MiB).
 | An i386 program's ABI (R13b) | Taken from the image's ELF class at exec (`renguin_team::ia32`) and the 32-bit code segment of the entry; never from `personality()` | As Linux (the compat bit of the task); review of #129, point 1 |
 | An i386 program's address space (R13b) | Everything Renguin maps for it lies below `0xffffe000` (`mmap`, `brk`, its 8 MiB stack); the program cannot reach the kernel-only scratch window above 4 GiB | Linux's compat `TASK_SIZE`. The stack does not grow beyond 8 MiB |
 | `personality(ADDR_NO_RANDOMIZE)` (and every other flag) | `EINVAL` | Linux accepts it and turns address randomization off. gdb warns that it could not disable randomization and goes on; `setarch -R` does not work. Review of #129, point 4 |
+| i386 `sigreturn` and `rt_sigreturn` (R13b PR 3) | Only the 32-bit user code segment for CS and the user data segment for SS; DS and ES that segment or null; FS and GS null (PR 4 adds the thread's TLS selectors); a 32-bit user EIP. Anything else is `SIGSEGV`. EFLAGS takes the arithmetic flags, DF and AC from the frame, never IOPL, NT, VM, VIF, VIP or ID; TF and RF stay as they were. The FPU state goes through the kernel's sanitizing check | Linux loads any selector with RPL 3 and lets IRET fault (a switch to the 64-bit code segment included), and takes TF and RF too. The ABI is chosen by the ELF class, so a sigreturn never changes it (architect, R13b); `i386-signals` (`eflags`, `badcs`) checks it |
+| System V messages of an i386 program (R13b PR 3) | At most 65528 bytes per `msgsnd()` (`EINVAL` above) and per `msgrcv()` (a longer message is `E2BIG`, or cut with `MSG_NOERROR`) | Linux's limit is `msgmax` (8192 by default, settable). The converted message has to fit half of the thread's 128 KiB scratch area (review of #131); `i386-ipc` (`msg`) checks it |
+| `shmat` of an i386 program where Haiku places the segment above 4 GiB (R13b PR 3) | The segment is detached again and the call fails with `ENOMEM` | Linux attaches it below the compat `TASK_SIZE`; Haiku's `shmat()` chooses the address itself. Review of #131 |
+| `set_robust_list` from an i386 program (R13b PR 3) | `ENOSYS` | Linux keeps a 32-bit robust list; glibc goes on without one, so a robust mutex whose owner dies is not recovered. Temporary: R16 (robust lists, with `futex_waitv`) brings it (architect, 2026-12-05) |
 | `SYSENTER` and 32-bit `SYSCALL` of an i386 program (R13b) | Still refused (R13a's fault) | Linux runs them; i386 C libraries use `int $0x80` when there is no `AT_SYSINFO` (R13e adds the i386 vDSO, whose `__kernel_vsyscall` is `int $0x80`) |
 | A confined team signalling a native team | Refused (`EPERM`) in `kill()`, `tgkill()`, `tkill()`, `rt_sigqueueinfo()`, `rt_tgsigqueueinfo()` and `pidfd_send_signal()`; `kill(0)`, `kill(-pgrp)` and (review fix round 2) `kill(-1)` reach the Linux teams only (Haiku's own `kill(-1)` reaches every team but the kernel's) | A Renguin rule; Linux has no native teams (section 6.2) |
 | Strict mode and `RDTSC` | `RDTSC` keeps working | Linux disables it (`TIF_NOTSC`); needs per-thread `CR4.TSD` switching. Section 3.2 |

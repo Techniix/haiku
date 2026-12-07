@@ -128,7 +128,20 @@ renguin_in_scratch_window(uint64 address, uint64 size)
 	uint64 end = address + (size != 0 ? size : 1);
 	if (end < address)
 		end = ~(uint64)0;
-	return address < team->kernel_only_end && end > base;
+	if (address >= team->kernel_only_end || end <= base)
+		return false;
+	// R13b PR 3: the structures an i386 call's conversion made for the
+	// x86-64 handler (ia32.cpp) point at each other, at the top of the
+	// calling thread's own area; only the kernel wrote them, and only for
+	// a call whose converter allows it (a msghdr's iovec array)
+	const renguin_thread* data = renguin_current_thread_data(false);
+	if (data != NULL && data->compat_nested_ok && data->scratch_base != 0
+		&& data->compat_scratch_used != 0) {
+		const uint64 top = data->scratch_base + kScratchAreaSize;
+		if (address >= top - data->compat_scratch_used && end <= top)
+			return false;
+	}
+	return true;
 }
 
 
@@ -327,9 +340,40 @@ renguin_scratch_init(renguin_scratch* scratch)
 			? stack_scratch_limit(scratch->next) : 0;
 		return;
 	}
-	scratch->next = scratch_area_top();
-	scratch->limit = scratch->next != 0
-		? scratch->next - kScratchAreaSize : 0;
+	addr_t top = scratch_area_top();
+	scratch->next = top;
+	scratch->limit = top != 0 ? top - kScratchAreaSize : 0;
+	// R13b PR 3: an i386 call's converted structures (ia32.cpp) lie at the
+	// top; the handler's own scratch space goes below them
+	renguin_thread* data = renguin_current_thread_data(false);
+	if (top != 0 && data != NULL)
+		scratch->next = top - data->compat_scratch_used;
+}
+
+
+/*!	R13b PR 3: \a size bytes (16-byte aligned) at the top of the calling
+	thread's scratch area for an i386 call's converted structures
+	(ia32.cpp), below those it holds already. They stay until the thread's
+	next system call (renguin_syscall() and renguin_syscall32() reset the
+	count); renguin_scratch_init() starts below them. At most half the
+	area; returns 0 when there is no room or no area.
+*/
+uint64
+renguin_compat_scratch(size_t size)
+{
+	renguin_thread* data = renguin_current_thread_data(false);
+	if (data == NULL || renguin_current_team() == NULL
+		|| size > kScratchAreaSize / 2) {
+		return 0;
+	}
+	addr_t top = scratch_area_top();
+	if (top == 0)
+		return 0;
+	size_t used = ROUNDUP(data->compat_scratch_used + size, 16);
+	if (used > kScratchAreaSize / 2)
+		return 0;
+	data->compat_scratch_used = used;
+	return top - used;
 }
 
 

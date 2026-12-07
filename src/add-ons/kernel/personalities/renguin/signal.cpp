@@ -53,6 +53,7 @@
 #include <thread.h>
 #include <user_timer_defs.h>
 #include <UserTimer.h>
+#include <AutoDeleter.h>
 #include <util/AutoLock.h>
 #include <util/ThreadAutoLock.h>
 
@@ -1105,6 +1106,13 @@ frame_setup_failed(Thread* thread, iframe* frame, int failingSignal,
 }
 
 
+static status_t setup_signal_frame_i386(Thread* thread,
+	struct sigaction* action, struct signal_frame_data* data, iframe* frame,
+	int haikuSignal, int linuxSignal, const renguin_sigaction& linuxAction,
+	uint64 linuxFlags, renguin_thread* threadData, bool forced,
+	addr_t forcedIP);
+
+
 /*!	Kernel hook (foreign_personality.h): builds a Linux rt_sigframe and
 	points the thread at the handler. Called by Haiku's setup_signal_frame()
 	once the handler's block mask is in place; \a data holds the signal
@@ -1163,6 +1171,13 @@ renguin_setup_signal_frame(Thread* thread, struct sigaction* action,
 			forced = true;
 			forcedIP = threadData->forced_sigsegv_ip;
 		}
+	}
+
+	// R13b PR 3: an i386 program gets i386 frames
+	if (teamData->ia32) {
+		return setup_signal_frame_i386(thread, action, data, frame,
+			haikuSignal, linuxSignal, linuxAction, linuxFlags, threadData,
+			forced, forcedIP);
 	}
 
 	// The frame, built here and copied out in one go. The context to save:
@@ -1397,6 +1412,491 @@ renguin_sys_rt_sigreturn()
 	frame->fpu = state;
 
 	return (int64)context.rax;
+}
+
+
+// #pragma mark - i386 frames (R13b PR 3)
+
+
+/*	The i386 signal frames (Linux's i386 ABI; FreeBSD's linux32_sysvec.c
+	at b50c2ed425e85abfc652f7c5b7d6e2f8537727a1, BSD-2-Clause, is the model
+	for building and checking them; it saves no FPU state, Linux does, and
+	so does Renguin). Delivered to the threads of an i386 program (the ABI
+	of its image, renguin_team::ia32), whose handlers run in the 32-bit
+	user code segment.
+*/
+
+struct i386_sigcontext {
+	uint16	gs, __gsh, fs, __fsh, es, __esh, ds, __dsh;
+	uint32	di, si, bp, sp, bx, dx, cx, ax;
+	uint32	trapno, err, ip;
+	uint16	cs, __csh;
+	uint32	flags, sp_at_signal;
+	uint16	ss, __ssh;
+	uint32	fpstate;
+	uint32	oldmask, cr2;
+};
+static_assert(sizeof(i386_sigcontext) == 88, "i386 struct sigcontext");
+
+struct i386_ucontext {
+	uint32			uc_flags;
+	uint32			uc_link;
+	uint32			ss_sp;
+	int32			ss_flags;
+	uint32			ss_size;
+	i386_sigcontext	uc_mcontext;
+	uint32			uc_sigmask[2];
+};
+static_assert(sizeof(i386_ucontext) == 116, "i386 struct ucontext");
+
+// The FSAVE-format header in front of the FXSAVE image (struct _fpstate of
+// i386): 112 bytes, then the 512-byte FXSAVE image (64-byte aligned).
+static const size_t kI386FsaveSize = 112;
+static const size_t kI386FpstateSize = kI386FsaveSize + kFXSaveSize;
+static const uint16 kI386FxsrMagic = 0x0000;
+	// in the header's "magic" word: an FXSAVE image follows (0xffff: only
+	// the FSAVE part)
+
+struct i386_sigframe {
+	uint32			pretcode;
+	int32			sig;
+	i386_sigcontext	sc;
+	uint8			fpstate_unused[kI386FpstateSize];
+	uint32			extramask;
+	uint8			retcode[8];
+};
+static_assert(sizeof(i386_sigframe) == 732, "i386 struct sigframe");
+
+struct i386_rt_sigframe {
+	uint32			pretcode;
+	int32			sig;
+	uint32			pinfo;
+	uint32			puc;
+	uint8			info[128];
+	i386_ucontext	uc;
+	uint8			retcode[8];
+};
+static_assert(sizeof(i386_rt_sigframe) == 268, "i386 struct rt_sigframe");
+
+static const addr_t kI386Top = 0x100000000UL;
+
+// EFLAGS an i386 sigreturn takes from the frame: the arithmetic flags,
+// DF, and AC (as Linux's FIX_EFLAGS); never IOPL, NT, VM, VIF, VIP or ID.
+// TF and RF stay as they are, as in the x86-64 rt_sigreturn above.
+static const uint64 kI386SigreturnFlags = X86_EFLAGS_USER_FLAGS
+	| X86_EFLAGS_ALIGNMENT_CHECK;
+
+
+/*!	The FSAVE environment and registers of \a fxsave (an FXSAVE64 image)
+	in \a fsave (112 bytes), as the FSAVE instruction would have stored
+	them (Intel SDM, FXSAVE: "the abridged tag word"). The full tag of a
+	register follows from its contents: empty (3) where the abridged bit is
+	clear, otherwise zero (1), special (2: NaN, infinity, denormal,
+	unnormal) or valid (0).
+*/
+static void
+fsave_from_fxsave(const uint8* fxsave, uint8* fsave)
+{
+	uint16 fcw, fsw, fop;
+	memcpy(&fcw, fxsave, 2);
+	memcpy(&fsw, fxsave + 2, 2);
+	uint8 abridged = fxsave[4];
+	memcpy(&fop, fxsave + 6, 2);
+	uint32 fip, fdp;
+	memcpy(&fip, fxsave + 8, 4);
+	memcpy(&fdp, fxsave + 16, 4);
+
+	uint32 top = (fsw >> 11) & 7;
+	uint32 tags = 0;
+	for (uint32 physical = 0; physical < 8; physical++) {
+		uint32 tag = 3;
+		if ((abridged & (1 << physical)) != 0) {
+			// FXSAVE stores the registers as ST(i): physical register
+			// (top + i) & 7
+			const uint8* reg = fxsave + 32 + ((physical - top) & 7) * 16;
+			uint64 significand;
+			uint16 exponent;
+			memcpy(&significand, reg, 8);
+			memcpy(&exponent, reg + 8, 2);
+			exponent &= 0x7fff;
+			if (exponent == 0x7fff)
+				tag = 2;
+			else if (exponent == 0)
+				tag = significand == 0 ? 1 : 2;
+			else
+				tag = (significand >> 63) != 0 ? 0 : 2;
+		}
+		tags |= tag << (2 * physical);
+	}
+
+	uint32 env[7];
+	env[0] = 0xffff0000u | fcw;
+	env[1] = 0xffff0000u | fsw;
+	env[2] = 0xffff0000u | tags;
+	env[3] = fip;
+	env[4] = USER32_CODE_SELECTOR | ((uint32)(fop & 0x7ff) << 16);
+	env[5] = fdp;
+	env[6] = 0xffff0000u | USER_DATA_SELECTOR;
+	memset(fsave, 0, kI386FsaveSize);
+	memcpy(fsave, env, sizeof(env));
+	for (int i = 0; i < 8; i++)
+		memcpy(fsave + 28 + i * 10, fxsave + 32 + i * 16, 10);
+	// status (the FSW again) and magic: an FXSAVE image follows
+	memcpy(fsave + 108, &fsw, 2);
+	memcpy(fsave + 110, &kI386FxsrMagic, 2);
+}
+
+
+/*!	The other way, for a frame whose header says "no FXSAVE image"
+	(magic 0xffff): the x87 part of \a fxsave from the FSAVE image
+	\a fsave; MXCSR and the XMM registers stay as \a fxsave holds them.
+*/
+static void
+fxsave_from_fsave(const uint8* fsave, uint8* fxsave)
+{
+	uint32 env[7];
+	memcpy(env, fsave, sizeof(env));
+	uint16 fcw = (uint16)env[0], fsw = (uint16)env[1];
+	uint16 fop = (uint16)(env[4] >> 16) & 0x7ff;
+	uint8 abridged = 0;
+	for (int i = 0; i < 8; i++) {
+		if (((env[2] >> (2 * i)) & 3) != 3)
+			abridged |= 1 << i;
+	}
+	memcpy(fxsave, &fcw, 2);
+	memcpy(fxsave + 2, &fsw, 2);
+	fxsave[4] = abridged;
+	fxsave[5] = 0;
+	memcpy(fxsave + 6, &fop, 2);
+	uint64 fip = env[3], fdp = env[5];
+	memcpy(fxsave + 8, &fip, 8);
+	memcpy(fxsave + 16, &fdp, 8);
+	for (int i = 0; i < 8; i++) {
+		memset(fxsave + 32 + i * 16, 0, 16);
+		memcpy(fxsave + 32 + i * 16, fsave + 28 + i * 10, 10);
+	}
+}
+
+
+/*!	renguin_setup_signal_frame() for an i386 program: Linux's
+	ia32_setup_frame() (no SA_SIGINFO) or ia32_setup_rt_frame() layout.
+	From the top of the chosen stack down: the FXSAVE (or XSAVE) image,
+	64-byte aligned, the 112-byte FSAVE header below it (sigcontext's
+	fpstate points there), then the frame, placed so that the handler
+	starts with (esp + 4) % 16 == 0, as after a call. Everything lies below
+	4 GiB, or the frame cannot be built (an alternate stack the program
+	set above it from 64-bit code).
+*/
+static status_t
+setup_signal_frame_i386(Thread* thread, struct sigaction* action,
+	struct signal_frame_data* data, iframe* frame, int haikuSignal,
+	int linuxSignal, const renguin_sigaction& linuxAction, uint64 linuxFlags,
+	renguin_thread* threadData, bool forced, addr_t forcedIP)
+{
+	const bool rt = (linuxFlags & LX_SA_SIGINFO) != 0;
+
+	i386_sigcontext context;
+	memset(&context, 0, sizeof(context));
+	// R13b PR 4 brings the thread's TLS selectors; DS and ES are the flat
+	// user data segment for every foreign thread (the kernel sets them)
+	context.ds = context.es = USER_DATA_SELECTOR;
+	context.di = (uint32)frame->di;
+	context.si = (uint32)frame->si;
+	context.bp = (uint32)frame->bp;
+	context.sp = (uint32)frame->user_sp;
+	context.bx = (uint32)frame->bx;
+	context.dx = (uint32)frame->dx;
+	context.cx = (uint32)frame->cx;
+	context.ax = (uint32)frame->ax;
+	context.trapno = (uint32)frame->vector;
+	context.err = (uint32)frame->error_code;
+	context.ip = (uint32)(forced ? forcedIP : frame->ip);
+	context.cs = (uint16)frame->cs;
+	context.flags = (uint32)frame->flags;
+	context.sp_at_signal = (uint32)frame->user_sp;
+	context.ss = (uint16)frame->ss;
+	if ((linuxSignal == LX_SIGSEGV || linuxSignal == LX_SIGBUS) && !forced)
+		context.cr2 = (uint32)(addr_t)data->info.si_addr;
+	if ((data->thread_flags & THREAD_FLAGS_RESTART_SYSCALL) != 0
+		&& (threadData == NULL
+			|| threadData->restart_policy != RENGUIN_RESTART_NOHAND)) {
+		// `int $0x80` is two bytes; eax is the i386 call number again
+		context.ax = (uint32)frame->orig_rax;
+		context.ip = (uint32)(frame->ip - 2);
+	}
+	if (threadData != NULL)
+		threadData->restart_policy = RENGUIN_RESTART_SYS;
+
+	uint64 oldMask = mask_from_haiku(data->context.uc_sigmask)
+		| (threadData != NULL ? threadData->unmapped_blocked : 0);
+	context.oldmask = (uint32)oldMask;
+
+	// the stack: i386 has no red zone
+	linux_stack stack;
+	get_signal_stack(thread, frame->user_sp, &stack);
+	bool onSignalStack = on_signal_stack(thread, frame->user_sp);
+	bool switchedStack = false;
+	addr_t sp = (uint32)frame->user_sp;
+	if ((linuxFlags & LX_SA_ONSTACK) != 0 && thread->signal_stack_enabled
+		&& !onSignalStack) {
+		sp = thread->signal_stack_base + thread->signal_stack_size;
+		onSignalStack = switchedStack = true;
+	}
+
+	size_t fpuSize = fpu_state_size();
+	const size_t frameSize = rt ? sizeof(i386_rt_sigframe)
+		: sizeof(i386_sigframe);
+	if (sp > kI386Top || sp < fpuSize + kI386FsaveSize + frameSize + 64) {
+		frame_setup_failed(thread, frame, haikuSignal, data);
+		return B_BAD_ADDRESS;
+	}
+	addr_t fxState = ROUNDDOWN(sp - fpuSize, 64);
+	addr_t fpState = fxState - kI386FsaveSize;
+	context.fpstate = (uint32)fpState;
+	addr_t frameAddress = ROUNDDOWN(fpState - frameSize + 4, 16) - 4;
+
+	if (onSignalStack && (frameAddress <= (addr_t)stack.ss_sp
+			|| frameAddress - (addr_t)stack.ss_sp > stack.ss_size)) {
+		frame_setup_failed(thread, frame, haikuSignal, data);
+		return B_BAD_ADDRESS;
+	}
+
+	uint8 legacy[kFXSaveSize + kXSaveHeaderSize];
+	const uint8* state = thread->arch_info.user_fpu_state;
+	prepare_fpu_frame(state, legacy);
+	size_t legacySize = kFXSaveSize + (gHasXsave ? kXSaveHeaderSize : 0);
+	uint8 fsave[kI386FsaveSize];
+	fsave_from_fxsave(legacy, fsave);
+
+	status_t status = renguin_copy_out(fpState, fsave, sizeof(fsave));
+	if (status == B_OK)
+		status = renguin_copy_out(fxState, legacy, legacySize);
+	if (status == B_OK && fpuSize > legacySize) {
+		status = renguin_copy_out(fxState + legacySize, state + legacySize,
+			fpuSize - legacySize);
+	}
+
+	if (status == B_OK && rt) {
+		i386_rt_sigframe sigframe;
+		memset(&sigframe, 0, sizeof(sigframe));
+		sigframe.pretcode = (uint32)linuxAction.restorer;
+		sigframe.sig = linuxSignal;
+		sigframe.pinfo = (uint32)(frameAddress
+			+ offsetof(i386_rt_sigframe, info));
+		sigframe.puc = (uint32)(frameAddress + offsetof(i386_rt_sigframe, uc));
+		linux_siginfo info;
+		siginfo_from_haiku(data->info, linuxSignal, &info);
+		if (forced) {
+			info.si_code = LX_SI_KERNEL;
+			info.fault.addr = 0;
+		}
+		renguin_siginfo_to_i386(&info, sigframe.info);
+		sigframe.uc.ss_sp = (uint32)stack.ss_sp;
+		sigframe.uc.ss_flags = stack.ss_flags;
+		sigframe.uc.ss_size = (uint32)stack.ss_size;
+		sigframe.uc.uc_mcontext = context;
+		sigframe.uc.uc_sigmask[0] = (uint32)oldMask;
+		sigframe.uc.uc_sigmask[1] = (uint32)(oldMask >> 32);
+		// what Linux puts there for debuggers: movl $173, %eax; int $0x80
+		static const uint8 kRetcode[8] = { 0xb8, 173, 0, 0, 0, 0xcd, 0x80,
+			0 };
+		memcpy(sigframe.retcode, kRetcode, sizeof(kRetcode));
+		status = renguin_copy_out(frameAddress, &sigframe, sizeof(sigframe));
+	} else if (status == B_OK) {
+		i386_sigframe sigframe;
+		memset(&sigframe, 0, sizeof(sigframe));
+		sigframe.pretcode = (uint32)linuxAction.restorer;
+		sigframe.sig = linuxSignal;
+		sigframe.sc = context;
+		sigframe.extramask = (uint32)(oldMask >> 32);
+		// popl %eax; movl $119, %eax; int $0x80
+		static const uint8 kRetcode[8] = { 0x58, 0xb8, 119, 0, 0, 0, 0xcd,
+			0x80 };
+		memcpy(sigframe.retcode, kRetcode, sizeof(kRetcode));
+		status = renguin_copy_out(frameAddress, &sigframe, sizeof(sigframe));
+	}
+	if (status != B_OK) {
+		frame_setup_failed(thread, frame, haikuSignal, data);
+		return status;
+	}
+
+	if (switchedStack && threadData != NULL
+		&& threadData->altstack_autodisarm) {
+		thread->signal_stack_enabled = false;
+	}
+
+	// Enter the handler in the 32-bit code segment, with the initial FPU
+	// state. eax, edx and ecx carry the arguments for handlers built with
+	// regparm(3), as on Linux.
+	renguin_reset_fpu_state(thread);
+	frame->fpu = thread->arch_info.user_fpu_state;
+	frame->user_sp = frameAddress;
+	frame->ip = (uint32)(addr_t)action->sa_handler;
+	frame->ax = linuxSignal;
+	frame->dx = rt ? frameAddress + offsetof(i386_rt_sigframe, info) : 0;
+	frame->cx = rt ? frameAddress + offsetof(i386_rt_sigframe, uc) : 0;
+	frame->flags &= ~(uint64)(X86_EFLAGS_TRAP | X86_EFLAGS_DIRECTION
+		| X86_EFLAGS_RESUME);
+	frame->cs = USER32_CODE_SELECTOR;
+	frame->ss = USER_DATA_SELECTOR;
+	return B_OK;
+}
+
+
+/*!	sigreturn (119) and rt_sigreturn (173) of an i386 program. The
+	restorer's "popl %eax" (sigreturn) or the handler's "ret" (both) moved
+	esp past the frame's first words: the frame starts 8 or 4 bytes below
+	it. Only what Linux restores, and only safe values (security model
+	section 5 and R13b's review points):
+	- CS must be the 32-bit user code segment and SS the user data segment;
+	  DS and ES the user data segment or null, FS and GS null (R13b PR 4
+	  adds the thread's TLS selectors); anything else, like a kernel
+	  selector or the 64-bit code segment, ends in SIGSEGV;
+	- EIP is a 32-bit user address;
+	- EFLAGS: only kI386SigreturnFlags come from the frame (not IOPL, NT,
+	  VM, ...);
+	- the FPU state goes through the kernel's sanitizing check, as for the
+	  x86-64 rt_sigreturn.
+	Returns the restored eax.
+*/
+int64
+renguin_sys_sigreturn_i386(bool rt)
+{
+	Thread* thread = thread_get_current_thread();
+	iframe* frame = x86_get_user_iframe();
+	if (frame == NULL)
+		return -LX_EINVAL;
+
+	addr_t frameAddress = (uint32)frame->user_sp - (rt ? 4 : 8);
+	i386_sigcontext context;
+	uint64 mask;
+	linux_stack stack;
+	size_t frameSize;
+	if (rt) {
+		i386_ucontext uc;
+		if (renguin_copy_in(&uc,
+				frameAddress + offsetof(i386_rt_sigframe, uc), sizeof(uc))
+				!= B_OK) {
+			force_sigsegv(thread, frame, 0);
+			return frame->ax;
+		}
+		context = uc.uc_mcontext;
+		mask = uc.uc_sigmask[0] | (uint64)uc.uc_sigmask[1] << 32;
+		memset(&stack, 0, sizeof(stack));
+		stack.ss_sp = uc.ss_sp;
+		stack.ss_flags = uc.ss_flags;
+		stack.ss_size = uc.ss_size;
+		frameSize = sizeof(i386_rt_sigframe);
+	} else {
+		uint32 extramask;
+		if (renguin_copy_in(&context,
+				frameAddress + offsetof(i386_sigframe, sc), sizeof(context))
+				!= B_OK
+			|| renguin_copy_in(&extramask,
+				frameAddress + offsetof(i386_sigframe, extramask),
+				sizeof(extramask)) != B_OK) {
+			force_sigsegv(thread, frame, 0);
+			return frame->ax;
+		}
+		mask = context.oldmask | (uint64)extramask << 32;
+		frameSize = sizeof(i386_sigframe);
+	}
+
+	if (context.cs != USER32_CODE_SELECTOR || context.ss != USER_DATA_SELECTOR
+		|| (context.ds != 0 && context.ds != USER_DATA_SELECTOR)
+		|| (context.es != 0 && context.es != USER_DATA_SELECTOR)
+		|| context.fs != 0 || context.gs != 0
+		|| !x86_is_valid_user_ip(context.ip, USER32_CODE_SELECTOR)) {
+		force_sigsegv(thread, frame, 0);
+		return frame->ax;
+	}
+
+	// The FPU state, if any: the FXSAVE image after the FSAVE header (or,
+	// with magic 0xffff, the FSAVE image alone).
+	size_t fpuSize = fpu_state_size();
+	size_t legacySize = kFXSaveSize + (gHasXsave ? kXSaveHeaderSize : 0);
+	uint8 legacy[kFXSaveSize + kXSaveHeaderSize];
+	uint8* state = thread->arch_info.user_fpu_state;
+	// review of #131 (a): the XSAVE extended state is staged here and
+	// copied into the thread's state only once every check has passed, so
+	// that a refused frame changes nothing
+	uint8* extended = NULL;
+	size_t extendedSize = 0;
+	MemoryDeleter extendedDeleter;
+	addr_t fpState = context.fpstate;
+	if (fpState != 0) {
+		uint8 fsave[kI386FsaveSize];
+		if (renguin_copy_in(fsave, fpState, sizeof(fsave)) != B_OK) {
+			force_sigsegv(thread, frame, 0);
+			return frame->ax;
+		}
+		uint16 magic;
+		memcpy(&magic, fsave + 110, 2);
+		addr_t fxState = fpState + kI386FsaveSize;
+		addr_t frameEnd = frameAddress + frameSize;
+		bool ours = (fxState & 63) == 0 && fpState >= frameEnd
+			&& fpState < frameEnd + 16;
+		if (magic == kI386FxsrMagic) {
+			size_t readSize = ours ? legacySize : kFXSaveSize;
+			if (ours && fpuSize > legacySize) {
+				extendedSize = fpuSize - legacySize;
+				extended = (uint8*)malloc(extendedSize);
+				extendedDeleter.SetTo(extended);
+				if (extended == NULL) {
+					force_sigsegv(thread, frame, 0);
+					return frame->ax;
+				}
+			}
+			if (renguin_copy_in(legacy, fxState, readSize) != B_OK
+				|| (extended != NULL
+					&& renguin_copy_in(extended, fxState + legacySize,
+						extendedSize) != B_OK)) {
+				force_sigsegv(thread, frame, 0);
+				return frame->ax;
+			}
+			if (!ours && gHasXsave) {
+				memset(legacy + kXSaveHeaderOffset, 0, kXSaveHeaderSize);
+				write64(legacy + kXSaveHeaderOffset, 3);
+			}
+		} else {
+			// only the FSAVE image: x87 from it, SSE as it is now
+			memcpy(legacy, state, legacySize);
+			fxsave_from_fsave(fsave, legacy);
+		}
+	}
+
+	if (set_signal_mask(LX_SIG_SETMASK, &mask, NULL) != 0) {
+		force_sigsegv(thread, frame, 0);
+		return frame->ax;
+	}
+	if (rt)
+		set_signal_stack(thread, frame->user_sp, stack);
+
+	frame->di = context.di;
+	frame->si = context.si;
+	frame->bp = context.bp;
+	frame->bx = context.bx;
+	frame->dx = context.dx;
+	frame->cx = context.cx;
+	frame->user_sp = context.sp;
+	frame->ip = context.ip;
+	frame->flags = (frame->flags & ~kI386SigreturnFlags)
+		| (context.flags & kI386SigreturnFlags);
+	frame->cs = USER32_CODE_SELECTOR;
+	frame->ss = USER_DATA_SELECTOR;
+	frame->orig_rax = (uint64)-1;
+		// not a system call that could be restarted
+
+	if (fpState != 0) {
+		if (extended != NULL)
+			memcpy(state + legacySize, extended, extendedSize);
+		sanitize_fpu_frame(legacy, state);
+		memcpy(state, legacy, legacySize);
+	} else
+		renguin_reset_fpu_state(thread);
+	frame->fpu = state;
+
+	return (int64)context.ax;
 }
 
 

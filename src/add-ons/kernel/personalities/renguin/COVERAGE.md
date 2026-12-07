@@ -290,3 +290,30 @@ frames; PR 4: `set_thread_area`, `modify_ldt`; PR 5: dynamic programs).
   `175 rt_sigprocmask`, `192 mmap2`, `199 getuid32`, `200 getgid32`, `201 geteuid32`, `202 getegid32`,
   `224 gettid`, `252 exit_group`, `295 openat`, `403 clock_gettime64`; all through the x86-64 call that
   takes the same arguments (`mmap2`'s offset in pages).
+- **Implemented** (PR 3): every i386 call with an x86-64 counterpart Renguin has, in
+  `syscall.cpp`'s `renguin_i386_translate()` (the list is the switch there). Structures whose layout
+  differs are converted in `ia32.cpp`: `stat64` (`stat64`, `lstat64`, `fstat64`, `fstatat64`), the old
+  `struct stat` (`106`-`108`, `EOVERFLOW` when a value does not fit), `statfs`/`statfs64` (size 84
+  checked), `iovec` (`readv`, `writev`, `preadv(2)`, `pwritev(2)`), `msghdr`/`cmsghdr` (`sendmsg`,
+  `recvmsg`, `sendmmsg`, `recvmmsg`: at most 8 messages per call, the count so far when a later
+  message cannot be passed back; `SCM_RIGHTS` descriptors that do not fit
+  are closed, `MSG_CTRUNC`; `SCM_TIMESTAMP` narrowed), `SO_RCVTIMEO`/`SO_SNDTIMEO`, `timespec`/`timeval`
+  (`nanosleep`, `clock_*`, `gettimeofday`, `time`, `utime(s)`, `futimesat`, `utimensat`, `select`,
+  `pselect6`, `ppoll`, `futex` waits, timers, timerfd, `sched_rr_get_interval`, `rt_sigtimedwait`,
+  `semtimedop`, `recvmmsg`), `rlimit` (`ugetrlimit`, old `getrlimit` capped at `0x7fffffff`, `setrlimit`),
+  `rusage` (`getrusage`, `wait4`, `waitid`), `sysinfo` (scaled through `mem_unit`), `times`,
+  `sigaction` (both), the old 32-bit masks (`sigprocmask`, `sigpending`, `sigsuspend`), `stack_t`,
+  `siginfo` (out and queued), `sigevent`, `flock`/`flock64` (`fcntl`, `fcntl64`), the old `dirent`
+  (`getdents`), `sendfile`'s `off_t`, `sock_fprog` (`seccomp`, `prctl(PR_SET_SECCOMP)`), System V IPC's
+  `*_ds` structures (`IPC_64` dropped, `IPC_SET` converted, `shm`'s info structures) and `msgbuf` (at
+  most 65528 bytes; a `shmat` above 4 GiB is detached again, `ENOMEM`; security model section 7). The
+  `socketcall` and `ipc` multiplexers read their argument arrays once; 64-bit offsets split over two
+  registers are joined (`pread64`, `pwrite64`, `truncate64`, `ftruncate64`, `_llseek`, `readahead`,
+  `fadvise64(_64)`, `fallocate`, `sync_file_range`, `preadv`); `int` arguments read as 64-bit (pids,
+  offsets, clock IDs, timeouts) are sign-extended. The `*_time64` calls take the x86-64 layouts.
+  `execve` reads 32-bit `argv`/`envp`. Signals get i386 `sigframe`/`rt_sigframe` frames (FSAVE header and
+  FXSAVE image), `sigreturn` (119) and `rt_sigreturn` (173).
+- **Not yet** (`ENOSYS` or `EINVAL`): `set_thread_area`, `get_thread_area`, `modify_ldt` and `clone`
+  or `clone3` with `CLONE_SETTLS` (PR 4); `set_robust_list`, `get_robust_list` (an i386 list has 32-bit
+  pointers; glibc goes on without; R16 brings them); the vm86 calls, the 16-bit ID calls, `ptrace` of i386 tracees (PR 5),
+  `mq_*`, `io_*`, `kexec_*`, the module calls.

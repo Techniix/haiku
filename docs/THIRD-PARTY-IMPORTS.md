@@ -155,6 +155,14 @@ gamepads) carry the detail.
   `sys/amd64/linux32/syscalls.master` and `linux32_syscall.h` (the i386 call numbers, which are facts of the
   ABI), `linux.h` (layouts, for PR 3), all BSD-3-Clause; no FreeBSD text is copied. Later R13 pieces that
   take code from these files list it under "Imports" with the same commit.
+- Batch 18 R13b PR 3 (i386 layouts, multiplexers and signal frames: the Renguin module's `ia32.cpp`,
+  `syscall.cpp`'s `renguin_i386_translate()`, `signal.cpp`'s i386 frames): nothing imported. Models at the
+  same commit: `sys/amd64/linux32/linux.h` (the i386 layouts, facts of the ABI), `linux32_machdep.c` and
+  `sys/compat/linux/linux_socket.c`, `linux_ipc.c`, `linux_stats.c`, `linux_time.c` (convert in, call the
+  native implementation, convert out), and `linux32_sysvec.c` (building and checking the frames; FreeBSD
+  saves no FPU state there, Renguin does, writing the FSAVE header from the FXSAVE image after the Intel
+  SDM's description of the abridged tag word). BSD-2-Clause and BSD-3-Clause; no text copied, and no
+  Linux source.
 
 ## Open items
 
