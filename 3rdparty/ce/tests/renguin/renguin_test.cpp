@@ -156,14 +156,19 @@
 	                           one, through chroot(): glibc 2.41, ldconfig,
 	                           libstdc++, an SDL2 game, GLES on llvmpipe
 	                           (see run_debian_checks())
+	  debian.i386_*            (batch 18, R14) the same root's i386 side
+	                           (multiarch: libc6:i386 beside libc6):
+	                           glibc and libstdc++, SDL2, the shared
+	                           ld.so.cache (see run_debian_i386_checks())
 	  i386.dynamic             (batch 18, R13b PR 5) a dynamically linked
-	                           i386 glibc program in the i386 test root
-	                           (Debian's libc6:i386), through chroot():
+	                           i386 glibc program in the Debian root's
+	                           i386 side (R14; Debian's libc6:i386),
+	                           through chroot():
 	                           ld-linux.so.2, TLS in two threads, the i386
 	                           auxiliary vector, the 32-bit vDSO and
 	                           __kernel_vsyscall, dlopen() of libm and of
 	                           a library with TLS of its own
-	                           (run_i386_root_checks())
+	                           (run_debian_i386_checks())
 	  i386.aslr                (batch 18) six runs of it: program,
 	                           interpreter, vDSO, stack and mmap() bases
 	                           each differ between runs, below 0xffffe000,
@@ -316,9 +321,6 @@ static const char* kRoot = "/boot/system/non-packaged/compat/linux";
 // batch 14: the Debian root beside it (root/build-debian-root.sh)
 static const char* kDebianRoot
 	= "/boot/system/non-packaged/compat/linux-roots/debian";
-// batch 18 (R13b PR 5): the i386 test root (root/build-debian-i386-root.sh)
-static const char* kI386Root
-	= "/boot/system/non-packaged/compat/linux-roots/debian-i386";
 // only Renga images (HAIKU_RENGA_IMAGE, 3rdparty/ce/Jamfile) have it; their
 // Debian root has the gl layer
 static const char* kRengaImageMarker
@@ -446,9 +448,9 @@ static const RootCheck kRootChecks[] = {
 
 
 /*!	Runs one RootCheck in its own native shell: $R is the Linux root, $D
-	the Debian root (batch 14), $I the i386 test root (batch 18). The command runs in its own shell so that
-	its jobs and quoting stay its own; single quotes in it are passed
-	through a file.
+	the Debian root (batch 14; amd64 and i386 since batch 18, R14). The
+	command runs in its own shell so that its jobs and quoting stay its
+	own; single quotes in it are passed through a file.
 */
 static void
 run_root_check(const RootCheck& check, int index)
@@ -460,8 +462,7 @@ run_root_check(const RootCheck& check, int index)
 		report(check.name, false, "cannot write %s", script.c_str());
 		return;
 	}
-	fprintf(file, "R=%s\nD=%s\nI=%s\n%s\n", kRoot, kDebianRoot, kI386Root,
-		check.command);
+	fprintf(file, "R=%s\nD=%s\n%s\n", kRoot, kDebianRoot, check.command);
 	fclose(file);
 	std::string command = "cd /tmp && { timeout 90 /bin/sh " + script
 		+ " 2>/tmp/renguin-check.err; printf '\\nCE-RC:%d\\n' $?; }";
@@ -705,19 +706,80 @@ run_debian_checks()
 }
 
 
-/*!	batch 18 (R13b PR 5): dynamically linked i386 programs in the i386
-	test root, through busybox's chroot (a 64-bit Linux program executes
-	them, as on a multilib system).
+/*!	batch 18 (R14): the Debian root is a multiarch one, amd64 and i386
+	side by side as a Steam host has it (root/build-debian-root.sh, layers
+	base-i386 and dev-i386): one /etc/ld.so.cache for both, written by the
+	root's own (amd64) ldconfig. The i386 programs (debian/i386/) are in
+	/opt/renguin-tests/i386 and run through busybox's chroot like the
+	amd64 ones (a 64-bit Linux program executes them, as on a multilib
+	system). run_debian_checks() runs first: its debian.ldconfig and
+	debian.ld_so_cache_used leave a cache the root's ldconfig wrote.
+	  debian.i386_hello        a dynamic i386 glibc and libstdc++ program:
+	                           32-bit pointers, AT_PLATFORM "i686", an
+	                           exception through 20 frames, std::thread
+	                           with a mutex and a condition variable
+	  debian.i386_sdl          the i386 build of debian/sdl-game.c,
+	                           headless (the mirror of debian.sdl_game):
+	                           SDL2 i386 with its dummy video and audio
+	  debian.ld_so_cache_i386  ldconfig -p lists libc.so.6 and
+	                           libSDL2-2.0.so.0 as "libc6" (i386, from
+	                           /usr/lib/i386-linux-gnu) beside the
+	                           "libc6,x86-64" ones; ld-linux.so.2 finds
+	                           libm and libSDL2 through the cache without
+	                           a path search (LD_DEBUG=libs), and does
+	                           search the paths with an empty cache
+	  i386.dynamic, i386.aslr  (R13b PR 5, i386 ASLR) in their new place
 */
-static const RootCheck kI386RootChecks[] = {
-	{ "i386.dynamic", "RENGUIN_TEST_ENV=1 " BB " chroot $I "
-		"/opt/renguin-tests/dynamic x", 0,
+static const RootCheck kDebianI386Checks[] = {
+	{ "debian.i386_hello", DC " /opt/renguin-tests/i386/hello", 0,
+		"ilp32 ok\nplatform ok\nexceptions ok\nthreads ok\nok" },
+	{ "debian.i386_sdl", DC " /opt/renguin-tests/i386/sdl-game headless", 0,
+		"platform ok\nbasepath ok\nvideo ok\nrender ok\nevents ok\ntimer ok\n"
+		"thread ok\naudio ok\nok" },
+	// the cache's i386 entries are tagged "libc6" (no ",x86-64"), and
+	// point into the i386 multiarch directory; then as
+	// debian.ld_so_cache_used, for the i386 loader: a "search cache" line
+	// directly followed by "trying file=" in i386-linux-gnu, no
+	// "search path=" for libm and libSDL2; with an empty cache the path
+	// search (negative control); ldconfig makes the cache again
+	{ "debian.ld_so_cache_i386", DC " /sbin/ldconfig || exit 1\n"
+		DC " /sbin/ldconfig -p > /tmp/rg-ldconfig.txt\n"
+		"a='(, OS ABI: [^)]*)?\\) => '\n"
+		"for l in \"libc\\.so\\.6 \\(libc6$a/.*/i386-linux-gnu/libc\\.so\\.6\\$\" "
+		"\"libSDL2-2\\.0\\.so\\.0 \\(libc6$a/.*/i386-linux-gnu/\" "
+		"\"libc\\.so\\.6 \\(libc6,x86-64$a/.*/x86_64-linux-gnu/\" "
+		"\"libSDL2-2\\.0\\.so\\.0 \\(libc6,x86-64$a/.*/x86_64-linux-gnu/\"; "
+		"do " BB " grep -c -E \"$l\" /tmp/rg-ldconfig.txt; done\n"
+		"cat > /tmp/rg-cache.awk << 'EOF'\n"
+		"/find library=/ { lib = $0; sub(/.*find library=/, \"\", lib); "
+		"sub(/ .*/, \"\", lib); state = 0; next }\n"
+		"lib != \"libm.so.6\" && lib != \"libSDL2-2.0.so.0\" { next }\n"
+		"/search cache=\\/etc\\/ld.so.cache/ { state = 1; next }\n"
+		"state == 1 && /trying file=.*\\/i386-linux-gnu\\// { hit[lib] = 1 }\n"
+		"{ state = 0 }\n"
+		"/search path=/ { miss[lib] = 1 }\n"
+		"END { if (hit[\"libm.so.6\"] && hit[\"libSDL2-2.0.so.0\"] && "
+		"!miss[\"libm.so.6\"] && !miss[\"libSDL2-2.0.so.0\"]) "
+		"print \"cache-used\"; else print \"cache-not-used\" }\n"
+		"EOF\n"
+		"LD_DEBUG=libs " DC " /opt/renguin-tests/i386/sdl-game headless "
+		"2> /tmp/rg-lddebug.txt | " BB " tail -n 1\n"
+		BB " awk -f /tmp/rg-cache.awk /tmp/rg-lddebug.txt\n"
+		": > $D/etc/ld.so.cache\n"
+		"LD_DEBUG=libs " DC " /opt/renguin-tests/i386/sdl-game headless "
+		"2> /tmp/rg-lddebug.txt | " BB " tail -n 1\n"
+		BB " awk -f /tmp/rg-cache.awk /tmp/rg-lddebug.txt\n"
+		DC " /sbin/ldconfig\n"
+		"rm -f /tmp/rg-lddebug.txt /tmp/rg-cache.awk /tmp/rg-ldconfig.txt", 0,
+		"1\n1\n1\n1\nok\ncache-used\nok\ncache-not-used" },
+	{ "i386.dynamic", "RENGUIN_TEST_ENV=1 " DC
+		" /opt/renguin-tests/i386/dynamic x", 0,
 		"hello ok\nauxv ok\nvdso ok\nvsyscall ok\ndlopen ok\nok" },
 	// batch 18 (i386 ASLR): six runs; every one finds its program,
 	// interpreter, vDSO, stack and mmap() areas below 0xffffe000 without
 	// overlaps, and each of the five bases takes more than one value
-	{ "i386.aslr", "for i in 1 2 3 4 5 6; do " BB " chroot $I "
-		"/opt/renguin-tests/dynamic aslr; done > /tmp/rg-aslr.txt\n"
+	{ "i386.aslr", "for i in 1 2 3 4 5 6; do " DC
+		" /opt/renguin-tests/i386/dynamic aslr; done > /tmp/rg-aslr.txt\n"
 		BB " grep -c ' ok$' /tmp/rg-aslr.txt\n"
 		"for f in 2 3 4 5 6; do " BB " cut -d' ' -f$f /tmp/rg-aslr.txt | "
 		BB " sort -u | " BB " wc -l; done | " BB " awk '$1 >= 2 { n++ } "
@@ -728,21 +790,30 @@ static const RootCheck kI386RootChecks[] = {
 
 
 static void
-run_i386_root_checks()
+run_debian_i386_checks()
 {
-	std::string loader = std::string(kI386Root) + "/usr/lib/ld-linux.so.2";
-	std::string program = std::string(kI386Root)
-		+ "/opt/renguin-tests/dynamic";
-	// every x86_64 harness image has it: missing is a failure
+	std::string loader = std::string(kDebianRoot) + "/usr/lib/ld-linux.so.2";
+	std::string tests = std::string(kDebianRoot) + "/opt/renguin-tests/i386";
+	// every x86_64 harness image has the i386 side: missing is a failure
 	bool present = access(loader.c_str(), F_OK) == 0
-		&& access(program.c_str(), X_OK) == 0;
-	report("i386.root_present", present, "%s: %s", kI386Root,
-		present ? "ld-linux.so.2 and the test programs present" : "missing");
-	if (!present)
+		&& access((tests + "/dynamic").c_str(), X_OK) == 0
+		&& access((tests + "/hello").c_str(), X_OK) == 0
+		&& access((tests + "/sdl-game").c_str(), X_OK) == 0
+		&& access((std::string(kRoot) + "/bin/busybox").c_str(), X_OK) == 0;
+	report("i386.root_present", present, "%s: %s", kDebianRoot,
+		present ? "ld-linux.so.2 and the i386 test programs present"
+			: "no i386 side (ld-linux.so.2 or opt/renguin-tests/i386)");
+	if (!present) {
+		// each check is reported, none dropped
+		for (int i = 0; kDebianI386Checks[i].name != NULL; i++) {
+			report(kDebianI386Checks[i].name, false, "no i386 side in the "
+				"Debian root");
+		}
 		return;
+	}
 	int index = 150;
-	for (int i = 0; kI386RootChecks[i].name != NULL; i++)
-		run_root_check(kI386RootChecks[i], index++);
+	for (int i = 0; kDebianI386Checks[i].name != NULL; i++)
+		run_root_check(kDebianI386Checks[i], index++);
 }
 
 
@@ -3575,7 +3646,7 @@ main(int argc, char** argv)
 	run_ia32_native_checks();
 	run_root_checks();
 	run_debian_checks();
-	run_i386_root_checks();
+	run_debian_i386_checks();
 	run_chromium_check();
 	run_ladder_checks();
 	run_flatpak_checks();
