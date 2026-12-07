@@ -19,6 +19,7 @@ class WaylandView;
 class BBitmap;
 class BWindow;
 class BView;
+struct wlr_surface;
 
 
 class HaikuCompositorGlobal: public WlGlocal {
@@ -136,6 +137,10 @@ private:
 	HaikuServerDecoration *fServerDecoration{};
 	void UpdateDecorationLook();
 
+	// Renga (R12b): the X window manager's stand-in for a surface of
+	// Xwayland's client (xwm/RengaXwmGlue.c), or NULL
+	struct wlr_surface *fXwmSurface{};
+
 	friend class HaikuSyncobjSurface;
 	friend class HaikuSyncobjManager;
 	friend void HaikuSyncobjSurfaceGone(HaikuSurface *surface);
@@ -167,6 +172,8 @@ public:
 	BSize Size() const;
 	HaikuXdgSurface *XdgSurface() {return fXdgSurface;}
 	HaikuSubsurface *Subsurface() {return fSubsurface;}
+	struct wlr_surface *XwmSurface() const {return fXwmSurface;}
+		// Renga (R12b)
 	int32 XdgDecorationMode() const {return fXdgDecorationMode;}
 	void SetXdgDecorationMode(int32 mode);
 	void SetServerDecorationMode(int32 mode);

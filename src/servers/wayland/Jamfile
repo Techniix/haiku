@@ -44,10 +44,11 @@ local protocols =
 ;
 local headers = [ WaylandProtocols wayland : server cpp ]
 	[ WaylandProtocols $(protocols) : c server cpp ]
+	[ WaylandProtocols xwayland-shell-v1 : c server ]
 	[ WaylandProtocolFile wayland-server-protocol.h : wayland.xml
 		: server-header ] ;
 
-local generated = $(protocols)-protocol.c ;
+local generated = $(protocols)-protocol.c xwayland-shell-v1-protocol.c ;
 local name ;
 for name in wayland $(protocols) {
 	generated += $(WAYLAND_CPP_NAME_$(name)).cpp ;
@@ -79,7 +80,37 @@ local sources =
 	XkbKeymap.cpp
 	HaikuDataDeviceManager.cpp
 	HaikuGpuSync.cpp
+	RengaXwmWindow.cpp
+	RengaXwmClipboard.cpp
 ;
+
+# Renga (batch 18, R12b): the X window manager for Xwayland, ported from
+# wlroots 0.20.2 (xwm/, MIT; listed in docs/THIRD-PARTY-IMPORTS.md), over
+# libxcb (build feature "libxcb"). Its C files read wlroots' types from
+# xwm/include/renga-xwm-shim.h.
+local xwmSources =
+	xwm.c
+	shell.c
+	addon.c
+	xcb-wm-helpers.c
+	RengaXwmGlue.c
+	RengaXwmSelection.c
+	selection.c
+	incoming.c
+	outgoing.c
+;
+local xwmDir = [ FDirName $(SUBDIR) xwm ] ;
+SEARCH_SOURCE += $(xwmDir) [ FDirName $(xwmDir) selection ] ;
+local xwmObjects = [ FGristFiles $(xwmSources:S=$(SUFOBJ)) ] ;
+SubDirSysHdrs [ FDirName $(xwmDir) include ] ;
+SubDirSysHdrs $(xwmDir) ;
+ObjectCcFlags $(xwmSources) : -std=gnu11
+	-include [ FDirName $(xwmDir) include renga-xwm-shim.h ] ;
+UseBuildFeatureHeaders libxcb ;
+Includes [ FGristFiles $(xwmSources) RengaXwmWindow.cpp XWayland.cpp
+		HaikuCompositor.cpp ]
+	: [ BuildFeatureAttribute libxcb : headers ] ;
+Depends $(xwmObjects) : $(headers) ;
 
 Depends [ FGristFiles $(sources:S=$(SUFOBJ)) $(generated:S=$(SUFOBJ)) ]
 	: $(headers) ;
@@ -87,9 +118,11 @@ Depends [ FGristFiles $(sources:S=$(SUFOBJ)) $(generated:S=$(SUFOBJ)) ]
 Application wayland_compositor :
 	$(sources)
 	$(generated)
+	$(xwmSources)
 	:
 	be translation libgnu.so
 	libwayland_server_renga.a network
+	[ BuildFeatureAttribute libxcb : libraries ]
 	[ TargetLibstdc++ ]
 	: WaylandCompositor.rdef WaylandCompositorIcon.rdef
 ;

@@ -1,3 +1,5 @@
+#include "xwm/renga-xwm.h"
+#include <string.h>
 #include "HaikuCompositor.h"
 #include "HaikuSubcompositor.h"
 #include "HaikuShm.h"
@@ -315,11 +317,22 @@ HaikuSurface *HaikuSurface::Create(struct wl_client *client, uint32_t version, u
 	if (!surface->Init(client, version, id)) {
 		return NULL;
 	}
+	// Renga (R12b): Xwayland's surfaces go to the X window manager
+	if (client == renga_xwm_client() && client != NULL)
+		surface->fXwmSurface = renga_xwm_surface_created(surface,
+			surface->ToResource());
 	return surface;
 }
 
 HaikuSurface::~HaikuSurface()
 {
+	// Renga (R12b): the X window manager hears of it first
+	if (fXwmSurface != NULL) {
+		struct wlr_surface *xwmSurface = fXwmSurface;
+		fXwmSurface = NULL;
+		renga_xwm_surface_destroyed(xwmSurface);
+	}
+
 	// Renga: explicit sync. Queued commits are dropped (their buffers were
 	// never shown: signal their release points), the buffer on screen is
 	// released, and the syncobj object forgets the surface (no_surface).
@@ -770,6 +783,8 @@ void HaikuSurface::ApplyCommit()
 	if (fHook.IsSet()) {
 		fHook->HandleCommit();
 	}
+	if (fXwmSurface != NULL)
+		renga_xwm_surface_committed(fXwmSurface, fState.buffer != NULL);
 }
 
 void HaikuSurface::HandleSetBufferTransform(int32_t transform)
@@ -796,4 +811,18 @@ void HaikuSurface::HandleOffset(int32_t x, int32_t y)
 	fPendingState.dx = x;
 	fPendingState.dy = y;
 	fPendingFields |= (1 << fieldOffset);
+}
+
+
+/*!	Renga (R12b): the X window manager's stand-in for a wl_surface
+	resource of Xwayland (xwayland_shell_v1, WL_SURFACE_ID), or NULL
+*/
+extern "C" struct wlr_surface *
+renga_xwm_surface_from_resource(struct wl_resource *resource)
+{
+	if (resource == NULL
+		|| strcmp(wl_resource_get_class(resource), "wl_surface") != 0)
+		return NULL;
+	HaikuSurface *surface = HaikuSurface::FromResource(resource);
+	return surface != NULL ? surface->XwmSurface() : NULL;
 }
