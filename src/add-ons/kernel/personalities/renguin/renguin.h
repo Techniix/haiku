@@ -1550,7 +1550,9 @@ enum {
 	RENGUIN_I386_MSGSND, RENGUIN_I386_MSGRCV, RENGUIN_I386_SHMAT_IPC,
 	RENGUIN_I386_EXECVE, RENGUIN_I386_SIGRETURN, RENGUIN_I386_RT_SIGRETURN,
 	RENGUIN_I386_CLONE3, RENGUIN_I386_SEMTIMEDOP, RENGUIN_I386_LLSEEK,
-	RENGUIN_I386_SHMAT
+	RENGUIN_I386_SHMAT, RENGUIN_I386_SET_THREAD_AREA,
+	RENGUIN_I386_GET_THREAD_AREA, RENGUIN_I386_MODIFY_LDT,
+	RENGUIN_I386_GETDENTS64, RENGUIN_I386_STATX
 };
 struct renguin_i386_call {
 	int		kind;			// RENGUIN_I386_*
@@ -1571,6 +1573,14 @@ bool		renguin_i386_prepare(struct renguin_i386_call* call, uint64 args[6],
 int64		renguin_i386_finish(struct renguin_i386_call* call, int64 result);
 void		renguin_siginfo_to_i386(const void* in, void* out);
 int64		renguin_sys_sigreturn_i386(bool rt);
+int64		renguin_i386_set_thread_area(uint64 address);
+int64		renguin_i386_get_thread_area(uint64 address);
+int64		renguin_i386_modify_ldt(uint64 function, uint64 address,
+				uint64 byteCount);
+int64		renguin_i386_clone_tls(uint64 address, unsigned* _slot,
+				uint64* _descriptor);
+	// ia32_tls.cpp (R13b PR 4): thread areas and the LDT (the kernel's
+	// arch/x86/64/ia32_segments.h keeps them)
 	// signal.cpp: the i386 sigreturn (119) and rt_sigreturn (173)
 uint64		renguin_compat_scratch(size_t size);
 	// usermem.cpp: \a size bytes at the top of the thread's scratch area

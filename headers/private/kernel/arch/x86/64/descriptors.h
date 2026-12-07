@@ -16,6 +16,13 @@
 
 #define BOOT_GDT_SEGMENT_COUNT	(USER_CODE_SEGMENT + 1)
 
+// Renga (batch 18, R13b PR 4): the GDT TLS entries of i386 threads of a
+// foreign ABI (x86-64 Linux's GDT_ENTRY_TLS_MIN..MAX: selectors 0x63, 0x6b,
+// 0x73) and the most entries an LDT has (ia32_segments.h)
+#define IA32_TLS_FIRST_SEGMENT	12
+#define IA32_TLS_SEGMENT_COUNT	3
+#define IA32_LDT_ENTRY_COUNT	8192
+
 #define KERNEL_CODE_SELECTOR	((KERNEL_CODE_SEGMENT << 3) | DPL_KERNEL)
 #define KERNEL_DATA_SELECTOR	((KERNEL_DATA_SEGMENT << 3) | DPL_KERNEL)
 
@@ -93,6 +100,8 @@ set_segment_descriptor(segment_descriptor* desc, uint8 type, uint8 dpl)
 
 
 unsigned x86_64_set_user_tls_segment_base(int cpu, addr_t base);
+void x86_64_set_ia32_tls_descriptor(int cpu, unsigned slot, uint64 descriptor);
+void x86_64_load_ldt(int cpu, const void* base, size_t size);
 
 
 #endif	/* _ASSEMBLER */

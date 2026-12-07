@@ -313,7 +313,13 @@ frames; PR 4: `set_thread_area`, `modify_ldt`; PR 5: dynamic programs).
   offsets, clock IDs, timeouts) are sign-extended. The `*_time64` calls take the x86-64 layouts.
   `execve` reads 32-bit `argv`/`envp`. Signals get i386 `sigframe`/`rt_sigframe` frames (FSAVE header and
   FXSAVE image), `sigreturn` (119) and `rt_sigreturn` (173).
-- **Not yet** (`ENOSYS` or `EINVAL`): `set_thread_area`, `get_thread_area`, `modify_ldt` and `clone`
-  or `clone3` with `CLONE_SETTLS` (PR 4); `set_robust_list`, `get_robust_list` (an i386 list has 32-bit
+- **Implemented** (PR 4, `ia32_tls.cpp`): `set_thread_area` and `get_thread_area` (entries 12-14, -1
+  takes the first free one), `clone` and `clone3` with `CLONE_SETTLS` (a `struct user_desc`), and
+  `modify_ldt` functions 0, 1, 0x11 and 2. Only present, 32-bit, writable data segments; 16-bit, code,
+  read-only and not-present ones are `EINVAL` (security model section 7).
+- An i386 program sees `/proc` and `/sys` inode numbers folded to 32 bits (R13b PR 4: they are 63-bit
+  hashes, and its 32-bit `readdir()` or `stat()` of `/proc` failed with `EOVERFLOW`); 64-bit programs
+  keep the full numbers (review of #133).
+- **Not yet** (`ENOSYS` or `EINVAL`): `set_robust_list`, `get_robust_list` (an i386 list has 32-bit
   pointers; glibc goes on without; R16 brings them); the vm86 calls, the 16-bit ID calls, `ptrace` of i386 tracees (PR 5),
   `mq_*`, `io_*`, `kexec_*`, the module calls.

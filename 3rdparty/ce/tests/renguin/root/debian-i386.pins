@@ -1,0 +1,13 @@
+# The Debian i386 packages the static i386 libc test programs are built
+# against (batch 18, roadmap R13b PR 4: linux/libc*.c with -m32, run as
+# i386.<program>), pinned by pool path and SHA-256 as debian.pins is.
+# update-debian-pins.py rewrites the pin lines from the seeds below. Only
+# headers, crt files and static libraries: nothing of it is installed,
+# the programs are static. The build host needs no 32-bit multilib.
+suite trixie
+arch i386
+snapshot 20261205T103102Z
+nodeps dev libc6-dev libgcc-14-dev linux-libc-dev
+dev pool/main/g/glibc/libc6-dev_2.41-12+deb13u5_i386.deb e78c6c77e7752d62a7dddb50d0b634545f2e444d9165c53fc2e0b8abbebe0b65
+dev pool/main/g/gcc-14/libgcc-14-dev_14.2.0-19_i386.deb d7e960c3c23fc017cb958ad7497bf1d2dce8a70fd6341614580c249cb5859265
+dev pool/main/l/linux/linux-libc-dev_6.12.117-1_all.deb 8b4848725a2705e5b1612f2135c44300716690ba762368ab87df127e9a5ed416

@@ -67,6 +67,11 @@
 	                           panic before)
 	  ia32.native_debugger_state  the same values set by a debugger
 	  ia32.syscall32_path      which path libc-ia32's SYSCALL probes took
+	  ia32.native_segments     (batch 18, R13b PR 4) native threads keep
+	                           %fs, %gs and their TLS block through many
+	                           switches with an i386 program that keeps
+	                           loading its own GDT TLS entries
+	                           (i386-tls spin) on the same CPUs
 	  x87.signal_initial_cw    (fix/x87-initial-cw) x87 put back into its
 	                           initial state after a saved control word of
 	                           0x027F: a signal handler's return gives
@@ -200,7 +205,11 @@ static const char* kModule
 // Programs that do not pass yet; see the roadmap's F-27 entry. (libc-fs
 // was here until its utimensat check accepted Renguin's noatime-style
 // access times on BFS, 2026-11-14.)
-static const char* kPending[] = { NULL };
+// R13b PR 4: i386 builds of libc tests waiting for later pieces
+// (reported as CE-INFO lines, never dropped):
+//  - i386.pthread: its robust mutex is never recovered (an i386
+//    set_robust_list is ENOSYS until R16), so the run hangs there.
+static const char* kPending[] = { "i386.pthread", NULL };
 
 static int sFailures = 0;
 
@@ -3123,6 +3132,97 @@ fpu_inherit_checks()
 }
 
 
+/*!	batch 18 (R13b PR 4): the context switch loads the GDT TLS entries, the
+	LDT and %fs/%gs of i386 Linux threads only; native threads see no
+	change. Two native threads read their %fs and %gs selectors, the word
+	at %fs:0 (the TLS block) and a thread_local value while
+	"i386-tls spin" keeps switching %gs between two thread areas in two
+	processes, all yielding, on the same CPUs.
+*/
+static volatile bool sNativeSegmentsStop;
+
+struct native_segments_result {
+	unsigned short	fs, gs;
+	long			rounds;
+	long			failures;
+};
+
+static thread_local long sNativeSegmentsValue;
+
+static void*
+native_segments_thread(void* _result)
+{
+	native_segments_result* result = (native_segments_result*)_result;
+	sNativeSegmentsValue = (long)(addr_t)result;
+	void* base;
+	asm volatile("movq %%fs:0, %0" : "=r"(base));
+	asm volatile("movw %%fs, %0; movw %%gs, %1"
+		: "=r"(result->fs), "=r"(result->gs));
+	while (!sNativeSegmentsStop) {
+		unsigned short fs, gs;
+		void* now;
+		asm volatile("movw %%fs, %0; movw %%gs, %1; movq %%fs:0, %2"
+			: "=r"(fs), "=r"(gs), "=r"(now));
+		if (fs != result->fs || gs != result->gs || now != base
+			|| sNativeSegmentsValue != (long)(addr_t)result)
+			result->failures++;
+		result->rounds++;
+		sched_yield();
+	}
+	return NULL;
+}
+
+
+static void
+native_segments_check()
+{
+	std::string command = std::string("cd ") + kWork
+		+ " && timeout 60 ./i386-tls spin 3 2>&1";
+	fflush(stdout);
+	FILE* program = popen(command.c_str(), "r");
+	if (program == NULL) {
+		report("ia32.native_segments", false, "popen: %s", strerror(errno));
+		return;
+	}
+	char line[256] = "";
+	std::string output;
+	if (fgets(line, sizeof(line), program) != NULL)
+		output += line;
+
+	native_segments_result results[2] = {};
+	pthread_t threads[2];
+	sNativeSegmentsStop = false;
+	int started = 0;
+	for (int i = 0; i < 2; i++) {
+		if (pthread_create(&threads[i], NULL, native_segments_thread,
+				&results[i]) == 0)
+			started++;
+	}
+	snooze(2500000);
+	sNativeSegmentsStop = true;
+	for (int i = 0; i < started; i++)
+		pthread_join(threads[i], NULL);
+
+	while (fgets(line, sizeof(line), program) != NULL)
+		output += line;
+	int status = pclose(program);
+	while (!output.empty() && output.back() == '\n')
+		output.pop_back();
+
+	long rounds = 0, failures = 0;
+	for (int i = 0; i < started; i++) {
+		rounds += results[i].rounds;
+		failures += results[i].failures;
+	}
+	report("ia32.native_segments", started == 2 && rounds > 0
+			&& failures == 0 && results[0].fs == 0 && results[0].gs == 0
+			&& output == "spin\nspin ok" && status == 0,
+		"native: %ld rounds, %ld changed (%%fs %#x, %%gs %#x at the start); "
+		"i386-tls spin: [%s], status %#x", rounds, failures, results[0].fs,
+		results[0].gs, one_line(output).c_str(), status);
+}
+
+
 static void
 run_ia32_native_checks()
 {
@@ -3165,6 +3265,7 @@ run_ia32_native_checks()
 		"thread runs on)", status);
 
 	debugger_state_check();
+	native_segments_check();
 
 	x87_signal_check();
 	x87_debugger_check();

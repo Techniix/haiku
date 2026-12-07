@@ -8,6 +8,8 @@ debian.pins names the Debian packages of the harness's Debian root
 what they come from:
 
     suite <name>             the Debian suite (trixie)
+    arch <name>              the architecture (amd64 if not given;
+                             debian-i386.pins: i386, R13b PR 4)
     snapshot <timestamp>     the snapshot.debian.org time the pins are from;
                              build-debian-root.sh fetches a pinned file from
                              there when deb.debian.org no longer has it
@@ -21,7 +23,8 @@ Layers, in order: base (always in harness images), gl (Mesa, renga-*
 harness images only), dev (only used to build the test programs, never
 installed). A package already in an earlier layer is not repeated.
 
-The script downloads the suite's Packages index for amd64 (about 10 MB),
+The script downloads the suite's Packages index for the architecture
+(amd64: about 10 MB),
 resolves the layers and rewrites the pin lines, keeping the header. It then
 sets "snapshot" to the current time (UTC), so the files stay fetchable from
 snapshot.debian.org after a point release replaces them.
@@ -151,6 +154,7 @@ def main():
 		os.path.dirname(os.path.abspath(__file__)), "debian.pins")
 	header = []
 	suite = None
+	arch = "amd64"
 	seeds = {layer: [] for layer in LAYERS}
 	nodeps = {layer: [] for layer in LAYERS}
 	excluded = {layer: set() for layer in LAYERS}
@@ -164,6 +168,8 @@ def main():
 				continue
 			if words[0] == "suite":
 				suite = words[1]
+			elif words[0] == "arch":
+				arch = words[1]
 			elif words[0] in ("seeds", "nodeps", "exclude"):
 				target = {"seeds": seeds, "nodeps": nodeps,
 					"exclude": excluded}[words[0]]
@@ -174,7 +180,7 @@ def main():
 	if suite is None:
 		sys.exit("update-debian-pins.py: no suite in %s" % pins)
 
-	url = "%s/dists/%s/main/binary-amd64/Packages.xz" % (MIRROR, suite)
+	url = "%s/dists/%s/main/binary-%s/Packages.xz" % (MIRROR, suite, arch)
 	with tempfile.TemporaryDirectory() as work:
 		index = os.path.join(work, "Packages.xz")
 		urllib.request.urlretrieve(url, index)

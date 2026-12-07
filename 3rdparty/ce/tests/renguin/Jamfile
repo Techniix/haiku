@@ -220,6 +220,11 @@ for name in i386-files i386-time i386-net i386-ipc i386-signals i386-exec {
 	programs += [ RenguinLinuxProgram $(name) : $(name).c : raw32 ] ;
 }
 programs += [ RenguinLinuxProgram entry32-low : hello32.S : raw32-lowentry ] ;
+# batch 18 (R13b PR 4): set_thread_area, get_thread_area, clone's
+# CLONE_SETTLS and modify_ldt (the per-CPU GDT's TLS entries and the LDT)
+for name in i386-tls i386-ldt {
+	programs += [ RenguinLinuxProgram $(name) : $(name).c : raw32 ] ;
+}
 # not run by renguin_test: linux_apps_test makes an AppImage of it
 programs += [ RenguinLinuxProgram appimage-fake : appimage-fake.c : libc
 	: -static ] ;
@@ -434,6 +439,35 @@ if $(CE_HARNESS) && $(TARGET_ARCH) = x86_64 {
 }
 
 
+# batch 18 (R13b PR 4): static libc test programs built with -m32 against
+# Debian 13's pinned i386 glibc (root/build-i386-libc-tests.sh, which
+# documents it; root/debian-i386.pins), run as i386.<program> with the
+# same expected output as the x86-64 ones. Those that use x86-64
+# registers or Renguin's 64-bit-only features are not among them.
+local i386LibcPrograms = libc pthread libc-signals libc-fs libc-ipc
+	libc-unix libc-wait libc-passcred libc-pshared libc-xattr libc-link
+	libc-madvise libc-memgrow libc-dualstack libc-pidfd libc-procfs
+	libc-caps libc-chromens ;
+local i386LibcTests = <renguin-linux>renguin-i386-libc-tests.tar.gz ;
+MakeLocate $(i386LibcTests) : $(outputDir) ;
+local i386LibcInputs = <renguin-root>build-i386-libc-tests.sh
+	<renguin-root>debian-i386.pins <renguin-root>unpack-deb.py ;
+SEARCH on $(i386LibcInputs) = $(rootDir) ;
+local i386LibcSources = <renguin-linux-src>$(i386LibcPrograms).c ;
+SEARCH on $(i386LibcSources) = $(linuxDir) ;
+Depends $(i386LibcTests) : $(i386LibcInputs) $(i386LibcSources) ;
+RENGUIN_I386_LIBC_PROGRAMS on $(i386LibcTests) = $(i386LibcPrograms) ;
+RENGUIN_LINUX_DIR on $(i386LibcTests) = $(linuxDir) ;
+RENGUIN_ROOT_CACHE on $(i386LibcTests)
+	= [ FDirName $(HAIKU_DOWNLOAD_DIR) renguin-linux-root ] ;
+actions BuildRenguinI386LibcTests
+{
+	sh $(2[1]) $(1) "$(HOST_CC)" $(2[2]) $(RENGUIN_ROOT_CACHE) \
+		$(RENGUIN_LINUX_DIR) $(RENGUIN_I386_LIBC_PROGRAMS)
+}
+BuildRenguinI386LibcTests $(i386LibcTests) : $(i386LibcInputs) ;
+
+
 # get_token_list()/get_window_info(): the compositor's window size for
 # chrome.usable_window_size (batch 16)
 UsePrivateHeaders interface ;
@@ -454,6 +488,8 @@ if $(CE_HARNESS) && $(TARGET_ARCH) = x86_64 {
 		: $(debianRoot) ;
 	ExtractArchiveToHaikuImage system non-packaged data renguin-tests
 		: $(libseccompTests) ;
+	ExtractArchiveToHaikuImage system non-packaged data renguin-tests
+		: $(i386LibcTests) ;
 	if $(chromiumRoot) {
 		ExtractArchiveToHaikuImage system non-packaged compat linux
 			: $(chromiumRoot) ;

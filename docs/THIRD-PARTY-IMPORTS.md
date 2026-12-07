@@ -158,6 +158,12 @@ gamepads) carry the detail.
   saves no FPU state there, Renguin does, writing the FSAVE header from the FXSAVE image after the Intel
   SDM's description of the abridged tag word). BSD-2-Clause and BSD-3-Clause; no text copied, and no
   Linux source.
+- Batch 18 R13b PR 4 (thread areas and the LDT): the Renguin module's `ia32_tls.cpp` adapts FreeBSD's
+  `LINUX_LDT_entry_a`/`LINUX_LDT_entry_b` and `LINUX_GET_*` macros (`struct user_desc` to a segment
+  descriptor and back) from `sys/amd64/linux32/linux.h` at the same commit, BSD-3-Clause, original
+  notice kept in the file. The kernel part (`src/system/kernel/arch/x86/64/ia32_segments.cpp`, the
+  per-CPU GDT in `descriptors.cpp`) is new: FreeBSD's `linux_set_thread_area()` keeps one `%gs` entry
+  per thread and has no LDT for Linux programs, so nothing there fit; no Linux source.
 
 ## Open items
 

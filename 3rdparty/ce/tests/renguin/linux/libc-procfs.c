@@ -10,6 +10,12 @@
  * processes check it (sandbox::ThreadHelpers::IsSingleThreaded:
  * fstatat(proc_fd, "self/task/") with CHECK(st_nlink >= 3)), and crashed
  * on the 2 Renguin reported for every directory.
+ *
+ * inodes (review of #133): stat(), statx() and the directory listing
+ * (readdir() and getdents64) give a /proc node the same inode number. It
+ * fits 32 bits for an i386 program, whose glibc's stat() and readdir()
+ * fail with EOVERFLOW above; a 64-bit program gets the full 63-bit hash
+ * of the path, without the collisions of a 32-bit one.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -73,6 +79,59 @@ static int dir_has(const char* path, const char* name)
 	return found;
 }
 
+//! The inode number of \a name in \a path as getdents64 lists it (0: none)
+static unsigned long long getdents64_inode(const char* path, const char* name)
+{
+	int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	static char buffer[32768];
+	unsigned long long inode = 0;
+	long length;
+	while (inode == 0
+		&& (length = syscall(SYS_getdents64, fd, buffer, sizeof(buffer))) > 0) {
+		for (long offset = 0; offset < length;) {
+			unsigned long long recordInode;
+			unsigned short recordLength;
+			memcpy(&recordInode, buffer + offset, 8);
+			memcpy(&recordLength, buffer + offset + 16, 2);
+			if (strcmp(buffer + offset + 19, name) == 0)
+				inode = recordInode;
+			offset += recordLength;
+		}
+	}
+	close(fd);
+	return inode;
+}
+
+//! The inode number of \a name in \a path as readdir() lists it (0: none)
+static unsigned long long readdir_inode(const char* path, const char* name)
+{
+	DIR* dir = opendir(path);
+	if (dir == NULL)
+		return 0;
+	unsigned long long inode = 0;
+	struct dirent* entry;
+	while ((entry = readdir(dir)) != NULL) {
+		if (strcmp(entry->d_name, name) == 0)
+			inode = entry->d_ino;
+	}
+	closedir(dir);
+	return inode;
+}
+
+//! statx's stx_ino (at offset 32 of struct statx), 0 on failure
+static unsigned long long statx_inode(const char* path)
+{
+	unsigned char buffer[256];
+	unsigned long long inode;
+	if (syscall(SYS_statx, AT_FDCWD, path, 0, 0x100 /* STATX_INO */, buffer)
+			!= 0)
+		return 0;
+	memcpy(&inode, buffer + 32, 8);
+	return inode;
+}
+
 static int sTaskRelease[2];
 
 static void* task_thread(void* cookie)
@@ -89,6 +148,12 @@ int main(int argc, char** argv)
 	setvbuf(stdout, NULL, _IONBF, 0);
 	char number[32];
 	pid_t pid = getpid();
+	// R13b PR 4: the program's own name (it also runs as i386.libc-procfs);
+	// comm holds at most 15 characters, as Linux's TASK_COMM_LEN
+	const char* self = strrchr(argv[0], '/') != NULL
+		? strrchr(argv[0], '/') + 1 : argv[0];
+	char selfComm[16];
+	snprintf(selfComm, sizeof(selfComm), "%s", self);
 
 	// /proc/self/stat: pid, (comm), state, ppid
 	CHECK(read_file(AT_FDCWD, "/proc/self/stat") > 0, "read stat");
@@ -97,7 +162,7 @@ int main(int argc, char** argv)
 	CHECK(sscanf(content, "%d (%63[^)]) %c %d", &statPid, comm, &state,
 		&statPpid) == 4, "parse stat");
 	CHECK(statPid == pid && statPpid == getppid()
-		&& strcmp(comm, "libc-procfs") == 0, "stat fields");
+		&& strcmp(comm, selfComm) == 0, "stat fields");
 	// field 22 (starttime) and 23 (vsize) exist
 	int fields = 0;
 	for (char* p = strrchr(content, ')'); p != NULL && *p != '\0'; p++) {
@@ -110,7 +175,9 @@ int main(int argc, char** argv)
 	// status
 	CHECK(read_file(AT_FDCWD, "/proc/self/status") > 0, "read status");
 	snprintf(number, sizeof(number), "\nPid:\t%d\n", pid);
-	CHECK(strncmp(content, "Name:\tlibc-procfs\n", 18) == 0
+	char nameLine[32];
+	snprintf(nameLine, sizeof(nameLine), "Name:\t%s\n", selfComm);
+	CHECK(strncmp(content, nameLine, strlen(nameLine)) == 0
 		&& strstr(content, number) != NULL
 		&& strstr(content, "\nVmRSS:") != NULL, "status fields");
 	printf("status\n");
@@ -129,9 +196,11 @@ int main(int argc, char** argv)
 	// exe and the self link
 	char link[256];
 	length = readlink("/proc/self/exe", link, sizeof(link) - 1);
-	CHECK(length > 12, "readlink exe");
+	const size_t selfLength = strlen(self);
+	CHECK(length > (ssize_t)selfLength, "readlink exe");
 	link[length] = '\0';
-	CHECK(strcmp(link + length - 12, "/libc-procfs") == 0, "exe name");
+	CHECK(link[length - selfLength - 1] == '/'
+		&& strcmp(link + length - selfLength, self) == 0, "exe name");
 	length = readlink("/proc/self", link, sizeof(link) - 1);
 	CHECK(length > 0, "readlink self");
 	link[length] = '\0';
@@ -289,6 +358,36 @@ int main(int argc, char** argv)
 		close(proc);
 	}
 	printf("tasklinks\n");
+
+	// inodes
+	{
+		static const char* const kNodes[][2] = {
+			{ "/proc", "cpuinfo" }, { "/proc/self", "status" },
+			{ "/proc/sys/kernel", "ostype" } };
+		for (size_t i = 0; i < sizeof(kNodes) / sizeof(kNodes[0]); i++) {
+			char path[128];
+			snprintf(path, sizeof(path), "%s/%s", kNodes[i][0], kNodes[i][1]);
+			struct stat st;
+			CHECK(stat(path, &st) == 0, "stat inode");
+			unsigned long long inode = statx_inode(path);
+			CHECK(inode != 0, "statx inode");
+			CHECK((unsigned long long)st.st_ino == inode, "stat and statx");
+			CHECK(getdents64_inode(kNodes[i][0], kNodes[i][1]) == inode,
+				"getdents64 inode");
+			CHECK(readdir_inode(kNodes[i][0], kNodes[i][1]) == inode,
+				"readdir inode");
+#if defined(__i386__)
+			CHECK(inode <= 0xffffffffULL, "32-bit inode");
+#else
+			if (inode <= 0xffffffffULL) {
+				printf("FAIL: %s: inode %#llx folded to 32 bits for a 64-bit "
+					"program\n", path, inode);
+				exit(1);
+			}
+#endif
+		}
+	}
+	printf("inodes\n");
 
 	printf("ok\n");
 	return 0;

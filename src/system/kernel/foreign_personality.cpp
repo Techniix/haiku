@@ -37,6 +37,7 @@
 
 #ifdef __x86_64__
 #	include <arch/x86/arch_thread.h>
+#	include <arch/x86/64/ia32_segments.h>
 #endif
 
 
@@ -114,8 +115,13 @@ static void
 release_team_personality(Team* team, Thread* thread)
 {
 	foreign_personality_team_released(team);
-	if (thread != NULL)
+	if (thread != NULL) {
 		atomic_and(&thread->flags, ~THREAD_FLAGS_FOREIGN_ABI);
+#ifdef __x86_64__
+		// Renga (R13b PR 4): a native program has no i386 segments
+		x86_ia32_reset_segments(thread, false);
+#endif
+	}
 }
 
 
@@ -259,6 +265,12 @@ foreign_personality_team_released(Team* team)
 	if (personality->team_released != NULL)
 		personality->team_released(team);
 
+#ifdef __x86_64__
+	// Renga (R13b PR 4): the team's LDT goes with the program; no thread
+	// of the team runs its user code any more (exec, or ~Team)
+	x86_ldt_release(team);
+#endif
+
 	team->personality = NULL;
 	team->personality_data = NULL;
 }
@@ -288,6 +300,14 @@ foreign_personality_fork(Team* parent, Team* child, Thread* childThread)
 	memcpy(childThread->arch_info.user_fpu_state,
 		thread_get_current_thread()->arch_info.user_fpu_state,
 		sizeof(childThread->arch_info.user_fpu_state));
+
+	// Renga (R13b PR 4): and, as Linux, an i386 program's GDT TLS entries,
+	// FS and GS selectors and a copy of its LDT
+	x86_ia32_copy_segments(childThread);
+	// (on failure the team deletion releases the personality's state)
+	status_t ldtStatus = x86_ldt_fork(parent, child);
+	if (ldtStatus != B_OK)
+		return ldtStatus;
 #endif
 
 	// The child's thread has not run yet; it enters userland through

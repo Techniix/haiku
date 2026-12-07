@@ -194,6 +194,7 @@ enum {
 	LINUX_munlockall		= 152,
 	LINUX_pivot_root		= 155,
 	LINUX_prctl				= 157,
+	LINUX_modify_ldt		= 154,
 	LINUX_arch_prctl		= 158,
 	LINUX_setrlimit			= 160,
 	LINUX_chroot			= 161,
@@ -219,6 +220,8 @@ enum {
 	LINUX_futex				= 202,
 	LINUX_sched_setaffinity	= 203,
 	LINUX_sched_getaffinity	= 204,
+	LINUX_set_thread_area	= 205,
+	LINUX_get_thread_area	= 211,
 	LINUX_epoll_create		= 213,
 	LINUX_getdents64		= 217,
 	LINUX_set_tid_address	= 218,
@@ -843,7 +846,9 @@ renguin_call_audit_arch(const renguin_thread* data)
 	  differs (ia32.cpp).
 	Returns the x86-64 number, or a negative errno: -ENOSYS for calls
 	without a counterpart (the vm86 calls, the 16-bit ID calls) and for
-	those that come with later PRs (set_thread_area, modify_ldt: PR 4).
+	those that come with later PRs. The i386-only calls set_thread_area,
+	get_thread_area and modify_ldt (PR 4) are converters of their own
+	(ia32_tls.cpp) and give the number of the x86-64 call of the name.
 */
 int
 renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
@@ -1083,8 +1088,8 @@ renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 		case 119:	KIND(RENGUIN_I386_SIGRETURN); return LINUX_rt_sigreturn;
 		case 120:	// clone(flags, stack, parent_tid, tls, child_tid)
 		{
-			if ((args[0] & 0x00080000) != 0)	// CLONE_SETTLS: PR 4
-				return -LX_EINVAL;
+			// PR 4: CLONE_SETTLS's tls is a struct user_desc*, which
+			// renguin_create_thread() reads for an i386 team
 			uint64 tls = args[3];
 			args[3] = args[4];
 			args[4] = tls;
@@ -1092,6 +1097,7 @@ renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 		}
 		case 121:	return LINUX_setdomainname;
 		case 122:	return LINUX_uname;
+		case 123:	KIND(RENGUIN_I386_MODIFY_LDT); return LINUX_modify_ldt;
 		case 125:	return LINUX_mprotect;
 		case 126:	KIND(RENGUIN_I386_SIGPROCMASK); return LINUX_rt_sigprocmask;
 		case 132:	SX(0); return LINUX_getpgid;
@@ -1196,7 +1202,7 @@ renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 		case 217:	return LINUX_pivot_root;
 		case 218:	return LINUX_mincore;
 		case 219:	return LINUX_madvise;
-		case 220:	return LINUX_getdents64;
+		case 220:	KIND(RENGUIN_I386_GETDENTS64); return LINUX_getdents64;
 		case 221:	KIND(RENGUIN_I386_FCNTL64); return LINUX_fcntl;
 		case 224:	return LINUX_gettid;
 		case 225:	// readahead(fd, low, high, count)
@@ -1221,6 +1227,12 @@ renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 		case 240:	KIND(RENGUIN_I386_FUTEX); return LINUX_futex;
 		case 241:	SX(0); return LINUX_sched_setaffinity;
 		case 242:	SX(0); return LINUX_sched_getaffinity;
+		case 243:	// set_thread_area, get_thread_area (ia32_tls.cpp)
+			KIND(RENGUIN_I386_SET_THREAD_AREA);
+			return LINUX_set_thread_area;
+		case 244:
+			KIND(RENGUIN_I386_GET_THREAD_AREA);
+			return LINUX_get_thread_area;
 		case 250:	// fadvise64(fd, low, high, size_t length, advice)
 			args[1] = JOIN(1, 2);
 			args[2] = (uint32)args[3];
@@ -1349,7 +1361,7 @@ renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 			args[4] = 0;
 			KIND(RENGUIN_I386_IOVEC);
 			return number == 378 ? LINUX_preadv2 : LINUX_pwritev2;
-		case 383:	return LINUX_statx;
+		case 383:	KIND(RENGUIN_I386_STATX); return LINUX_statx;
 		case 386:	return LINUX_rseq;
 		case 393:	return LINUX_semget;
 		case 394:	KIND(RENGUIN_I386_SEMCTL); return LINUX_semctl;
