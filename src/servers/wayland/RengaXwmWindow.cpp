@@ -92,15 +92,19 @@ private:
 static std::map<renga_xwm_window*, XWindow*> sWindows;
 
 
-static int32 sActiveXWindows = 0;
-	// X windows active now (0 or 1), counted under the looper lock
+static XWindow* sActiveXWindow = NULL;
+	// the active X window, if any, under the looper lock. Not a count: a
+	// window that goes away while active gets no WindowActivated(false),
+	// and a count left at 1 let every later popup show over native
+	// programs (xwayland_popup_confined); it is cleared in
+	// RengaXwmWindowUnmapped() instead. Only compared, never dereferenced.
 
 
 //! Whether an X window is the active one (an X popup may show)
 static bool
 compositor_active()
 {
-	return sActiveXWindows > 0;
+	return sActiveXWindow != NULL;
 }
 
 
@@ -156,9 +160,10 @@ void
 XWindow::WindowActivated(bool active)
 {
 	WaylandEnv env(this);
-	sActiveXWindows += active ? 1 : -1;
-	if (sActiveXWindows < 0)
-		sActiveXWindows = 0;
+	if (active)
+		sActiveXWindow = this;
+	else if (sActiveXWindow == this)
+		sActiveXWindow = NULL;
 	if (active) {
 		BMessage message(ServerHandler::xwmShowPopupsMsg);
 		gServerMessenger.SendMessage(&message);
@@ -397,6 +402,8 @@ RengaXwmWindowUnmapped(renga_xwm_window* x)
 		return;
 	sWindows.erase(x);
 	window->Forget();
+	if (sActiveXWindow == window)
+		sActiveXWindow = NULL;
 	// the surface's view goes with the window; the surface stays (X can
 	// map the window again)
 	if (window->fSurface != NULL)
