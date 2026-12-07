@@ -737,6 +737,9 @@ dses_check(void)
 			quit(11);
 		if (ldt_write(0x11, 3, sBlockB, 0xfffff, FLAT_FLAGS) != 0)
 			quit(12);
+		/* a loaded selector keeps the old descriptor until it is loaded
+		   again (or the thread is switched; security model section 7) */
+		set_ds_es(LDT_SELECTOR(10), LDT_SELECTOR(3));
 		quit(20 + keep_ds_es(3000, 0xb2b2b2b2));
 	}
 	int failed = keep_ds_es(3000, 0xa1a1a1a1);
