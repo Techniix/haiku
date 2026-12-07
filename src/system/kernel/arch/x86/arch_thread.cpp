@@ -245,8 +245,11 @@ arch_thread_context_switch(Thread* from, Thread* to)
 	// flat user data segment there (long mode ignores them; an IRET to
 	// user mode nulls a kernel one). Loaded at every switch to a foreign
 	// thread, so that what another thread put into them on this CPU
-	// never reaches it; a thread may still change its own, as on Linux.
-	if ((to->flags & THREAD_FLAGS_FOREIGN_ABI) != 0) {
+	// never reaches it. An i386 thread (R13b PR 4) gets its own DS and ES
+	// back instead, as Linux keeps them (review of #133), each checked
+	// (x86_ia32_context_switch_in()).
+	if ((to->flags & THREAD_FLAGS_FOREIGN_ABI) != 0
+		&& to->arch_info.ia32_segments == 0) {
 		asm volatile("movw %w0, %%ds; movw %w0, %%es"
 			: : "r"(USER_DATA_SELECTOR));
 	}
