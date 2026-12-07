@@ -2530,11 +2530,11 @@ static uint64 entry_inode(const char* dirPath, const char* name);
 
 
 /*!	The stable inode number of the /proc or /sys node at \a path: its
-	64-bit FNV-1a hash folded to 32 bits, never 0. R13b PR 4: Linux's /proc
-	inode numbers fit 32 bits, and an i386 program's 32-bit stat() and
-	readdir() fail with EOVERFLOW on a larger one (it was the 63-bit hash;
-	i386.libc-procfs's lstat of /proc/self, i386.libc-chromens's fdinfo
-	listing).
+	64-bit FNV-1a hash, 63 bits of it. An i386 program sees it folded to
+	32 bits (i386_inode(), ia32.cpp; review of #133): its 32-bit
+	stat() and readdir() fail with EOVERFLOW on a larger one, and folding
+	it for every program would make collisions likely on a busy system
+	(fts, find -samefile, du and tar compare inode numbers).
 */
 static uint64
 path_inode(const char* path)
@@ -2542,8 +2542,7 @@ path_inode(const char* path)
 	uint64 hash = 1469598103934665603ULL;
 	for (const char* p = path; *p != '\0'; p++)
 		hash = (hash ^ (uint8)*p) * 1099511628211ULL;
-	uint32 folded = (uint32)(hash ^ (hash >> 32));
-	return folded != 0 ? folded : 1;
+	return hash & 0x7fffffffffffffffULL;
 }
 
 

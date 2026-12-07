@@ -601,6 +601,48 @@ timeval_in(renguin_i386_call* call, uint64 args[6], int index, int count,
 }
 
 
+// struct statx (the same on i386 and x86-64; fsops.cpp has it): its size
+// and stx_ino's offset
+static const size_t kStatxSize = 256;
+static const size_t kStatxInodeOffset = 32;
+
+
+/*!	An inode number as an i386 program sees it (review of #133): one that
+	fits 32 bits as it is, a larger one (Renguin's /proc and /sys nodes,
+	63-bit path hashes, procfs.cpp's path_inode()) folded to 32 bits and
+	never 0. An i386 glibc's stat() and readdir() without
+	_FILE_OFFSET_BITS=64 fail with EOVERFLOW on a larger one; Linux's /proc
+	inode numbers fit 32 bits. 64-bit programs keep the full numbers, which
+	do not collide.
+*/
+static uint64
+i386_inode(uint64 inode)
+{
+	if (inode <= 0xffffffffULL)
+		return inode;
+	uint32 folded = (uint32)(inode ^ (inode >> 32));
+	return folded != 0 ? folded : 1;
+}
+
+
+/*!	Folds the inode numbers of the linux_dirent64 records in \a buffer
+	(\a size bytes, as getdents64 returned them) with i386_inode().
+*/
+static void
+fold_dirent64_inodes(uint8* buffer, int64 size)
+{
+	for (int64 offset = 0;
+			offset + (int64)offsetof(linux_dirent64, d_name) <= size;) {
+		linux_dirent64* entry = (linux_dirent64*)(buffer + offset);
+		if (entry->d_reclen < offsetof(linux_dirent64, d_name)
+			|| offset + entry->d_reclen > size)
+			break;
+		entry->d_ino = i386_inode(entry->d_ino);
+		offset += entry->d_reclen;
+	}
+}
+
+
 static int64
 stat64_out(const renguin_i386_call* call, int slot)
 {
@@ -609,6 +651,7 @@ stat64_out(const renguin_i386_call* call, int slot)
 		return 0;
 	i386_stat64 out;
 	memset(&out, 0, sizeof(out));
+	in.st_ino = i386_inode(in.st_ino);
 	out.st_dev = in.st_dev;
 	out.__st_ino = (uint32)in.st_ino;
 	out.st_mode = in.st_mode;
@@ -641,6 +684,7 @@ stat_out(const renguin_i386_call* call, int slot)
 		return 0;
 	i386_stat out;
 	memset(&out, 0, sizeof(out));
+	in.st_ino = i386_inode(in.st_ino);
 	out.st_dev = (uint32)in.st_dev;
 	out.st_ino = (uint32)in.st_ino;
 	out.st_mode = (uint16)in.st_mode;
@@ -1599,6 +1643,23 @@ renguin_i386_prepare(renguin_i386_call* call, uint64 args[6],
 			status = args[1] != 0 ? 0 : -LX_EFAULT;
 			break;
 		}
+		case RENGUIN_I386_GETDENTS64:	// (fd, dirent64*, count)
+		{
+			// the same layout, read into the scratch area so that the
+			// inode numbers can be folded (review of #133) before the
+			// program sees them; at most 32 KiB per call, as getdents
+			call->user[0] = args[1];
+			uint64 size = min_c(args[2], (uint64)32 * 1024);
+			args[1] = scratch(size);
+			call->scratch[0] = args[1];
+			args[2] = size;
+			status = args[1] != 0 ? 0 : -LX_EFAULT;
+			break;
+		}
+		case RENGUIN_I386_STATX:		// (dirfd, path, flags, mask, statx*)
+			// the same layout; the inode number is folded (review of #133)
+			status = out_buffer(call, args, 4, kStatxSize, 0);
+			break;
 		case RENGUIN_I386_FCNTL:		// (fd, command, arg): fcntl
 		case RENGUIN_I386_FCNTL64:		// and fcntl64
 		{
@@ -2101,6 +2162,7 @@ renguin_i386_finish(renguin_i386_call* call, int64 result)
 				status = -LX_EFAULT;
 				break;
 			}
+			fold_dirent64_inodes(in, result);
 			// linux_dirent: d_ino, d_off (32 bits), d_reclen, name, NUL,
 			// d_type in the record's last byte (4-byte aligned)
 			uint32 used = 0;
@@ -2143,6 +2205,40 @@ renguin_i386_finish(renguin_i386_call* call, int64 result)
 				status = -LX_EFAULT;
 			else
 				result = used;
+			break;
+		}
+		case RENGUIN_I386_GETDENTS64:
+		{
+			if (result <= 0)
+				break;
+			uint8* buffer = (uint8*)malloc(result);
+			MemoryDeleter bufferDeleter(buffer);
+			if (buffer == NULL) {
+				status = -LX_ENOMEM;
+				break;
+			}
+			if (!copy_in(buffer, call->scratch[0], result)) {
+				status = -LX_EFAULT;
+				break;
+			}
+			fold_dirent64_inodes(buffer, result);
+			if (!copy_out(call->user[0], buffer, result))
+				status = -LX_EFAULT;
+			break;
+		}
+		case RENGUIN_I386_STATX:
+		{
+			if (result != 0)
+				break;
+			uint8 buffer[kStatxSize];
+			if (!result_in(call, 0, buffer, sizeof(buffer)))
+				break;
+			uint64 inode;
+			memcpy(&inode, buffer + kStatxInodeOffset, sizeof(inode));
+			inode = i386_inode(inode);
+			memcpy(buffer + kStatxInodeOffset, &inode, sizeof(inode));
+			if (!copy_out(call->user[0], buffer, sizeof(buffer)))
+				status = -LX_EFAULT;
 			break;
 		}
 		case RENGUIN_I386_FCNTL:

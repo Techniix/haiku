@@ -1598,16 +1598,16 @@ setup_signal_frame_i386(Thread* thread, struct sigaction* action,
 
 	i386_sigcontext context;
 	memset(&context, 0, sizeof(context));
-	// DS and ES are the flat user data segment for every foreign thread
-	// (the kernel sets them); FS and GS as the thread has them (PR 4: they
-	// may name its thread areas or LDT entries). The handler keeps them.
-	context.ds = context.es = USER_DATA_SELECTOR;
-	{
-		uint16 fs, gs;
-		x86_ia32_get_selectors(&fs, &gs);
-		context.fs = fs;
-		context.gs = gs;
-	}
+	// DS, ES, FS and GS as the thread has them (PR 4: they may name its
+	// thread areas or LDT entries; DS and ES too since the review of #133).
+	// The handler keeps FS and GS and gets the user data segment in DS and
+	// ES, as on Linux (below).
+	ia32_selectors selectors;
+	x86_ia32_get_selectors(&selectors);
+	context.ds = selectors.ds;
+	context.es = selectors.es;
+	context.fs = selectors.fs;
+	context.gs = selectors.gs;
 	context.di = (uint32)frame->di;
 	context.si = (uint32)frame->si;
 	context.bp = (uint32)frame->bp;
@@ -1747,6 +1747,11 @@ setup_signal_frame_i386(Thread* thread, struct sigaction* action,
 		| X86_EFLAGS_RESUME);
 	frame->cs = USER32_CODE_SELECTOR;
 	frame->ss = USER_DATA_SELECTOR;
+	// as Linux's ia32_setup_rt_frame(): the user data segment in DS and ES
+	// (the current FS and GS stay valid: an entry in use never becomes
+	// unloadable, ia32_segments.h)
+	selectors.ds = selectors.es = USER_DATA_SELECTOR;
+	x86_ia32_set_selectors(selectors);
 	return B_OK;
 }
 
@@ -1757,9 +1762,9 @@ setup_signal_frame_i386(Thread* thread, struct sigaction* action,
 	it. Only what Linux restores, and only safe values (security model
 	section 5 and R13b's review points):
 	- CS must be the 32-bit user code segment and SS the user data segment;
-	  DS and ES the user data segment or null; FS and GS null, the user
-	  data segment, or one of the thread's GDT TLS entries or its team's
-	  LDT entries that is in use (R13b PR 4, x86_ia32_selector_valid());
+	  DS, ES, FS and GS null, the user data segment, or one of the thread's
+	  GDT TLS entries or its team's LDT entries that is in use (R13b PR 4,
+	  x86_ia32_selector_valid(); DS and ES since the review of #133);
 	  anything else, like a kernel selector or the 64-bit code segment,
 	  ends in SIGSEGV (Linux loads a null selector for a bad FS or GS);
 	- EIP is a 32-bit user address;
@@ -1813,8 +1818,8 @@ renguin_sys_sigreturn_i386(bool rt)
 	}
 
 	if (context.cs != USER32_CODE_SELECTOR || context.ss != USER_DATA_SELECTOR
-		|| (context.ds != 0 && context.ds != USER_DATA_SELECTOR)
-		|| (context.es != 0 && context.es != USER_DATA_SELECTOR)
+		|| !x86_ia32_selector_valid(thread, context.ds)
+		|| !x86_ia32_selector_valid(thread, context.es)
 		|| !x86_ia32_selector_valid(thread, context.fs)
 		|| !x86_ia32_selector_valid(thread, context.gs)
 		|| !x86_is_valid_user_ip(context.ip, USER32_CODE_SELECTOR)) {
@@ -1898,8 +1903,11 @@ renguin_sys_sigreturn_i386(bool rt)
 	frame->orig_rax = (uint64)-1;
 		// not a system call that could be restarted
 	// R13b PR 4: checked above; an entry in use stays loadable
-	// (ia32_segments.h), so this cannot fail
-	if (x86_ia32_set_selectors(context.fs, context.gs) != B_OK) {
+	// (ia32_segments.h), so this cannot fail (the kernel checks again, with
+	// the LDT on this CPU)
+	const ia32_selectors selectors = { context.ds, context.es, context.fs,
+		context.gs };
+	if (x86_ia32_set_selectors(selectors) != B_OK) {
 		force_sigsegv(thread, frame, 0);
 		return frame->ax;
 	}

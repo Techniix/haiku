@@ -1202,7 +1202,7 @@ renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 		case 217:	return LINUX_pivot_root;
 		case 218:	return LINUX_mincore;
 		case 219:	return LINUX_madvise;
-		case 220:	return LINUX_getdents64;
+		case 220:	KIND(RENGUIN_I386_GETDENTS64); return LINUX_getdents64;
 		case 221:	KIND(RENGUIN_I386_FCNTL64); return LINUX_fcntl;
 		case 224:	return LINUX_gettid;
 		case 225:	// readahead(fd, low, high, count)
@@ -1361,7 +1361,7 @@ renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 			args[4] = 0;
 			KIND(RENGUIN_I386_IOVEC);
 			return number == 378 ? LINUX_preadv2 : LINUX_pwritev2;
-		case 383:	return LINUX_statx;
+		case 383:	KIND(RENGUIN_I386_STATX); return LINUX_statx;
 		case 386:	return LINUX_rseq;
 		case 393:	return LINUX_semget;
 		case 394:	KIND(RENGUIN_I386_SEMCTL); return LINUX_semctl;
