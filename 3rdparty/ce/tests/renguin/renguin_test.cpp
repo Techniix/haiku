@@ -205,7 +205,11 @@ static const char* kModule
 // Programs that do not pass yet; see the roadmap's F-27 entry. (libc-fs
 // was here until its utimensat check accepted Renguin's noatime-style
 // access times on BFS, 2026-11-14.)
-static const char* kPending[] = { NULL };
+// R13b PR 4: i386 builds of libc tests waiting for later pieces
+// (reported as CE-INFO lines, never dropped):
+//  - i386.pthread: its robust mutex is never recovered (an i386
+//    set_robust_list is ENOSYS until R16), so the run hangs there.
+static const char* kPending[] = { "i386.pthread", NULL };
 
 static int sFailures = 0;
 

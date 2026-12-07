@@ -89,6 +89,12 @@ int main(int argc, char** argv)
 	setvbuf(stdout, NULL, _IONBF, 0);
 	char number[32];
 	pid_t pid = getpid();
+	// R13b PR 4: the program's own name (it also runs as i386.libc-procfs);
+	// comm holds at most 15 characters, as Linux's TASK_COMM_LEN
+	const char* self = strrchr(argv[0], '/') != NULL
+		? strrchr(argv[0], '/') + 1 : argv[0];
+	char selfComm[16];
+	snprintf(selfComm, sizeof(selfComm), "%s", self);
 
 	// /proc/self/stat: pid, (comm), state, ppid
 	CHECK(read_file(AT_FDCWD, "/proc/self/stat") > 0, "read stat");
@@ -97,7 +103,7 @@ int main(int argc, char** argv)
 	CHECK(sscanf(content, "%d (%63[^)]) %c %d", &statPid, comm, &state,
 		&statPpid) == 4, "parse stat");
 	CHECK(statPid == pid && statPpid == getppid()
-		&& strcmp(comm, "libc-procfs") == 0, "stat fields");
+		&& strcmp(comm, selfComm) == 0, "stat fields");
 	// field 22 (starttime) and 23 (vsize) exist
 	int fields = 0;
 	for (char* p = strrchr(content, ')'); p != NULL && *p != '\0'; p++) {
@@ -110,7 +116,9 @@ int main(int argc, char** argv)
 	// status
 	CHECK(read_file(AT_FDCWD, "/proc/self/status") > 0, "read status");
 	snprintf(number, sizeof(number), "\nPid:\t%d\n", pid);
-	CHECK(strncmp(content, "Name:\tlibc-procfs\n", 18) == 0
+	char nameLine[32];
+	snprintf(nameLine, sizeof(nameLine), "Name:\t%s\n", selfComm);
+	CHECK(strncmp(content, nameLine, strlen(nameLine)) == 0
 		&& strstr(content, number) != NULL
 		&& strstr(content, "\nVmRSS:") != NULL, "status fields");
 	printf("status\n");
@@ -129,9 +137,11 @@ int main(int argc, char** argv)
 	// exe and the self link
 	char link[256];
 	length = readlink("/proc/self/exe", link, sizeof(link) - 1);
-	CHECK(length > 12, "readlink exe");
+	const size_t selfLength = strlen(self);
+	CHECK(length > (ssize_t)selfLength, "readlink exe");
 	link[length] = '\0';
-	CHECK(strcmp(link + length - 12, "/libc-procfs") == 0, "exe name");
+	CHECK(link[length - selfLength - 1] == '/'
+		&& strcmp(link + length - selfLength, self) == 0, "exe name");
 	length = readlink("/proc/self", link, sizeof(link) - 1);
 	CHECK(length > 0, "readlink self");
 	link[length] = '\0';
