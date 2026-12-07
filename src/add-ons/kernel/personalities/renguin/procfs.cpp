@@ -2529,6 +2529,24 @@ dir_read_stat(struct file_descriptor* descriptor, struct stat* st)
 static uint64 entry_inode(const char* dirPath, const char* name);
 
 
+/*!	The stable inode number of the /proc or /sys node at \a path: its
+	64-bit FNV-1a hash folded to 32 bits, never 0. R13b PR 4: Linux's /proc
+	inode numbers fit 32 bits, and an i386 program's 32-bit stat() and
+	readdir() fail with EOVERFLOW on a larger one (it was the 63-bit hash;
+	i386.libc-procfs's lstat of /proc/self, i386.libc-chromens's fdinfo
+	listing).
+*/
+static uint64
+path_inode(const char* path)
+{
+	uint64 hash = 1469598103934665603ULL;
+	for (const char* p = path; *p != '\0'; p++)
+		hash = (hash ^ (uint8)*p) * 1099511628211ULL;
+	uint32 folded = (uint32)(hash ^ (hash >> 32));
+	return folded != 0 ? folded : 1;
+}
+
+
 /*!	Haiku's read_dir: one entry at a time, as Haiku's dirent (readdir() of
 	a native program handed such a descriptor; Linux programs go through
 	getdents64).
@@ -2690,10 +2708,7 @@ fill_stat(const proc_node& node, struct stat* st)
 	memset(st, 0, sizeof(*st));
 	st->st_dev = PROC_DEVICE;
 	// a stable inode number per path
-	uint64 hash = 1469598103934665603ULL;
-	for (const char* p = node.path; *p != '\0'; p++)
-		hash = (hash ^ (uint8)*p) * 1099511628211ULL;
-	st->st_ino = (ino_t)(hash & 0x7fffffffffffffffULL);
+	st->st_ino = (ino_t)path_inode(node.path);
 	if (node.kind == KIND_SYSFS) {
 		// R8: sysfs as Linux shows it: directories 0755, attributes 0444
 		// with the size of a page, owned by root
@@ -3262,10 +3277,7 @@ entry_inode(const char* dirPath, const char* name)
 {
 	char childPath[kMaxProcPath];
 	snprintf(childPath, sizeof(childPath), "%s/%s", dirPath, name);
-	uint64 hash = 1469598103934665603ULL;
-	for (const char* p = childPath; *p != '\0'; p++)
-		hash = (hash ^ (uint8)*p) * 1099511628211ULL;
-	return hash & 0x7fffffffffffffffULL;
+	return path_inode(childPath);
 }
 
 
