@@ -209,7 +209,9 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 	// where a mapping without a usable hint goes: anywhere for a 64-bit
 	// program, the lowest free range from 1 GiB up for an i386 one (checked
 	// against the top below)
-	void* const anyAddress = ia32 ? (void*)(addr_t)0x40000000 : NULL;
+	// (i386 ASLR: from the team's random mmap32_base)
+	void* const anyAddress = ia32 ? (void*)(teamData->mmap32_base != 0
+		? teamData->mmap32_base : (addr_t)0x40000000) : NULL;
 	const uint32 anySpec = ia32 ? B_BASE_ADDRESS : B_RANDOMIZED_ANY_ADDRESS;
 	bool fixed = (flags & LX_MAP_FIXED) != 0;
 	bool noReplace = !fixed && (flags & LX_MAP_FIXED_NOREPLACE) != 0;

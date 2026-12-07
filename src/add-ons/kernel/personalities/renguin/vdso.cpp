@@ -36,6 +36,7 @@
 #include <commpage.h>
 #include <driver_settings.h>
 #include <team.h>
+#include <util/Random.h>
 #include <vm/vm.h>
 
 #include "VDSO.h"
@@ -59,9 +60,10 @@ static const char kVdsoMagic[16] = { 'R', 'e', 'n', 'g', 'u', 'i', 'n', 'V',
 static int32 sVdsoDataOffset = -1;		// -2: not found, no vDSO
 
 // R13b PR 5: the i386 vDSO goes at the first free range from here up, below
-// the 32-bit stack's area (build_stack32(), RENGUIN_I386_TOP - 8 MiB), and
-// ends below it
-static const addr_t kVdso32Top = RENGUIN_I386_TOP - 8 * 1024 * 1024;
+// the 32-bit stack's area (build_stack32(): RENGUIN_I386_TOP - 8 MiB, and
+// since i386 ASLR up to 255 pages lower), and ends below it; i386 ASLR:
+// from a random page offset in the MiB below that
+static const addr_t kVdso32Top = RENGUIN_I386_TOP - 9 * 1024 * 1024;
 static const addr_t kVdso32Base = kVdso32Top - 1024 * 1024;
 
 
@@ -263,7 +265,9 @@ renguin_map_vdso32(Team* team, addr_t* _entry)
 		return 0;
 
 	size_t size = ROUNDUP(kRenguinVdso32Size, B_PAGE_SIZE);
-	void* address = (void*)(addr_t)kVdso32Base;
+	void* address = (void*)(kVdso32Base
+		+ (addr_t)(secure_random_value() % RENGUIN_I386_RANDOM_PAGES)
+			* B_PAGE_SIZE);
 	virtual_address_restrictions addressRestrictions = {};
 	addressRestrictions.address = address;
 	addressRestrictions.address_specification = B_BASE_ADDRESS;

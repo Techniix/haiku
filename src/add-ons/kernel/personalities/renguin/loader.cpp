@@ -93,9 +93,23 @@ static const char* const kLinuxI386InterpreterPrefixes[] = {
 // R13b PR 5: where an i386 ET_DYN image goes when nothing is there (the
 // next free range at or above it): a PIE program where Linux's compat
 // tasks have it, its interpreter at the start of the i386 mmap() range
-// (mem.cpp); below RENGUIN_I386_TOP either way (checked after mapping)
+// (mem.cpp); below RENGUIN_I386_TOP either way (checked after mapping).
+// i386 ASLR: each plus a random page offset (i386_random_offset()), and
+// the stack's top minus one
 static const addr_t kI386ProgramBase = 0x56555000;
-static const addr_t kI386InterpreterBase = 0x40000000;
+static const addr_t kI386MmapBase = 0x40000000;
+
+
+/*!	i386 ASLR (batch 18): a random offset of 0 to 255 pages, from the
+	kernel's secure random, for one base of an i386 team: 8 bits, as
+	Linux's compat tasks get (mmap_rnd_compat_bits' default).
+*/
+static addr_t
+i386_random_offset()
+{
+	return (addr_t)(secure_random_value() % RENGUIN_I386_RANDOM_PAGES)
+		* B_PAGE_SIZE;
+}
 
 
 struct linux_image_info {
@@ -663,11 +677,12 @@ map_segment(team_id teamID, int fd, const renguin_phdr* phdr, addr_t bias,
 	\a isInterpreter selects the area names and forbids a nested PT_INTERP;
 	an interpreter must be of the program's class (\a want32, R13b PR 5:
 	ld-linux.so.2 for an i386 program, never the x86-64 one, and the other
-	way round).
+	way round). An i386 ET_DYN image goes at the first free range from
+	\a i386Base up.
 */
 static status_t
 load_elf_image(Team* team, int fd, bool isInterpreter, bool want32,
-	linux_image_info* info)
+	addr_t i386Base, linux_image_info* info)
 {
 	memset(info, 0, sizeof(*info));
 
@@ -749,10 +764,9 @@ load_elf_image(Team* team, int fd, bool isInterpreter, bool want32,
 	addr_t bias = 0;
 	if (ehdr.e_type == RENGUIN_ET_DYN) {
 		// R13b PR 5: an i386 image at the first free range from its base
-		// up (not randomized: an i386 team's address space is laid out
-		// from fixed bases, as its stack is; security model section 7)
-		void* base = is32 ? (void*)(isInterpreter ? kI386InterpreterBase
-			: kI386ProgramBase) : NULL;
+		// up: the caller's base, randomized (i386 ASLR, renguin_load();
+		// security model section 7)
+		void* base = is32 ? (void*)i386Base : NULL;
 		status = vm_reserve_address_range(team->id, &base,
 			is32 ? B_BASE_ADDRESS : B_RANDOMIZED_ANY_ADDRESS, high - low, 0);
 		if (status != B_OK) {
@@ -767,11 +781,16 @@ load_elf_image(Team* team, int fd, bool isInterpreter, bool want32,
 	}
 	// R13b: an i386 image lies wholly below the 32-bit top (PR 5: where
 	// the loader put it)
-	if (is32 && (high + bias > RENGUIN_I386_TOP || high + bias < high
+	// (review of #136: with the bias of an image linked above the base,
+	// "negative" in addr_t, high + bias wraps by design; the biased range
+	// is what counts)
+	const addr_t biasedLow = low + bias;
+	const addr_t biasedHigh = high + bias;
+	if (is32 && (biasedHigh > RENGUIN_I386_TOP || biasedHigh <= biasedLow
 			|| ehdr.e_entry >= high || ehdr.e_entry < low)) {
 		// review of #130, note 3: the entry lies inside the image
 		ERROR("i386 image at %#" B_PRIxADDR "-%#" B_PRIxADDR " (entry %#"
-			B_PRIx64 ") does not fit below 4 GiB\n", low + bias, high + bias,
+			B_PRIx64 ") does not fit below 4 GiB\n", biasedLow, biasedHigh,
 			(uint64)ehdr.e_entry + bias);
 		return B_NOT_AN_EXECUTABLE;
 	}
@@ -1050,8 +1069,11 @@ build_stack32(Thread* thread, const foreign_exec_args* args,
 {
 	static const size_t kStackSize = 8 * 1024 * 1024;
 	Team* team = thread->team;
-	// the top below RENGUIN_I386_TOP, as Linux's compat stack below 4 GiB
-	void* base = (void*)(RENGUIN_I386_TOP - kStackSize);
+	// the top below RENGUIN_I386_TOP, as Linux's compat stack below 4 GiB;
+	// i386 ASLR: up to 255 pages lower (the vDSO lies below that range,
+	// vdso.cpp)
+	void* base = (void*)(RENGUIN_I386_TOP - kStackSize
+		- i386_random_offset());
 	virtual_address_restrictions restrictions = {};
 	restrictions.address = base;
 	restrictions.address_specification = B_EXACT_ADDRESS;
@@ -1338,8 +1360,11 @@ renguin_load(foreign_exec_args* args)
 	}
 
 	linux_image_info executable;
+	// i386 ASLR (batch 18): an i386 team's PIE program and its mmap()
+	// range (the interpreter first) start at random page offsets
+	data->mmap32_base = kI386MmapBase + i386_random_offset();
 	status_t status = load_elf_image(team, args->fd, false, false,
-		&executable);
+		kI386ProgramBase + i386_random_offset(), &executable);
 	if (status != B_OK)
 		return status;
 
@@ -1370,7 +1395,7 @@ renguin_load(foreign_exec_args* args)
 
 		linux_image_info interpreter;
 		status = load_elf_image(team, fd, true, executable.is32,
-			&interpreter);
+			data->mmap32_base, &interpreter);
 		if (status != B_OK) {
 			ERROR("loading interpreter %s failed: %s\n", hostPath,
 				strerror(status));
