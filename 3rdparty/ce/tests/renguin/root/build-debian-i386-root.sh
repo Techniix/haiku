@@ -123,7 +123,7 @@ compile()
 		-Wl,--dynamic-linker=/lib/ld-linux.so.2 "$@"
 }
 compile -fPIC -shared -o "$tests/libplugin32.so" "$sources/plugin.c"
-compile -pthread -o "$tests/dynamic" "$sources/dynamic.c" -ldl
+compile -fPIE -pie -pthread -o "$tests/dynamic" "$sources/dynamic.c" -ldl
 
 # Each program is i386 and asks for Debian's loader.
 for program in "$tests/dynamic" "$tests/libplugin32.so"; do

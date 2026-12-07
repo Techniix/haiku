@@ -43,6 +43,16 @@ actions BuildRenguinRaw32LowEntry
 	printf '\000\020\000\000' | dd of=$(1) bs=1 seek=24 conv=notrunc status=none
 }
 
+# batch 18 (review of #136): high32, an i386 ET_DYN program (static-pie,
+# position-independent, no relocations) linked at 0x70000000, above the
+# loader's i386 program base; e_type (offset 16) set to ET_DYN
+actions BuildRenguinRaw32High
+{
+	$(HOST_CC) -m32 -nostdlib -fPIE -pie -Wl,--no-dynamic-linker -Wl,-Ttext-segment=0x70000000 -Wl,--build-id=none -o $(1) $(2)
+	printf '\003' | dd of=$(1) bs=1 seek=7 conv=notrunc status=none
+	printf '\003' | dd of=$(1) bs=1 seek=16 conv=notrunc status=none
+}
+
 actions BuildRenguinLibcProgram
 {
 	$(HOST_CC) -O2 $(RENGUIN_LIBC_FLAGS) -o $(1) $(2)
@@ -63,6 +73,8 @@ rule RenguinLinuxProgram name : source : kind : flags
 		BuildRenguinRaw32Program $(target) : $(sourceFile) ;
 	} else if $(kind) = raw32-lowentry {
 		BuildRenguinRaw32LowEntry $(target) : $(sourceFile) ;
+	} else if $(kind) = raw32-high {
+		BuildRenguinRaw32High $(target) : $(sourceFile) ;
 	} else {
 		RENGUIN_LIBC_FLAGS on $(target) = $(flags) ;
 		BuildRenguinLibcProgram $(target) : $(sourceFile) ;
@@ -228,6 +240,7 @@ for name in i386-tls i386-ldt {
 # batch 18 (R13b PR 5): ptrace register views of i386 tracees (i386-regs
 # is libc-ptrace-i386's tracee) and the tracer's CS writes
 programs += [ RenguinLinuxProgram i386-regs : i386-regs.c : raw32 ] ;
+programs += [ RenguinLinuxProgram high32 : high32.S : raw32-high ] ;
 programs += [ RenguinLinuxProgram libc-ptrace-i386 : libc-ptrace-i386.c
 	: libc : -static ] ;
 # not run by renguin_test: linux_apps_test makes an AppImage of it
