@@ -47,12 +47,24 @@
 # liblzma.so.5, libopenjp2.so.7), and openjpeg 2.5.4's own requires (lcms,
 # libpng16, libtiff 6.1, libz) are met. No build feature uses their devel
 # packages, which stay upstream's.
+#
+# libxcb 1.17.0 (batch 18, R12b; architect decision 2026-12-05): the Wayland
+# compositor's X window manager for Xwayland (src/servers/wayland/xwm)
+# talks X11 through libxcb and its extension libraries, so the haiku package
+# requires lib:libxcb (build feature "libxcb", build/jam/BuildFeatures).
+# Upstream's list has none of them. libxau and libxdmcp come with it
+# (libxcb.so links them), and check: HaikuPorts' libxcb package requires
+# lib:libcheck (a test library of its build), and the image's dependency
+# resolution refuses it without. libxcb_devel only provides the headers and
+# link libraries of the build feature.
 CurrentLayoutPackageRepository HaikuPortsCurrent
 	: x86_64
 	: https://eu.hpkg.haiku-os.org/haikuports/master
 	:
 	# architecture "any" packages
 	:
+	check-0.15.2-1
+		0a76af08b6e6dd97dc82e210add573025f4bd97bdeca8d44d959bb2421eb0c50
 	expat-2.11.0-1
 		53f7e8c4c899dd6b4fc53e0546e497aa7a9513e40df841b5c68eacf54b880a83
 	expat_devel-2.11.0-1
@@ -69,6 +81,14 @@ CurrentLayoutPackageRepository HaikuPortsCurrent
 		d10954a9df23e1f1ef1e613feaeade32d8ffe3c9af6ff8e5ac9bd64902125dfa
 	libpng16_devel-1.6.59-1
 		399a64ecd08b5c3b3bd4fac0ff20de8ae77e3057cd86cc23b330ae8b91125ce8
+	libxau-1.0.9-3
+		012110272c4e8cb37fa090be014ce55a40d9b48624947cd5ad4350d54cb65383
+	libxcb-1.17.0-1
+		a8577e7ded88fd419d389adbf0a3ae5bb401aa56b57f4bc41cb658decd3c360a
+	libxcb_devel-1.17.0-1
+		fd866c4b0a115381200244e6e2474c38f16e6afae11648dfa87ac8ffebb1d95c
+	libxdmcp-1.1.4-1
+		16d7dc391ef0b04ce3883fb544db1eebdfbe554ee295c83028d94622722b6b5d
 	llvm21_libs-21.1.8-4
 		da1f92f62cae3741c8b811ba27139b613433135338e866f76a9fab75301bfeb0
 	mpfr-4.2.2-1

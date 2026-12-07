@@ -31,9 +31,8 @@
 	  is a minute old (a syslog line).
 	- Setting "xwayland" in ~/config/settings/Renga/wayland, switched in
 	  the Screen preferences: off, the socket is not made and DISPLAY is
-	  not set. Off by default until R12b: without the X window manager an
-	  X window has no Wayland role and would not show, which is worse
-	  than no X server; R12b turns the default on.
+	  not set. On by default since R12b, which added the X window manager
+	  (xwm/, RengaXwmWindow.cpp): X windows show as Renga windows.
 
 	The window manager (XWM: decorations, titles, menus), the clipboard and
 	HiDPI are R12b.
@@ -43,6 +42,7 @@
 #include "XWayland.h"
 
 #include "WaylandServer.h"
+#include "xwm/renga-xwm.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -81,11 +81,16 @@ static int sStartNext = 0;
 static char sRuntime[B_PATH_NAME_LENGTH];
 static char sSocketPath[B_PATH_NAME_LENGTH];
 static char sAuthPath[B_PATH_NAME_LENGTH];
+static int sWmFD = -1;
+	// R12b: the window manager's end of Xwayland's -wm socket, until ready
+static struct wl_event_source* sReadySource = NULL;
+static int sReadyFD = -1;
+	// R12b: -displayfd: Xwayland writes its display number when it is ready
 
 
-/*!	The "xwayland" setting of ~/config/settings/Renga/wayland: off unless
-	it says "xwayland true" until the X window manager (R12b) shows X
-	windows; R12b makes it on by default.
+/*!	The "xwayland" setting of ~/config/settings/Renga/wayland: on unless
+	it says "xwayland false" (R12b: on by default with the X window
+	manager)
 */
 static bool
 xwayland_enabled()
@@ -93,12 +98,12 @@ xwayland_enabled()
 	BPath path;
 	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
 		|| path.Append("Renga/wayland") != B_OK) {
-		return false;
+		return true;
 	}
 	void* handle = load_driver_settings(path.Path());
 	if (handle == NULL)
-		return false;
-	bool enabled = get_driver_boolean_parameter(handle, "xwayland", false,
+		return true;
+	bool enabled = get_driver_boolean_parameter(handle, "xwayland", true,
 		true);
 	unload_driver_settings(handle);
 	return enabled;
@@ -218,6 +223,50 @@ wait_thread(void* data)
 }
 
 
+/*!	R12b: Xwayland wrote its display number to -displayfd: it is ready,
+	and the window manager connects (before, xcb's connection setup would
+	block the compositor while Xwayland waits for it)
+*/
+static int
+on_ready(int fd, uint32_t mask, void*)
+{
+	char text[16];
+	ssize_t bytes = read(fd, text, sizeof(text));
+	wl_event_source_remove(sReadySource);
+	sReadySource = NULL;
+	close(fd);
+	sReadyFD = -1;
+	int wmFD = sWmFD;
+	sWmFD = -1;
+	if (bytes <= 0 || wmFD < 0) {
+		if (wmFD >= 0)
+			close(wmFD);
+		return 0;
+	}
+	if (!renga_xwm_start(wmFD))
+		fprintf(stderr, "wayland: XWayland: no window manager\n");
+	return 0;
+}
+
+
+static void
+forget_ready()
+{
+	if (sReadySource != NULL) {
+		wl_event_source_remove(sReadySource);
+		sReadySource = NULL;
+	}
+	if (sReadyFD >= 0) {
+		close(sReadyFD);
+		sReadyFD = -1;
+	}
+	if (sWmFD >= 0) {
+		close(sWmFD);
+		sWmFD = -1;
+	}
+}
+
+
 //! Whether another start fits the limit (3 a minute); counts it if so
 static bool
 take_start()
@@ -264,14 +313,32 @@ start_xwayland()
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, wayland) != 0)
 		return;
 	fcntl(wayland[0], F_SETFD, FD_CLOEXEC);
+	// R12b: the window manager's X connection, and Xwayland's ready signal
+	int wm[2], ready[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, wm) != 0) {
+		close(wayland[0]);
+		close(wayland[1]);
+		return;
+	}
+	if (pipe(ready) != 0) {
+		close(wayland[0]);
+		close(wayland[1]);
+		close(wm[0]);
+		close(wm[1]);
+		return;
+	}
+	fcntl(wm[0], F_SETFD, FD_CLOEXEC);
+	fcntl(ready[0], F_SETFD, FD_CLOEXEC);
 
-	char listenText[16], waylandText[32];
+	char listenText[16], waylandText[32], wmText[16], readyText[16];
 	snprintf(listenText, sizeof(listenText), "%d", sListenFD);
 	snprintf(waylandText, sizeof(waylandText), "WAYLAND_SOCKET=%d",
 		wayland[1]);
+	snprintf(wmText, sizeof(wmText), "%d", wm[1]);
+	snprintf(readyText, sizeof(readyText), "%d", ready[1]);
 	const char* arguments[] = {"Xwayland", ":0", "-rootless", "-terminate",
-		"10", "-listenfd", listenText, "-auth", sAuthPath, "-nolisten", "tcp",
-		NULL};
+		"10", "-listenfd", listenText, "-wm", wmText, "-displayfd", readyText,
+		"-auth", sAuthPath, "-nolisten", "tcp", NULL};
 	std::vector<const char*> environment;
 	for (char** variable = environ; *variable != NULL; variable++) {
 		if (strncmp(*variable, "WAYLAND_SOCKET=", 15) == 0
@@ -286,21 +353,35 @@ start_xwayland()
 	int maxFD = getdtablesize();
 	int keepListen = sListenFD;
 	int keepWayland = wayland[1];
+	int keepWm = wm[1];
+	int keepReady = ready[1];
 
-	if (wl_client_create(sDisplay, wayland[0]) == NULL) {
+	struct wl_client* client = wl_client_create(sDisplay, wayland[0]);
+	if (client == NULL) {
 		close(wayland[0]);
 		close(wayland[1]);
+		close(wm[0]);
+		close(wm[1]);
+		close(ready[0]);
+		close(ready[1]);
 		return;
 	}
+	// before Xwayland's first request: its surfaces go to the window
+	// manager, and only it may bind xwayland_shell_v1
+	renga_xwm_set_client(client);
 	pid_t pid = fork();
 	if (pid == 0) {
 		// the child: only the listening socket and its Wayland end
 		for (int fd = 3; fd < maxFD; fd++) {
-			if (fd != keepListen && fd != keepWayland)
+			if (fd != keepListen && fd != keepWayland && fd != keepWm
+				&& fd != keepReady) {
 				close(fd);
+			}
 		}
 		fcntl(keepListen, F_SETFD, 0);
 		fcntl(keepWayland, F_SETFD, 0);
+		fcntl(keepWm, F_SETFD, 0);
+		fcntl(keepReady, F_SETFD, 0);
 		struct sigaction action = {};
 		action.sa_handler = SIG_DFL;
 		sigaction(SIGPIPE, &action, NULL);
@@ -309,8 +390,12 @@ start_xwayland()
 		_exit(127);
 	}
 	close(wayland[1]);
+	close(wm[1]);
+	close(ready[1]);
 	if (pid < 0) {
 		fprintf(stderr, "wayland: XWayland: fork: %s\n", strerror(errno));
+		close(wm[0]);
+		close(ready[0]);
 		return;
 	}
 	thread_id waiter = spawn_thread(wait_thread, "xwayland wait",
@@ -322,9 +407,16 @@ start_xwayland()
 		kill(pid, SIGKILL);
 		while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
 			;
+		close(wm[0]);
+		close(ready[0]);
 		return;
 	}
 	sChild = pid;
+	forget_ready();
+	sWmFD = wm[0];
+	sReadyFD = ready[0];
+	sReadySource = wl_event_loop_add_fd(wl_display_get_event_loop(sDisplay),
+		ready[0], WL_EVENT_READABLE | WL_EVENT_HANGUP, on_ready, NULL);
 	// Xwayland accepts on the socket now; the compositor stops watching it
 	wl_event_source_fd_update(sSource, 0);
 }
@@ -361,6 +453,11 @@ XWaylandInit(struct wl_display* display, const char* runtimeDir)
 			kXwayland);
 		return;
 	}
+	if (!renga_xwm_init(display)) {
+		fprintf(stderr, "wayland: XWayland: no window manager\n");
+		return;
+	}
+	RengaXwmClipboardStart(display);
 	strlcpy(sRuntime, runtimeDir, sizeof(sRuntime));
 	snprintf(sSocketPath, sizeof(sSocketPath), "%s/X0", runtimeDir);
 	snprintf(sAuthPath, sizeof(sAuthPath), "%s/Xauthority", runtimeDir);
@@ -381,7 +478,11 @@ XWaylandExited(int status)
 {
 	sChild = -1;
 	if (sListenFD < 0)
-		return;	// after XWaylandShutdown()
+		return;	// after XWaylandShutdown(): the display may be gone
+	// R12b: the window manager goes with it
+	forget_ready();
+	renga_xwm_stop();
+	renga_xwm_set_client(NULL);
 	if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
 		fprintf(stderr, "wayland: XWayland: %s could not be run\n",
 			kXwayland);
@@ -394,6 +495,9 @@ XWaylandExited(int status)
 void
 XWaylandShutdown()
 {
+	forget_ready();
+	renga_xwm_stop();
+	renga_xwm_set_client(NULL);
 	if (sChild > 0)
 		kill(sChild, SIGTERM);
 	if (sSource != NULL)

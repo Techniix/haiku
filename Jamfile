@@ -49,9 +49,19 @@ if [ IsPackageAvailable libglvnd_devel ] {
 	HAIKU_IMAGE_GL_PACKAGES = mesa mesa_devel mesa_swpipe@!gcc2 ;
 }
 
+# Renga (batch 18, R12b): the haiku package requires lib:libxcb (the Wayland
+# compositor's X window manager for Xwayland) when the libxcb build feature
+# is on; libxcb and what it requires (libxau, libxdmcp, check) are pinned in
+# build/jam/repositories/HaikuPortsCurrent, which the image's dependency
+# resolution does not see, so every image adds them by name.
+if [ IsPackageAvailable libxcb ] {
+	HAIKU_IMAGE_XCB_PACKAGES = libxcb libxau libxdmcp check ;
+}
+
 # primary architecture
 AddHaikuImageSystemPackages [ FFilterByBuildFeatures
 	bash bc freetype zlib
+	$(HAIKU_IMAGE_XCB_PACKAGES)
 
 	!gcc2 @{
 		coreutils

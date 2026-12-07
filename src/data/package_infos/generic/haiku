@@ -87,6 +87,9 @@ requires {
 	lib:libsupc++
 #endif
 
+#ifdef HAIKU_BUILD_FEATURE_%HAIKU_PACKAGING_ARCH%_libxcb_ENABLED
+	lib:libxcb
+#endif
 #ifdef HAIKU_BUILD_FEATURE_%HAIKU_PACKAGING_ARCH%_libedit_ENABLED
 	lib:libedit
 #endif

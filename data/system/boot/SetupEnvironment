@@ -99,16 +99,17 @@ if [ ! -e "$XDG_RUNTIME_DIR" ] && [ ! -L "$XDG_RUNTIME_DIR" ]; then
 fi
 # Renga (batch 18, R12): X11 programs through Xwayland, which the Wayland
 # compositor starts on demand: display 0, its socket and cookie in the
-# runtime directory (DISPLAY as a socket path, which libxcb takes). Only
-# while the "xwayland" setting (Screen preferences) is on, which it is not
-# by default until the X window manager (R12b), and the compositor is on
-# and the xwayland package installed. The values read as on are those of
-# get_driver_boolean_parameter(), which the compositor and the linux command
-# use; a bare "xwayland" (or "disabled") line is on, as there.
+# runtime directory (DISPLAY as a socket path, which libxcb takes). Unless
+# the "xwayland" setting (Screen preferences) is off (it is on by default
+# since R12b, the X window manager), the compositor is off, or the xwayland
+# package is missing. The values are read as get_driver_boolean_parameter()
+# reads them, which the compositor and the linux command use; a bare
+# "xwayland" (or "disabled") line is on, as there, and a trailing "# ..."
+# comment is ignored, as there.
 _rengaWayland="`finddir B_USER_SETTINGS_DIRECTORY`/Renga/wayland"
 if [ -x /boot/system/bin/Xwayland ] \
-	&& ! grep -Eqs '^[[:space:]]*disabled([[:space:]]+(true|on|yes|1|enable|enabled))?[[:space:]]*$' "$_rengaWayland" \
-	&& grep -Eqs '^[[:space:]]*xwayland([[:space:]]+(true|on|yes|1|enable|enabled))?[[:space:]]*$' "$_rengaWayland"; then
+	&& ! grep -Eqs '^[[:space:]]*disabled([[:space:]]+(true|on|yes|1|enable|enabled))?[[:space:]]*(#.*)?$' "$_rengaWayland" \
+	&& ! grep -Eqs '^[[:space:]]*xwayland[[:space:]]+(false|off|no|0|disable|disabled)[[:space:]]*(#.*)?$' "$_rengaWayland"; then
 	export DISPLAY="$XDG_RUNTIME_DIR/X0"
 	export XAUTHORITY="$XDG_RUNTIME_DIR/Xauthority"
 fi

@@ -1819,18 +1819,18 @@ and native programs linked against a socket-transport libwayland-client.
 
 ### X11 programs (Xwayland)
 
-Batch 18 (R12): X11 programs run on Xwayland, X.Org's X server as a Wayland
-client, from RengaPorts' `xwayland` package. The Wayland compositor starts it
-on demand and ends with it.
+Batch 18 (R12, R12b): X11 programs run on Xwayland, X.Org's X server as a
+Wayland client, from RengaPorts' `xwayland` package. The Wayland compositor
+starts it on demand, ends with it, and is its window manager.
 
-- **Off by default** until the X window manager (R12b): without it a mapped
-  X window has no Wayland role and does not show. Screen preferences, "Run
-  X11 programs", or `Screen --xwayland on|off`, writes `xwayland true` or
-  `xwayland false` in `~/config/settings/Renga/wayland`; it takes effect at
-  the next login (the compositor reads it when it starts).
+- **On by default** (since R12b). Screen preferences, "Run X11 programs",
+  or `Screen --xwayland on|off`, writes `xwayland true` or `xwayland false`
+  in `~/config/settings/Renga/wayland` (only a choice the user made is
+  written); it takes effect at the next login (the compositor reads it
+  when it starts).
 - **Socket:** `$XDG_RUNTIME_DIR/X0`, mode 0600, display 0. One server per
   user. No `/tmp/.X11-unix` socket, no abstract name, no TCP.
-- **Environment:** while the switch is on, `SetupEnvironment` (native
+- **Environment:** unless the switch is off, `SetupEnvironment` (native
   programs) and the `linux` command (Linux programs) set
   `DISPLAY=$XDG_RUNTIME_DIR/X0` (the socket-path form, which libxcb 1.17
   takes) and `XAUTHORITY=$XDG_RUNTIME_DIR/Xauthority`. A port must take
@@ -1851,8 +1851,38 @@ on demand and ends with it.
 - **Native X11 ports:** HaikuPorts' xlibe (`lib:libX11` over the Haiku API)
   stays as it is; a port that wants the real X server links HaikuPorts'
   libxcb and uses `DISPLAY`. Moving ports off xlibe is out of scope.
-- **Not yet (R12b):** the window manager (decorations, titles, focus,
-  menus), the clipboard between X11 and native programs, HiDPI.
+- **Window manager** (R12b; wlroots' XWM ported into the compositor,
+  `src/servers/wayland/xwm`): every X window is redirected (Composite) and
+  paired with its Wayland surface through `xwayland_shell_v1` (only
+  Xwayland may bind it) or `WL_SURFACE_ID`.
+  - Normal windows get Renga's frame with their `_NET_WM_NAME` (or
+    `WM_NAME`) as title; moving or resizing the Renga window configures
+    the X window, so X root coordinates are screen coordinates.
+  - Undecorated windows (Motif hints; docks, splash screens, menus by
+    window type) get no frame. Override-redirect windows (menus, tooltips)
+    are placed where the client says, kept on the screen, float only over
+    the compositor's own windows (hidden while a native program is active),
+    and never take the focus (X keeps the keyboard with their parent).
+    Size hints are clamped to 32767.
+  - `WM_TRANSIENT_FOR` windows float above their parent; modal ones block
+    it. The close button sends `WM_DELETE_WINDOW`. Activating a Renga
+    window focuses and raises its X window. `_NET_WM_STATE` fullscreen,
+    maximised and hidden (minimised) are done with the Renga window.
+- **Clipboard:** X `CLIPBOARD` and the Haiku clipboard, text only
+  (`UTF8_STRING`, `TEXT`, `text/plain`), and only for the client of the
+  focused X window (judged by the window it names, so not a boundary
+  between X clients; see the security model): when it takes `CLIPBOARD`
+  (the user copied), its text
+  goes to the Haiku clipboard (at most 16 MiB; a larger transfer is
+  cancelled); the Haiku clipboard is offered to X and read only when that
+  client pastes. Unfinished pastes: at most 4 per client and 16 in all,
+  each ended after 10 s. `PRIMARY` and X drag and drop are not bridged.
+- **HiDPI:** X pixels are logical pixels, as for Wayland clients: Renga's
+  display scale for Xwayland's client (the Renguin display scale, or the
+  font size when that follows it) enlarges X windows; positions and sizes
+  are scaled both ways.
+- **Not yet:** Flatpak's `--socket=x11` (Flatpak reads only `:N`
+  displays; R12c), X cursors from X clients (Renga's cursor shows), GLX.
 
 ### D-Bus session bus
 

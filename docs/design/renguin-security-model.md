@@ -1721,8 +1721,8 @@ therefore runs again from user mode and goes through the filter again. Restartin
     `xdg-desktop-portal` does on Linux.
   - Until a server has had that review, the Manager's Flatpak permission list marks it "not
     confined".
-- **X11 (Xwayland, batch 18 R12).** X11 has no isolation between clients: any client that connects
-  can read the others' input and windows. So:
+- **X11 (Xwayland, batch 18 R12, R12b).** X11 has no isolation between clients: any client that
+  connects can read the others' input and windows. So:
   - there is one Xwayland per user, started by the compositor on demand, and its socket is only
     `<runtime dir>/X0` (mode 0600, in the 0700 runtime directory). No `/tmp/.X11-unix` socket, no
     abstract name, no TCP listener; a uid-1001 client gets `EACCES`;
@@ -1733,12 +1733,44 @@ therefore runs again from user mode and goes through the filter again. Restartin
   - Xwayland runs as the user, without extra rights; when it crashes, the compositor stays up
     and starts it again on the next connection (at most 3 starts a minute; beyond that,
     connections are refused until the minute has passed);
-  - it is off by default until the X window manager (R12b) shows X windows; the Screen
-    preferences switch it on.
+  - it is on by default since R12b (the compositor is its window manager); the Screen
+    preferences switch it off.
+  - The window manager (R12b) is a privileged X client inside the compositor. The clipboard
+    between X and Haiku is bridged only for the client of the focused X window (the client part of
+    the window id, review of #134): its `CLIPBOARD` text goes to the Haiku clipboard when it takes
+    `CLIPBOARD`, and it may paste the Haiku clipboard. This keeps casual background clients out, but
+    it is not a boundary: X11 does not isolate its clients, and any X client may name another
+    client's window as the requestor of a paste or the owner of `CLIPBOARD`, so a determined
+    background client can still read the Haiku clipboard (through a property on the focused
+    client's window) or replace it. A background client can also read another X client's
+    `CLIPBOARD` directly. **Open item (R12c):** an Xwayland patch that refuses (`BadMatch`) a
+    `ConvertSelection` requestor or a `SetSelectionOwner` owner window that is not the calling
+    client's own (`CLIENT_ID(window) == client->index`). Pastes
+    are limited to 4 unfinished per client and 16 in all, each ends after 10 s, and they are
+    written from memory without blocking the compositor; the text taken from X is capped at 16 MiB
+    (the transfer is cancelled there). `PRIMARY` and drag and drop are not bridged. Window titles
+    are shown as text only; size hints are clamped to 32767.
+  - Descriptors: the compositor (and Xwayland, which inherits it) may hold up to 4096 (the hard
+    limit if lower; Haiku's default is 256). Each `wl_shm` pool holds one: a Wayland client may
+    keep at most 1024, all clients together 3072. The pool over either limit is a protocol error
+    that disconnects only the client that asked for it.
+  - Override-redirect windows (menus, tooltips) float only over the compositor's own windows
+    (`B_FLOATING_APP_WINDOW_FEEL`): while a native program is active they are hidden, so they cannot
+    cover native windows. They are kept on the screen. **Residual:** while an X or Wayland window is
+    active, an X client can still draw an undecorated window anywhere over the compositor's windows
+    and imitate one of them; it cannot appear over a native program's window.
   - Flatpak apps would reach it only with `--socket=x11` or `fallback-x11`, which the Manager
     already marks "not confined"; a sandbox without that grant has no bind of the runtime
-    directory and so no route to the socket. Checks for the grant and for Chromium's renderer
-    come with R12b, when X11 is on by default.
+    directory and so no route to the socket.
+  - **Open item (R12c): MIT-SHM across IPC namespaces.** Xwayland resolves a client's shmid
+    in its own (the first) IPC namespace and checks only the peer's uid (`shm_access()`,
+    `SO_PEERCRED`). A client in an IPC namespace of its own could name one of the user's other
+    System V segments and read or write it. This needs a client that is in an IPC namespace of
+    its own **and** can reach `<runtime dir>/X0`: today only through a bind of the runtime
+    directory, of `xdg-run`, or of `/boot` into the sandbox, and the Manager marks every such
+    grant "not confined". R12c adds a Renguin query (is a team in the first IPC namespace) and an
+    Xwayland patch that refuses `ShmAttach` to other peers (`renguin.xwayland_shm_ns`), with
+    Flatpak's X11 grant.
 - **Native debuggers and the debug server.** A Linux team has no call that reaches Haiku's debugger
   interface or `debug_server`. Renguin's table has no route to `_kern_*` debug calls, and ptrace is
   Renguin's own (section 5).

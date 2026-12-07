@@ -15,8 +15,8 @@
 	                      shared /tmp: a directory of the user's, 0700; a
 	                      process of another uid cannot connect to
 	                      wayland-0 or the bus there
-	  xwayland_default_off (batch 18, R12) no X0 and no DISPLAY by default
-	                      (until the X window manager, R12b)
+	  xwayland_default_on (batch 18, R12b) with no choice in the settings,
+	                      X0 listens and SetupEnvironment sets DISPLAY
 	  xwayland_setting_untouched "Screen --wayland on" writes no xwayland
 	                      line (review of #132)
 	  xwayland_bare_line  a bare "xwayland" line: SetupEnvironment sets
@@ -30,6 +30,24 @@
 	                      "Renga") and Xwayland runs
 	  xwayland_draw       an X11 client's window and rectangle read back
 	                      (GetImage) in their colours
+	  xwayland_window     (R12b) an X11 window shows as a Renga window with
+	                      its title and its colour on screen (screenshot
+	                      xwayland_window)
+	  xwayland_stress     4 clients map and destroy 48 X windows quickly;
+	                      the compositor stays the same team
+	  xwayland_input      a click and a key reach the X window
+	  xwayland_clipboard_background (review of #134) a client without the
+	                      focused window can neither read the Haiku
+	                      clipboard nor put its CLIPBOARD on it
+	  xwayland_paste_limits unfinished INCR pastes are limited per client
+	                      and time out after 10 s
+	  xwayland_popup_confined an X popup cannot cover an active native
+	                      window; one off the screen is clamped onto it
+	  xwayland_huge_hints a 2^30 minimum size does not reach the window
+	  xwayland_comment_line "xwayland false # ..." is off for
+	                      SetupEnvironment too
+	  xwayland_clipboard_to_x     Haiku clipboard text pasted in X
+	  xwayland_clipboard_to_haiku X CLIPBOARD text on the Haiku clipboard
 	  xwayland_cookie_kept after Xwayland ends, the cookie is unchanged and
 	                      the next start takes it (one cookie per
 	                      compositor start; review of #132)
@@ -75,6 +93,15 @@
 	  toplevel_gone_resize (batch 14) a resize queued for a window whose
 	                      xdg_toplevel the client destroyed does not crash
 	                      the compositor
+	  shm_pools_many      (#134 review) one client holds 300 wl_shm pools
+	                      (each keeps a descriptor in the compositor; the
+	                      default table has 256): no error, it still works
+	  shm_pools_cap       another client making 1100 gets a wl_shm
+	                      invalid_fd protocol error at the cap (1024), and
+	                      only it: the first client and the compositor live
+	  shm_pools_budget    two more clients hold 1000 pools each; a third
+	                      making 1000 gets the error at the budget of all
+	                      clients (3072), and only it
 	  killed_mid_frame    (fix/wayland-flush-from-window-thread) 200
 	                      clients SIGKILLed while they draw: the same
 	                      compositor team lives through them and answers
@@ -120,6 +147,7 @@
 
 #include <Application.h>
 #include <Bitmap.h>
+#include <AutoLocker.h>
 #include <Clipboard.h>
 #include <Control.h>
 #include <Entry.h>
@@ -127,6 +155,8 @@
 #include <Path.h>
 #include <Roster.h>
 #include <Screen.h>
+#include <View.h>
+#include <Window.h>
 #include <image.h>
 #include <WindowInfo.h>
 #include <wayland_clients.h>
@@ -572,6 +602,149 @@ toplevel_gone_test(Client& client)
 		"hook armed %d; compositor team %d before, %d after; still answers "
 		"%d", (int)armed.GetBool("armed", false), (int)before, (int)after,
 		(int)answers);
+}
+
+
+// #pragma mark - wl_shm pool limits (#134 review)
+
+
+static bool
+connect_client(Client& client)
+{
+	client.display = wl_display_connect(NULL);
+	if (client.display == NULL)
+		return false;
+	client.registry = wl_display_get_registry(client.display);
+	wl_registry_add_listener(client.registry, &kRegistryListener, &client);
+	wl_display_roundtrip(client.display);
+	wl_display_roundtrip(client.display);
+	return client.shm != NULL;
+}
+
+
+/*!	Makes up to \a count pools of 4 KiB in \a client, with a roundtrip
+	after every 50. Returns the number made before the first error.
+*/
+static int
+make_pools(Client& client, int count, std::vector<wl_shm_pool*>& pools)
+{
+	int made = 0;
+	while (made < count) {
+		int fd = memfd_create("wayland-pools", MFD_CLOEXEC);
+		if (fd < 0 || ftruncate(fd, 4096) != 0) {
+			if (fd >= 0)
+				close(fd);
+			break;
+		}
+		pools.push_back(wl_shm_create_pool(client.shm, fd, 4096));
+		close(fd);
+			// libwayland sends a copy
+		made++;
+		if (made % 50 == 0 && wl_display_roundtrip(client.display) < 0)
+			break;
+	}
+	wl_display_roundtrip(client.display);
+	return made;
+}
+
+
+static void
+shm_pool_limits_test()
+{
+	team_id before = be_roster->TeamFor(kCompositorSignature);
+
+	Client many;
+	std::vector<wl_shm_pool*> held;
+	bool connected = connect_client(many);
+	int made = connected ? make_pools(many, 300, held) : 0;
+	int manyError = connected ? wl_display_get_error(many.display) : -1;
+	report("shm_pools_many", connected && made == 300 && manyError == 0,
+		"one client with 300 pools: connected %d, %d made, error %d (%s)",
+		(int)connected, made, manyError, strerror(manyError));
+
+	Client greedy;
+	std::vector<wl_shm_pool*> greedyPools;
+	bool greedyConnected = connect_client(greedy);
+	int greedyMade = greedyConnected
+		? make_pools(greedy, 1100, greedyPools) : 0;
+	int greedyError = greedyConnected
+		? wl_display_get_error(greedy.display) : -1;
+	const wl_interface* interface = NULL;
+	uint32_t objectID = 0;
+	uint32_t code = greedyConnected && greedyError == EPROTO
+		? wl_display_get_protocol_error(greedy.display, &interface, &objectID)
+		: 0;
+	bool othersLive = connected && wl_display_roundtrip(many.display) >= 0
+		&& wl_display_get_error(many.display) == 0;
+	team_id after = be_roster->TeamFor(kCompositorSignature);
+	report("shm_pools_cap", greedyConnected && greedyError == EPROTO
+			&& interface == &wl_shm_interface
+			&& code == WL_SHM_ERROR_INVALID_FD && greedyMade >= 1024
+			&& othersLive && before >= 0 && after == before,
+		"a client making 1100: %d made, error %d (%s), protocol error %s "
+		"%u; the other client %s; compositor team %d before, %d after "
+		"(want EPROTO wl_shm %d at the cap of 1024, the rest unharmed)",
+		greedyMade, greedyError, strerror(greedyError),
+		interface != NULL ? interface->name : "none", (unsigned)code,
+		othersLive ? "works" : "FAILS", (int)before, (int)after,
+		(int)WL_SHM_ERROR_INVALID_FD);
+
+	if (greedyConnected)
+		wl_display_disconnect(greedy.display);
+
+	// the budget of all clients (3072): two more clients hold 1000 each
+	// (2300 with the first's 300), a third making 1000 gets the error near
+	// the 772nd, and only it
+	Client holders[2];
+	std::vector<wl_shm_pool*> holderPools[2];
+	int holdersMade = 0;
+	for (int i = 0; i < 2; i++) {
+		if (connect_client(holders[i]))
+			holdersMade += make_pools(holders[i], 1000, holderPools[i]);
+	}
+	Client over;
+	std::vector<wl_shm_pool*> overPools;
+	bool overConnected = connect_client(over);
+	int overMade = overConnected ? make_pools(over, 1000, overPools) : 0;
+	int overError = overConnected ? wl_display_get_error(over.display) : -1;
+	interface = NULL;
+	code = overConnected && overError == EPROTO
+		? wl_display_get_protocol_error(over.display, &interface, &objectID)
+		: 0;
+	bool holdersLive = true;
+	for (int i = 0; i < 2; i++) {
+		holdersLive = holdersLive && holders[i].display != NULL
+			&& wl_display_roundtrip(holders[i].display) >= 0
+			&& wl_display_get_error(holders[i].display) == 0;
+	}
+	othersLive = connected && wl_display_roundtrip(many.display) >= 0
+		&& wl_display_get_error(many.display) == 0;
+	after = be_roster->TeamFor(kCompositorSignature);
+	report("shm_pools_budget", holdersMade == 2000 && overConnected
+			&& overError == EPROTO && interface == &wl_shm_interface
+			&& code == WL_SHM_ERROR_INVALID_FD && overMade < 1000
+			&& holdersLive && othersLive && after == before,
+		"two clients holding %d pools, a third making 1000: %d made, error "
+		"%d (%s), protocol error %s %u; the holders %s, the first client "
+		"%s; compositor team %d before, %d after (want the third alone to "
+		"get EPROTO wl_shm %d at the budget of 3072)", holdersMade,
+		overMade, overError, strerror(overError),
+		interface != NULL ? interface->name : "none", (unsigned)code,
+		holdersLive ? "work" : "FAIL", othersLive ? "works" : "FAILS",
+		(int)before, (int)after, (int)WL_SHM_ERROR_INVALID_FD);
+	if (overConnected)
+		wl_display_disconnect(over.display);
+	for (int i = 0; i < 2; i++) {
+		if (holders[i].display != NULL)
+			wl_display_disconnect(holders[i].display);
+	}
+
+	if (connected) {
+		for (wl_shm_pool* pool : held)
+			wl_shm_pool_destroy(pool);
+		wl_display_roundtrip(many.display);
+		wl_display_disconnect(many.display);
+	}
 }
 
 
@@ -2159,9 +2332,8 @@ xwayland_draw_test(const std::string& socketPath, const std::string& cookie)
 	uint32 gc = idBase | 2;
 
 	// Rootless Xwayland gives a top-level window its own pixmap and a
-	// Wayland surface only once it is redirected (Composite, manual), which
-	// the X window manager does (R12b); until then this client does it,
-	// as a window manager will.
+	// Wayland surface once it is redirected (Composite, manual): the
+	// compositor's X window manager (R12b) does that for every window.
 	std::string request;
 	static const char kComposite[] = "Composite";
 	request += (char)98;				// QueryExtension
@@ -2185,12 +2357,6 @@ xwayland_draw_test(const std::string& socketPath, const std::string& cookie)
 		put32(request, 4);
 		x11_request(fd, request, reply, data, compositeError);
 		request.clear();
-		request += (char)composite;		// CompositeRedirectSubwindows
-		request += (char)2;
-		put16le(request, 3);
-		put32(request, root);
-		request += (char)1;				// manual
-		request.append(3, '\0');
 	}
 
 	request += (char)1;					// CreateWindow
@@ -2218,15 +2384,6 @@ xwayland_draw_test(const std::string& socketPath, const std::string& cookie)
 	put32(request, window);
 	put32(request, 0x4);				// Foreground
 	put32(request, 0x65a0c8);
-	request += (char)70;				// PolyFillRectangle
-	request += (char)0;
-	put16le(request, 5);
-	put32(request, window);
-	put32(request, gc);
-	put16le(request, 50);
-	put16le(request, 50);
-	put16le(request, 40);
-	put16le(request, 40);
 	bool written = write(fd, request.data(), request.size())
 		== (ssize_t)request.size();
 
@@ -2254,7 +2411,27 @@ xwayland_draw_test(const std::string& socketPath, const std::string& cookie)
 		== (ssize_t)request.size();
 
 	std::string error;
-	int mapState = written ? x11_map_state(fd, window, error) : -1;
+	// the window manager maps it (MapRequest): wait until it is viewable,
+	// then draw (drawing into an unmapped window is lost)
+	int mapState = -1;
+	for (int i = 0; written && i < 50; i++) {
+		mapState = x11_map_state(fd, window, error);
+		if (mapState != 1 && mapState != 0)
+			break;
+		snooze(100000);
+	}
+	request.clear();
+	request += (char)70;				// PolyFillRectangle
+	request += (char)0;
+	put16le(request, 5);
+	put32(request, window);
+	put32(request, gc);
+	put16le(request, 50);
+	put16le(request, 50);
+	put16le(request, 40);
+	put16le(request, 40);
+	written = written && write(fd, request.data(), request.size())
+		== (ssize_t)request.size();
 	int64 inPixmap = written ? x11_pixel(fd, pixmap, 10, 10, error) : -1;
 	std::string windowError;
 	int64 background = written ? x11_pixel(fd, window, 5, 5, windowError) : -1;
@@ -2289,14 +2466,804 @@ xwayland_draw_test(const std::string& socketPath, const std::string& cookie)
 		namedError.c_str());
 	report("xwayland_draw", composite != 0 && windowRead
 			&& inPixmap == 0x65a0c8,
-		"Composite %s; root 0x%" B_PRIx32 " (depth %u), window 0x%" B_PRIx32
+		"Composite %s (the window manager's); root 0x%" B_PRIx32 " (depth %u), window 0x%" B_PRIx32
 		" map state "
 		"%d: background 0x%06" B_PRIx64 " (want 123456), rectangle 0x%06"
 		B_PRIx64 " (want 65a0c8)%s%s; pixmap 0x%06" B_PRIx64 " (want "
-		"65a0c8)%s%s", composite != 0 ? "redirected" : "missing", root,
+		"65a0c8)%s%s", composite != 0 ? "there" : "missing", root,
 		depth, window, mapState, background, drawn,
 		windowError.empty() ? "" : ": ", windowError.c_str(), inPixmap,
 		error.empty() ? "" : ": ", error.c_str());
+}
+
+
+//! DISPLAY as SetupEnvironment sets it, sourced in a new shell
+static std::string
+setup_environment_display()
+{
+	std::string display;
+	if (FILE* shell = popen("/bin/sh -c '. /boot/system/boot/SetupEnvironment "
+			">/dev/null 2>&1; echo \"$DISPLAY\"'", "r")) {
+		char buffer[512] = "";
+		if (fgets(buffer, sizeof(buffer), shell) != NULL)
+			display = buffer;
+		pclose(shell);
+		while (!display.empty() && display.back() == '\n')
+			display.pop_back();
+	}
+	return display;
+}
+
+
+//! An atom's number (InternAtom), or 0
+static uint32
+x11_atom(int fd, const char* name)
+{
+	std::string request;
+	size_t length = strlen(name);
+	request += (char)16;				// InternAtom
+	request += (char)0;
+	put16le(request, 2 + (length + 3) / 4);
+	put16le(request, length);
+	put16le(request, 0);
+	request.append(name, length);
+	request.append((4 - length % 4) % 4, '\0');
+	unsigned char reply[32];
+	std::string data, error;
+	if (!x11_request(fd, request, reply, data, error))
+		return 0;
+	return reply[8] | (reply[9] << 8) | (reply[10] << 16)
+		| ((uint32)reply[11] << 24);
+}
+
+
+/*!	The next event of type \a type (its 32 bytes), within \a timeout;
+	other events and replies are skipped
+*/
+static bool
+x11_wait_event(int fd, uint8 type, unsigned char* event, bigtime_t timeout)
+{
+	bigtime_t end = system_time() + timeout;
+	while (system_time() < end) {
+		struct pollfd pollFD = {fd, POLLIN, 0};
+		int remaining = (int)((end - system_time()) / 1000);
+		if (poll(&pollFD, 1, remaining > 0 ? remaining : 1) <= 0)
+			continue;
+		size_t got = 0;
+		while (got < 32) {
+			ssize_t bytes = read(fd, event + got, 32 - got);
+			if (bytes <= 0)
+				return false;
+			got += bytes;
+		}
+		if (event[0] == 1) {
+			// a reply: skip its data
+			uint32 words = event[4] | (event[5] << 8) | (event[6] << 16)
+				| ((uint32)event[7] << 24);
+			std::string rest(words * 4, '\0');
+			size_t done = 0;
+			while (done < rest.size()) {
+				ssize_t bytes = read(fd, &rest[done], rest.size() - done);
+				if (bytes <= 0)
+					return false;
+				done += bytes;
+			}
+			continue;
+		}
+		if ((event[0] & 0x7f) == type)
+			return true;
+	}
+	return false;
+}
+
+
+static int32
+screen_coordinate(int32 value, bool vertical)
+{
+	BRect frame = BScreen().Frame();
+	float size = vertical ? frame.Height() + 1 : frame.Width() + 1;
+	return (int32)((int64)value * 32767 / (int64)size);
+}
+
+
+/*!	Batch 18 (R12b): a key and a click reach the X window through its
+	Renga window (the harness's USB pointer and keyboard)
+*/
+static void
+xwayland_input_test(int fd, uint32 window)
+{
+	unsigned char event[32];
+	// a click in the middle of the window's 240x160 at (300, 200)
+	printf("CE-HOST pointer usb %d %d\n", screen_coordinate(420, false),
+		screen_coordinate(280, true));
+	fflush(stdout);
+	snooze(300000);
+	printf("CE-HOST pointer_button usb down\n");
+	fflush(stdout);
+	snooze(100000);
+	printf("CE-HOST pointer_button usb up\n");
+	fflush(stdout);
+	bool clicked = x11_wait_event(fd, 4, event, 5000000);	// ButtonPress
+	uint32 clickWindow = clicked ? le32(std::string((char*)event, 32), 12)
+		: 0;
+	printf("CE-HOST sendkey a\n");
+	fflush(stdout);
+	bool typed = x11_wait_event(fd, 2, event, 5000000);		// KeyPress
+	uint32 keyWindow = typed ? le32(std::string((char*)event, 32), 12) : 0;
+	report("xwayland_input", clicked && clickWindow == window && typed
+			&& keyWindow == window,
+		"ButtonPress %s (window 0x%" B_PRIx32 "), KeyPress %s (window 0x%"
+		B_PRIx32 "), want window 0x%" B_PRIx32, clicked ? "came" : "missing",
+		clickWindow, typed ? "came" : "missing", keyWindow, window);
+}
+
+
+/*!	Batch 18 (R12b): the X CLIPBOARD and the Haiku clipboard, both ways.
+	Haiku to X: text put on the Haiku clipboard is pasted by the X client
+	(ConvertSelection to UTF8_STRING). X to Haiku: the X client takes
+	CLIPBOARD and answers the window manager's requests (TARGETS, then
+	UTF8_STRING); its text appears on the Haiku clipboard.
+*/
+static void
+xwayland_clipboard_test(int fd, uint32 window)
+{
+	uint32 clipboardAtom = x11_atom(fd, "CLIPBOARD");
+	uint32 utf8 = x11_atom(fd, "UTF8_STRING");
+	uint32 targets = x11_atom(fd, "TARGETS");
+	uint32 property = x11_atom(fd, "RENGA_TEST_PASTE");
+
+	// Haiku to X
+	static const char kToX[] = "Haiku to X: \xc3\xa4\xc3\xb6";
+	{
+		AutoLocker<BClipboard> clipboard(be_clipboard);
+		if (clipboard.IsLocked() && be_clipboard->Clear() == B_OK) {
+			be_clipboard->Data()->AddData("text/plain", B_MIME_TYPE, kToX,
+				sizeof(kToX) - 1);
+			be_clipboard->Commit();
+		}
+	}
+	snooze(500000);
+	std::string request;
+	request += (char)24;				// ConvertSelection
+	request += (char)0;
+	put16le(request, 6);
+	put32(request, window);
+	put32(request, clipboardAtom);
+	put32(request, utf8);
+	put32(request, property);
+	put32(request, 0);
+	write(fd, request.data(), request.size());
+	unsigned char event[32];
+	std::string pasted;
+	bool notified = x11_wait_event(fd, 31, event, 5000000);	// SelectionNotify
+	if (notified && le32(std::string((char*)event, 32), 20) != 0) {
+		request.clear();
+		request += (char)20;			// GetProperty
+		request += (char)1;				// delete
+		put16le(request, 6);
+		put32(request, window);
+		put32(request, property);
+		put32(request, 0);
+		put32(request, 0);
+		put32(request, 65536);
+		unsigned char reply[32];
+		std::string data, error;
+		if (x11_request(fd, request, reply, data, error)) {
+			uint32 length = reply[16] | (reply[17] << 8) | (reply[18] << 16)
+				| ((uint32)reply[19] << 24);
+			pasted = data.substr(0, std::min<size_t>(length, data.size()));
+		}
+	}
+	report("xwayland_clipboard_to_x", pasted == kToX,
+		"Haiku clipboard \"%s\" pasted in X: %s \"%s\"", kToX,
+		notified ? "SelectionNotify," : "no SelectionNotify", pasted.c_str());
+
+	// X to Haiku
+	static const char kToHaiku[] = "X to Haiku: \xc3\xbc";
+	request.clear();
+	request += (char)22;				// SetSelectionOwner
+	request += (char)0;
+	put16le(request, 4);
+	put32(request, window);
+	put32(request, clipboardAtom);
+	put32(request, 0);
+	write(fd, request.data(), request.size());
+	int answered = 0;
+	for (int i = 0; i < 4; i++) {
+		// SelectionRequest
+		if (!x11_wait_event(fd, 30, event, 3000000))
+			break;
+		std::string e((char*)event, 32);
+		uint32 requestor = le32(e, 12);
+		uint32 target = le32(e, 20);
+		uint32 targetProperty = le32(e, 24);
+		request.clear();
+		if (target == targets) {
+			request += (char)18;		// ChangeProperty
+			request += (char)0;
+			put16le(request, 6 + 2);
+			put32(request, requestor);
+			put32(request, targetProperty);
+			put32(request, 4);			// ATOM
+			request += (char)32;
+			request.append(3, '\0');
+			put32(request, 2);
+			put32(request, targets);
+			put32(request, utf8);
+		} else if (target == utf8) {
+			size_t length = sizeof(kToHaiku) - 1;
+			request += (char)18;		// ChangeProperty
+			request += (char)0;
+			put16le(request, 6 + (length + 3) / 4);
+			put32(request, requestor);
+			put32(request, targetProperty);
+			put32(request, utf8);
+			request += (char)8;
+			request.append(3, '\0');
+			put32(request, length);
+			request.append(kToHaiku, length);
+			request.append((4 - length % 4) % 4, '\0');
+		} else
+			targetProperty = 0;			// refused
+		request += (char)25;			// SendEvent
+		request += (char)0;
+		put16le(request, 11);
+		put32(request, requestor);
+		put32(request, 0);
+		std::string notify(32, '\0');
+		notify[0] = 31;					// SelectionNotify
+		for (int b = 0; b < 4; b++) {
+			notify[4 + b] = event[4 + b];		// time
+			notify[8 + b] = event[12 + b];		// requestor
+			notify[12 + b] = event[16 + b];		// selection
+			notify[16 + b] = event[20 + b];		// target
+			notify[20 + b] = (char)((targetProperty >> (8 * b)) & 0xff);
+		}
+		request += notify;
+		write(fd, request.data(), request.size());
+		answered++;
+		if (target == utf8)
+			break;
+	}
+	std::string inHaiku;
+	for (int i = 0; i < 50 && inHaiku != kToHaiku; i++) {
+		snooze(100000);
+		AutoLocker<BClipboard> clipboard(be_clipboard);
+		const void* text;
+		ssize_t size;
+		if (clipboard.IsLocked() && be_clipboard->Data() != NULL
+			&& be_clipboard->Data()->FindData("text/plain", B_MIME_TYPE,
+				&text, &size) == B_OK) {
+			inHaiku.assign((const char*)text, size);
+		}
+	}
+	report("xwayland_clipboard_to_haiku", inHaiku == kToHaiku,
+		"X CLIPBOARD \"%s\" (%d requests answered): Haiku clipboard \"%s\"",
+		kToHaiku, answered, inHaiku.c_str());
+}
+
+
+/*!	Batch 18 (R12b): many X windows mapped and destroyed quickly, from
+	several clients at once (the window manager pairs each with a Wayland
+	surface and makes and removes a Renga window): the compositor stays
+	the same team and a window mapped afterwards still shows.
+*/
+static void
+xwayland_stress_test(const std::string& socketPath, const std::string& cookie)
+{
+	team_id before = be_roster->TeamFor(kCompositorSignature);
+	static const int kClients = 4;
+	static const int kRounds = 12;
+	int fds[kClients];
+	uint32 roots[kClients], bases[kClients];
+	int connected = 0;
+	for (int c = 0; c < kClients; c++) {
+		std::string setup;
+		fds[c] = -1;
+		if (x11_setup(socketPath.c_str(), cookie, NULL, &fds[c], &setup) != 1)
+			continue;
+		connected++;
+		bases[c] = le32(setup, 4);
+		size_t vendorLength = (unsigned char)setup[16]
+			| ((unsigned char)setup[17] << 8);
+		size_t formats = (unsigned char)setup[21];
+		roots[c] = le32(setup,
+			32 + ((vendorLength + 3) & ~(size_t)3) + 8 * formats);
+	}
+	int sent = 0;
+	for (int round = 0; round < kRounds; round++) {
+		for (int c = 0; c < kClients; c++) {
+			if (fds[c] < 0)
+				continue;
+			uint32 window = bases[c] | (uint32)(round + 1);
+			std::string request;
+			request += (char)1;			// CreateWindow
+			request += (char)0;
+			put16le(request, 9);
+			put32(request, window);
+			put32(request, roots[c]);
+			put16le(request, 40 + 30 * c);
+			put16le(request, 40 + 10 * round);
+			put16le(request, 120);
+			put16le(request, 80);
+			put16le(request, 0);
+			put16le(request, 1);
+			put32(request, 0);
+			put32(request, 0x2);
+			put32(request, 0x406080 + round);
+			request += (char)8;			// MapWindow
+			request += (char)0;
+			put16le(request, 2);
+			put32(request, window);
+			if (round > 0) {
+				request += (char)4;		// DestroyWindow, the one before
+				request += (char)0;
+				put16le(request, 2);
+				put32(request, window - 1);
+			}
+			if (write(fds[c], request.data(), request.size())
+					== (ssize_t)request.size()) {
+				sent++;
+			}
+		}
+		snooze(30000);
+	}
+	snooze(1000000);
+	for (int c = 0; c < kClients; c++) {
+		if (fds[c] >= 0)
+			close(fds[c]);
+	}
+	snooze(1000000);
+	team_id after = be_roster->TeamFor(kCompositorSignature);
+	report("xwayland_stress", connected == kClients && after == before
+			&& after >= 0,
+		"%d clients, %d windows mapped and destroyed; compositor team %"
+		B_PRId32 " before, %" B_PRId32 " after", connected, sent, before,
+		after);
+}
+
+
+// #pragma mark - review of #134
+
+
+//! A connection's setup facts: its resource id base and the root window
+struct XConnection {
+	int fd = -1;
+	uint32 base = 0;
+	uint32 root = 0;
+	uint32 next = 1;
+
+	bool Open(const std::string& socketPath, const std::string& cookie)
+	{
+		std::string setup;
+		if (x11_setup(socketPath.c_str(), cookie, NULL, &fd, &setup) != 1)
+			return false;
+		base = le32(setup, 4);
+		size_t vendorLength = (unsigned char)setup[16]
+			| ((unsigned char)setup[17] << 8);
+		size_t formats = (unsigned char)setup[21];
+		root = le32(setup,
+			32 + ((vendorLength + 3) & ~(size_t)3) + 8 * formats);
+		return true;
+	}
+
+	~XConnection()
+	{
+		if (fd >= 0)
+			close(fd);
+	}
+
+	//! A window (InputOutput, CopyFromParent); \a overrideRedirect, a
+	//! background colour; mapped if \a map
+	uint32 Window(int x, int y, int width, int height, uint32 color,
+		bool overrideRedirect, bool map)
+	{
+		uint32 window = base | next++;
+		std::string request;
+		request += (char)1;
+		request += (char)0;
+		put16le(request, overrideRedirect ? 10 : 9);
+		put32(request, window);
+		put32(request, root);
+		put16le(request, x);
+		put16le(request, y);
+		put16le(request, width);
+		put16le(request, height);
+		put16le(request, 0);
+		put16le(request, 1);
+		put32(request, 0);
+		put32(request, 0x2 | (overrideRedirect ? 0x200 : 0));
+		put32(request, color);
+		if (overrideRedirect)
+			put32(request, 1);
+		if (map) {
+			request += (char)8;
+			request += (char)0;
+			put16le(request, 2);
+			put32(request, window);
+		}
+		write(fd, request.data(), request.size());
+		return window;
+	}
+
+	//! ConvertSelection of \a selection to \a target into \a property
+	void Convert(uint32 requestor, uint32 selection, uint32 target,
+		uint32 property)
+	{
+		std::string request;
+		request += (char)24;
+		request += (char)0;
+		put16le(request, 6);
+		put32(request, requestor);
+		put32(request, selection);
+		put32(request, target);
+		put32(request, property);
+		put32(request, 0);
+		write(fd, request.data(), request.size());
+	}
+};
+
+
+static void
+haiku_clipboard_set(const std::string& text)
+{
+	AutoLocker<BClipboard> clipboard(be_clipboard);
+	if (clipboard.IsLocked() && be_clipboard->Clear() == B_OK) {
+		be_clipboard->Data()->AddData("text/plain", B_MIME_TYPE, text.data(),
+			text.size());
+		be_clipboard->Commit();
+	}
+}
+
+
+static std::string
+haiku_clipboard_text()
+{
+	AutoLocker<BClipboard> clipboard(be_clipboard);
+	const void* text;
+	ssize_t size;
+	if (clipboard.IsLocked() && be_clipboard->Data() != NULL
+		&& be_clipboard->Data()->FindData("text/plain", B_MIME_TYPE, &text,
+			&size) == B_OK) {
+		return std::string((const char*)text, size);
+	}
+	return "";
+}
+
+
+/*!	Review of #134 (1): only the client of the focused X window may read
+	the Haiku clipboard or put its CLIPBOARD on it. The focused window is
+	\a focusedWindow (on connection \a focusedFD); a second client without
+	a focused window tries both.
+*/
+static void
+xwayland_clipboard_focus_test(const std::string& socketPath,
+	const std::string& cookie, int focusedFD, uint32 focusedWindow)
+{
+	XConnection background;
+	if (!background.Open(socketPath, cookie)) {
+		report("xwayland_clipboard_background", false, "no connection");
+		return;
+	}
+	uint32 clipboardAtom = x11_atom(background.fd, "CLIPBOARD");
+	uint32 utf8 = x11_atom(background.fd, "UTF8_STRING");
+	uint32 property = x11_atom(background.fd, "RENGA_TEST_STEAL");
+	uint32 requestor = background.Window(0, 0, 10, 10, 0, false, false);
+
+	// read: a native copy, then the background client asks for it
+	static const char kSecret[] = "native secret";
+	haiku_clipboard_set(kSecret);
+	snooze(500000);
+	background.Convert(requestor, clipboardAtom, utf8, property);
+	unsigned char event[32];
+	bool notified = x11_wait_event(background.fd, 31, event, 5000000);
+	uint32 answer = notified ? le32(std::string((char*)event, 32), 20) : 1;
+
+	// replace: the background client takes CLIPBOARD
+	std::string request;
+	request += (char)22;				// SetSelectionOwner
+	request += (char)0;
+	put16le(request, 4);
+	put32(request, requestor);
+	put32(request, clipboardAtom);
+	put32(request, 0);
+	write(background.fd, request.data(), request.size());
+	bool asked = x11_wait_event(background.fd, 30, event, 3000000);
+	snooze(500000);
+	std::string after = haiku_clipboard_text();
+
+	// the focused client still may read it
+	XConnection focused;
+	focused.fd = focusedFD;
+	uint32 focusedProperty = x11_atom(focusedFD, "RENGA_TEST_PASTE2");
+	haiku_clipboard_set(kSecret);
+	snooze(500000);
+	focused.Convert(focusedWindow, clipboardAtom, utf8, focusedProperty);
+	bool focusedNotified = x11_wait_event(focusedFD, 31, event, 5000000);
+	uint32 focusedAnswer = focusedNotified
+		? le32(std::string((char*)event, 32), 20) : 0;
+	focused.fd = -1;
+
+	report("xwayland_clipboard_background", notified && answer == 0
+			&& !asked && after == kSecret && focusedNotified
+			&& focusedAnswer != 0,
+		"background client: paste %s; its CLIPBOARD %s, Haiku clipboard "
+		"\"%s\" (want \"%s\"); the focused client's paste %s",
+		!notified ? "unanswered" : answer == 0 ? "refused" : "ANSWERED",
+		asked ? "was ASKED FOR (taken)" : "was ignored", after.c_str(),
+		kSecret, focusedNotified && focusedAnswer != 0 ? "answered"
+			: "refused");
+}
+
+
+/*!	Review of #134 (2): pastes that never finish (INCR, the property never
+	deleted) are limited per client and time out: of 8 requests from one
+	client at most 4 are taken; 11 s later a new one is taken again.
+*/
+static void
+xwayland_paste_limits_test(const std::string& socketPath,
+	const std::string& cookie, int focusedFD, uint32 focusedWindow)
+{
+	std::string big(256 * 1024, 'x');
+	haiku_clipboard_set(big);
+	snooze(500000);
+	uint32 clipboardAtom = x11_atom(focusedFD, "CLIPBOARD");
+	uint32 utf8 = x11_atom(focusedFD, "UTF8_STRING");
+	uint32 property = x11_atom(focusedFD, "RENGA_TEST_INCR");
+	XConnection focused;
+	focused.fd = focusedFD;
+	focused.base = focusedWindow & 0xffe00000;
+	focused.root = 0;
+	// requestor windows of the focused client: children of its window
+	std::vector<uint32> requestors;
+	for (int i = 0; i < 8; i++) {
+		uint32 window = focusedWindow + 100 + i;
+		std::string request;
+		request += (char)1;
+		request += (char)0;
+		put16le(request, 8);
+		put32(request, window);
+		put32(request, focusedWindow);
+		put16le(request, 0);
+		put16le(request, 0);
+		put16le(request, 1);
+		put16le(request, 1);
+		put16le(request, 0);
+		put16le(request, 1);
+		put32(request, 0);
+		put32(request, 0);
+		write(focusedFD, request.data(), request.size());
+		requestors.push_back(window);
+	}
+	for (uint32 requestor : requestors)
+		focused.Convert(requestor, clipboardAtom, utf8, property);
+	int taken = 0, refused = 0;
+	unsigned char event[32];
+	while (x11_wait_event(focusedFD, 31, event, 2000000)) {
+		if (le32(std::string((char*)event, 32), 20) != 0)
+			taken++;
+		else
+			refused++;
+	}
+	team_id team = be_roster->TeamFor(kCompositorSignature);
+	snooze(11000000);
+	focused.Convert(requestors[0], clipboardAtom, utf8, property);
+	bool laterTaken = x11_wait_event(focusedFD, 31, event, 5000000)
+		&& le32(std::string((char*)event, 32), 20) != 0;
+	focused.fd = -1;
+	report("xwayland_paste_limits", taken >= 1 && taken <= 4 && refused >= 4
+			&& laterTaken && be_roster->TeamFor(kCompositorSignature) == team,
+		"8 unfinished INCR pastes from one client: %d taken, %d refused "
+		"(want 1-4, >= 4); after 11 s a new one %s; compositor team %s",
+		taken, refused, laterTaken ? "taken" : "NOT taken",
+		be_roster->TeamFor(kCompositorSignature) == team ? "unchanged"
+			: "CHANGED");
+	haiku_clipboard_set("");
+}
+
+
+class ColorWindow: public BWindow {
+public:
+	ColorWindow(BRect frame, rgb_color color)
+		:
+		BWindow(frame, "Renga native test", B_TITLED_WINDOW_LOOK,
+			B_NORMAL_WINDOW_FEEL, B_ASYNCHRONOUS_CONTROLS)
+	{
+		BView* view = new BView(Bounds(), "color", B_FOLLOW_ALL, 0);
+		view->SetViewColor(color);
+		AddChild(view);
+	}
+};
+
+
+/*!	Review of #134 (3, 4): an X popup (override-redirect) cannot cover a
+	native window while that is active; one placed off the screen is
+	clamped onto it; absurd size hints do not reach the window.
+*/
+static void
+xwayland_popup_test(const std::string& socketPath, const std::string& cookie)
+{
+	XConnection x;
+	if (!x.Open(socketPath, cookie)) {
+		report("xwayland_popup_confined", false, "no connection");
+		return;
+	}
+	BRect native(200, 300, 459, 459);
+	ColorWindow* window = new ColorWindow(native,
+		make_color(0xd0, 0x20, 0x30));
+	window->Show();
+	snooze(500000);
+	window->Activate(true);
+	snooze(500000);
+	uint32 popup = x.Window(200, 300, 260, 160, 0x10e020, true, true);
+	snooze(1500000);
+	int32 green = count_pixels(0x20, 0xe0, 0x10);
+	// off the screen
+	uint32 far = x.Window(30000, 30000, 100, 100, 0x10e021, true, true);
+	snooze(1500000);
+	std::string geometry = x11_geometry(x.fd, far);
+	int fx = 0, fy = 0, fw = 0, fh = 0;
+	sscanf(geometry.c_str(), "%dx%d%d%d", &fw, &fh, &fx, &fy);
+	BRect screen = BScreen().Frame();
+	bool clamped = fx >= 0 && fy >= 0 && fx + fw <= screen.Width() + 1
+		&& fy + fh <= screen.Height() + 1;
+	report("xwayland_popup_confined", green == 0 && clamped,
+		"an X popup over the active native window: %" B_PRId32 " of its "
+		"pixels on screen (want 0); one at (30000, 30000): %s (%s)",
+		green, geometry.c_str(), clamped ? "on the screen" : "OFF the screen");
+	if (window->Lock())
+		window->Quit();
+	(void)popup;
+
+	// WM_NORMAL_HINTS asking for a 2^30 minimum size
+	uint32 huge = x.Window(100, 100, 120, 80, 0x335577, false, false);
+	std::string request;
+	request += (char)18;				// ChangeProperty
+	request += (char)0;
+	put16le(request, 6 + 18);
+	put32(request, huge);
+	put32(request, 40);					// WM_NORMAL_HINTS
+	put32(request, 41);					// WM_SIZE_HINTS
+	request += (char)32;
+	request.append(3, '\0');
+	put32(request, 18);
+	put32(request, 0x10 | 0x20);		// PMinSize, PMaxSize
+	for (int i = 0; i < 4; i++)
+		put32(request, 0);
+	put32(request, 1 << 30);			// min
+	put32(request, 1 << 30);
+	put32(request, 1 << 30);			// max
+	put32(request, 1 << 30);
+	for (int i = 0; i < 9; i++)
+		put32(request, 0);
+	request += (char)18;				// ChangeProperty WM_NAME
+	request += (char)0;
+	put16le(request, 6 + 3);
+	put32(request, huge);
+	put32(request, 39);
+	put32(request, 31);
+	request += (char)8;
+	request.append(3, '\0');
+	put32(request, 10);
+	request.append("Renga huge", 10);
+	request.append(2, '\0');
+	request += (char)8;					// MapWindow
+	request += (char)0;
+	put16le(request, 2);
+	put32(request, huge);
+	write(x.fd, request.data(), request.size());
+	bool shown = false;
+	BRect frame;
+	for (int i = 0; i < 50 && !shown; i++) {
+		snooze(100000);
+		team_id team = be_roster->TeamFor(kCompositorSignature);
+		int32 count = 0;
+		int32* tokens = get_token_list(team, &count);
+		for (int32 t = 0; tokens != NULL && t < count && !shown; t++) {
+			client_window_info* info = get_window_info(tokens[t]);
+			if (info == NULL)
+				continue;
+			if (strstr(info->name, "Renga huge") != NULL) {
+				shown = true;
+				frame = BRect(info->window_left, info->window_top,
+					info->window_right, info->window_bottom);
+			}
+			free(info);
+		}
+		free(tokens);
+	}
+	report("xwayland_huge_hints", shown && frame.Width() < 32768
+			&& frame.Height() < 32768,
+		"a window asking for a 2^30 minimum: %s, frame %.0fx%.0f",
+		shown ? "shown" : "NOT shown", frame.Width() + 1,
+		frame.Height() + 1);
+}
+
+
+/*!	Batch 18 (R12b): an X11 program's window on screen, through the
+	compositor's X window manager: a titled 240x160 window of colour
+	0x2a7bc4 is mapped; a Renga window with its title shows it.
+*/
+static void
+xwayland_window_test(const std::string& socketPath, const std::string& cookie)
+{
+	static const char kTitle[] = "Renga X11 test";
+	int fd = -1;
+	std::string setup;
+	int status = x11_setup(socketPath.c_str(), cookie, NULL, &fd, &setup);
+	if (status != 1 || fd < 0) {
+		report("xwayland_window", false, "setup with the cookie: status %d",
+			status);
+		return;
+	}
+	uint32 idBase = le32(setup, 4);
+	size_t vendorLength = setup.size() >= 18
+		? ((unsigned char)setup[16] | ((unsigned char)setup[17] << 8)) : 0;
+	size_t formats = setup.size() >= 22 ? (unsigned char)setup[21] : 0;
+	size_t screen = 32 + ((vendorLength + 3) & ~(size_t)3) + 8 * formats;
+	uint32 root = le32(setup, screen);
+	uint32 window = idBase | 1;
+
+	std::string request;
+	request += (char)1;					// CreateWindow
+	request += (char)0;
+	put16le(request, 10);
+	put32(request, window);
+	put32(request, root);
+	put16le(request, 300);
+	put16le(request, 200);
+	put16le(request, 240);
+	put16le(request, 160);
+	put16le(request, 0);
+	put16le(request, 1);				// InputOutput
+	put32(request, 0);
+	put32(request, 0x2 | 0x800);		// BackPixel, EventMask
+	put32(request, 0x2a7bc4);
+	put32(request, 0x1 | 0x4);			// KeyPress, ButtonPress
+	size_t titleLength = sizeof(kTitle) - 1;
+	request += (char)18;				// ChangeProperty
+	request += (char)0;					// Replace
+	put16le(request, 6 + (titleLength + 3) / 4);
+	put32(request, window);
+	put32(request, 39);					// WM_NAME
+	put32(request, 31);					// STRING
+	request += (char)8;					// format
+	request.append(3, '\0');
+	put32(request, titleLength);
+	request.append(kTitle, titleLength);
+	request.append((4 - titleLength % 4) % 4, '\0');
+	request += (char)8;					// MapWindow
+	request += (char)0;
+	put16le(request, 2);
+	put32(request, window);
+	bool written = write(fd, request.data(), request.size())
+		== (ssize_t)request.size();
+
+	bool titled = false;
+	int32 pixels = 0;
+	for (int i = 0; written && i < 100 && (!titled || pixels < 240 * 160 / 2);
+			i++) {
+		snooze(100000);
+		titled = compositor_window_with(kTitle);
+		pixels = count_pixels(0xc4, 0x7b, 0x2a);
+	}
+	if (titled) {
+		printf("CE-HOST screenshot xwayland_window\n");
+		fflush(stdout);
+		snooze(1000000);
+	}
+	report("xwayland_window", titled && pixels >= 240 * 160 / 2,
+		"a Renga window titled \"%s\": %s; the X window's colour on screen: "
+		"%" B_PRId32 " pixels (want >= %d)", kTitle, titled ? "yes" : "no",
+		pixels, 240 * 160 / 2);
+	if (titled) {
+		xwayland_input_test(fd, window);
+		xwayland_clipboard_test(fd, window);
+		xwayland_clipboard_focus_test(socketPath, cookie, fd, window);
+		xwayland_paste_limits_test(socketPath, cookie, fd, window);
+		xwayland_popup_test(socketPath, cookie);
+	}
+	close(fd);
 }
 
 
@@ -2322,13 +3289,27 @@ xwayland_test()
 	std::string authPath = runtime + "/Xauthority";
 	std::string waylandPath = runtime + "/wayland-0";
 
-	// Off by default until the X window manager (R12b): no X socket, no
+	// On by default since R12b (the X window manager): with no choice in
+	// the settings, the compositor listens on X0 and SetupEnvironment sets
 	// DISPLAY.
-	bool socketAbsent = access(socketPath.c_str(), F_OK) != 0;
-	const char* display = getenv("DISPLAY");
-	report("xwayland_default_off", socketAbsent && display == NULL,
-		"X0 %s, DISPLAY %s", socketAbsent ? "absent" : "present",
-		display != NULL ? display : "unset");
+	std::string defaultSettings = std::string(getenv("HOME") != NULL
+		? getenv("HOME") : "/boot/home") + "/config/settings/Renga/wayland";
+	bool noChoice = true;
+	if (FILE* file = fopen(defaultSettings.c_str(), "r")) {
+		char line[256];
+		while (fgets(line, sizeof(line), file) != NULL) {
+			if (strstr(line, "xwayland") != NULL)
+				noChoice = false;
+		}
+		fclose(file);
+	}
+	bool socketThere = access(socketPath.c_str(), F_OK) == 0;
+	std::string defaultDisplay = setup_environment_display();
+	report("xwayland_default_on", noChoice && socketThere
+			&& defaultDisplay == socketPath,
+		"no xwayland line: %s; X0 %s; SetupEnvironment's DISPLAY \"%s\"",
+		noChoice ? "yes" : "no", socketThere ? "there" : "absent",
+		defaultDisplay.c_str());
 
 	// review of #132 (1): switching only the compositor records no X11
 	// choice, so a later default (R12b: on) still applies
@@ -2357,19 +3338,18 @@ xwayland_test()
 		fputs("xwayland\n", file);
 		fclose(file);
 	}
-	std::string environmentDisplay;
-	if (FILE* shell = popen("/bin/sh -c '. /boot/system/boot/SetupEnvironment "
-			">/dev/null 2>&1; echo \"$DISPLAY\"'", "r")) {
-		char buffer[512] = "";
-		if (fgets(buffer, sizeof(buffer), shell) != NULL)
-			environmentDisplay = buffer;
-		pclose(shell);
-		while (!environmentDisplay.empty()
-			&& environmentDisplay.back() == '\n') {
-			environmentDisplay.pop_back();
-		}
-	}
+	std::string environmentDisplay = setup_environment_display();
 	unlink(settings.c_str());
+	// review of #134 (7): a trailing comment, as driver_settings reads it
+	if (FILE* file = fopen(settings.c_str(), "w")) {
+		fputs("xwayland false # off for now\n", file);
+		fclose(file);
+	}
+	std::string commentedDisplay = setup_environment_display();
+	unlink(settings.c_str());
+	report("xwayland_comment_line", commentedDisplay.empty(),
+		"\"xwayland false # off for now\": SetupEnvironment's DISPLAY \"%s\" "
+		"(want none)", commentedDisplay.c_str());
 	report("xwayland_bare_line", environmentDisplay == socketPath,
 		"a bare \"xwayland\" line: SetupEnvironment sets DISPLAY \"%s\" "
 		"(want %s)", environmentDisplay.c_str(), socketPath.c_str());
@@ -2404,6 +3384,8 @@ xwayland_test()
 		before, after, cookie.size(), status, vendor.c_str());
 
 	xwayland_draw_test(socketPath, cookie);
+	xwayland_stress_test(socketPath, cookie);
+	xwayland_window_test(socketPath, cookie);
 
 	// review of #132 (4): one cookie per compositor start, so a client
 	// that read it just before Xwayland's idle exit still gets in: after
@@ -2482,6 +3464,13 @@ xwayland_test()
 		"Screen --xwayland off: exit %d; after the compositor's restart: "
 		"Wayland %s, X0 %s", switched, listening ? "listens" : "missing",
 		gone ? "gone" : "still there");
+
+	// the image's default again (on): no choice in the settings
+	unlink(settings.c_str());
+	system((std::string(kScreen) + " --wayland off").c_str());
+	wait_for(compositor_stopped, NULL, 10);
+	system((std::string(kScreen) + " --wayland on").c_str());
+	wait_for(compositor_listening, socketPath.c_str(), 15);
 }
 
 
@@ -2590,6 +3579,7 @@ main()
 	window_test(client);
 	clients_test(client);
 	toplevel_gone_test(client);
+	shm_pool_limits_test();
 	frame_latency_info(client);
 	killed_mid_frame_test();
 	clipboard_test(client);
