@@ -1582,8 +1582,10 @@ still resets its handler.
 - **i386 segments (R13b PR 4).** An i386 program has three GDT TLS entries per thread
   (`set_thread_area`, entries 12-14 as on x86-64 Linux) and an LDT per process (`modify_ldt`, 8192
   entries). The kernel keeps them (`arch/x86/64/ia32_segments.cpp`): one GDT per CPU, whose TLS entries
-  and LDT descriptor the context switch loads for the i386 thread it switches to, with that thread's FS
-  and GS, and empties (null FS and GS, no TLS entry, no LDT) for any other thread after one. Native and
+  and LDT descriptor the context switch loads for the i386 thread it switches to, with that thread's DS,
+  ES, FS and GS (DS and ES saved and checked as FS and GS since the review of #133; before, they were
+  reset to the user data segment at every switch), and empties (the user data segment in DS and ES,
+  null FS and GS, no TLS entry, no LDT) for any other thread after one. Native and
   64-bit threads switching among themselves only test two flags.
   - Only present, 32-bit, writable data segments of DPL 3 are taken (`x86_ia32_descriptor_valid()`,
     checked by the kernel whatever Renguin passes): no call gate or other system descriptor, no DPL 0-2,
@@ -1591,16 +1593,28 @@ still resets its handler.
     stack segment would need Linux's espfix), no read-only or not-present one. Base and limit are 32-bit
     fields, below 4 GiB.
   - An entry, once in use, never becomes unloadable again: clearing it installs a one-byte writable
-    data segment at address 0 (read back as empty), so a selector the program loaded (in SS, too) stays
-    loadable. Haiku has no fixup for a fault of IRET or of a selector load in ring 0; with this rule the
+    data segment at address 0 (read back as empty; which entries were cleared is kept beside them, so a
+    descriptor the program writes never reads back as empty, review of #133), so a selector the program
+    loaded (in SS, too) stays loadable. Haiku has no fixup for a fault of IRET or of a selector load in ring 0; with this rule the
     kernel never takes one. Linux instead lets IRET fault and kills the program with `SIGSEGV`
     (`i386-tls` and `i386-ldt`, `stack`, accept both).
-  - Every selector the kernel loads (the switch, `sigreturn`) is checked first: null, the user data
-    segment, one of the thread's TLS entries in use, or an LDT entry of its team in use. GS is loaded
-    between two `SWAPGS` with interrupts disabled, so the kernel's GS base is never lost.
-  - The LDT is allocated whole (64 KiB) at a team's first `modify_ldt` and installed at once on every
-    CPU running one of its threads (`call_all_cpus_sync()`); it is never replaced while the team
-    lives, copied at `fork`, dropped at `exec` and when the team goes. A CPU loads only the LDT of the
+  - Every selector the kernel loads (DS, ES, FS and GS; the switch, `sigreturn`, signal delivery,
+    `set_thread_area`) is checked first: null, the user data segment, one of the thread's TLS entries
+    in use, or an LDT entry of its team in use. Check and load run with interrupts disabled, after the
+    CPU has loaded the team's current LDT (review of #133). GS is loaded between two `SWAPGS`, so the
+    kernel's GS base is never lost.
+  - Inside that `SWAPGS` pair the active GS base is the user's. Maskable interrupts are off, but an
+    NMI or a machine check (vectors 2 and 18) taken there runs its handler on the user GS base, which
+    the common entry path does not correct (it chooses `SWAPGS` by the saved CS). Both vectors panic
+    today, so the effect is a worse panic (possibly a triple fault, without the kernel debugger). If
+    NMIs are ever used (a watchdog, profiling), those vectors need paranoid GS handling that reads
+    `MSR_GS_BASE` (review of #133, note 2).
+  - The LDT is allocated whole (64 KiB) at a team's first `modify_ldt` and installed on every CPU
+    running one of its threads (`call_all_cpus_sync()`) before that call, or any other thread's
+    `modify_ldt`, writes an entry and returns: one lock serializes all LDT changes (review of #133;
+    before, a thread that lost the race to create the LDT could return and load its new entry, in
+    ring 0 at `rt_sigreturn`, on a CPU without the LDT: a #GP inside the `SWAPGS` pair). It is never
+    replaced while the team lives, copied at `fork`, dropped at `exec` and when the team goes. A CPU loads only the LDT of the
     team of the i386 thread it runs, so no team's descriptors (or a freed LDT) are reachable from
     another team or a native thread.
 - **Tests.** R13a's regression tests try each entry, from a Linux team and from a native one.
@@ -2022,13 +2036,14 @@ program: `recvmmsg` converts its results back with the `msghdr`s it read before 
 | An i386 program's ABI (R13b) | Taken from the image's ELF class at exec (`renguin_team::ia32`) and the 32-bit code segment of the entry; never from `personality()` | As Linux (the compat bit of the task); review of #129, point 1 |
 | An i386 program's address space (R13b) | Everything Renguin maps for it lies below `0xffffe000` (`mmap`, `brk`, its 8 MiB stack); the program cannot reach the kernel-only scratch window above 4 GiB | Linux's compat `TASK_SIZE`. The stack does not grow beyond 8 MiB |
 | `personality(ADDR_NO_RANDOMIZE)` (and every other flag) | `EINVAL` | Linux accepts it and turns address randomization off. gdb warns that it could not disable randomization and goes on; `setarch -R` does not work. Review of #129, point 4 |
-| i386 `sigreturn` and `rt_sigreturn` (R13b PR 3) | Only the 32-bit user code segment for CS and the user data segment for SS; DS and ES that segment or null; FS and GS null, that segment, or a TLS or LDT entry of the thread in use (PR 4); a 32-bit user EIP. Anything else is `SIGSEGV`. EFLAGS takes the arithmetic flags, DF and AC from the frame, never IOPL, NT, VM, VIF, VIP or ID; TF and RF stay as they were. The FPU state goes through the kernel's sanitizing check | Linux loads any selector with RPL 3 and lets IRET fault (a switch to the 64-bit code segment included), and takes TF and RF too. The ABI is chosen by the ELF class, so a sigreturn never changes it (architect, R13b); `i386-signals` (`eflags`, `badcs`) checks it |
+| i386 `sigreturn` and `rt_sigreturn` (R13b PR 3) | Only the 32-bit user code segment for CS and the user data segment for SS; DS, ES, FS and GS null, that segment, or a TLS or LDT entry of the thread in use (PR 4; DS and ES since the review of #133); a 32-bit user EIP. Anything else is `SIGSEGV`. EFLAGS takes the arithmetic flags, DF and AC from the frame, never IOPL, NT, VM, VIF, VIP or ID; TF and RF stay as they were. The FPU state goes through the kernel's sanitizing check | Linux loads any selector with RPL 3 and lets IRET fault (a switch to the 64-bit code segment included), and takes TF and RF too. The ABI is chosen by the ELF class, so a sigreturn never changes it (architect, R13b); `i386-signals` (`eflags`, `badcs`) checks it |
 | System V messages of an i386 program (R13b PR 3) | At most 65528 bytes per `msgsnd()` (`EINVAL` above) and per `msgrcv()` (a longer message is `E2BIG`, or cut with `MSG_NOERROR`) | Linux's limit is `msgmax` (8192 by default, settable). The converted message has to fit half of the thread's 128 KiB scratch area (review of #131); `i386-ipc` (`msg`) checks it |
 | `shmat` of an i386 program where Haiku places the segment above 4 GiB (R13b PR 3) | The segment is detached again and the call fails with `ENOMEM` | Linux attaches it below the compat `TASK_SIZE`; Haiku's `shmat()` chooses the address itself. Review of #131 |
 | `modify_ldt` and `set_thread_area` of an i386 program (R13b PR 4) | Only present, 32-bit, writable data segments; a 16-bit, code, read-only or not-present descriptor is `EINVAL`. No LDT code segment and no 16-bit segment: Win16 programs and code running from LDT segments are ruled out | Linux takes them all (16-bit ones with `CONFIG_X86_16BIT`). Code and 16-bit segments are what Win16 and DOS programs need, out of scope (R16 notes; architect, 2026-12-05); the rest keeps every entry loadable (section 6.1). Wine's 32-bit use, a writable data segment for the TEB loaded into `%fs`, fits (`i386-ldt`: `read`, `thread`, `switch` load `%fs` from an LDT entry). `i386-tls` and `i386-ldt` (`refused`) check the refusals |
 | An i386 program clearing a segment it has loaded (R13b PR 4) | FS or GS naming a TLS entry the thread clears become null, as Linux; SS (or an LDT selector anywhere) keeps a one-byte data segment, so the next access faults in user mode | Linux lets the return to user mode fault and sends `SIGSEGV`. `i386-tls` and `i386-ldt` (`stack`) |
 | An LDT entry another thread changes (R13b PR 4) | A thread that has the selector loaded keeps the old descriptor until it loads it again or is switched | Linux sends an IPI so that every thread reloads at once |
-| i386 `sigreturn` with a bad FS or GS (R13b PR 4) | `SIGSEGV` | Linux loads a null selector instead. `i386-tls` and `i386-ldt` (`signal`) |
+| i386 `sigreturn` with a bad DS, ES, FS or GS (R13b PR 4) | `SIGSEGV` | Linux loads a null selector instead. `i386-tls` and `i386-ldt` (`signal`, `dses`) |
+| `/proc` and `/sys` inode numbers seen by an i386 program (R13b PR 4) | Folded to 32 bits (any inode number above 32 bits is, in `stat64`, `fstatat64`, `stat`, `statx`, `getdents` and `getdents64`); 64-bit programs see the full 63-bit path hashes | Linux allocates 32-bit `/proc` inode numbers uniquely. A fold makes collisions likely past about 77,000 nodes, which fts, `find -samefile`, du and tar notice, so only i386 programs (whose 32-bit `stat()` and `readdir()` fail with `EOVERFLOW` above 32 bits) get it (architect, review of #133). `libc-procfs` and `i386.libc-procfs` (`inodes`) |
 | `set_robust_list` from an i386 program (R13b PR 3) | `ENOSYS` | Linux keeps a 32-bit robust list; glibc goes on without one, so a robust mutex whose owner dies is not recovered. Temporary: R16 (robust lists, with `futex_waitv`) brings it (architect, 2026-12-05) |
 | `SYSENTER` and 32-bit `SYSCALL` of an i386 program (R13b) | Still refused (R13a's fault) | Linux runs them; i386 C libraries use `int $0x80` when there is no `AT_SYSINFO` (R13e adds the i386 vDSO, whose `__kernel_vsyscall` is `int $0x80`) |
 | A confined team signalling a native team | Refused (`EPERM`) in `kill()`, `tgkill()`, `tkill()`, `rt_sigqueueinfo()`, `rt_tgsigqueueinfo()` and `pidfd_send_signal()`; `kill(0)`, `kill(-pgrp)` and (review fix round 2) `kill(-1)` reach the Linux teams only (Haiku's own `kill(-1)` reaches every team but the kernel's) | A Renguin rule; Linux has no native teams (section 6.2) |
