@@ -93,6 +93,12 @@
 	  toplevel_gone_resize (batch 14) a resize queued for a window whose
 	                      xdg_toplevel the client destroyed does not crash
 	                      the compositor
+	  shm_pools_many      (#134 review) one client holds 300 wl_shm pools
+	                      (each keeps a descriptor in the compositor; the
+	                      default table has 256): no error, it still works
+	  shm_pools_cap       another client making 1100 gets a wl_shm
+	                      invalid_fd protocol error at the cap (1024), and
+	                      only it: the first client and the compositor live
 	  killed_mid_frame    (fix/wayland-flush-from-window-thread) 200
 	                      clients SIGKILLed while they draw: the same
 	                      compositor team lives through them and answers
@@ -593,6 +599,101 @@ toplevel_gone_test(Client& client)
 		"hook armed %d; compositor team %d before, %d after; still answers "
 		"%d", (int)armed.GetBool("armed", false), (int)before, (int)after,
 		(int)answers);
+}
+
+
+// #pragma mark - wl_shm pool limits (#134 review)
+
+
+static bool
+connect_client(Client& client)
+{
+	client.display = wl_display_connect(NULL);
+	if (client.display == NULL)
+		return false;
+	client.registry = wl_display_get_registry(client.display);
+	wl_registry_add_listener(client.registry, &kRegistryListener, &client);
+	wl_display_roundtrip(client.display);
+	wl_display_roundtrip(client.display);
+	return client.shm != NULL;
+}
+
+
+/*!	Makes up to \a count pools of 4 KiB in \a client, with a roundtrip
+	after every 50. Returns the number made before the first error.
+*/
+static int
+make_pools(Client& client, int count, std::vector<wl_shm_pool*>& pools)
+{
+	int made = 0;
+	while (made < count) {
+		int fd = memfd_create("wayland-pools", MFD_CLOEXEC);
+		if (fd < 0 || ftruncate(fd, 4096) != 0) {
+			if (fd >= 0)
+				close(fd);
+			break;
+		}
+		pools.push_back(wl_shm_create_pool(client.shm, fd, 4096));
+		close(fd);
+			// libwayland sends a copy
+		made++;
+		if (made % 50 == 0 && wl_display_roundtrip(client.display) < 0)
+			break;
+	}
+	wl_display_roundtrip(client.display);
+	return made;
+}
+
+
+static void
+shm_pool_limits_test()
+{
+	team_id before = be_roster->TeamFor(kCompositorSignature);
+
+	Client many;
+	std::vector<wl_shm_pool*> held;
+	bool connected = connect_client(many);
+	int made = connected ? make_pools(many, 300, held) : 0;
+	int manyError = connected ? wl_display_get_error(many.display) : -1;
+	report("shm_pools_many", connected && made == 300 && manyError == 0,
+		"one client with 300 pools: connected %d, %d made, error %d (%s)",
+		(int)connected, made, manyError, strerror(manyError));
+
+	Client greedy;
+	std::vector<wl_shm_pool*> greedyPools;
+	bool greedyConnected = connect_client(greedy);
+	int greedyMade = greedyConnected
+		? make_pools(greedy, 1100, greedyPools) : 0;
+	int greedyError = greedyConnected
+		? wl_display_get_error(greedy.display) : -1;
+	const wl_interface* interface = NULL;
+	uint32_t objectID = 0;
+	uint32_t code = greedyConnected && greedyError == EPROTO
+		? wl_display_get_protocol_error(greedy.display, &interface, &objectID)
+		: 0;
+	bool othersLive = connected && wl_display_roundtrip(many.display) >= 0
+		&& wl_display_get_error(many.display) == 0;
+	team_id after = be_roster->TeamFor(kCompositorSignature);
+	report("shm_pools_cap", greedyConnected && greedyError == EPROTO
+			&& interface == &wl_shm_interface
+			&& code == WL_SHM_ERROR_INVALID_FD && greedyMade >= 1024
+			&& othersLive && before >= 0 && after == before,
+		"a client making 1100: %d made, error %d (%s), protocol error %s "
+		"%u; the other client %s; compositor team %d before, %d after "
+		"(want EPROTO wl_shm %d at the cap of 1024, the rest unharmed)",
+		greedyMade, greedyError, strerror(greedyError),
+		interface != NULL ? interface->name : "none", (unsigned)code,
+		othersLive ? "works" : "FAILS", (int)before, (int)after,
+		(int)WL_SHM_ERROR_INVALID_FD);
+
+	if (greedyConnected)
+		wl_display_disconnect(greedy.display);
+	if (connected) {
+		for (wl_shm_pool* pool : held)
+			wl_shm_pool_destroy(pool);
+		wl_display_roundtrip(many.display);
+		wl_display_disconnect(many.display);
+	}
 }
 
 
@@ -3427,6 +3528,7 @@ main()
 	window_test(client);
 	clients_test(client);
 	toplevel_gone_test(client);
+	shm_pool_limits_test();
 	frame_latency_info(client);
 	killed_mid_frame_test();
 	clipboard_test(client);
