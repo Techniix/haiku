@@ -23,6 +23,12 @@ typedef struct net_route net_route;
 #define LEVEL_DRIVER_IOCTL		0x0f000000
 #define LEVEL_MASK				0x0fffffff
 
+// Renga (fix/unix-scm-rights-boundary): process_ancillary_data() ORs this
+// into its (non-negative) result when not all of the control data fit the
+// receiver's buffer or descriptor table; the stack sets MSG_CTRUNC. The
+// rest of the result is the number of bytes written to the buffer.
+#define NET_ANCILLARY_DATA_TRUNCATED	0x40000000
+
 // Error codes for error_received(), and error_reply()
 enum net_error {
 	B_NET_ERROR_REDIRECT_HOST = 1,

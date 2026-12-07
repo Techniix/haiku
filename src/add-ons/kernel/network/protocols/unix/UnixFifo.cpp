@@ -116,6 +116,23 @@ UnixRequest::CloneAncillaryData(ancillary_data_container* data)
 // #pragma mark - UnixBufferQueue
 
 
+/*!	Renga (fix/unix-scm-rights-boundary): whether  container carries
+	descriptors (SCM_RIGHTS), not only the sender's credentials
+*/
+static bool
+carries_descriptors(ancillary_data_container* container)
+{
+	ancillary_data_header header;
+	void* data = NULL;
+	while ((data = gStackModule->next_ancillary_data(container, data,
+			&header)) != NULL) {
+		if (header.level == SOL_SOCKET && header.type == SCM_RIGHTS)
+			return true;
+	}
+	return false;
+}
+
+
 UnixBufferQueue::UnixBufferQueue(size_t capacity, UnixFifoType type)
 	:
 	fBuffer(NULL),
@@ -182,6 +199,29 @@ UnixBufferQueue::HasMessage() const
 }
 
 
+/*!	Renga (fix/unix-scm-rights-boundary): the number of bytes a stream read
+	may take before it would reach the first byte of a later write that
+	carries descriptors (SIZE_MAX if there is none). Ancillary data that
+	starts at the first byte to be read belongs to this read. Before, one
+	read merged the descriptors of several writes, so a reader with room for
+	fewer (libwayland: 28) lost the rest and its data and descriptors went
+	out of step (Xwayland died with "file descriptor expected"). Linux also
+	ends a read after a message that carries descriptors.
+*/
+size_t
+UnixBufferQueue::_DescriptorBoundary() const
+{
+	size_t position = 0;
+	for (AncillaryDataList::ConstIterator it = fAncillaryData.GetIterator();
+			AncillaryDataEntry* entry = it.Next();) {
+		position += entry->offset;
+		if (position > 0 && carries_descriptors(entry->data))
+			return position;
+	}
+	return SIZE_MAX;
+}
+
+
 status_t
 UnixBufferQueue::Read(UnixRequest& request)
 {
@@ -203,6 +243,10 @@ UnixBufferQueue::Read(UnixRequest& request)
 				"but only %lu bytes are readable\n", datagramEntry->size, readable);
 		else
 			readable = datagramEntry->size;
+	} else {
+		size_t boundary = _DescriptorBoundary();
+		if (readable > boundary)
+			readable = boundary;
 	}
 
 	while (readable > 0 && request.GetCurrentChunk(data, size)) {
@@ -290,11 +334,18 @@ UnixBufferQueue::Read(UnixRequest& request)
 	}
 
 	if (clone) {
+		// Renga (fix/unix-scm-rights-boundary): the offsets are relative to
+		// the previous entry; an error is no longer ignored
 		AncillaryDataEntry* entry = fAncillaryData.Head();
-		size_t offsetDelta = request.BytesTransferred();
-		while (entry != NULL && offsetDelta > entry->offset) {
-			request.CloneAncillaryData(entry->data);
+		size_t position = entry != NULL ? entry->offset : 0;
+		while (entry != NULL
+			&& (size_t)request.BytesTransferred() > position) {
+			status_t error = request.CloneAncillaryData(entry->data);
+			if (error != B_OK)
+				return error;
 			entry = fAncillaryData.GetNext(entry);
+			if (entry != NULL)
+				position += entry->offset;
 		}
 		if (fType == UnixFifoType::Datagram && request.Address() != NULL)
 			memcpy(request.Address(), &datagramEntry->address, sizeof(datagramEntry->address));
