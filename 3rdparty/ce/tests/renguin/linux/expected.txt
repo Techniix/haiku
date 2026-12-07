@@ -53,6 +53,8 @@ libc-personality||0|query\nlinux32\nfork_exec\nback\nrefused\nupper\nok
 hello32||42|hello32
 i386-basic||0|ids\nuname\nmmap2\nbrk\nfiles\nenosys\nok
 libc-seccomp-i386||0|arch_kill\ni386_nr\nptrace_info\nint80_64\npersona\nok
+i386-regs||0|untraced
+libc-ptrace-i386||0|regs64\nregset32\npeekuser\nthread_area\nrefused\nsetregs\ntracee\ncs_seccomp\ncs_seccomp64\nok
 i386-files||0|stat64\nstatfs64\niovec\noffsets\nlseek\ndirents\nflock64\nutimes\npoll\nok
 i386-time||0|time32\ntime64\nsleep\nitimer\nrlimit\nrusage\nsysinfo\ntimes\nok
 i386-net||0|socketcall\nmsghdr\nrights\nctrunc\nnames\ntimeout\nctrl_huge\nmmsg_race\nmmsg_partial\nok
@@ -84,5 +86,6 @@ i386.libc-chromens||0|share\nleave\ncwd0111\npivot\nfdinfo\nshm\nshmstable\nzygo
 i386.libc-chromens|uaf 300|0|uaf 300
 i386.libc-chromens|uaf2 300|0|uaf2 300
 i386.libc-chromens|sticky|0|sticky
+i386.libc-vdso||0|auxv\nsysinfo\nmonotonic\nrealtime\ngetcpu\nok
 libc-sysfs||0|tree\ncpu\nnet\ninput\nlinks\nuevent\nudevfmt\nkcred\nremove\nreadonly\ninject\nnlcap\nnetns\nnlreuse\nchase\nok
 libc-ptrace||0|traceme\npeekpoke\nregs\nfpregs\nsinglestep\nsyscall\nevents\nvfork\nseize\nattach\nkill\nsiginfo\nexitkill\nnonparent\nprocess_vm\nprocmem\nseccomp\nperm\ndumpable\nmemexec\nmemexec_native\nforkpoke\nexitkill_many\nexitkill_stopped\nfilters\nuid\nsetuid\nmemexec_suid\ntraceme_suid\ndumpdrop\nunreadable unchecked (a --x program does not run here)\npidns\nscratch\nok
