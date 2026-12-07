@@ -36,6 +36,16 @@
 	  xwayland_stress     4 clients map and destroy 48 X windows quickly;
 	                      the compositor stays the same team
 	  xwayland_input      a click and a key reach the X window
+	  xwayland_clipboard_background (review of #134) a client without the
+	                      focused window can neither read the Haiku
+	                      clipboard nor put its CLIPBOARD on it
+	  xwayland_paste_limits unfinished INCR pastes are limited per client
+	                      and time out after 10 s
+	  xwayland_popup_confined an X popup cannot cover an active native
+	                      window; one off the screen is clamped onto it
+	  xwayland_huge_hints a 2^30 minimum size does not reach the window
+	  xwayland_comment_line "xwayland false # ..." is off for
+	                      SetupEnvironment too
 	  xwayland_clipboard_to_x     Haiku clipboard text pasted in X
 	  xwayland_clipboard_to_haiku X CLIPBOARD text on the Haiku clipboard
 	  xwayland_cookie_kept after Xwayland ends, the cookie is unchanged and
@@ -136,6 +146,8 @@
 #include <Path.h>
 #include <Roster.h>
 #include <Screen.h>
+#include <View.h>
+#include <Window.h>
 #include <image.h>
 #include <WindowInfo.h>
 #include <wayland_clients.h>
@@ -2659,6 +2671,363 @@ xwayland_stress_test(const std::string& socketPath, const std::string& cookie)
 }
 
 
+// #pragma mark - review of #134
+
+
+//! A connection's setup facts: its resource id base and the root window
+struct XConnection {
+	int fd = -1;
+	uint32 base = 0;
+	uint32 root = 0;
+	uint32 next = 1;
+
+	bool Open(const std::string& socketPath, const std::string& cookie)
+	{
+		std::string setup;
+		if (x11_setup(socketPath.c_str(), cookie, NULL, &fd, &setup) != 1)
+			return false;
+		base = le32(setup, 4);
+		size_t vendorLength = (unsigned char)setup[16]
+			| ((unsigned char)setup[17] << 8);
+		size_t formats = (unsigned char)setup[21];
+		root = le32(setup,
+			32 + ((vendorLength + 3) & ~(size_t)3) + 8 * formats);
+		return true;
+	}
+
+	~XConnection()
+	{
+		if (fd >= 0)
+			close(fd);
+	}
+
+	//! A window (InputOutput, CopyFromParent); \a overrideRedirect, a
+	//! background colour; mapped if \a map
+	uint32 Window(int x, int y, int width, int height, uint32 color,
+		bool overrideRedirect, bool map)
+	{
+		uint32 window = base | next++;
+		std::string request;
+		request += (char)1;
+		request += (char)0;
+		put16le(request, overrideRedirect ? 10 : 9);
+		put32(request, window);
+		put32(request, root);
+		put16le(request, x);
+		put16le(request, y);
+		put16le(request, width);
+		put16le(request, height);
+		put16le(request, 0);
+		put16le(request, 1);
+		put32(request, 0);
+		put32(request, 0x2 | (overrideRedirect ? 0x200 : 0));
+		put32(request, color);
+		if (overrideRedirect)
+			put32(request, 1);
+		if (map) {
+			request += (char)8;
+			request += (char)0;
+			put16le(request, 2);
+			put32(request, window);
+		}
+		write(fd, request.data(), request.size());
+		return window;
+	}
+
+	//! ConvertSelection of \a selection to \a target into \a property
+	void Convert(uint32 requestor, uint32 selection, uint32 target,
+		uint32 property)
+	{
+		std::string request;
+		request += (char)24;
+		request += (char)0;
+		put16le(request, 6);
+		put32(request, requestor);
+		put32(request, selection);
+		put32(request, target);
+		put32(request, property);
+		put32(request, 0);
+		write(fd, request.data(), request.size());
+	}
+};
+
+
+static void
+haiku_clipboard_set(const std::string& text)
+{
+	AutoLocker<BClipboard> clipboard(be_clipboard);
+	if (clipboard.IsLocked() && be_clipboard->Clear() == B_OK) {
+		be_clipboard->Data()->AddData("text/plain", B_MIME_TYPE, text.data(),
+			text.size());
+		be_clipboard->Commit();
+	}
+}
+
+
+static std::string
+haiku_clipboard_text()
+{
+	AutoLocker<BClipboard> clipboard(be_clipboard);
+	const void* text;
+	ssize_t size;
+	if (clipboard.IsLocked() && be_clipboard->Data() != NULL
+		&& be_clipboard->Data()->FindData("text/plain", B_MIME_TYPE, &text,
+			&size) == B_OK) {
+		return std::string((const char*)text, size);
+	}
+	return "";
+}
+
+
+/*!	Review of #134 (1): only the client of the focused X window may read
+	the Haiku clipboard or put its CLIPBOARD on it. The focused window is
+	\a focusedWindow (on connection \a focusedFD); a second client without
+	a focused window tries both.
+*/
+static void
+xwayland_clipboard_focus_test(const std::string& socketPath,
+	const std::string& cookie, int focusedFD, uint32 focusedWindow)
+{
+	XConnection background;
+	if (!background.Open(socketPath, cookie)) {
+		report("xwayland_clipboard_background", false, "no connection");
+		return;
+	}
+	uint32 clipboardAtom = x11_atom(background.fd, "CLIPBOARD");
+	uint32 utf8 = x11_atom(background.fd, "UTF8_STRING");
+	uint32 property = x11_atom(background.fd, "RENGA_TEST_STEAL");
+	uint32 requestor = background.Window(0, 0, 10, 10, 0, false, false);
+
+	// read: a native copy, then the background client asks for it
+	static const char kSecret[] = "native secret";
+	haiku_clipboard_set(kSecret);
+	snooze(500000);
+	background.Convert(requestor, clipboardAtom, utf8, property);
+	unsigned char event[32];
+	bool notified = x11_wait_event(background.fd, 31, event, 5000000);
+	uint32 answer = notified ? le32(std::string((char*)event, 32), 20) : 1;
+
+	// replace: the background client takes CLIPBOARD
+	std::string request;
+	request += (char)22;				// SetSelectionOwner
+	request += (char)0;
+	put16le(request, 4);
+	put32(request, requestor);
+	put32(request, clipboardAtom);
+	put32(request, 0);
+	write(background.fd, request.data(), request.size());
+	bool asked = x11_wait_event(background.fd, 30, event, 3000000);
+	snooze(500000);
+	std::string after = haiku_clipboard_text();
+
+	// the focused client still may read it
+	XConnection focused;
+	focused.fd = focusedFD;
+	uint32 focusedProperty = x11_atom(focusedFD, "RENGA_TEST_PASTE2");
+	haiku_clipboard_set(kSecret);
+	snooze(500000);
+	focused.Convert(focusedWindow, clipboardAtom, utf8, focusedProperty);
+	bool focusedNotified = x11_wait_event(focusedFD, 31, event, 5000000);
+	uint32 focusedAnswer = focusedNotified
+		? le32(std::string((char*)event, 32), 20) : 0;
+	focused.fd = -1;
+
+	report("xwayland_clipboard_background", notified && answer == 0
+			&& !asked && after == kSecret && focusedNotified
+			&& focusedAnswer != 0,
+		"background client: paste %s; its CLIPBOARD %s, Haiku clipboard "
+		"\"%s\" (want \"%s\"); the focused client's paste %s",
+		!notified ? "unanswered" : answer == 0 ? "refused" : "ANSWERED",
+		asked ? "was ASKED FOR (taken)" : "was ignored", after.c_str(),
+		kSecret, focusedNotified && focusedAnswer != 0 ? "answered"
+			: "refused");
+}
+
+
+/*!	Review of #134 (2): pastes that never finish (INCR, the property never
+	deleted) are limited per client and time out: of 8 requests from one
+	client at most 4 are taken; 11 s later a new one is taken again.
+*/
+static void
+xwayland_paste_limits_test(const std::string& socketPath,
+	const std::string& cookie, int focusedFD, uint32 focusedWindow)
+{
+	std::string big(256 * 1024, 'x');
+	haiku_clipboard_set(big);
+	snooze(500000);
+	uint32 clipboardAtom = x11_atom(focusedFD, "CLIPBOARD");
+	uint32 utf8 = x11_atom(focusedFD, "UTF8_STRING");
+	uint32 property = x11_atom(focusedFD, "RENGA_TEST_INCR");
+	XConnection focused;
+	focused.fd = focusedFD;
+	focused.base = focusedWindow & 0xffe00000;
+	focused.root = 0;
+	// requestor windows of the focused client: children of its window
+	std::vector<uint32> requestors;
+	for (int i = 0; i < 8; i++) {
+		uint32 window = focusedWindow + 100 + i;
+		std::string request;
+		request += (char)1;
+		request += (char)0;
+		put16le(request, 8);
+		put32(request, window);
+		put32(request, focusedWindow);
+		put16le(request, 0);
+		put16le(request, 0);
+		put16le(request, 1);
+		put16le(request, 1);
+		put16le(request, 0);
+		put16le(request, 1);
+		put32(request, 0);
+		put32(request, 0);
+		write(focusedFD, request.data(), request.size());
+		requestors.push_back(window);
+	}
+	for (uint32 requestor : requestors)
+		focused.Convert(requestor, clipboardAtom, utf8, property);
+	int taken = 0, refused = 0;
+	unsigned char event[32];
+	while (x11_wait_event(focusedFD, 31, event, 2000000)) {
+		if (le32(std::string((char*)event, 32), 20) != 0)
+			taken++;
+		else
+			refused++;
+	}
+	team_id team = be_roster->TeamFor(kCompositorSignature);
+	snooze(11000000);
+	focused.Convert(requestors[0], clipboardAtom, utf8, property);
+	bool laterTaken = x11_wait_event(focusedFD, 31, event, 5000000)
+		&& le32(std::string((char*)event, 32), 20) != 0;
+	focused.fd = -1;
+	report("xwayland_paste_limits", taken >= 1 && taken <= 4 && refused >= 4
+			&& laterTaken && be_roster->TeamFor(kCompositorSignature) == team,
+		"8 unfinished INCR pastes from one client: %d taken, %d refused "
+		"(want 1-4, >= 4); after 11 s a new one %s; compositor team %s",
+		taken, refused, laterTaken ? "taken" : "NOT taken",
+		be_roster->TeamFor(kCompositorSignature) == team ? "unchanged"
+			: "CHANGED");
+	haiku_clipboard_set("");
+}
+
+
+class ColorWindow: public BWindow {
+public:
+	ColorWindow(BRect frame, rgb_color color)
+		:
+		BWindow(frame, "Renga native test", B_TITLED_WINDOW_LOOK,
+			B_NORMAL_WINDOW_FEEL, B_ASYNCHRONOUS_CONTROLS)
+	{
+		BView* view = new BView(Bounds(), "color", B_FOLLOW_ALL, 0);
+		view->SetViewColor(color);
+		AddChild(view);
+	}
+};
+
+
+/*!	Review of #134 (3, 4): an X popup (override-redirect) cannot cover a
+	native window while that is active; one placed off the screen is
+	clamped onto it; absurd size hints do not reach the window.
+*/
+static void
+xwayland_popup_test(const std::string& socketPath, const std::string& cookie)
+{
+	XConnection x;
+	if (!x.Open(socketPath, cookie)) {
+		report("xwayland_popup_confined", false, "no connection");
+		return;
+	}
+	BRect native(200, 300, 459, 459);
+	ColorWindow* window = new ColorWindow(native,
+		make_color(0xd0, 0x20, 0x30));
+	window->Show();
+	snooze(500000);
+	window->Activate(true);
+	snooze(500000);
+	uint32 popup = x.Window(200, 300, 260, 160, 0x10e020, true, true);
+	snooze(1500000);
+	int32 green = count_pixels(0x20, 0xe0, 0x10);
+	// off the screen
+	uint32 far = x.Window(30000, 30000, 100, 100, 0x10e021, true, true);
+	snooze(1500000);
+	std::string geometry = x11_geometry(x.fd, far);
+	int fx = 0, fy = 0, fw = 0, fh = 0;
+	sscanf(geometry.c_str(), "%dx%d%d%d", &fw, &fh, &fx, &fy);
+	BRect screen = BScreen().Frame();
+	bool clamped = fx >= 0 && fy >= 0 && fx + fw <= screen.Width() + 1
+		&& fy + fh <= screen.Height() + 1;
+	report("xwayland_popup_confined", green == 0 && clamped,
+		"an X popup over the active native window: %" B_PRId32 " of its "
+		"pixels on screen (want 0); one at (30000, 30000): %s (%s)",
+		green, geometry.c_str(), clamped ? "on the screen" : "OFF the screen");
+	if (window->Lock())
+		window->Quit();
+	(void)popup;
+
+	// WM_NORMAL_HINTS asking for a 2^30 minimum size
+	uint32 huge = x.Window(100, 100, 120, 80, 0x335577, false, false);
+	std::string request;
+	request += (char)18;				// ChangeProperty
+	request += (char)0;
+	put16le(request, 6 + 18);
+	put32(request, huge);
+	put32(request, 40);					// WM_NORMAL_HINTS
+	put32(request, 41);					// WM_SIZE_HINTS
+	request += (char)32;
+	request.append(3, '\0');
+	put32(request, 18);
+	put32(request, 0x10 | 0x20);		// PMinSize, PMaxSize
+	for (int i = 0; i < 4; i++)
+		put32(request, 0);
+	put32(request, 1 << 30);			// min
+	put32(request, 1 << 30);
+	put32(request, 1 << 30);			// max
+	put32(request, 1 << 30);
+	for (int i = 0; i < 9; i++)
+		put32(request, 0);
+	request += (char)18;				// ChangeProperty WM_NAME
+	request += (char)0;
+	put16le(request, 6 + 3);
+	put32(request, huge);
+	put32(request, 39);
+	put32(request, 31);
+	request += (char)8;
+	request.append(3, '\0');
+	put32(request, 10);
+	request.append("Renga huge", 10);
+	request.append(2, '\0');
+	request += (char)8;					// MapWindow
+	request += (char)0;
+	put16le(request, 2);
+	put32(request, huge);
+	write(x.fd, request.data(), request.size());
+	bool shown = false;
+	BRect frame;
+	for (int i = 0; i < 50 && !shown; i++) {
+		snooze(100000);
+		team_id team = be_roster->TeamFor(kCompositorSignature);
+		int32 count = 0;
+		int32* tokens = get_token_list(team, &count);
+		for (int32 t = 0; tokens != NULL && t < count && !shown; t++) {
+			client_window_info* info = get_window_info(tokens[t]);
+			if (info == NULL)
+				continue;
+			if (strstr(info->name, "Renga huge") != NULL) {
+				shown = true;
+				frame = BRect(info->window_left, info->window_top,
+					info->window_right, info->window_bottom);
+			}
+			free(info);
+		}
+		free(tokens);
+	}
+	report("xwayland_huge_hints", shown && frame.Width() < 32768
+			&& frame.Height() < 32768,
+		"a window asking for a 2^30 minimum: %s, frame %.0fx%.0f",
+		shown ? "shown" : "NOT shown", frame.Width() + 1,
+		frame.Height() + 1);
+}
+
+
 /*!	Batch 18 (R12b): an X11 program's window on screen, through the
 	compositor's X window manager: a titled 240x160 window of colour
 	0x2a7bc4 is mapped; a Renga window with its title shows it.
@@ -2738,6 +3107,9 @@ xwayland_window_test(const std::string& socketPath, const std::string& cookie)
 	if (titled) {
 		xwayland_input_test(fd, window);
 		xwayland_clipboard_test(fd, window);
+		xwayland_clipboard_focus_test(socketPath, cookie, fd, window);
+		xwayland_paste_limits_test(socketPath, cookie, fd, window);
+		xwayland_popup_test(socketPath, cookie);
 	}
 	close(fd);
 }
@@ -2816,6 +3188,16 @@ xwayland_test()
 	}
 	std::string environmentDisplay = setup_environment_display();
 	unlink(settings.c_str());
+	// review of #134 (7): a trailing comment, as driver_settings reads it
+	if (FILE* file = fopen(settings.c_str(), "w")) {
+		fputs("xwayland false # off for now\n", file);
+		fclose(file);
+	}
+	std::string commentedDisplay = setup_environment_display();
+	unlink(settings.c_str());
+	report("xwayland_comment_line", commentedDisplay.empty(),
+		"\"xwayland false # off for now\": SetupEnvironment's DISPLAY \"%s\" "
+		"(want none)", commentedDisplay.c_str());
 	report("xwayland_bare_line", environmentDisplay == socketPath,
 		"a bare \"xwayland\" line: SetupEnvironment sets DISPLAY \"%s\" "
 		"(want %s)", environmentDisplay.c_str(), socketPath.c_str());
