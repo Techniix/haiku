@@ -56,6 +56,21 @@ struct arch_thread {
 	// POSIX and Linux), the initial ones for a team's start and exec
 	uint32			user_initial_mxcsr;
 	uint16			user_initial_fpu_control;
+
+	// Renga (batch 18, R13b PR 4): the 32-bit segments of a foreign ABI's
+	// i386 thread (ia32_segments.cpp). Its GDT TLS entries (0: never used)
+	// and, while it is not running, its FS and GS selectors; the context
+	// switch handles them only when ia32_segments is set.
+	uint16			ia32_fs;
+	uint16			ia32_gs;
+	uint8			ia32_segments;
+	uint64			ia32_tls[3];
+	// review of #133: its DS and ES selectors while it is not running, and
+	// which TLS entries were cleared (bit n: entry n holds the loadable
+	// placeholder, read back as empty)
+	uint16			ia32_ds;
+	uint16			ia32_es;
+	uint8			ia32_tls_cleared;
 #else
 	struct farcall	current_stack;
 	struct farcall	interrupt_stack;
@@ -81,6 +96,13 @@ struct arch_team {
 	// a char in C++. So we have to put a dummy in to be able to use the struct
 	// from both in a consistent way.
 	char			dummy;
+#ifdef __x86_64__
+	// Renga (batch 18, R13b PR 4): the team's LDT (modify_ldt() of its i386
+	// threads; ia32_segments.cpp): IA32_LDT_ENTRY_COUNT descriptors, then a
+	// bitmap of the cleared ones; or NULL
+	uint64*			ldt;
+	int32			ldt_entries;	// the highest entry written + 1
+#endif
 };
 
 

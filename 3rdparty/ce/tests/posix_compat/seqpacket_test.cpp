@@ -298,7 +298,11 @@ test_rights()
 		close(received[i]);
 
 	// Room for one descriptor of three: MSG_CTRUNC; the other two are
-	// closed, not leaked into the receiver.
+	// closed, not leaked into the receiver. As on Linux, as many are
+	// delivered as fit into msg_controllen (fix/unix-scm-rights-boundary):
+	// CMSG_SPACE() rounds up, so on a 64-bit system two fit.
+	const int fitting = (int)((CMSG_SPACE(sizeof(int)) - CMSG_LEN(0))
+		/ sizeof(int));
 	int before = open_descriptors();
 	send_with_fds(pair[0], "x", 1, fds, 3);
 	ssize_t got = receive_with_fds(pair[1], buffer, sizeof(buffer), 1,
@@ -307,11 +311,11 @@ test_rights()
 	for (int i = 0; i < count; i++)
 		close(received[i]);
 	int after = open_descriptors();
-	report("rights_ctrunc", got == 1 && ctrunc && count <= 1
+	report("rights_ctrunc", got == 1 && ctrunc && count == fitting
 			&& after == before,
-		"room for 1 of 3: %zd byte, MSG_CTRUNC %s, %d received, %d "
-		"descriptors open before, %d after", got, ctrunc ? "set" : "missing",
-		count, before, after);
+		"room for 1 of 3: %zd byte, MSG_CTRUNC %s, %d received (want %d), "
+		"%d descriptors open before, %d after", got,
+		ctrunc ? "set" : "missing", count, fitting, before, after);
 
 	// A message with descriptors and no data.
 	ssize_t sentEmpty = send_with_fds(pair[0], "", 0, fds, 1);

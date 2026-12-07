@@ -268,6 +268,13 @@ process_ancillary_data(net_socket* socket, ancillary_data_container* container,
 	}
 	if (bytesWritten < 0)
 		return bytesWritten;
+	if ((bytesWritten & NET_ANCILLARY_DATA_TRUNCATED) != 0) {
+		// Renga (fix/unix-scm-rights-boundary): some of it was written,
+		// not all of it fit (Linux: MSG_CTRUNC)
+		if (_truncated != NULL)
+			*_truncated = true;
+		bytesWritten &= ~(ssize_t)NET_ANCILLARY_DATA_TRUNCATED;
+	}
 
 	messageHeader->msg_controllen = bytesWritten;
 	return B_OK;

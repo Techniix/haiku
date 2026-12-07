@@ -67,6 +67,11 @@
 	                           panic before)
 	  ia32.native_debugger_state  the same values set by a debugger
 	  ia32.syscall32_path      which path libc-ia32's SYSCALL probes took
+	  ia32.native_segments     (batch 18, R13b PR 4) native threads keep
+	                           %fs, %gs and their TLS block through many
+	                           switches with an i386 program that keeps
+	                           loading its own GDT TLS entries
+	                           (i386-tls spin) on the same CPUs
 	  x87.signal_initial_cw    (fix/x87-initial-cw) x87 put back into its
 	                           initial state after a saved control word of
 	                           0x027F: a signal handler's return gives
@@ -151,6 +156,14 @@
 	                           one, through chroot(): glibc 2.41, ldconfig,
 	                           libstdc++, an SDL2 game, GLES on llvmpipe
 	                           (see run_debian_checks())
+	  i386.dynamic             (batch 18, R13b PR 5) a dynamically linked
+	                           i386 glibc program in the i386 test root
+	                           (Debian's libc6:i386), through chroot():
+	                           ld-linux.so.2, TLS in two threads, the i386
+	                           auxiliary vector, the 32-bit vDSO and
+	                           __kernel_vsyscall, dlopen() of libm and of
+	                           a library with TLS of its own
+	                           (run_i386_root_checks())
 
 	Programs listed in kPending are reported as CE-INFO lines with their
 	result, not as checks, until they pass (each with the reason, recorded
@@ -200,7 +213,11 @@ static const char* kModule
 // Programs that do not pass yet; see the roadmap's F-27 entry. (libc-fs
 // was here until its utimensat check accepted Renguin's noatime-style
 // access times on BFS, 2026-11-14.)
-static const char* kPending[] = { NULL };
+// R13b PR 4: i386 builds of libc tests waiting for later pieces
+// (reported as CE-INFO lines, never dropped):
+//  - i386.pthread: its robust mutex is never recovered (an i386
+//    set_robust_list is ENOSYS until R16), so the run hangs there.
+static const char* kPending[] = { "i386.pthread", NULL };
 
 static int sFailures = 0;
 
@@ -295,6 +312,9 @@ static const char* kRoot = "/boot/system/non-packaged/compat/linux";
 // batch 14: the Debian root beside it (root/build-debian-root.sh)
 static const char* kDebianRoot
 	= "/boot/system/non-packaged/compat/linux-roots/debian";
+// batch 18 (R13b PR 5): the i386 test root (root/build-debian-i386-root.sh)
+static const char* kI386Root
+	= "/boot/system/non-packaged/compat/linux-roots/debian-i386";
 // only Renga images (HAIKU_RENGA_IMAGE, 3rdparty/ce/Jamfile) have it; their
 // Debian root has the gl layer
 static const char* kRengaImageMarker
@@ -422,7 +442,7 @@ static const RootCheck kRootChecks[] = {
 
 
 /*!	Runs one RootCheck in its own native shell: $R is the Linux root, $D
-	the Debian root (batch 14). The command runs in its own shell so that
+	the Debian root (batch 14), $I the i386 test root (batch 18). The command runs in its own shell so that
 	its jobs and quoting stay its own; single quotes in it are passed
 	through a file.
 */
@@ -436,7 +456,8 @@ run_root_check(const RootCheck& check, int index)
 		report(check.name, false, "cannot write %s", script.c_str());
 		return;
 	}
-	fprintf(file, "R=%s\nD=%s\n%s\n", kRoot, kDebianRoot, check.command);
+	fprintf(file, "R=%s\nD=%s\nI=%s\n%s\n", kRoot, kDebianRoot, kI386Root,
+		check.command);
 	fclose(file);
 	std::string command = "cd /tmp && { timeout 90 /bin/sh " + script
 		+ " 2>/tmp/renguin-check.err; printf '\\nCE-RC:%d\\n' $?; }";
@@ -677,6 +698,37 @@ run_debian_checks()
 			"ladder.strace not checked\n");
 		fflush(stdout);
 	}
+}
+
+
+/*!	batch 18 (R13b PR 5): dynamically linked i386 programs in the i386
+	test root, through busybox's chroot (a 64-bit Linux program executes
+	them, as on a multilib system).
+*/
+static const RootCheck kI386RootChecks[] = {
+	{ "i386.dynamic", "RENGUIN_TEST_ENV=1 " BB " chroot $I "
+		"/opt/renguin-tests/dynamic x", 0,
+		"hello ok\nauxv ok\nvdso ok\nvsyscall ok\ndlopen ok\nok" },
+	{ NULL, NULL, 0, NULL }
+};
+
+
+static void
+run_i386_root_checks()
+{
+	std::string loader = std::string(kI386Root) + "/usr/lib/ld-linux.so.2";
+	std::string program = std::string(kI386Root)
+		+ "/opt/renguin-tests/dynamic";
+	// every x86_64 harness image has it: missing is a failure
+	bool present = access(loader.c_str(), F_OK) == 0
+		&& access(program.c_str(), X_OK) == 0;
+	report("i386.root_present", present, "%s: %s", kI386Root,
+		present ? "ld-linux.so.2 and the test programs present" : "missing");
+	if (!present)
+		return;
+	int index = 150;
+	for (int i = 0; kI386RootChecks[i].name != NULL; i++)
+		run_root_check(kI386RootChecks[i], index++);
 }
 
 
@@ -3123,6 +3175,97 @@ fpu_inherit_checks()
 }
 
 
+/*!	batch 18 (R13b PR 4): the context switch loads the GDT TLS entries, the
+	LDT and %fs/%gs of i386 Linux threads only; native threads see no
+	change. Two native threads read their %fs and %gs selectors, the word
+	at %fs:0 (the TLS block) and a thread_local value while
+	"i386-tls spin" keeps switching %gs between two thread areas in two
+	processes, all yielding, on the same CPUs.
+*/
+static volatile bool sNativeSegmentsStop;
+
+struct native_segments_result {
+	unsigned short	fs, gs;
+	long			rounds;
+	long			failures;
+};
+
+static thread_local long sNativeSegmentsValue;
+
+static void*
+native_segments_thread(void* _result)
+{
+	native_segments_result* result = (native_segments_result*)_result;
+	sNativeSegmentsValue = (long)(addr_t)result;
+	void* base;
+	asm volatile("movq %%fs:0, %0" : "=r"(base));
+	asm volatile("movw %%fs, %0; movw %%gs, %1"
+		: "=r"(result->fs), "=r"(result->gs));
+	while (!sNativeSegmentsStop) {
+		unsigned short fs, gs;
+		void* now;
+		asm volatile("movw %%fs, %0; movw %%gs, %1; movq %%fs:0, %2"
+			: "=r"(fs), "=r"(gs), "=r"(now));
+		if (fs != result->fs || gs != result->gs || now != base
+			|| sNativeSegmentsValue != (long)(addr_t)result)
+			result->failures++;
+		result->rounds++;
+		sched_yield();
+	}
+	return NULL;
+}
+
+
+static void
+native_segments_check()
+{
+	std::string command = std::string("cd ") + kWork
+		+ " && timeout 60 ./i386-tls spin 3 2>&1";
+	fflush(stdout);
+	FILE* program = popen(command.c_str(), "r");
+	if (program == NULL) {
+		report("ia32.native_segments", false, "popen: %s", strerror(errno));
+		return;
+	}
+	char line[256] = "";
+	std::string output;
+	if (fgets(line, sizeof(line), program) != NULL)
+		output += line;
+
+	native_segments_result results[2] = {};
+	pthread_t threads[2];
+	sNativeSegmentsStop = false;
+	int started = 0;
+	for (int i = 0; i < 2; i++) {
+		if (pthread_create(&threads[i], NULL, native_segments_thread,
+				&results[i]) == 0)
+			started++;
+	}
+	snooze(2500000);
+	sNativeSegmentsStop = true;
+	for (int i = 0; i < started; i++)
+		pthread_join(threads[i], NULL);
+
+	while (fgets(line, sizeof(line), program) != NULL)
+		output += line;
+	int status = pclose(program);
+	while (!output.empty() && output.back() == '\n')
+		output.pop_back();
+
+	long rounds = 0, failures = 0;
+	for (int i = 0; i < started; i++) {
+		rounds += results[i].rounds;
+		failures += results[i].failures;
+	}
+	report("ia32.native_segments", started == 2 && rounds > 0
+			&& failures == 0 && results[0].fs == 0 && results[0].gs == 0
+			&& output == "spin\nspin ok" && status == 0,
+		"native: %ld rounds, %ld changed (%%fs %#x, %%gs %#x at the start); "
+		"i386-tls spin: [%s], status %#x", rounds, failures, results[0].fs,
+		results[0].gs, one_line(output).c_str(), status);
+}
+
+
 static void
 run_ia32_native_checks()
 {
@@ -3165,6 +3308,7 @@ run_ia32_native_checks()
 		"thread runs on)", status);
 
 	debugger_state_check();
+	native_segments_check();
 
 	x87_signal_check();
 	x87_debugger_check();
@@ -3417,6 +3561,7 @@ main(int argc, char** argv)
 	run_ia32_native_checks();
 	run_root_checks();
 	run_debian_checks();
+	run_i386_root_checks();
 	run_chromium_check();
 	run_ladder_checks();
 	run_flatpak_checks();

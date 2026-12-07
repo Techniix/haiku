@@ -416,26 +416,41 @@ unix_process_ancillary_data(net_protocol *self,
 		totalCount += header.len / sizeof(file_descriptor*);
 	}
 
-	// check if there's enough space in the buffer
-	// Renga (F-58): a too small control buffer is no error of recvmsg():
-	// the message is delivered with MSG_CTRUNC and no descriptors (the
-	// container's are closed with it, none leak). B_NO_MEMORY tells
-	// net_socket.cpp so.
-	size_t credentialsSpace = credentials != NULL
-		? CMSG_SPACE(sizeof(ucred)) : 0;
-	size_t rightsSpace = totalCount > 0
-		? CMSG_SPACE(sizeof(int) * totalCount) : 0;
-	size_t neededBufferSpace = credentialsSpace + rightsSpace;
-	if (bufferSize < neededBufferSpace)
-		return B_NO_MEMORY;
-	if (neededBufferSpace == 0)
-		return 0;
+	// Renga (fix/unix-scm-rights-boundary): as on Linux, a control buffer
+	// that is too small, or a descriptor table that is full, is no error
+	// of recvmsg(): the message is delivered with the descriptors that fit
+	// and MSG_CTRUNC. The others stay in the container and are closed with
+	// it (none leak). Before, a full table failed the call after its data
+	// had been consumed, and a too small buffer got no descriptors at all.
+	bool truncated = false;
+	size_t credentialsSpace = 0;
+	if (credentials != NULL) {
+		credentialsSpace = CMSG_SPACE(sizeof(ucred));
+		if (bufferSize < credentialsSpace) {
+			credentials = NULL;
+			credentialsSpace = 0;
+			truncated = true;
+		}
+	}
+
+	int room = 0;
+	if (bufferSize - credentialsSpace >= CMSG_LEN(sizeof(int)))
+		room = (bufferSize - credentialsSpace - CMSG_LEN(0)) / sizeof(int);
+	int wanted = min_c(totalCount, room);
+	if (wanted < totalCount)
+		truncated = true;
 
 	// Renga (batch 16, review of PR 59): all of it is copied to the
 	// receiver, so the padding after each message's data (CMSG_SPACE()
 	// rounds up: the credentials' 12 bytes, an odd number of descriptors)
 	// and after the headers must not be left as it was in the heap
-	memset(buffer, 0, neededBufferSpace);
+	size_t rightsSpace = 0;
+	if (wanted > 0) {
+		rightsSpace = min_c(CMSG_SPACE(sizeof(int) * wanted),
+			bufferSize - credentialsSpace);
+	}
+	if (credentialsSpace + rightsSpace > 0)
+		memset(buffer, 0, credentialsSpace + rightsSpace);
 
 	// the credentials first, as Linux orders them
 	if (credentials != NULL) {
@@ -445,56 +460,59 @@ unix_process_ancillary_data(net_protocol *self,
 		credentialsHeader->cmsg_len = CMSG_LEN(sizeof(ucred));
 		memcpy(CMSG_DATA(credentialsHeader), credentials, sizeof(ucred));
 	}
-	if (totalCount == 0)
-		return neededBufferSpace;
 
-	// init header
+	// create FDs for the current process, as many as fit
 	cmsghdr* messageHeader = (cmsghdr*)((uint8*)buffer + credentialsSpace);
-	messageHeader->cmsg_level = SOL_SOCKET;
-	messageHeader->cmsg_type = SCM_RIGHTS;
-	messageHeader->cmsg_len = CMSG_LEN(sizeof(int) * totalCount);
-
-	// create FDs for the current process
 	int* fds = (int*)CMSG_DATA(messageHeader);
 	io_context* ioContext = get_current_io_context(!gStackModule->is_syscall());
 
-	status_t error = B_OK;
-	int i = 0;
+	int installed = 0;
 	data = NULL;
-	while ((data = gStackModule->next_ancillary_data(container, data, &header)) != NULL) {
+	while (installed < wanted && (data = gStackModule->next_ancillary_data(
+			container, data, &header)) != NULL) {
 		if (header.type != SCM_RIGHTS)
 			continue;
 		int count = header.len / sizeof(file_descriptor*);
 		file_descriptor** descriptors = (file_descriptor**)data;
 
-		for (int k = 0; k < count; k++, i++) {
+		for (int k = 0; k < count && installed < wanted; k++) {
 			// Get an additional reference which will go to the FD table index. The
 			// reference and open reference acquired in unix_add_ancillary_data()
-			// will be released when the container is destroyed.
+			// will be released when the container is destroyed (also for
+			// those that are not installed: they are closed then).
 			inc_fd_ref_count(descriptors[k]);
 			WriteLocker contextLocker(ioContext->lock);
-			fds[i] = new_fd(ioContext, descriptors[k]);
-
-			if (fds[i] < 0) {
-				error = fds[i];
+			int fd = new_fd(ioContext, descriptors[k]);
+			if (fd < 0) {
+				// the table is full (or limited): deliver those installed
 				put_fd(descriptors[k]);
-
-				// close FD indices
-				for (int j = i - 1; j >= 0; j--)
-					close_fd_index(ioContext, fds[j]);
+				wanted = installed;
+				truncated = true;
 				break;
 			}
+			fds[installed++] = fd;
 
 			if ((flags & MSG_CMSG_CLOEXEC) != 0)
-				fd_set_close_on_exec(ioContext, fds[i], true);
+				fd_set_close_on_exec(ioContext, fd, true);
 			if ((flags & MSG_CMSG_CLOFORK) != 0)
-				fd_set_close_on_fork(ioContext, fds[i], true);
+				fd_set_close_on_fork(ioContext, fd, true);
 		}
-		if (error != B_OK)
-			break;
 	}
 
-	return error == B_OK ? neededBufferSpace : error;
+	size_t written = credentialsSpace;
+	if (installed > 0) {
+		messageHeader->cmsg_level = SOL_SOCKET;
+		messageHeader->cmsg_type = SCM_RIGHTS;
+		messageHeader->cmsg_len = CMSG_LEN(sizeof(int) * installed);
+		written += min_c(CMSG_SPACE(sizeof(int) * installed),
+			bufferSize - credentialsSpace);
+	} else if (rightsSpace > 0) {
+		// nothing installed: no SCM_RIGHTS message, and no stale bytes
+		memset(messageHeader, 0, rightsSpace);
+	}
+
+	return truncated ? (ssize_t)(written | NET_ANCILLARY_DATA_TRUNCATED)
+		: (ssize_t)written;
 }
 
 

@@ -26,6 +26,31 @@ actions BuildRenguinVdso1
 		-Wl,--no-undefined -o $(1) $(2[1])
 }
 
+# batch 18 (R13b PR 5): the i386 vDSO (vdso/vdso32.c), for i386 programs:
+# the same layout, built with -m32 (the cross compiler's i386 code; no
+# library, no relocations), the soname Linux's 32-bit vDSO has
+rule BuildRenguinVdso32 object : source : versionScript : layoutScript
+{
+	SEARCH on $(source) $(versionScript) $(layoutScript)
+		= [ FDirName $(SUBDIR) vdso ] ;
+	MakeLocateDebug $(object) ;
+	Depends $(object) : $(source) $(versionScript) $(layoutScript) ;
+	BuildRenguinVdso32a $(object) : $(source) $(versionScript)
+		$(layoutScript) ;
+}
+
+actions BuildRenguinVdso32a
+{
+	$(RM) $(1)
+	$(HAIKU_CC_$(HAIKU_PACKAGING_ARCH)) -m32 -O2 -fPIC -ffreestanding \
+		-fno-stack-protector -fno-asynchronous-unwind-tables \
+		-fno-unwind-tables -nostdlib -shared \
+		-Wl,-T,$(2[3]) -Wl,--version-script=$(2[2]) \
+		-Wl,-soname=linux-gate.so.1 -Wl,--hash-style=both \
+		-Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,-z,norelro \
+		-Wl,--no-undefined -o $(1) $(2[1])
+}
+
 # batch 17 (R8): sysfs.cpp reads the gamepad core's pads, whose header
 # uses <linux/input.h> from Haiku's GNU compatibility headers; only that
 # file sees them.
@@ -37,7 +62,14 @@ if $(TARGET_ARCH) = x86_64 {
 		: <renguin-vdso>vdso.ld : <renguin-vdso>vdso-layout.ld ;
 	DataFileToSourceFile [ FGristFiles VDSO.h ]
 		: [ FGristFiles renguin_vdso.so ] : kRenguinVdso : kRenguinVdsoSize ;
-	Includes [ FGristFiles vdso.cpp ] : [ FGristFiles VDSO.h ] ;
+	BuildRenguinVdso32 [ FGristFiles renguin_vdso32.so ]
+		: <renguin-vdso>vdso32.c : <renguin-vdso>vdso32.ld
+		: <renguin-vdso>vdso-layout.ld ;
+	DataFileToSourceFile [ FGristFiles VDSO32.h ]
+		: [ FGristFiles renguin_vdso32.so ] : kRenguinVdso32
+		: kRenguinVdso32Size ;
+	Includes [ FGristFiles vdso.cpp ] : [ FGristFiles VDSO.h ]
+		[ FGristFiles VDSO32.h ] ;
 
 	KernelAddon renguin :
 		renguin.cpp
@@ -45,6 +77,7 @@ if $(TARGET_ARCH) = x86_64 {
 		errno.cpp
 		syscall.cpp
 		ia32.cpp
+		ia32_tls.cpp
 		usermem.cpp
 		path.cpp
 		fsshare.cpp

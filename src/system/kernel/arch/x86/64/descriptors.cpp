@@ -82,6 +82,19 @@ private:
 };
 
 
+// Renga (batch 18, R13b PR 4): the 16-byte system descriptor of an LDT.
+class LDTDescriptor : public Descriptor {
+public:
+	inline						LDTDescriptor(uintptr_t base, size_t limit);
+
+			const Descriptor&	GetLower() const	{ return *this; }
+			const Descriptor&	GetUpper() const	{ return fSecond; }
+
+private:
+			Descriptor			fSecond;
+};
+
+
 class UserTLSDescriptor : public Descriptor {
 public:
 	inline						UserTLSDescriptor(uintptr_t base, size_t limit);
@@ -90,20 +103,39 @@ public:
 };
 
 
+/*!	Renga (batch 18, R13b PR 4): one GDT per CPU, so that entries a thread
+	uses by selector can hold that thread's values on every CPU at once:
+	  0-5	null, kernel code and data, user 32-bit code, user data, user
+			64-bit code (the order SYSCALL/SYSRET need), as before
+	  6-7	this CPU's TSS
+	  8		this CPU's user TLS segment (TLS_COMPAT_SIZE)
+	  9-10	the LDT of the i386 thread running (ia32_segments.cpp), or null
+	  11	null
+	  12-14	the GDT TLS entries of the i386 thread running
+			(IA32_TLS_FIRST_SEGMENT; x86-64 Linux's GDT_ENTRY_TLS_MIN..MAX),
+			or null
+	Only the CPU itself writes its table, with interrupts disabled (the
+	CPU's own TSS descriptor at boot).
+*/
 class GlobalDescriptorTable {
 public:
 	constexpr						GlobalDescriptorTable();
 
 	inline	void					Load() const;
 
-			unsigned				SetTSS(unsigned cpu,
-										const TSSDescriptor& tss);
-			unsigned				SetUserTLS(unsigned cpu,
-										addr_t base, size_t limit);
+			unsigned				SetTSS(const TSSDescriptor& tss);
+			unsigned				SetUserTLS(addr_t base, size_t limit);
+			void					SetIA32TLS(unsigned slot,
+										uint64 descriptor);
+			unsigned				SetLDT(addr_t base, size_t limit);
+
 private:
-	static constexpr	unsigned	kFirstTSS = 6;
+	static constexpr	unsigned	kTSS = 6;
+	static constexpr	unsigned	kUserTLS = 8;
+	static constexpr	unsigned	kLDT = 9;
 	static constexpr	unsigned	kDescriptorCount
-										= kFirstTSS + SMP_MAX_CPUS * 3;
+										= IA32_TLS_FIRST_SEGMENT
+											+ IA32_TLS_SEGMENT_COUNT;
 
 	alignas(uint64_t)	Descriptor	fTable[kDescriptorCount];
 };
@@ -154,7 +186,7 @@ class InterruptServiceRoutine {
 extern const InterruptServiceRoutine
 	isr_array[InterruptDescriptorTable::kDescriptorCount];
 
-static GlobalDescriptorTable	sGDT;
+static GlobalDescriptorTable	sGDT[SMP_MAX_CPUS];
 static InterruptDescriptorTable	sIDT;
 static uint32 sGDTIDTConstructed = 0;
 
@@ -219,6 +251,19 @@ TSSDescriptor::TSSDescriptor(uintptr_t base, size_t limit)
 }
 
 
+LDTDescriptor::LDTDescriptor(uintptr_t base, size_t limit)
+	:
+	fSecond(base >> 32, 0)
+{
+	fLimit0 = static_cast<uint16_t>(limit);
+	fBase0 = base & 0xffffff;
+	fType = 0x2;	// LDT
+	fPresent = 1;
+	fLimit1 = (limit >> 16) & 0xf;
+	fBase1 = static_cast<uint8_t>(base >> 24);
+}
+
+
 void
 TSSDescriptor::LoadTSS(unsigned index)
 {
@@ -250,6 +295,9 @@ GlobalDescriptorTable::GlobalDescriptorTable()
 {
 	static_assert(kDescriptorCount <= 8192,
 		"GDT cannot contain more than 8192 descriptors");
+	static_assert(kLDT + 2 <= IA32_TLS_FIRST_SEGMENT
+		&& kTSS + 2 <= kUserTLS && kUserTLS < kLDT,
+		"overlapping GDT entries");
 }
 
 
@@ -269,24 +317,39 @@ GlobalDescriptorTable::Load() const
 
 
 unsigned
-GlobalDescriptorTable::SetTSS(unsigned cpu, const TSSDescriptor& tss)
+GlobalDescriptorTable::SetTSS(const TSSDescriptor& tss)
 {
-	auto index = kFirstTSS + cpu * 3;
-	ASSERT(index + 1 < kDescriptorCount);
-	fTable[index] = tss.GetLower();
-	fTable[index + 1] = tss.GetUpper();
-	return index;
+	fTable[kTSS] = tss.GetLower();
+	fTable[kTSS + 1] = tss.GetUpper();
+	return kTSS;
 }
 
 
 unsigned
-GlobalDescriptorTable::SetUserTLS(unsigned cpu, uintptr_t base, size_t limit)
+GlobalDescriptorTable::SetUserTLS(uintptr_t base, size_t limit)
 {
-	auto index = kFirstTSS + cpu * 3 + 2;
-	ASSERT(index < kDescriptorCount);
 	UserTLSDescriptor desc(base, limit);
-	fTable[index] = desc.GetDescriptor();
-	return index;
+	fTable[kUserTLS] = desc.GetDescriptor();
+	return kUserTLS;
+}
+
+
+void
+GlobalDescriptorTable::SetIA32TLS(unsigned slot, uint64 descriptor)
+{
+	ASSERT(slot < IA32_TLS_SEGMENT_COUNT);
+	fTable[IA32_TLS_FIRST_SEGMENT + slot]
+		= Descriptor(uint32(descriptor), uint32(descriptor >> 32));
+}
+
+
+unsigned
+GlobalDescriptorTable::SetLDT(addr_t base, size_t limit)
+{
+	LDTDescriptor desc(base, limit);
+	fTable[kLDT] = desc.GetLower();
+	fTable[kLDT + 1] = desc.GetUpper();
+	return kLDT;
 }
 
 
@@ -413,13 +476,13 @@ x86_double_fault_exception(iframe* frame)
 void
 x86_descriptors_preboot_init_percpu(kernel_args* args, int cpu)
 {
-	if (cpu == 0) {
-		new(&sGDT) GlobalDescriptorTable;
+	// Renga (R13b PR 4): each CPU builds and loads its own GDT
+	new(&sGDT[cpu]) GlobalDescriptorTable;
+	if (cpu == 0)
 		new(&sIDT) InterruptDescriptorTable;
-	}
 
 	smp_cpu_rendezvous(&sGDTIDTConstructed);
-	sGDT.Load();
+	sGDT[cpu].Load();
 
 	memset(&gCPU[cpu].arch.tss, 0, sizeof(struct tss));
 	gCPU[cpu].arch.tss.io_map_base = sizeof(struct tss);
@@ -431,11 +494,11 @@ x86_descriptors_preboot_init_percpu(kernel_args* args, int cpu)
 	tss->ist1 += stackSize;
 
 	// Set up the descriptor for this TSS.
-	auto tssIndex = sGDT.SetTSS(cpu,
+	auto tssIndex = sGDT[cpu].SetTSS(
 			TSSDescriptor(uintptr_t(&gCPU[cpu].arch.tss), sizeof(struct tss)));
 	TSSDescriptor::LoadTSS(tssIndex);
 
-	sGDT.SetUserTLS(cpu, 0, TLS_COMPAT_SIZE);
+	sGDT[cpu].SetUserTLS(0, TLS_COMPAT_SIZE);
 
 	sIDT.Load();
 }
@@ -478,5 +541,32 @@ x86_descriptors_init(kernel_args* args)
 unsigned
 x86_64_set_user_tls_segment_base(int cpu, addr_t base)
 {
-	return sGDT.SetUserTLS(cpu, base, TLS_COMPAT_SIZE);
+	return sGDT[cpu].SetUserTLS(base, TLS_COMPAT_SIZE);
+}
+
+
+/*!	Renga (batch 18, R13b PR 4): GDT TLS entry \a slot of CPU \a cpu, which
+	must be the current one (interrupts disabled). ia32_segments.cpp has
+	checked the descriptor.
+*/
+void
+x86_64_set_ia32_tls_descriptor(int cpu, unsigned slot, uint64 descriptor)
+{
+	sGDT[cpu].SetIA32TLS(slot, descriptor);
+}
+
+
+/*!	Renga (batch 18, R13b PR 4): loads the LDT of \a size bytes at \a base
+	(kernel memory), or none for NULL, on CPU \a cpu, which must be the
+	current one (interrupts disabled).
+*/
+void
+x86_64_load_ldt(int cpu, const void* base, size_t size)
+{
+	if (base == NULL) {
+		asm volatile("lldt %w0" : : "r"(0));
+		return;
+	}
+	unsigned index = sGDT[cpu].SetLDT((addr_t)base, size - 1);
+	asm volatile("lldt %w0" : : "r"(index << 3) : "memory");
 }
