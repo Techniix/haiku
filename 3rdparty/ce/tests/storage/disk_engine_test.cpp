@@ -5,8 +5,15 @@
 
 /*!	In-guest test: Renga's shared disk-management engine (F-24, first
 	part) through its command-line front end, rengadisk, on a disk image
-	file only (a 64 MiB file in the home folder, attached as a file disk).
+	file only (a 40 MiB file in the home folder, attached as a file disk).
 	Nothing else is written: the refusal checks stop before any write.
+
+	The harness image has about 195 MiB free on /boot. The images are kept
+	small (40 MiB, then 64 MiB at most beside it), each is unlinked only
+	once its file disk is gone, and every image check reports ftruncate's
+	error and the free space, so that a full disk shows as such (it made
+	refuses_larger_table and whole_disk_fat_not_refused fail with 0-byte
+	images before).
 
 	  disk_engine.attach            the image becomes a disk; "list" shows
 	                                it as an image without a table
@@ -35,7 +42,7 @@
 	                                passes Check() (the engine directly)
 	  disk_engine.refuses_larger_table
 	                                an image whose GPT was made for a
-	                                larger disk (128 MiB, cut to 64 MiB):
+	                                larger disk (64 MiB, cut to 32 MiB):
 	                                a new table is refused ("describes a
 	                                larger disk"; changing it crashed
 	                                libbe), "rengadisk wipe" clears it
@@ -61,10 +68,13 @@
 #include <DiskDeviceTypes.h>
 #include <DiskEngine.h>
 #include <FindDirectory.h>
+#include <OS.h>
 #include <Path.h>
 #include <String.h>
+#include <fs_info.h>
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -153,6 +163,56 @@ disk_lines(const BString& path)
 }
 
 
+/*!	Creates the image \a path of \a size bytes. Returns 0, or the errno of
+	the step that failed (open or ftruncate).
+*/
+static int
+make_image(const char* path, off_t size)
+{
+	int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
+	if (fd < 0)
+		return errno;
+	int error = ftruncate(fd, size) == 0 ? 0 : errno;
+	close(fd);
+	return error;
+}
+
+
+//!	The free space of the volume holding \a path, in MiB (-1: unknown).
+static long long
+free_mib(const char* path)
+{
+	fs_info info;
+	if (fs_stat_dev(dev_for_path(path), &info) != 0)
+		return -1;
+	return (long long)(info.free_blocks * info.block_size / (1024 * 1024));
+}
+
+
+/*!	Detaches the image \a image, attached as \a disk, and waits (up to
+	10 s) until the disk has gone from /dev/disk/virtual/files, so that the
+	file disk no longer holds the image when it is unlinked and its blocks
+	are free for the next one. Returns whether it has gone.
+*/
+static bool
+detach_and_remove(const BString& image, const BString& disk)
+{
+	BString arguments;
+	arguments << "detach '" << image << "'";
+	int status = -1;
+	tool(arguments.String(), &status);
+	bool gone = false;
+	for (int i = 0; i < 100 && !gone; i++) {
+		struct stat st;
+		gone = disk.Length() == 0 || stat(disk.String(), &st) != 0;
+		if (!gone)
+			snooze(100000);
+	}
+	unlink(image.String());
+	return gone;
+}
+
+
 //!	The first disk of "list" with \a mark in its line and not \a without.
 static BString
 find_disk(const char* mark, const char* without)
@@ -199,10 +259,8 @@ main()
 	BString command;
 	command.SetToFormat("rm -rf '%s' '%s'", image.String(), backups.String());
 	system(command.String());
-	int fd = open(image.String(), O_CREAT | O_RDWR | O_TRUNC, 0644);
-	bool created = fd >= 0 && ftruncate(fd, 64 * 1024 * 1024) == 0;
-	if (fd >= 0)
-		close(fd);
+	int createError = make_image(image.String(), 40 * 1024 * 1024);
+	bool created = createError == 0;
 
 	int status = -1;
 	BString attachArgs;
@@ -213,8 +271,9 @@ main()
 	report("attach", created && status == 0 && disk.StartsWith("/dev/disk")
 			&& lines.FindFirst("(no partition table)") >= 0
 			&& lines.FindFirst("image ") >= 0,
-		"image created %d, attach exit %d, disk \"%s\": %s", created, status,
-		disk.String(), one_line(lines).String());
+		"image created: %s (%lld MiB free), attach exit %d, disk \"%s\": %s",
+		strerror(createError), free_mib(home.Path()), status, disk.String(),
+		one_line(lines).String());
 	if (status != 0 || !disk.StartsWith("/dev/disk")) {
 		printf("CE-SUITE %s DONE failures=%d\n", SUITE, sFailures);
 		return 1;
@@ -410,26 +469,26 @@ main()
 	{
 		BString larger = home.Path();
 		larger << "/disk-engine-larger.img";
-		int largerFD = open(larger.String(), O_CREAT | O_RDWR | O_TRUNC,
-			0644);
-		bool made = largerFD >= 0
-			&& ftruncate(largerFD, 128 * 1024 * 1024) == 0;
-		if (largerFD >= 0)
-			close(largerFD);
+		int largerError = make_image(larger.String(), 64 * 1024 * 1024);
+		long long largerFree = free_mib(home.Path());
+		bool made = largerError == 0;
 		BString arguments;
 		arguments << "attach '" << larger << "'";
 		BString big = tool(arguments.String(), &status);
 		big.Trim();
 		arguments = "";
-		arguments << "plan " << big << " table:gpt create:100M:big --apply "
+		arguments << "plan " << big << " table:gpt create:48M:big --apply "
 			"--backup-dir '" << backups << "'";
 		BString made100 = tool(arguments.String(), &status);
 		made = made && status == 0;
 		arguments = "";
 		arguments << "detach '" << larger << "'";
 		tool(arguments.String(), &status);
-		made = made && status == 0 && truncate(larger.String(),
-			64 * 1024 * 1024) == 0;
+		int cutError = 0;
+		if (made && status == 0
+			&& truncate(larger.String(), 32 * 1024 * 1024) != 0)
+			cutError = errno;
+		made = made && status == 0 && cutError == 0;
 		arguments = "";
 		arguments << "attach '" << larger << "'";
 		BString cut = tool(arguments.String(), &status);
@@ -467,17 +526,16 @@ main()
 				&& wipeStatus == 0 && wiped.FindFirst("table saved") >= 0
 				&& afterStatus == 0
 				&& afterLines.FindFirst("GUID Partition Map") >= 0,
-			"prepared %d (%s); new table on the cut image: exit %d: %s; "
-			"wipe: exit %d: %s; new table after: exit %d: %s",
-			made, one_line(made100).String(), refusedStatus,
+			"image: %s (%lld MiB free then), cut: %s; prepared %d (%s); new "
+			"table on the cut image: exit %d: %s; wipe: exit %d: %s; new "
+			"table after: exit %d: %s",
+			strerror(largerError), largerFree, strerror(cutError), made,
+			one_line(made100).String(), refusedStatus,
 			one_line(refusedOutput).String(), wipeStatus,
 			one_line(wiped).String(), afterStatus,
 			one_line(after).String());
 
-		arguments = "";
-		arguments << "detach '" << larger << "'";
-		tool(arguments.String(), &status);
-		unlink(larger.String());
+		detach_and_remove(larger, wipedPath);
 	}
 
 	// a whole-disk FAT volume: 0x55aa, and boot code where MBR entries
@@ -485,10 +543,10 @@ main()
 	{
 		BString fatImage = home.Path();
 		fatImage << "/disk-engine-fat.img";
-		int fatFD = open(fatImage.String(), O_CREAT | O_RDWR | O_TRUNC, 0644);
-		bool made = fatFD >= 0 && ftruncate(fatFD, 64 * 1024 * 1024) == 0;
-		if (fatFD >= 0)
-			close(fatFD);
+		// 64 MiB: FAT32 needs at least 65525 clusters
+		int fatError = make_image(fatImage.String(), 64 * 1024 * 1024);
+		long long fatFree = free_mib(home.Path());
+		bool made = fatError == 0;
 		BString arguments;
 		arguments << "attach '" << fatImage << "'";
 		BString fatDisk = tool(arguments.String(), &status);
@@ -532,14 +590,12 @@ main()
 				&& crafted && fatLines.FindFirst("(no partition table)") >= 0
 				&& planStatus == 0
 				&& planned.FindFirst("describes a larger disk") < 0,
-			"initialized %s, boot code crafted %d; disk: %s; plan exit %d: %s",
-			strerror(initialized), crafted, one_line(fatLines).String(),
+			"image: %s (%lld MiB free then); initialized %s, boot code "
+			"crafted %d; disk: %s; plan exit %d: %s",
+			strerror(fatError), fatFree, strerror(initialized), crafted, one_line(fatLines).String(),
 			planStatus, one_line(planned).String());
 
-		arguments = "";
-		arguments << "detach '" << fatImage << "'";
-		tool(arguments.String(), &status);
-		unlink(fatImage.String());
+		detach_and_remove(fatImage, fatDisk);
 	}
 
 	BString detachArgs;
