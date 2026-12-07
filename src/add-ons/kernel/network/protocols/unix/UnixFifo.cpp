@@ -116,7 +116,7 @@ UnixRequest::CloneAncillaryData(ancillary_data_container* data)
 // #pragma mark - UnixBufferQueue
 
 
-/*!	Renga (fix/unix-scm-rights-boundary): whether  container carries
+/*!	Renga (fix/unix-scm-rights-boundary): whether \a container carries
 	descriptors (SCM_RIGHTS), not only the sender's credentials
 */
 static bool
