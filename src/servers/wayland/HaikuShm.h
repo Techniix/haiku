@@ -40,6 +40,8 @@ private:
 	friend class HaikuShmBuffer;
 
 	FileDescriptorCloser fFd;
+	struct wl_client *fCountedClient {};
+		// Renga (#134 review): the client whose pool count this is in
 	BReference<HaikuShmAreaRef> fAreaRef;
 	void *fAddress {};
 	size_t fSize {};
@@ -47,7 +49,7 @@ private:
 	void Remap(int32_t size);
 
 public:
-	virtual ~HaikuShmPool() = default;
+	virtual ~HaikuShmPool();
 	void HandleCreateBuffer(uint32_t id, int32_t offset, int32_t width, int32_t height, int32_t stride, uint32_t format) final;
 	void HandleResize(int32_t size) final;
 };

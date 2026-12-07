@@ -13,7 +13,8 @@
 	  watcher here does not offer it back to X.
 	- The clipboard changed otherwise: X is offered a source; when an X
 	  client pastes, the clipboard's text is written to the pipe the
-	  ported outgoing.c reads, by a thread (a pipe holds little).
+	  ported outgoing.c reads, from memory on the event loop without
+	  blocking (review of #134).
 */
 
 
@@ -123,7 +124,6 @@ struct Receive {
 	int fd;
 	struct wl_event_source* source;
 	std::string text;
-	bool tooLarge;
 };
 
 
@@ -142,6 +142,15 @@ commit(const std::string& text)
 }
 
 
+static void
+end_receive(Receive* receive)
+{
+	wl_event_source_remove(receive->source);
+	close(receive->fd);
+	delete receive;
+}
+
+
 static int
 on_receive(int fd, uint32_t mask, void* data)
 {
@@ -150,10 +159,15 @@ on_receive(int fd, uint32_t mask, void* data)
 	for (;;) {
 		ssize_t bytes = read(fd, buffer, sizeof(buffer));
 		if (bytes > 0) {
-			if (receive->text.size() + bytes > kMaxText)
-				receive->tooLarge = true;
-			else
-				receive->text.append(buffer, bytes);
+			if (receive->text.size() + bytes > kMaxText) {
+				// review of #134: the transfer is cancelled at the cap
+				// (closing the pipe ends it on the X side), not drained
+				fprintf(stderr, "wayland: xwm: X clipboard text over 16 MiB, "
+					"not taken\n");
+				end_receive(receive);
+				return 0;
+			}
+			receive->text.append(buffer, bytes);
 			continue;
 		}
 		if (bytes < 0 && (errno == EAGAIN || errno == EWOULDBLOCK
@@ -163,13 +177,9 @@ on_receive(int fd, uint32_t mask, void* data)
 		break;
 	}
 	// the end (or an error): the text goes to the clipboard
-	wl_event_source_remove(receive->source);
-	close(fd);
-	if (!receive->tooLarge && !receive->text.empty())
+	if (!receive->text.empty())
 		commit(receive->text);
-	else if (receive->tooLarge)
-		fprintf(stderr, "wayland: xwm: X clipboard text over 16 MiB, left\n");
-	delete receive;
+	end_receive(receive);
 	return 0;
 }
 
@@ -183,7 +193,7 @@ RengaXwmClipboardReceive(int fd)
 	}
 	fcntl(fd, F_SETFD, FD_CLOEXEC);
 	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-	Receive* receive = new(std::nothrow) Receive{fd, NULL, {}, false};
+	Receive* receive = new(std::nothrow) Receive{fd, NULL, {}};
 	if (receive == NULL) {
 		close(fd);
 		return;
@@ -203,37 +213,56 @@ RengaXwmClipboardReceive(int fd)
 
 struct Send {
 	int fd;
+	struct wl_event_source* source;
 	std::string text;
+	size_t done;
 };
 
 
-static status_t
-send_thread(void* data)
+static void
+end_send(Send* send)
 {
-	Send* send = (Send*)data;
-	size_t done = 0;
-	while (done < send->text.size()) {
-		ssize_t bytes = write(send->fd, send->text.data() + done,
-			send->text.size() - done);
-		if (bytes < 0) {
-			if (errno == EINTR)
-				continue;
-			break;
-		}
-		done += bytes;
-	}
+	if (send->source != NULL)
+		wl_event_source_remove(send->source);
 	close(send->fd);
 	delete send;
-	return B_OK;
+}
+
+
+/*!	review of #134: written from memory on the event loop, without
+	blocking: the pipe is non-blocking; when the reader is gone (the paste
+	ended or timed out), the write fails (EPIPE, SIGPIPE is ignored) and
+	this ends too
+*/
+static int
+on_send(int fd, uint32_t mask, void* data)
+{
+	Send* send = (Send*)data;
+	while (send->done < send->text.size()) {
+		ssize_t bytes = write(fd, send->text.data() + send->done,
+			send->text.size() - send->done);
+		if (bytes > 0) {
+			send->done += bytes;
+			continue;
+		}
+		if (bytes < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			return 0;
+		if (bytes < 0 && errno == EINTR)
+			continue;
+		break;
+	}
+	end_send(send);
+	return 0;
 }
 
 
 extern "C" void
 RengaXwmClipboardSend(int fd)
 {
-	Send* send = new(std::nothrow) Send{fd, {}};
-	if (send == NULL) {
+	Send* send = new(std::nothrow) Send{fd, NULL, {}, 0};
+	if (send == NULL || sDisplay == NULL) {
 		close(fd);
+		delete send;
 		return;
 	}
 	{
@@ -248,12 +277,10 @@ RengaXwmClipboardSend(int fd)
 			}
 		}
 	}
-	// the pipe is blocking for the thread (the X side reads it on its loop)
-	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
-	thread_id thread = spawn_thread(send_thread, "xwm clipboard send",
-		B_NORMAL_PRIORITY, send);
-	if (thread < 0 || resume_thread(thread) != B_OK) {
-		close(fd);
-		delete send;
-	}
+	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+	send->source = wl_event_loop_add_fd(wl_display_get_event_loop(sDisplay),
+		fd, WL_EVENT_WRITABLE, on_send, send);
+	if (send->source == NULL)
+		end_send(send);
 }

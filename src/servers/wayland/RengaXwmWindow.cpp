@@ -15,8 +15,11 @@
 	- windows without decorations (Motif hints, docks, splash screens):
 	  no frame;
 	- override-redirect windows (menus, tooltips): no frame, at the place
-	  the client sets, above the compositor's other windows, never focused
-	  (X keeps the keyboard with the parent and grabs it there);
+	  the client sets but kept on the screen, floating only over the
+	  compositor's own windows (B_FLOATING_APP_WINDOW_FEEL: hidden while a
+	  native program is active, so they cannot cover native windows;
+	  review of #134), never focused (X keeps the keyboard with the
+	  parent and grabs it there);
 	- transients (WM_TRANSIENT_FOR): float above their parent, modal ones
 	  block it;
 	- the close button sends WM_DELETE_WINDOW (or kills the client when
@@ -40,6 +43,7 @@
 #include "RengaProtocols.h"
 #include "WaylandEnv.h"
 
+#include <Application.h>
 #include <Screen.h>
 #include <Window.h>
 
@@ -70,6 +74,10 @@ public:
 
 	BRect fSavedFrame;
 	HaikuSurface* fSurface = NULL;
+	bool fOverrideRedirect = false;
+	bool fPendingShow = false;
+		// a popup mapped while a native program was active (review of
+		// #134): shown when one of the compositor's windows is activated
 	bool fMaximized = false;
 	bool fFullscreen = false;
 
@@ -82,6 +90,35 @@ private:
 
 
 static std::map<renga_xwm_window*, XWindow*> sWindows;
+
+
+static int32 sActiveXWindows = 0;
+	// X windows active now (0 or 1), counted under the looper lock
+
+
+//! Whether an X window is the active one (an X popup may show)
+static bool
+compositor_active()
+{
+	return sActiveXWindows > 0;
+}
+
+
+/*!	Popups held back while a native program was active, shown now. On the
+	looper thread (xwmShowPopupsMsg, posted by XWindow::WindowActivated()):
+	a window thread must not show other windows while it holds the looper.
+*/
+extern "C" void
+RengaXwmShowPendingPopups()
+{
+	for (auto& entry : sWindows) {
+		XWindow* window = entry.second;
+		if (window->fPendingShow) {
+			window->fPendingShow = false;
+			window->Show();
+		}
+	}
+}
 
 
 XWindow::XWindow(renga_xwm_window* x, BRect frame, const char* title,
@@ -119,6 +156,13 @@ void
 XWindow::WindowActivated(bool active)
 {
 	WaylandEnv env(this);
+	sActiveXWindows += active ? 1 : -1;
+	if (sActiveXWindows < 0)
+		sActiveXWindows = 0;
+	if (active) {
+		BMessage message(ServerHandler::xwmShowPopupsMsg);
+		gServerMessenger.SendMessage(&message);
+	}
 	if (fX != NULL && Look() != B_NO_BORDER_WINDOW_LOOK)
 		renga_xwm_window_activate(fX, active);
 	else if (fX != NULL && active)
@@ -207,6 +251,40 @@ geometry(int16_t x, int16_t y, uint16_t width, uint16_t height)
 }
 
 
+/*!	review of #134: an override-redirect window kept on the screen (moved
+	in, made smaller when it is larger than the screen)
+*/
+static BRect
+on_screen(BRect frame)
+{
+	BRect screen = BScreen().Frame();
+	if (frame.Width() > screen.Width())
+		frame.right = frame.left + screen.Width();
+	if (frame.Height() > screen.Height())
+		frame.bottom = frame.top + screen.Height();
+	if (frame.right > screen.right)
+		frame.OffsetBy(screen.right - frame.right, 0);
+	if (frame.bottom > screen.bottom)
+		frame.OffsetBy(0, screen.bottom - frame.bottom);
+	if (frame.left < screen.left)
+		frame.OffsetBy(screen.left - frame.left, 0);
+	if (frame.top < screen.top)
+		frame.OffsetBy(0, screen.top - frame.top);
+	return frame;
+}
+
+
+//! review of #134: a size limit in screen pixels, at most 32767
+static float
+size_limit(int32_t value, float scale, float none)
+{
+	if (value <= 0)
+		return none;
+	float limit = roundf(std::min<float>(value, 32767.0f) * scale) - 1;
+	return std::min(limit, 32766.0f);
+}
+
+
 //! A frame on screen as an X geometry, sent to the window manager
 static void
 configure(renga_xwm_window* x, BRect frame)
@@ -237,7 +315,7 @@ RengaXwmWindowMapped(renga_xwm_window* x, void* haikuSurface,
 	uint32 flags = B_ASYNCHRONOUS_CONTROLS;
 	if (info->override_redirect) {
 		look = B_NO_BORDER_WINDOW_LOOK;
-		feel = B_FLOATING_ALL_WINDOW_FEEL;
+		feel = B_FLOATING_APP_WINDOW_FEEL;
 		flags |= B_AVOID_FOCUS | B_NOT_MOVABLE | B_NOT_RESIZABLE;
 	} else if (info->undecorated)
 		look = B_NO_BORDER_WINDOW_LOOK;
@@ -257,15 +335,22 @@ RengaXwmWindowMapped(renga_xwm_window* x, void* haikuSurface,
 	}
 
 	BRect frame = geometry(info->x, info->y, info->width, info->height);
+	bool moved = false;
+	if (info->override_redirect) {
+		BRect kept = on_screen(frame);
+		moved = kept != frame;
+		frame = kept;
+	}
 	XWindow* window = new XWindow(x, frame, info->title, look, feel, flags);
+	window->fOverrideRedirect = info->override_redirect;
+	if (moved)
+		configure(x, frame);
 	if (info->min_width > 0 || info->max_width > 0) {
 		float scale = x_scale();
-		window->SetSizeLimits(
-			info->min_width > 0 ? roundf(info->min_width * scale) - 1 : 0,
-			info->max_width > 0 ? roundf(info->max_width * scale) - 1 : 32768,
-			info->min_height > 0 ? roundf(info->min_height * scale) - 1 : 0,
-			info->max_height > 0
-				? roundf(info->max_height * scale) - 1 : 32768);
+		window->SetSizeLimits(size_limit(info->min_width, scale, 0),
+			size_limit(info->max_width, scale, 32766),
+			size_limit(info->min_height, scale, 0),
+			size_limit(info->max_height, scale, 32766));
 	}
 	if (parent != NULL)
 		window->AddToSubset(parent);
@@ -285,6 +370,13 @@ RengaXwmWindowMapped(renga_xwm_window* x, void* haikuSurface,
 		RengaXwmWindowRequestFullscreen(x, true);
 	else if (info->maximized)
 		RengaXwmWindowRequestMaximize(x, true);
+	if (info->override_redirect && !compositor_active()) {
+		// review of #134: app_server shows a new app-floating window even
+		// while another program is in front; a popup waits until one of
+		// the compositor's windows is active again
+		window->fPendingShow = true;
+		return;
+	}
 	window->Show();
 }
 
@@ -335,13 +427,18 @@ RengaXwmWindowConfigureRequest(renga_xwm_window* x, int16_t left,
 	if (window == NULL)
 		return;
 	BRect frame = geometry(left, top, width, height);
-	window->SetGeometry(frame);
-	if (window->Look() != B_NO_BORDER_WINDOW_LOOK
-		|| window->Feel() != B_FLOATING_ALL_WINDOW_FEEL) {
-		// a managed window: the window manager answers with the geometry
-		// it gave (a ConfigureNotify), as ICCCM asks
-		configure(x, frame);
+	if (window->fOverrideRedirect) {
+		// kept on the screen; X hears of it only when it was moved
+		BRect kept = on_screen(frame);
+		window->SetGeometry(kept);
+		if (kept != frame)
+			configure(x, kept);
+		return;
 	}
+	window->SetGeometry(frame);
+	// a managed window: the window manager answers with the geometry it
+	// gave (a ConfigureNotify), as ICCCM asks
+	configure(x, frame);
 }
 
 

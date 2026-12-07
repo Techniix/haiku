@@ -1860,18 +1860,21 @@ starts it on demand, ends with it, and is its window manager.
     the X window, so X root coordinates are screen coordinates.
   - Undecorated windows (Motif hints; docks, splash screens, menus by
     window type) get no frame. Override-redirect windows (menus, tooltips)
-    are placed where the client says, above other windows, and never take
-    the focus (X keeps the keyboard with their parent).
+    are placed where the client says, kept on the screen, float only over
+    the compositor's own windows (hidden while a native program is active),
+    and never take the focus (X keeps the keyboard with their parent).
+    Size hints are clamped to 32767.
   - `WM_TRANSIENT_FOR` windows float above their parent; modal ones block
     it. The close button sends `WM_DELETE_WINDOW`. Activating a Renga
     window focuses and raises its X window. `_NET_WM_STATE` fullscreen,
     maximised and hidden (minimised) are done with the Renga window.
 - **Clipboard:** X `CLIPBOARD` and the Haiku clipboard, text only
-  (`UTF8_STRING`, `TEXT`, `text/plain`). When an X client takes
-  `CLIPBOARD` (the user copied), its text goes to the Haiku clipboard, at
-  most 16 MiB. The Haiku clipboard is offered to X and read only when an
-  X client pastes, and only while an X window has the focus. `PRIMARY`
-  and X drag and drop are not bridged.
+  (`UTF8_STRING`, `TEXT`, `text/plain`), and only for the client of the
+  focused X window: when it takes `CLIPBOARD` (the user copied), its text
+  goes to the Haiku clipboard (at most 16 MiB; a larger transfer is
+  cancelled); the Haiku clipboard is offered to X and read only when that
+  client pastes. Unfinished pastes: at most 4 per client and 16 in all,
+  each ended after 10 s. `PRIMARY` and X drag and drop are not bridged.
 - **HiDPI:** X pixels are logical pixels, as for Wayland clients: Renga's
   display scale for Xwayland's client (the Renguin display scale, or the
   font size when that follows it) enlarges X windows; positions and sizes

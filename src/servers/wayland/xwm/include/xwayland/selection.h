@@ -39,6 +39,9 @@ struct wlr_xwm_selection_transfer {
 	int property_start;
 	xcb_get_property_reply_t *property_reply;
 	xcb_window_t incoming_window;
+
+	// Renga: unfinished outgoing transfers end after 10 s (review of #134)
+	struct wl_event_source *renga_timeout;
 };
 
 struct wlr_xwm_selection {
@@ -83,6 +86,12 @@ void xwm_handle_selection_destroy_notify(struct wlr_xwm *xwm,
 		xcb_destroy_notify_event_t *event);
 
 void xwm_get_incr_chunk(struct wlr_xwm_selection_transfer *transfer);
+
+// Renga (review of #134): the client part of an X resource id, and whether
+// a window belongs to the client of the focused X window
+// (RengaXwmSelection.c)
+uint32_t renga_xwm_client_of(struct wlr_xwm *xwm, xcb_window_t window);
+bool renga_xwm_is_focused_client(struct wlr_xwm *xwm, xcb_window_t window);
 void xwm_handle_selection_notify(struct wlr_xwm *xwm,
 	xcb_selection_notify_event_t *event);
 int xwm_handle_xfixes_selection_notify(struct wlr_xwm *xwm,

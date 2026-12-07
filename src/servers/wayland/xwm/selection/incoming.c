@@ -347,6 +347,10 @@ static bool source_get_targets(struct wlr_xwm_selection *selection,
 
 	const xcb_atom_t *value = xcb_get_property_value(reply);
 	uint32_t value_len = xcb_get_property_value_length(reply) / sizeof(value[0]);
+	// Renga (review of #134): each target costs a round trip on the looper
+	if (value_len > 256) {
+		value_len = 256;
+	}
 	for (uint32_t i = 0; i < value_len; i++) {
 		char *mime_type = NULL;
 
@@ -526,6 +530,14 @@ int xwm_handle_xfixes_selection_notify(struct wlr_xwm *xwm,
 		// grab the actual timestamp here so we can answer TIMESTAMP conversion
 		// requests correctly.
 		selection->timestamp = event->timestamp;
+		return 1;
+	}
+
+	// Renga (review of #134): only the client of the focused X window puts
+	// its CLIPBOARD on the Haiku clipboard
+	if (!renga_xwm_is_focused_client(xwm, selection->owner)) {
+		wlr_log(WLR_INFO, "ignoring selection %u of window %u: not the "
+			"focused client's", selection->atom, selection->owner);
 		return 1;
 	}
 

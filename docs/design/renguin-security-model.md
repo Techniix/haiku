@@ -1669,11 +1669,24 @@ therefore runs again from user mode and goes through the filter again. Restartin
     connections are refused until the minute has passed);
   - it is on by default since R12b (the compositor is its window manager); the Screen
     preferences switch it off.
-  - The window manager (R12b) is a privileged X client inside the compositor. It forwards an X
-    client's `CLIPBOARD` text to the Haiku clipboard only when that client takes `CLIPBOARD`
-    (the user copied), and gives the Haiku clipboard to X only when an X client asks for it
-    (a paste) while an X window has the focus. `PRIMARY` and drag and drop are not bridged.
-    Window titles are shown as text only.
+  - The window manager (R12b) is a privileged X client inside the compositor. The clipboard
+    between X and Haiku is bridged only for the client of the focused X window (the client part of
+    the window id, review of #134): its `CLIPBOARD` text goes to the Haiku clipboard when it takes
+    `CLIPBOARD`, and it may paste the Haiku clipboard. A background X client can neither read the
+    Haiku clipboard nor replace it. X clients among themselves are not isolated (X11 has no such
+    boundary): a background client can still read another X client's `CLIPBOARD` directly. Pastes
+    are limited to 4 unfinished per client and 16 in all, each ends after 10 s, and they are
+    written from memory without blocking the compositor; the text taken from X is capped at 16 MiB
+    (the transfer is cancelled there). `PRIMARY` and drag and drop are not bridged. Window titles
+    are shown as text only; size hints are clamped to 32767.
+  - Descriptors: the compositor (and Xwayland, which inherits it) may hold up to 4096 (the hard
+    limit if lower; Haiku's default is 256). Each Wayland client may keep at most 1024 `wl_shm`
+    pools, each holding one; the next one is a protocol error that disconnects only that client.
+  - Override-redirect windows (menus, tooltips) float only over the compositor's own windows
+    (`B_FLOATING_APP_WINDOW_FEEL`): while a native program is active they are hidden, so they cannot
+    cover native windows. They are kept on the screen. **Residual:** while an X or Wayland window is
+    active, an X client can still draw an undecorated window anywhere over the compositor's windows
+    and imitate one of them; it cannot appear over a native program's window.
   - Flatpak apps would reach it only with `--socket=x11` or `fallback-x11`, which the Manager
     already marks "not confined"; a sandbox without that grant has no bind of the runtime
     directory and so no route to the socket.

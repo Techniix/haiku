@@ -20,6 +20,8 @@
 #include "WaylandEnv.h"
 #include "XWayland.h"
 
+extern "C" void RengaXwmShowPendingPopups();
+
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
 #include <xdg-shell-protocol.h>
@@ -66,6 +68,10 @@ void ServerHandler::MessageReceived(BMessage *msg)
 	case pushClientsMsg:
 		// Renga (batch 12): the Deskbar's per-program entries
 		RengaClientsPush();
+		return;
+	case xwmShowPopupsMsg:
+		// Renga (R12b, review of #134): RengaXwmWindow.cpp
+		RengaXwmShowPendingPopups();
 		return;
 	case xwaylandExitedMsg:
 		// Renga (R12): watch the X socket again (XWayland.cpp)
@@ -210,6 +216,7 @@ bool Application::QuitRequested()
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -363,6 +370,35 @@ create_globals(struct wl_display* display)
 }
 
 
+/*!	Renga (#134 review): every wl_shm pool keeps its descriptor open, and
+	Haiku's default table has 256 slots, so a few busy clients (Xwayland)
+	could use them all up: then no descriptor can be received, and clients
+	die with "file descriptor expected". The compositor (and Xwayland, which
+	inherits it) gets up to kDescriptorLimit, bounded by the hard limit;
+	HaikuShm.cpp limits the pools of each client.
+*/
+static void
+raise_descriptor_limit()
+{
+	const rlim_t kDescriptorLimit = 4096;
+	struct rlimit limit;
+	if (getrlimit(RLIMIT_NOFILE, &limit) != 0
+		|| limit.rlim_cur >= kDescriptorLimit) {
+		return;
+	}
+	rlim_t wanted = kDescriptorLimit;
+	if (limit.rlim_max != RLIM_INFINITY && wanted > limit.rlim_max)
+		wanted = limit.rlim_max;
+	if (wanted <= limit.rlim_cur)
+		return;
+	limit.rlim_cur = wanted;
+	if (setrlimit(RLIMIT_NOFILE, &limit) != 0) {
+		fprintf(stderr, "wayland: cannot raise the descriptor limit to %d: "
+			"%s\n", (int)wanted, strerror(errno));
+	}
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -401,6 +437,8 @@ main(int argc, char** argv)
 
 	// A client that disappears must not end the compositor.
 	signal(SIGPIPE, SIG_IGN);
+
+	raise_descriptor_limit();
 
 	Application* application = new Application(kCompositorSignature);
 

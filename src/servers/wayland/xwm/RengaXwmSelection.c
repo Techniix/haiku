@@ -7,14 +7,18 @@
 	code (selection/, ported) speaks to a "seat selection"; here that is the
 	Haiku clipboard:
 
-	- an X client takes CLIPBOARD (the user copied): the X source becomes
-	  the seat's selection, and its text is copied to the Haiku clipboard
-	  at once (RengaXwmClipboard.cpp), which native and Wayland programs
-	  paste from;
+	- the client of the focused X window takes CLIPBOARD (the user
+	  copied): the X source becomes the seat's selection, and its text is
+	  copied to the Haiku clipboard at once (RengaXwmClipboard.cpp), which
+	  native and Wayland programs paste from;
 	- the Haiku clipboard changes (a native or Wayland program copied):
 	  the window manager takes CLIPBOARD for a source that reads the Haiku
-	  clipboard only when an X client asks for it (a paste), and only
-	  while an X window has the focus (outgoing.c).
+	  clipboard only when an X client asks for it (a paste).
+
+	Both ways only for the client of the focused X window (review of
+	#134): a background X client can neither read the Haiku clipboard
+	nor put its CLIPBOARD on it. Unfinished pastes are limited (4 per
+	client, 16 in all) and end after 10 s (outgoing.c).
 
 	Text only (UTF8_STRING, TEXT, text/plain). PRIMARY and drag and drop
 	are not bridged.
@@ -45,6 +49,27 @@ renga_xwm_seat(void)
 		sSeatInitialized = true;
 	}
 	return &sSeat;
+}
+
+
+// #pragma mark - which client (review of #134)
+
+
+uint32_t
+renga_xwm_client_of(struct wlr_xwm* xwm, xcb_window_t window)
+{
+	// the server gives each client a range of resource ids; the bits above
+	// the mask name the client
+	return window & ~xcb_get_setup(xwm->xcb_conn)->resource_id_mask;
+}
+
+
+bool
+renga_xwm_is_focused_client(struct wlr_xwm* xwm, xcb_window_t window)
+{
+	return xwm->focus_surface != NULL && window != XCB_WINDOW_NONE
+		&& renga_xwm_client_of(xwm, window)
+			== renga_xwm_client_of(xwm, xwm->focus_surface->window_id);
 }
 
 

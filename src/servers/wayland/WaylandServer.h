@@ -13,6 +13,7 @@ public:
 		pushClientsMsg = 'wlcl',	// Renga: send the client list to Deskbar
 		flushMsg = 'wlfl',	// Renga: a window thread queued events
 		xwaylandExitedMsg = 'wlxx',	// Renga (R12): Xwayland ended
+		xwmShowPopupsMsg = 'wlxp',	// Renga (R12b): show held-back X popups
 	};
 
 	ServerHandler();

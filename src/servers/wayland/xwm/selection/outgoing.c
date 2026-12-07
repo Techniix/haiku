@@ -65,8 +65,24 @@ void xwm_selection_transfer_destroy_outgoing(
 
 	xwm_selection_transfer_remove_event_source(transfer);
 	xwm_selection_transfer_close_wl_client_fd(transfer);
+	if (transfer->renga_timeout != NULL) {
+		wl_event_source_remove(transfer->renga_timeout);
+	}
 	wl_array_release(&transfer->source_data);
 	free(transfer);
+}
+
+// Renga (review of #134): the 10 s limit of an outgoing transfer
+static int renga_transfer_timeout(void *data) {
+	struct wlr_xwm_selection_transfer *transfer = data;
+	wlr_log(WLR_INFO, "paste to window %u not finished in 10 s, ended",
+		transfer->request.requestor);
+	if (!transfer->incr) {
+		xwm_selection_send_notify(transfer->selection->xwm,
+			&transfer->request, false);
+	}
+	xwm_selection_transfer_destroy_outgoing(transfer);
+	return 0;
 }
 
 static int xwm_data_source_read(int fd, uint32_t mask, void *data) {
@@ -272,6 +288,30 @@ static bool xwm_selection_send_data(struct wlr_xwm_selection *selection,
 		return false;
 	}
 
+	// Renga (review of #134): at most 4 unfinished pastes per client and 16
+	// in all (a new request from the same window replaces its old one below)
+	{
+		uint32_t client = renga_xwm_client_of(selection->xwm,
+			req->requestor);
+		int total = 0, of_client = 0;
+		struct wlr_xwm_selection_transfer *pending;
+		wl_list_for_each(pending, &selection->outgoing, link) {
+			if (pending->request.requestor == req->requestor) {
+				continue;
+			}
+			total++;
+			if (renga_xwm_client_of(selection->xwm,
+					pending->request.requestor) == client) {
+				of_client++;
+			}
+		}
+		if (total >= 16 || of_client >= 4) {
+			wlr_log(WLR_INFO, "refusing a paste: %d unfinished (%d of this "
+				"client)", total, of_client);
+			return false;
+		}
+	}
+
 	struct wlr_xwm_selection_transfer *transfer = calloc(1, sizeof(*transfer));
 	if (transfer == NULL) {
 		wlr_log(WLR_ERROR, "Allocation failed");
@@ -318,6 +358,14 @@ static bool xwm_selection_send_data(struct wlr_xwm_selection *selection,
 	}
 
 	wl_list_insert(&selection->outgoing, &transfer->link);
+
+	// Renga (review of #134): a paste that is not finished in 10 s ends
+	transfer->renga_timeout = wl_event_loop_add_timer(
+		wl_display_get_event_loop(selection->xwm->xwayland->wl_display),
+		renga_transfer_timeout, transfer);
+	if (transfer->renga_timeout != NULL) {
+		wl_event_source_timer_update(transfer->renga_timeout, 10000);
+	}
 
 	xwm_selection_transfer_start_outgoing(transfer);
 
@@ -424,7 +472,9 @@ void xwm_handle_selection_request(struct wlr_xwm *xwm,
 		&& (xwm->drag_focus != NULL || xwm->drop_focus != NULL);
 
 	// No xwayland surface focused, deny access to clipboard
-	if (xwm->focus_surface == NULL && !dnd_allowed) {
+	// Renga (review of #134): only the client of the focused X window may
+	// read it, not any client while some X window has the focus
+	if (!dnd_allowed && !renga_xwm_is_focused_client(xwm, req->requestor)) {
 		if (wlr_log_get_verbosity() >= WLR_DEBUG) {
 			char *selection_name = xwm_get_atom_name(xwm, selection->atom);
 			wlr_log(WLR_DEBUG, "denying read access to selection %u (%s): "
