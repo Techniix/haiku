@@ -9,6 +9,12 @@
  *
  *  empty     no LDT yet: function 0 reads 0 bytes; function 2 (the
  *            default LDT) reads 128 zero bytes
+ *  race      (review of #133) in up to 300 new processes, two threads
+ *            write the first LDT entries at once, each from a signal
+ *            handler that makes the interrupted code's %gs name its entry:
+ *            modify_ldt returns only once the LDT is installed, so the
+ *            rt_sigreturn that loads %gs (in ring 0) and the code after it
+ *            find the entry. Run on two CPUs by renguin_test --smp 2.
  *  late      a thread started before the LDT existed, spinning on another
  *            CPU without system calls, loads the first entry the moment
  *            it is written (the kernel installs the new LDT on the CPUs
@@ -27,6 +33,9 @@
  *  clear     the "empty" descriptor (function 0x11) and base 0 with limit
  *            0 (function 1) clear an entry; loading it or an entry never
  *            written ends a child with SIGSEGV
+ *  zero      (review of #133) a writable 32-bit segment of base 0 and
+ *            limit 0 written with function 0x11, with and without the
+ *            useable (AVL) bit, reads back as written, not as empty
  *  thread    a thread sees the process's LDT and its changes
  *  fork      a fork child has a copy: its change does not reach the parent
  *  switch    this process and a fork child, each with its own entry 3,
@@ -34,6 +43,13 @@
  *  signal    rt_sigreturn loads an LDT selector for %fs from the context;
  *            an entry never written ends the program with SIGSEGV (Linux
  *            loads a null selector instead)
+ *  dses      (review of #133) %ds naming a flat LDT entry and %es entry 3
+ *            stay through 3000 yields beside a fork child that does the
+ *            same with its own entry 3 (and inherited them); a signal
+ *            handler runs with both the user data segment, and they come
+ *            back with rt_sigreturn, which also loads a new %es from the
+ *            context; an entry never written in %es ends the program with
+ *            SIGSEGV
  *  stack     in a child, %ss naming entry 9 while an int $0x80 clears
  *            entry 9: the kernel returns to the child, or kills it with
  *            SIGSEGV as Linux does
@@ -56,6 +72,7 @@
 #define UD_READ_EXEC_ONLY	0x08
 #define UD_LIMIT_IN_PAGES	0x10
 #define UD_SEG_NOT_PRESENT	0x20
+#define UD_USEABLE			0x40
 #define UD_LM				0x80
 
 #define FLAT_FLAGS	(UD_SEG_32BIT | UD_LIMIT_IN_PAGES)
@@ -80,6 +97,45 @@ get_fs(void)
 {
 	u16 value;
 	__asm__ volatile("movw %%fs, %0" : "=r"(value));
+	return value;
+}
+
+static u16
+get_gs(void)
+{
+	u16 value;
+	__asm__ volatile("movw %%gs, %0" : "=r"(value));
+	return value;
+}
+
+static u16
+get_ds(void)
+{
+	u16 value;
+	__asm__ volatile("movw %%ds, %0" : "=r"(value));
+	return value;
+}
+
+static u16
+get_es(void)
+{
+	u16 value;
+	__asm__ volatile("movw %%es, %0" : "=r"(value));
+	return value;
+}
+
+static void
+set_ds_es(u16 ds, u16 es)
+{
+	__asm__ volatile("movw %0, %%ds; movw %1, %%es"
+		: : "r"(ds), "r"(es) : "memory");
+}
+
+static u32
+es_word(void)
+{
+	u32 value;
+	__asm__ volatile("movl %%es:0, %0" : "=r"(value) : : "memory");
 	return value;
 }
 
@@ -236,6 +292,95 @@ empty_check(void)
 	return 0;
 }
 
+/* race (review of #133): the first LDT entries of a new process, written
+   by two threads at once from signal handlers that make %gs name them */
+static volatile int sRaceGo;
+static volatile long sRaceMainTid;
+
+static void
+race_handler(int signal, struct siginfo32* info, struct ucontext32* context)
+{
+	(void)signal;
+	(void)info;
+	const int isMain = call0(NR_gettid) == sRaceMainTid;
+	const int entry = isMain ? 4 : 5;
+	if (ldt_write(1, entry, isMain ? sBlockA : sBlockB, 0xfffff, FLAT_FLAGS)
+			!= 0)
+		return;
+	/* rt_sigreturn loads it in ring 0 */
+	context->uc_mcontext.gs = LDT_SELECTOR(entry);
+}
+
+static int
+race_raise(int entry, u32 magic)
+{
+	call3(NR_tgkill, call0(NR_getpid), call0(NR_gettid), I386_SIGUSR1);
+	int result = get_gs() != LDT_SELECTOR(entry) ? 1
+		: gs_word() != magic ? 2 : 0;
+	set_gs(0);
+	return result;
+}
+
+static void
+race_body(void)
+{
+	while (!sRaceGo)
+		__asm__ volatile("pause");
+	sThreadResult = race_raise(5, 0xb2b2b2b2);
+	sThreadDone = 1;
+}
+
+static int
+race_child(void)
+{
+	struct sigaction32 action;
+	memset(&action, 0, sizeof(action));
+	action.handler = (u32)race_handler;
+	action.flags = SA_SIGINFO | SA_RESTORER;
+	action.restorer = (u32)restore_rt32;
+	if (call4(NR_rt_sigaction, I386_SIGUSR1, &action, 0, 8) != 0)
+		return 1;
+	sRaceMainTid = call0(NR_gettid);
+	sRaceGo = 0;
+	sThreadDone = 0;
+	sThreadResult = -1;
+	if (clone_thread(race_body) <= 0)
+		return 2;
+	/* let it start spinning, on the other CPU if there is one */
+	for (volatile int i = 0; i < 20000; i++)
+		__asm__ volatile("pause");
+	sRaceGo = 1;
+	int result = race_raise(4, 0xa1a1a1a1);
+	if (wait_thread() != 0)
+		return 3;
+	if (result != 0)
+		return 10 + result;
+	if (sThreadResult != 0)
+		return 20 + sThreadResult;
+	return 0;
+}
+
+static int
+race_check(void)
+{
+	s64 end = now_ms() + 20000;
+	for (int i = 0; i < 300 && now_ms() < end; i++) {
+		long pid = call0(NR_fork);
+		if (pid < 0)
+			return 1;
+		if (pid == 0)
+			quit(race_child());
+		int status = wait_status(pid);
+		if (status != 0) {
+			/* a signal: 100 + its number; an exit: its status */
+			return (status & 0x7f) != 0 ? 100 + (status & 0x7f)
+				: 10 + ((status >> 8) & 0xff);
+		}
+	}
+	/* this process still has no LDT */
+	return ldt_read(64) == 0 ? 0 : 2;
+}
+
 static int
 late_check(void)
 {
@@ -385,6 +530,33 @@ clear_check(void)
 	return 0;
 }
 
+/* zero (review of #133): base 0 and limit 0, a valid segment of one byte,
+   is not the cleared marker; neither with the useable (AVL) bit */
+static int
+zero_check(void)
+{
+	if (ldt_write(0x11, 11, NULL, 0, UD_SEG_32BIT) != 0)
+		return 1;
+	if (ldt_write(0x11, 12, NULL, 0, UD_SEG_32BIT | UD_USEABLE) != 0)
+		return 2;
+	if (ldt_read(13 * 8) != 13 * 8)
+		return 3;
+	/* present, DPL 3, data, writable, 32-bit; base and limit 0 */
+	const u32 high = 0x00400000 | 0x8000 | 0x7000 | 0x0200;
+	if (sBuffer[22] != 0 || (sBuffer[23] & ~0x100u) != high)
+		return 4;
+	if (sBuffer[24] != 0 || (sBuffer[25] & ~0x100u) != (high | 0x00100000))
+		return 5;
+	/* and they clear as any other */
+	if (ldt_write(0x11, 11, NULL, 0, EMPTY_FLAGS) != 0
+		|| ldt_write(0x11, 12, NULL, 0, EMPTY_FLAGS) != 0)
+		return 6;
+	if (ldt_read(13 * 8) != 13 * 8 || sBuffer[22] != 0 || sBuffer[23] != 0
+		|| sBuffer[24] != 0 || sBuffer[25] != 0)
+		return 7;
+	return 0;
+}
+
 static void
 thread_body(void)
 {
@@ -512,6 +684,102 @@ signal_check(void)
 	return 0;
 }
 
+/* dses (review of #133): %ds and %es naming LDT entries */
+static u16 sUserDs;
+static volatile u16 sSeenDs, sSeenEs, sNewEs;
+
+static void
+dses_handler(int signal, struct siginfo32* info, struct ucontext32* context)
+{
+	(void)signal;
+	(void)info;
+	sSeenDs = get_ds();
+	sSeenEs = get_es();
+	if (sNewEs != 0)
+		context->uc_mcontext.es = sNewEs;
+}
+
+static int
+keep_ds_es(int rounds, u32 magic)
+{
+	for (int i = 0; i < rounds; i++) {
+		yield();
+		if (get_ds() != LDT_SELECTOR(10) || get_es() != LDT_SELECTOR(3))
+			return 1;
+		if (es_word() != magic)
+			return 2;
+	}
+	return 0;
+}
+
+static int
+dses_check(void)
+{
+	/* a flat data segment for %ds, so that the code goes on working */
+	if (ldt_write(0x11, 10, NULL, 0xfffff, FLAT_FLAGS) != 0)
+		return 1;
+	struct sigaction32 action;
+	memset(&action, 0, sizeof(action));
+	action.handler = (u32)dses_handler;
+	action.flags = SA_SIGINFO | SA_RESTORER;
+	action.restorer = (u32)restore_rt32;
+	if (call4(NR_rt_sigaction, I386_SIGUSR1, &action, 0, 8) != 0)
+		return 2;
+
+	set_ds_es(LDT_SELECTOR(10), LDT_SELECTOR(3));
+	long pid = call0(NR_fork);
+	if (pid < 0) {
+		set_ds_es(sUserDs, sUserDs);
+		return 3;
+	}
+	if (pid == 0) {
+		if (get_ds() != LDT_SELECTOR(10) || get_es() != LDT_SELECTOR(3))
+			quit(11);
+		if (ldt_write(0x11, 3, sBlockB, 0xfffff, FLAT_FLAGS) != 0)
+			quit(12);
+		quit(20 + keep_ds_es(3000, 0xb2b2b2b2));
+	}
+	int failed = keep_ds_es(3000, 0xa1a1a1a1);
+	int status = wait_status(pid);
+
+	/* a signal handler: the user data segment; then they come back */
+	sNewEs = 0;
+	call2(NR_kill, call0(NR_getpid), I386_SIGUSR1);
+	u16 ds = get_ds(), es = get_es();
+	u16 seenDs = sSeenDs, seenEs = sSeenEs;
+	/* a new %es from the context */
+	sNewEs = LDT_SELECTOR(6);
+	call2(NR_kill, call0(NR_getpid), I386_SIGUSR1);
+	u16 newEs = get_es();
+	u32 newWord = es_word();
+	set_ds_es(sUserDs, sUserDs);
+
+	if (failed != 0)
+		return 3 + failed;
+	if (status != 20 << 8)
+		return 10 + ((status >> 8) & 0xff);
+	if (seenDs != sUserDs || seenEs != sUserDs)
+		return 6;
+	if (ds != LDT_SELECTOR(10) || es != LDT_SELECTOR(3))
+		return 7;
+	if (newEs != LDT_SELECTOR(6) || newWord != 0xc3c3c3c3)
+		return 8;
+
+	/* an entry never written */
+	pid = call0(NR_fork);
+	if (pid < 0)
+		return 9;
+	if (pid == 0) {
+		sNewEs = LDT_SELECTOR(7);
+		call2(NR_kill, call0(NR_getpid), I386_SIGUSR1);
+		quit(4);
+	}
+	status = wait_status(pid);
+	if ((status & 0x7f) != I386_SIGSEGV)
+		return 40 + ((status >> 8) & 0xff);
+	return 0;
+}
+
 static int
 stack_child(void)
 {
@@ -586,7 +854,9 @@ start(unsigned long* stack)
 		check(name, step); \
 		failed |= step != 0;
 
+	sUserDs = get_ds();
 	CHECK("empty", empty_check());
+	CHECK("race", race_check());
 	CHECK("late", late_check());
 	if (failed)
 		quit(1);
@@ -594,10 +864,12 @@ start(unsigned long* stack)
 	CHECK("highest", highest_check());
 	CHECK("refused", refused_check());
 	CHECK("clear", clear_check());
+	CHECK("zero", zero_check());
 	CHECK("thread", thread_check());
 	CHECK("fork", fork_check());
 	CHECK("switch", switch_check());
 	CHECK("signal", signal_check());
+	CHECK("dses", dses_check());
 	CHECK("stack", stack_check());
 	CHECK("exec", exec_check(argv, envp));
 	if (failed)

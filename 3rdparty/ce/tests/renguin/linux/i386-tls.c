@@ -12,6 +12,9 @@
  *  get       get_thread_area gives back base, limit and flags
  *  slots     -1 takes 13, then 14, then fails with ESRCH; an empty
  *            descriptor clears 14 (read back empty) and -1 takes it again
+ *  zero      (review of #133) a writable 32-bit segment of base 0 and
+ *            limit 0, with and without the useable (AVL) bit, reads back
+ *            as written, not as empty, and entry -1 does not take it
  *  refused   entries 11 and 15, a 16-bit, code, not-present or read-only
  *            descriptor and the lm bit are EINVAL (read-only: Renguin
  *            only, Linux takes it; security model section 7);
@@ -60,6 +63,7 @@
 #define UD_READ_EXEC_ONLY	0x08
 #define UD_LIMIT_IN_PAGES	0x10
 #define UD_SEG_NOT_PRESENT	0x20
+#define UD_USEABLE			0x40
 #define UD_LM				0x80
 
 struct user_desc {
@@ -221,6 +225,27 @@ slots_check(void)
 		return 5;
 	if (set_area(-1, sBlockD, 0xfffff, FLAT_FLAGS, &entry) != 0 || entry != 14)
 		return 6;
+	return 0;
+}
+
+static int
+zero_check(void)
+{
+	/* entries 12-14 are in use; 14 becomes a one-byte segment at 0 */
+	static const u32 kFlags[2] = { UD_SEG_32BIT, UD_SEG_32BIT | UD_USEABLE };
+	for (int i = 0; i < 2; i++) {
+		if (set_area(14, NULL, 0, kFlags[i], NULL) != 0)
+			return 1 + i * 10;
+		struct user_desc desc;
+		if (get_area(14, &desc) != 0 || desc.base_addr != 0
+			|| desc.limit != 0 || (desc.flags & 0x7f) != kFlags[i])
+			return 2 + i * 10;
+		int entry = 0;
+		if (set_area(-1, sBlockD, 0xfffff, FLAT_FLAGS, &entry) != -LX_ESRCH)
+			return 3 + i * 10;
+	}
+	if (set_area(14, sBlockD, 0xfffff, FLAT_FLAGS, NULL) != 0)
+		return 30;
 	return 0;
 }
 
@@ -613,6 +638,7 @@ start(unsigned long* stack)
 		quit(1);
 	CHECK("get", get_check());
 	CHECK("slots", slots_check());
+	CHECK("zero", zero_check());
 	CHECK("refused", refused_check());
 	CHECK("switch", switch_check());
 	CHECK("fork", fork_check());

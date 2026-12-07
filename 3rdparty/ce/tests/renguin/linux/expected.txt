@@ -16,7 +16,7 @@ pthread||0|mutex 160000\ncondvar 12502500\ntimedwait ETIMEDOUT\nonce 1\nsemaphor
 signals||0|ok
 libc-signals||0|raise 2\nsigqueue 4242\nsegv 0x40\npause EINTR\nsigwait 12\npthread_kill\ncancel\naltstack\nok
 libc-fs||0|statx\nstatfs\nchmod\nutimensat\nlinks\nmkfifo\ntruncate\nsendfile\nflock\nfadvise\npoll\nselect\nppoll\nsysinfo\nok
-libc-procfs|x|0|stat\nstatus\ncmdline\nexe\nfd\nlisting\nsystem\nrelative\nlinks\nerrors\ntasklinks\nok
+libc-procfs|x|0|stat\nstatus\ncmdline\nexe\nfd\nlisting\nsystem\nrelative\nlinks\nerrors\ntasklinks\ninodes\nok
 segv||139|
 libc-syncobj||0|create\ntimeline\nsync_file\neventfd\nwait\nok
 libc-wait||0|exited\nkilled\nclose_range\nok
@@ -60,8 +60,8 @@ i386-ipc||0|shm\nsem\nmsg\nok
 i386-signals||0|siginfo\ncontext\noldframe\nfpstate\nrestart\nmask\naltstack\neflags\nbadcs\nok
 i386-exec||42|errors\nexec\nhello
 entry32-low||137|
-i386-tls||0|alloc\nget\nslots\nrefused\nswitch\nfork\nthread\nsignal\ninuse\nstack\nexec\nok
-i386-ldt||0|empty\nlate\nread\nhighest\nrefused\nclear\nthread\nfork\nswitch\nsignal\nstack\nexec\nok
+i386-tls||0|alloc\nget\nslots\nzero\nrefused\nswitch\nfork\nthread\nsignal\ninuse\nstack\nexec\nok
+i386-ldt||0|empty\nrace\nlate\nread\nhighest\nrefused\nclear\nzero\nthread\nfork\nswitch\nsignal\ndses\nstack\nexec\nok
 # batch 18 (R13b PR 4): the libc programs above built for i386 (root/build-i386-libc-tests.sh)
 i386.libc|x|3|hello from libc, argc=2 x
 i386.pthread||0|mutex 160000\ncondvar 12502500\ntimedwait ETIMEDOUT\nonce 1\nsemaphore 100\nbarrier 10\ndetached\nrobust EOWNERDEAD\nok
@@ -78,7 +78,7 @@ i386.libc-madvise||0|anon_zero\npartial\nfile_private\nshared\nfork\nfree\nhints
 i386.libc-memgrow||0|grow_mapped\nremap\nsteps\nmincore\nok
 i386.libc-dualstack||0|tcp_connect\ntcp_listen\nudp\nsame_fd\nipv6_still\nok
 i386.libc-pidfd||0|open\npoll\nwaitid\nsignal\nsiginfo\ngetfd\nclone\nerrors\nzombie\nclone_exit\nok
-i386.libc-procfs|x|0|stat\nstatus\ncmdline\nexe\nfd\nlisting\nsystem\nrelative\nlinks\nerrors\ntasklinks\nok
+i386.libc-procfs|x|0|stat\nstatus\ncmdline\nexe\nfd\nlisting\nsystem\nrelative\nlinks\nerrors\ntasklinks\ninodes\nok
 i386.libc-caps||0|version\nget\ndrop\nraise\nother\nfork\nok
 i386.libc-chromens||0|share\nleave\ncwd0111\npivot\nfdinfo\nshm\nshmstable\nzygote\nempty\nok
 i386.libc-chromens|uaf 300|0|uaf 300

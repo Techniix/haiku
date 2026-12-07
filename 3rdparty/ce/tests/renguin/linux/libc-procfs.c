@@ -10,6 +10,12 @@
  * processes check it (sandbox::ThreadHelpers::IsSingleThreaded:
  * fstatat(proc_fd, "self/task/") with CHECK(st_nlink >= 3)), and crashed
  * on the 2 Renguin reported for every directory.
+ *
+ * inodes (review of #133): stat(), statx() and the directory listing
+ * (readdir() and getdents64) give a /proc node the same inode number. It
+ * fits 32 bits for an i386 program, whose glibc's stat() and readdir()
+ * fail with EOVERFLOW above; a 64-bit program gets the full 63-bit hash
+ * of the path, without the collisions of a 32-bit one.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -71,6 +77,59 @@ static int dir_has(const char* path, const char* name)
 	}
 	closedir(dir);
 	return found;
+}
+
+//! The inode number of \a name in \a path as getdents64 lists it (0: none)
+static unsigned long long getdents64_inode(const char* path, const char* name)
+{
+	int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	static char buffer[32768];
+	unsigned long long inode = 0;
+	long length;
+	while (inode == 0
+		&& (length = syscall(SYS_getdents64, fd, buffer, sizeof(buffer))) > 0) {
+		for (long offset = 0; offset < length;) {
+			unsigned long long recordInode;
+			unsigned short recordLength;
+			memcpy(&recordInode, buffer + offset, 8);
+			memcpy(&recordLength, buffer + offset + 16, 2);
+			if (strcmp(buffer + offset + 19, name) == 0)
+				inode = recordInode;
+			offset += recordLength;
+		}
+	}
+	close(fd);
+	return inode;
+}
+
+//! The inode number of \a name in \a path as readdir() lists it (0: none)
+static unsigned long long readdir_inode(const char* path, const char* name)
+{
+	DIR* dir = opendir(path);
+	if (dir == NULL)
+		return 0;
+	unsigned long long inode = 0;
+	struct dirent* entry;
+	while ((entry = readdir(dir)) != NULL) {
+		if (strcmp(entry->d_name, name) == 0)
+			inode = entry->d_ino;
+	}
+	closedir(dir);
+	return inode;
+}
+
+//! statx's stx_ino (at offset 32 of struct statx), 0 on failure
+static unsigned long long statx_inode(const char* path)
+{
+	unsigned char buffer[256];
+	unsigned long long inode;
+	if (syscall(SYS_statx, AT_FDCWD, path, 0, 0x100 /* STATX_INO */, buffer)
+			!= 0)
+		return 0;
+	memcpy(&inode, buffer + 32, 8);
+	return inode;
 }
 
 static int sTaskRelease[2];
@@ -299,6 +358,36 @@ int main(int argc, char** argv)
 		close(proc);
 	}
 	printf("tasklinks\n");
+
+	// inodes
+	{
+		static const char* const kNodes[][2] = {
+			{ "/proc", "cpuinfo" }, { "/proc/self", "status" },
+			{ "/proc/sys/kernel", "ostype" } };
+		for (size_t i = 0; i < sizeof(kNodes) / sizeof(kNodes[0]); i++) {
+			char path[128];
+			snprintf(path, sizeof(path), "%s/%s", kNodes[i][0], kNodes[i][1]);
+			struct stat st;
+			CHECK(stat(path, &st) == 0, "stat inode");
+			unsigned long long inode = statx_inode(path);
+			CHECK(inode != 0, "statx inode");
+			CHECK((unsigned long long)st.st_ino == inode, "stat and statx");
+			CHECK(getdents64_inode(kNodes[i][0], kNodes[i][1]) == inode,
+				"getdents64 inode");
+			CHECK(readdir_inode(kNodes[i][0], kNodes[i][1]) == inode,
+				"readdir inode");
+#if defined(__i386__)
+			CHECK(inode <= 0xffffffffULL, "32-bit inode");
+#else
+			if (inode <= 0xffffffffULL) {
+				printf("FAIL: %s: inode %#llx folded to 32 bits for a 64-bit "
+					"program\n", path, inode);
+				exit(1);
+			}
+#endif
+		}
+	}
+	printf("inodes\n");
 
 	printf("ok\n");
 	return 0;
