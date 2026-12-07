@@ -279,8 +279,9 @@ message queues (`mq_*`), which Renga has natively and only need mapping; `copy_f
 
 ## i386 (batch 18, R13b)
 
-i386 programs (static, `ELFCLASS32`, `EM_386`) call through `int $0x80`; `SYSENTER` and 32-bit
-`SYSCALL` stay refused (security model section 7). Numbers are FreeBSD's linux32 `syscalls.master`.
+i386 programs (`ELFCLASS32`, `EM_386`; static, and since PR 5 dynamic ones through `ld-linux.so.2`)
+call through `int $0x80`, directly or through the i386 vDSO's `__kernel_vsyscall` (`AT_SYSINFO`);
+`SYSENTER` and 32-bit `SYSCALL` stay refused (security model section 7). Numbers are FreeBSD's linux32 `syscalls.master`.
 seccomp sees them as `AUDIT_ARCH_I386` with the i386 number; ptrace's `PTRACE_GET_SYSCALL_INFO` too.
 Every other i386 number is `-ENOSYS` until its layout is translated (R13b PR 3: structures and signal
 frames; PR 4: `set_thread_area`, `modify_ldt`; PR 5: dynamic programs).
@@ -319,7 +320,18 @@ frames; PR 4: `set_thread_area`, `modify_ldt`; PR 5: dynamic programs).
   read-only and not-present ones are `EINVAL` (security model section 7).
 - An i386 program sees `/proc` and `/sys` inode numbers folded to 32 bits (R13b PR 4: they are 63-bit
   hashes, and its 32-bit `readdir()` or `stat()` of `/proc` failed with `EOVERFLOW`); 64-bit programs
-  keep the full numbers (review of #133).
+  keep the full numbers (review of #133). Since PR 5 only those two: a real volume's numbers stay.
+- **Implemented** (PR 5): dynamic i386 programs (`PT_INTERP` `ld-linux.so.2` or `ld-musl-i386.so.1`,
+  PIE and static-pie programs, the interpreter an i386 image); the i386 auxiliary vector with
+  `AT_SYSINFO`, `AT_SYSINFO_EHDR`, `AT_BASE`, `AT_HWCAP` (CPUID 1 EDX) and `AT_PLATFORM` `i686`; the
+  i386 vDSO (`linux-gate.so.1`: `__kernel_vsyscall`, `__kernel_sigreturn`, `__kernel_rt_sigreturn`,
+  and the `__vdso_*` clock and `getcpu` functions, which make the system call; a handler set
+  without `SA_RESTORER`, as i386 glibc sets them when it has a vDSO, returns through
+  `__kernel_(rt_)sigreturn`); ptrace of i386
+  tracees (`GETREGS`, `SETREGS`, `PEEKUSER`, `POKEUSER` in the x86-64 layout, `GETREGSET` and
+  `SETREGSET` in the i386 one, `NT_PRXFPREG`, `GET_THREAD_AREA`; security model section 5.2). Tested
+  with Debian 13's `libc6:i386` (`renguin.i386.dynamic`) and `libc-ptrace-i386`.
 - **Not yet** (`ENOSYS` or `EINVAL`): `set_robust_list`, `get_robust_list` (an i386 list has 32-bit
-  pointers; glibc goes on without; R16 brings them); the vm86 calls, the 16-bit ID calls, `ptrace` of i386 tracees (PR 5),
+  pointers; glibc goes on without; R16 brings them); the vm86 calls, the 16-bit ID calls,
+  `PTRACE_SET_THREAD_AREA` (`EIO`),
   `mq_*`, `io_*`, `kexec_*`, the module calls.
