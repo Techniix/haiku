@@ -74,11 +74,11 @@ xwayland_enabled()
 {
 	BPath path;
 	if (settings_path(path, false) != B_OK)
-		return false;
+		return true;
 	void* handle = load_driver_settings(path.Path());
 	if (handle == NULL)
-		return false;
-	bool enabled = get_driver_boolean_parameter(handle, "xwayland", false,
+		return true;
+	bool enabled = get_driver_boolean_parameter(handle, "xwayland", true,
 		true);
 	unload_driver_settings(handle);
 	return enabled;

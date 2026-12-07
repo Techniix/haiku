@@ -476,9 +476,9 @@ linux_locale_environment(std::vector<std::string>& environment)
 
 
 /*!	Batch 18 (R12): whether X11 programs have Xwayland: the package is
-	installed, the compositor is not switched off ("disabled") and
-	"xwayland" is switched on in ~/config/settings/Renga/wayland (off by
-	default until the X window manager, R12b)
+	installed, and neither the compositor ("disabled") nor "xwayland" is
+	switched off in ~/config/settings/Renga/wayland (on by default since
+	R12b)
 */
 static bool
 xwayland_available()
@@ -488,14 +488,14 @@ xwayland_available()
 	BPath path;
 	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
 		|| path.Append("Renga/wayland") != B_OK) {
-		return false;
+		return true;
 	}
 	void* handle = load_driver_settings(path.Path());
 	if (handle == NULL)
-		return false;
+		return true;
 	bool available = !get_driver_boolean_parameter(handle, "disabled", false,
 			true)
-		&& get_driver_boolean_parameter(handle, "xwayland", false, true);
+		&& get_driver_boolean_parameter(handle, "xwayland", true, true);
 	unload_driver_settings(handle);
 	return available;
 }
