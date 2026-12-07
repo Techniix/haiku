@@ -45,9 +45,15 @@ void HaikuShmGlobal::Bind(struct wl_client *wl_client, uint32_t version, uint32_
 	that client only (it is disconnected), not a full descriptor table for
 	every client. Xwayland destroys its pools right after making a buffer;
 	GTK and SDL keep a few. Counted per client on the Wayland looper.
+	All clients together may hold at most kMaxPools (confirmation review
+	of #134: four clients at the per-client cap would reach the
+	compositor's 4096 descriptors, WaylandServer.cpp); the client whose
+	pool would exceed it gets the error, the others keep theirs.
 */
 static const int32 kMaxPoolsPerClient = 1024;
+static const int32 kMaxPools = 3072;
 static std::map<struct wl_client*, int32> sPoolsPerClient;
+static int32 sPools = 0;
 
 
 HaikuShmPool::~HaikuShmPool()
@@ -57,6 +63,7 @@ HaikuShmPool::~HaikuShmPool()
 	auto it = sPoolsPerClient.find(fCountedClient);
 	if (it != sPoolsPerClient.end() && --it->second <= 0)
 		sPoolsPerClient.erase(it);
+	sPools--;
 }
 
 
@@ -70,6 +77,12 @@ void HaikuShm::HandleCreatePool(uint32_t id, int32_t fd, int32_t size)
 			kMaxPoolsPerClient);
 		return;
 	}
+	if (sPools >= kMaxPools) {
+		wl_resource_post_error(ToResource(), HaikuShm::errorInvalidFd,
+			"too many wl_shm pools (at most %" PRId32 " in all clients)",
+			kMaxPools);
+		return;
+	}
 	HaikuShmPool *pool = new(std::nothrow) HaikuShmPool();
 	if (pool == NULL) {
 		wl_client_post_no_memory(Client());
@@ -81,6 +94,7 @@ void HaikuShm::HandleCreatePool(uint32_t id, int32_t fd, int32_t size)
 
 	pool->fCountedClient = Client();
 	sPoolsPerClient[Client()]++;
+	sPools++;
 	pool->fFd.SetTo(fdCloser.Detach());
 	pool->Remap(size);
 }

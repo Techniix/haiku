@@ -1738,16 +1738,22 @@ therefore runs again from user mode and goes through the filter again. Restartin
   - The window manager (R12b) is a privileged X client inside the compositor. The clipboard
     between X and Haiku is bridged only for the client of the focused X window (the client part of
     the window id, review of #134): its `CLIPBOARD` text goes to the Haiku clipboard when it takes
-    `CLIPBOARD`, and it may paste the Haiku clipboard. A background X client can neither read the
-    Haiku clipboard nor replace it. X clients among themselves are not isolated (X11 has no such
-    boundary): a background client can still read another X client's `CLIPBOARD` directly. Pastes
+    `CLIPBOARD`, and it may paste the Haiku clipboard. This keeps casual background clients out, but
+    it is not a boundary: X11 does not isolate its clients, and any X client may name another
+    client's window as the requestor of a paste or the owner of `CLIPBOARD`, so a determined
+    background client can still read the Haiku clipboard (through a property on the focused
+    client's window) or replace it. A background client can also read another X client's
+    `CLIPBOARD` directly. **Open item (R12c):** an Xwayland patch that refuses (`BadMatch`) a
+    `ConvertSelection` requestor or a `SetSelectionOwner` owner window that is not the calling
+    client's own (`CLIENT_ID(window) == client->index`). Pastes
     are limited to 4 unfinished per client and 16 in all, each ends after 10 s, and they are
     written from memory without blocking the compositor; the text taken from X is capped at 16 MiB
     (the transfer is cancelled there). `PRIMARY` and drag and drop are not bridged. Window titles
     are shown as text only; size hints are clamped to 32767.
   - Descriptors: the compositor (and Xwayland, which inherits it) may hold up to 4096 (the hard
-    limit if lower; Haiku's default is 256). Each Wayland client may keep at most 1024 `wl_shm`
-    pools, each holding one; the next one is a protocol error that disconnects only that client.
+    limit if lower; Haiku's default is 256). Each `wl_shm` pool holds one: a Wayland client may
+    keep at most 1024, all clients together 3072. The pool over either limit is a protocol error
+    that disconnects only the client that asked for it.
   - Override-redirect windows (menus, tooltips) float only over the compositor's own windows
     (`B_FLOATING_APP_WINDOW_FEEL`): while a native program is active they are hidden, so they cannot
     cover native windows. They are kept on the screen. **Residual:** while an X or Wayland window is

@@ -16,9 +16,11 @@
 	  clipboard only when an X client asks for it (a paste).
 
 	Both ways only for the client of the focused X window (review of
-	#134): a background X client can neither read the Haiku clipboard
-	nor put its CLIPBOARD on it. Unfinished pastes are limited (4 per
-	client, 16 in all) and end after 10 s (outgoing.c).
+	#134), judged by the client part of the window the request names.
+	That keeps casual background clients out but is no boundary: an X
+	client may name another client's window (requestor or owner); the
+	real check needs an Xwayland patch (R12c). Unfinished pastes are
+	limited (4 per client, 16 in all) and end after 10 s (outgoing.c).
 
 	Text only (UTF8_STRING, TEXT, text/plain). PRIMARY and drag and drop
 	are not bridged.

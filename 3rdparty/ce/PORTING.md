@@ -1870,7 +1870,9 @@ starts it on demand, ends with it, and is its window manager.
     maximised and hidden (minimised) are done with the Renga window.
 - **Clipboard:** X `CLIPBOARD` and the Haiku clipboard, text only
   (`UTF8_STRING`, `TEXT`, `text/plain`), and only for the client of the
-  focused X window: when it takes `CLIPBOARD` (the user copied), its text
+  focused X window (judged by the window it names, so not a boundary
+  between X clients; see the security model): when it takes `CLIPBOARD`
+  (the user copied), its text
   goes to the Haiku clipboard (at most 16 MiB; a larger transfer is
   cancelled); the Haiku clipboard is offered to X and read only when that
   client pastes. Unfinished pastes: at most 4 per client and 16 in all,

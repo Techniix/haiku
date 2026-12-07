@@ -99,6 +99,9 @@
 	  shm_pools_cap       another client making 1100 gets a wl_shm
 	                      invalid_fd protocol error at the cap (1024), and
 	                      only it: the first client and the compositor live
+	  shm_pools_budget    two more clients hold 1000 pools each; a third
+	                      making 1000 gets the error at the budget of all
+	                      clients (3072), and only it
 	  killed_mid_frame    (fix/wayland-flush-from-window-thread) 200
 	                      clients SIGKILLed while they draw: the same
 	                      compositor team lives through them and answers
@@ -688,6 +691,54 @@ shm_pool_limits_test()
 
 	if (greedyConnected)
 		wl_display_disconnect(greedy.display);
+
+	// the budget of all clients (3072): two more clients hold 1000 each
+	// (2300 with the first's 300), a third making 1000 gets the error near
+	// the 772nd, and only it
+	Client holders[2];
+	std::vector<wl_shm_pool*> holderPools[2];
+	int holdersMade = 0;
+	for (int i = 0; i < 2; i++) {
+		if (connect_client(holders[i]))
+			holdersMade += make_pools(holders[i], 1000, holderPools[i]);
+	}
+	Client over;
+	std::vector<wl_shm_pool*> overPools;
+	bool overConnected = connect_client(over);
+	int overMade = overConnected ? make_pools(over, 1000, overPools) : 0;
+	int overError = overConnected ? wl_display_get_error(over.display) : -1;
+	interface = NULL;
+	code = overConnected && overError == EPROTO
+		? wl_display_get_protocol_error(over.display, &interface, &objectID)
+		: 0;
+	bool holdersLive = true;
+	for (int i = 0; i < 2; i++) {
+		holdersLive = holdersLive && holders[i].display != NULL
+			&& wl_display_roundtrip(holders[i].display) >= 0
+			&& wl_display_get_error(holders[i].display) == 0;
+	}
+	othersLive = connected && wl_display_roundtrip(many.display) >= 0
+		&& wl_display_get_error(many.display) == 0;
+	after = be_roster->TeamFor(kCompositorSignature);
+	report("shm_pools_budget", holdersMade == 2000 && overConnected
+			&& overError == EPROTO && interface == &wl_shm_interface
+			&& code == WL_SHM_ERROR_INVALID_FD && overMade < 1000
+			&& holdersLive && othersLive && after == before,
+		"two clients holding %d pools, a third making 1000: %d made, error "
+		"%d (%s), protocol error %s %u; the holders %s, the first client "
+		"%s; compositor team %d before, %d after (want the third alone to "
+		"get EPROTO wl_shm %d at the budget of 3072)", holdersMade,
+		overMade, overError, strerror(overError),
+		interface != NULL ? interface->name : "none", (unsigned)code,
+		holdersLive ? "work" : "FAIL", othersLive ? "works" : "FAILS",
+		(int)before, (int)after, (int)WL_SHM_ERROR_INVALID_FD);
+	if (overConnected)
+		wl_display_disconnect(over.display);
+	for (int i = 0; i < 2; i++) {
+		if (holders[i].display != NULL)
+			wl_display_disconnect(holders[i].display);
+	}
+
 	if (connected) {
 		for (wl_shm_pool* pool : held)
 			wl_shm_pool_destroy(pool);

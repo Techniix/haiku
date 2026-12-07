@@ -115,6 +115,10 @@ compositor_active()
 extern "C" void
 RengaXwmShowPendingPopups()
 {
+	// confirmation review of #134: a native program may have been
+	// activated since the message was posted
+	if (!compositor_active())
+		return;
 	for (auto& entry : sWindows) {
 		XWindow* window = entry.second;
 		if (window->fPendingShow) {
