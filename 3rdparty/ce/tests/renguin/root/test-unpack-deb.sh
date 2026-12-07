@@ -18,6 +18,13 @@
 #               second with a/l -> .. that makes etc/p leave the root
 #   benign      merged /usr (bin -> usr/bin), a file through it, an absolute
 #               link to /usr/bin/tool: accepted, the link relative
+#   multiarch   (batch 18, R14) --multiarch, as the i386 layers are
+#               unpacked over the amd64 ones: a second package's files and
+#               links that are already there identical (Multi-Arch: same
+#               shared files) are accepted and left as they are, its new
+#               files written; a file whose contents or mode differ, a link
+#               with another target, or a file where a link is, refused,
+#               the first package's file unchanged
 set -e
 
 unpacker=$1
@@ -156,6 +163,61 @@ if python3 -I "$unpacker" "$work/benign.deb" "$root" 2>/dev/null \
 	result benign pass
 else
 	result benign fail "not unpacked as expected"
+fi
+
+# multiarch (modes below are from umask 022)
+umask 022
+mkdir -p "$work/stage/ma1/usr/share/m" "$work/stage/ma1/usr/lib/a64" \
+	"$work/stage/ma2/usr/share/m" "$work/stage/ma2/usr/lib/a32"
+echo shared > "$work/stage/ma1/usr/share/m/f"
+echo amd64 > "$work/stage/ma1/usr/lib/a64/lib"
+ln -s f "$work/stage/ma1/usr/share/m/l"
+ln -s f "$work/stage/ma1/usr/share/m/k"
+cp -p "$work/stage/ma1/usr/share/m/f" "$work/stage/ma2/usr/share/m/f"
+echo i386 > "$work/stage/ma2/usr/lib/a32/lib"
+ln -s /usr/share/m/f "$work/stage/ma2/usr/share/m/l"
+package ma1 usr usr/share usr/share/m usr/share/m/f usr/share/m/l \
+	usr/share/m/k usr/lib usr/lib/a64 usr/lib/a64/lib
+package ma2 usr usr/share usr/share/m usr/share/m/f usr/share/m/l \
+	usr/lib usr/lib/a32 usr/lib/a32/lib
+fresh_root multiarch
+python3 -I "$unpacker" "$work/ma1.deb" "$root"
+if python3 -I "$unpacker" --multiarch "$work/ma2.deb" "$root" 2>/dev/null \
+		&& [ "$(cat "$root/usr/share/m/f")" = shared ] \
+		&& [ "$(readlink "$root/usr/share/m/l")" = f ] \
+		&& [ "$(cat "$root/usr/lib/a32/lib")" = i386 ] \
+		&& [ "$(cat "$root/usr/lib/a64/lib")" = amd64 ]; then
+	same=pass
+else
+	same=fail
+fi
+# differing: contents, mode, a link's target, a file where a link is
+mkdir -p "$work/stage/md1/usr/share/m" "$work/stage/md2/usr/share/m" \
+	"$work/stage/md3/usr/share/m" "$work/stage/md4/usr/share/m"
+echo other > "$work/stage/md1/usr/share/m/f"
+cp -p "$work/stage/ma1/usr/share/m/f" "$work/stage/md2/usr/share/m/f"
+chmod 755 "$work/stage/md2/usr/share/m/f"
+ln -s ../../lib/a64/lib "$work/stage/md3/usr/share/m/l"
+echo shared > "$work/stage/md4/usr/share/m/k"
+package md1 usr usr/share usr/share/m usr/share/m/f
+package md2 usr usr/share usr/share/m usr/share/m/f
+package md3 usr usr/share usr/share/m usr/share/m/l
+package md4 usr usr/share usr/share/m usr/share/m/k
+differ=pass
+for name in md1 md2 md3 md4; do
+	if python3 -I "$unpacker" --multiarch "$work/$name.deb" "$root" \
+			2>/dev/null; then
+		differ="fail: $name accepted"
+	fi
+done
+[ "$(cat "$root/usr/share/m/f")" = shared ] \
+	&& [ "$(stat -c %a "$root/usr/share/m/f")" = 644 ] \
+	&& [ "$(readlink "$root/usr/share/m/l")" = f ] \
+	&& [ -L "$root/usr/share/m/k" ] || differ="fail: the first file changed"
+if [ $same = pass ] && [ "$differ" = pass ]; then
+	result multiarch pass
+else
+	result multiarch fail "identical: $same; differing: $differ"
 fi
 
 [ $failures = 0 ]
