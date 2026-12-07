@@ -80,6 +80,7 @@
 #define RENGUIN_AT_RANDOM		25
 #define RENGUIN_AT_HWCAP2		26
 #define RENGUIN_AT_EXECFN		31
+#define RENGUIN_AT_SYSINFO		32	// R13b PR 5: i386 only (__kernel_vsyscall)
 #define RENGUIN_AT_SYSINFO_EHDR	33
 
 #define RENGUIN_AT_RANDOM_LEN	16
@@ -267,6 +268,8 @@ struct renguin_team {
 								// (Haiku's fork copies only the FS base)
 	image_id app_image;			// registered B_APP_IMAGE, or -1
 	addr_t	vdso_base;			// the vDSO's address (vdso.cpp), or 0
+	addr_t	vdso_entry;			// R13b PR 5: an i386 program's
+								// __kernel_vsyscall (AT_SYSINFO), or 0
 	addr_t*	scratch_free_slots;	// PR #101: slots of the kernel-only window
 	int32	scratch_free_count;	// threads gave back (usermem.cpp), and the
 	int32	scratch_free_capacity;	// next slot never used; reset in a
@@ -621,6 +624,12 @@ int64		renguin_sys_listxattr(enum xattr_target target, uint64 file,
 
 // vdso.cpp
 addr_t		renguin_map_vdso(Team* team);
+addr_t		renguin_map_vdso32(Team* team, addr_t* _entry);
+				// R13b PR 5: the i386 vDSO below 4 GiB, and in \a _entry its
+				// __kernel_vsyscall; 0 when there is none
+addr_t		renguin_vdso32_sigreturn(const renguin_team* data, bool rt);
+				// R13b PR 5: the i386 vDSO's __kernel_(rt_)sigreturn in the
+				// team's vDSO, or 0
 
 // ipc.cpp
 int64		renguin_sys_shmget(uint64 key, uint64 size, uint64 flags);
@@ -1398,6 +1407,10 @@ bool		renguin_proc_lseek(int fd, int64 offset, int whence,
 				int64* _result);
 	// false: fd is not a /proc directory
 bool		renguin_proc_fstat(int fd, struct stat* st);
+bool		renguin_proc_device(uint64 device);
+				// R13b PR 5: whether \a device (st_dev as Renguin reports
+				// it) is /proc's or /sys's, whose inode numbers are 63-bit
+				// path hashes (i386 programs see them folded, ia32.cpp)
 bool		renguin_proc_dir_path(int fd, char* path, size_t size);
 	// R3a: the /proc path of an open /proc directory of the calling team
 bool		renguin_proc_is_dir_fd(int fd);
@@ -1572,9 +1585,17 @@ bool		renguin_i386_prepare(struct renguin_i386_call* call, uint64 args[6],
 				int64* _result);
 int64		renguin_i386_finish(struct renguin_i386_call* call, int64 result);
 void		renguin_siginfo_to_i386(const void* in, void* out);
+void		renguin_i386_fsave_from_fxsave(const uint8* fxsave, uint8* fsave);
+void		renguin_i386_fxsave_from_fsave(const uint8* fsave, uint8* fxsave);
+	// signal.cpp: the i386 FSAVE image (112 bytes, the x87 part of
+	// struct _fpstate; ptrace's user_i387_struct is its first 108) from an
+	// FXSAVE image and back (MXCSR and the XMM registers stay)
 int64		renguin_sys_sigreturn_i386(bool rt);
 int64		renguin_i386_set_thread_area(uint64 address);
 int64		renguin_i386_get_thread_area(uint64 address);
+int64		renguin_i386_thread_area_of(Thread* thread, int32 index,
+				void* _desc);
+				// R13b PR 5: PTRACE_GET_THREAD_AREA of a stopped tracee
 int64		renguin_i386_modify_ldt(uint64 function, uint64 address,
 				uint64 byteCount);
 int64		renguin_i386_clone_tls(uint64 address, unsigned* _slot,

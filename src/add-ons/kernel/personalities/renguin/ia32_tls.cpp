@@ -223,6 +223,24 @@ renguin_i386_get_thread_area(uint64 address)
 }
 
 
+/*!	R13b PR 5: PTRACE_GET_THREAD_AREA: entry \a index of the stopped
+	tracee \a thread, as its own get_thread_area() would give it, into
+	\a _desc (the 16-byte struct user_desc). The tracee's entries change
+	only by its own calls, which it cannot make while it is stopped.
+*/
+int64
+renguin_i386_thread_area_of(Thread* thread, int32 index, void* _desc)
+{
+	if (index < kTLSFirst || index > kTLSLast)
+		return -LX_EINVAL;
+	i386_user_desc u;
+	descriptor_to_user_desc(x86_ia32_get_tls(thread, index - kTLSFirst),
+		index, &u);
+	memcpy(_desc, &u, sizeof(u));
+	return 0;
+}
+
+
 /*!	clone(CLONE_SETTLS) of an i386 thread: the user_desc at \a address
 	names one of the new thread's entries (no -1, as Linux).
 */

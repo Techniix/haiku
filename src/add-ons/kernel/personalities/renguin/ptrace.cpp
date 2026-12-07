@@ -62,6 +62,8 @@
 
 #include <arch/x86/arch_thread.h>
 #include <arch/x86/arch_user_debugger.h>
+#include <arch/x86/64/descriptors.h>
+#include <arch/x86/64/ia32_segments.h>
 #include <arch/x86/64/iframe.h>
 #include <condition_variable.h>
 #include <fs/fd.h>
@@ -93,6 +95,8 @@
 #define PT_ATTACH				16
 #define PT_DETACH				17
 #define PT_SYSCALL				24
+#define PT_GET_THREAD_AREA		25
+#define PT_SET_THREAD_AREA		26
 #define PT_ARCH_PRCTL			30
 #define PT_SETOPTIONS			0x4200
 #define PT_GETEVENTMSG			0x4201
@@ -135,6 +139,7 @@
 #define PT_NT_PRSTATUS			1
 #define PT_NT_PRFPREG			2
 #define PT_NT_X86_XSTATE		0x202
+#define PT_NT_PRXFPREG			0x46e58257	// i386 tracees: the FXSAVE image
 
 // PTRACE_ARCH_PRCTL codes
 #define PT_ARCH_SET_GS			0x1001
@@ -163,6 +168,25 @@ static const size_t kXCR0Offset = 464;		// sw_reserved[0]: the enabled mask
 // (gdb: 0x23 is a 32-bit process), and Haiku's own user CS is 0x23
 static const uint64 kLinuxUserCS = 0x33;
 static const uint64 kLinuxUserSS = 0x2b;
+
+// R13b PR 5: an i386 tracee's registers. A 64-bit tracer sees them through
+// the x86-64 struct user_regs_struct (PTRACE_GETREGS, PEEKUSER) with the
+// 32-bit values zero-extended, and through the i386 one
+// (PTRACE_GETREGSET NT_PRSTATUS, 68 bytes), as Linux shows a compat
+// tracee. The segment selectors are Linux's: __USER32_CS (0x23) and
+// __USER_DS (0x2b) for the fixed ones Haiku numbers USER32_CODE_SELECTOR
+// and USER_DATA_SELECTOR; a GDT TLS entry's (12-14, as on x86-64 Linux)
+// and an LDT entry's as they are.
+static const uint64 kLinuxUser32CS = 0x23;
+// the i386 struct user_i387_struct (PTRACE_GETREGSET NT_PRFPREG): the
+// FSAVE image without its status word and magic
+static const size_t kI386FsaveSize = 108;
+
+struct i386_user_regs {
+	uint32	ebx, ecx, edx, esi, edi, ebp, eax;
+	uint32	xds, xes, xfs, xgs, orig_eax, eip, xcs, eflags, esp, xss;
+};
+static_assert(sizeof(i386_user_regs) == 68, "i386 struct user_regs_struct");
 
 extern bool gHasXsave;
 extern uint64 gXsaveMask;
@@ -235,6 +259,11 @@ struct tracee {
 	uint64				syscall_nr;
 	uint64				seccomp_data;
 	uint64				debugreg[8];
+	bool				ia32;			// R13b PR 5: an i386 thread (its
+										// team's image), while stopped
+	ia32_selectors		selectors;		// its DS, ES, FS and GS then
+	bool				selectors_changed;	// by the tracer: the tracee
+										// loads them when it resumes
 	ConditionVariable	condition;
 };
 
@@ -552,6 +581,18 @@ ptrace_stop(int32 kind, int32 status, const void* siginfo, uint64 message,
 		t->event_msg_pid = messageIsPid;
 		t->resume = RESUME_NONE;
 		t->resume_signal = 0;
+		// R13b PR 5: an i386 thread's data segment selectors, as they are
+		// now (the tracer reads and writes these; the thread loads them
+		// again itself when it resumes)
+		{
+			const renguin_team* teamData
+				= (const renguin_team*)thread->team->personality_data;
+			t->ia32 = teamData != NULL && teamData->ia32
+				&& thread->arch_info.ia32_segments != 0;
+			t->selectors_changed = false;
+			if (t->ia32)
+				x86_ia32_get_selectors(&t->selectors);
+		}
 		// a single step is over (the tracer sees the flags without TF)
 		if (t->single_step) {
 			frame->flags &= ~(uint64)(1 << X86_EFLAGS_TF);
@@ -574,6 +615,15 @@ ptrace_stop(int32 kind, int32 status, const void* siginfo, uint64 message,
 				// leave the stop: the registers are the thread's again
 				resumeSignal = t->resume_signal;
 				int32 resume = t->resume;
+				// R13b PR 5: selectors the tracer set, each checked when
+				// it was set (an entry in use stays loadable,
+				// ia32_segments.h); x86_ia32_set_selectors() checks again
+				// with the team's LDT on this CPU and loads none if one is
+				// not valid
+				if (t->ia32 && t->selectors_changed) {
+					x86_ia32_set_selectors(t->selectors);
+					t->selectors_changed = false;
+				}
 				t->resume = RESUME_NONE;		// taken
 				t->state = STATE_RUNNING;
 				t->thread = NULL;
@@ -1552,11 +1602,94 @@ renguin_ptrace_wait(int64 pid, bool consume, int32* _status, bool* _ended)
 // #pragma mark - registers
 
 
+//! A data segment selector as Linux numbers it
+static inline uint64
+linux_data_selector(uint16 selector)
+{
+	return selector == USER_DATA_SELECTOR ? kLinuxUserSS : selector;
+}
+
+
+//! The other way; a selector that is not Linux's __USER_DS stays
+static inline uint16
+haiku_data_selector(uint64 selector)
+{
+	return selector == kLinuxUserSS ? (uint16)USER_DATA_SELECTOR
+		: (uint16)selector;
+}
+
+
+/*!	The base of the GDT TLS entry \a selector names, for fs_base and
+	gs_base; 0 for any other selector (an LDT entry's base is not read: no
+	reader of another team's LDT, security model section 7).
+*/
+static uint64
+tls_selector_base(Thread* thread, uint16 selector)
+{
+	const uint16 index = selector >> 3;
+	if ((selector & 4) != 0 || index < IA32_TLS_FIRST_SEGMENT
+		|| index >= IA32_TLS_FIRST_SEGMENT + IA32_TLS_SEGMENT_COUNT) {
+		return 0;
+	}
+	uint64 descriptor = x86_ia32_get_tls(thread,
+		index - IA32_TLS_FIRST_SEGMENT);
+	return (uint32)(((descriptor >> 16) & 0xffffff)
+		| ((descriptor >> 32) & 0xff000000));
+}
+
+
+/*!	Whether a tracer may put \a selector (Haiku's numbering) into a data
+	segment register of the stopped i386 tracee \a t that holds \a current:
+	the one it has, null, or (RPL 3) the user data segment or one of the
+	thread's GDT TLS entries in use. A new LDT selector is refused (EIO): it
+	would need a look at another team's LDT (follow-up (c) of the #133
+	review); the tracee's own LDT selectors stay settable as they are.
+*/
+static bool
+tracer_selector_valid(tracee* t, uint16 selector, uint16 current)
+{
+	if (selector == current || (selector & ~3) == 0)
+		return true;
+	if ((selector & 3) != 3 || (selector & 4) != 0)
+		return false;
+	return x86_ia32_selector_valid(t->thread, selector);
+}
+
+
+
 static void
 get_regs(tracee* t, uint64* regs)
 {
 	iframe* frame = t->frame;
 	Thread* thread = t->thread;
+	if (t->ia32) {
+		// R13b PR 5: an i386 thread, as Linux shows a compat task to a
+		// 64-bit tracer: 32-bit values, r8-r15 0, orig_rax sign-extended
+		// (-1: not in a call), Linux's selectors, the bases of the TLS
+		// entries FS and GS name
+		memset(regs, 0, 27 * sizeof(uint64));
+		regs[4] = (uint32)frame->bp;
+		regs[5] = (uint32)frame->bx;
+		regs[10] = (uint32)frame->ax;
+		regs[11] = (uint32)frame->cx;
+		regs[12] = (uint32)frame->dx;
+		regs[13] = (uint32)frame->si;
+		regs[14] = (uint32)frame->di;
+		regs[15] = (uint64)(int64)(int32)frame->orig_rax;
+		regs[16] = (uint32)frame->ip;
+		regs[17] = frame->cs == USER32_CODE_SELECTOR ? kLinuxUser32CS
+			: kLinuxUserCS;
+		regs[18] = (uint32)frame->flags;
+		regs[19] = (uint32)frame->sp;
+		regs[20] = kLinuxUserSS;
+		regs[21] = tls_selector_base(thread, t->selectors.fs);
+		regs[22] = tls_selector_base(thread, t->selectors.gs);
+		regs[23] = linux_data_selector(t->selectors.ds);
+		regs[24] = linux_data_selector(t->selectors.es);
+		regs[25] = linux_data_selector(t->selectors.fs);
+		regs[26] = linux_data_selector(t->selectors.gs);
+		return;
+	}
 	regs[0] = frame->r15;
 	regs[1] = frame->r14;
 	regs[2] = frame->r13;
@@ -1587,12 +1720,68 @@ get_regs(tracee* t, uint64* regs)
 }
 
 
+/*!	R13b PR 5: set_regs() for an i386 thread. CS and SS must stay what
+	they are (EIO otherwise): a tracer cannot turn an i386 thread into a
+	64-bit one or the other way (Linux lets it; the call's ABI is recorded
+	at entry either way, renguin_thread::i386_call, so seccomp checks the
+	one that runs; security model section 7). The instruction pointer lies
+	below 4 GiB; DS, ES, FS and GS each pass tracer_selector_valid(); the
+	other registers are taken as 32-bit values; r8-r15, fs_base and gs_base
+	(the selectors decide the bases) are not written.
+*/
+static int64
+set_regs32(tracee* t, const uint64* regs)
+{
+	iframe* frame = t->frame;
+	const uint64 cs = frame->cs == USER32_CODE_SELECTOR ? kLinuxUser32CS
+		: kLinuxUserCS;
+	if (regs[17] != cs || regs[20] != kLinuxUserSS
+		|| regs[16] > 0xffffffffULL) {
+		return -LX_EIO;
+	}
+	ia32_selectors selectors = { haiku_data_selector(regs[23]),
+		haiku_data_selector(regs[24]), haiku_data_selector(regs[25]),
+		haiku_data_selector(regs[26]) };
+	if (regs[23] > 0xffff || regs[24] > 0xffff || regs[25] > 0xffff
+		|| regs[26] > 0xffff
+		|| !tracer_selector_valid(t, selectors.ds, t->selectors.ds)
+		|| !tracer_selector_valid(t, selectors.es, t->selectors.es)
+		|| !tracer_selector_valid(t, selectors.fs, t->selectors.fs)
+		|| !tracer_selector_valid(t, selectors.gs, t->selectors.gs)) {
+		return -LX_EIO;
+	}
+	frame->bp = (uint32)regs[4];
+	frame->bx = (uint32)regs[5];
+	frame->ax = (uint32)regs[10];
+	frame->cx = (uint32)regs[11];
+	frame->dx = (uint32)regs[12];
+	frame->si = (uint32)regs[13];
+	frame->di = (uint32)regs[14];
+	frame->orig_rax = (uint64)(int64)(int32)regs[15];
+	frame->ip = (uint32)regs[16];
+	frame->flags = (frame->flags & ~(uint64)X86_EFLAGS_USER_SETTABLE_FLAGS)
+		| (regs[18] & X86_EFLAGS_USER_SETTABLE_FLAGS);
+	frame->sp = (uint32)regs[19];
+	if (memcmp(&selectors, &t->selectors, sizeof(selectors)) != 0) {
+		t->selectors = selectors;
+		t->selectors_changed = true;
+	}
+	return 0;
+}
+
+
 //! Linux's putreg() checks: an instruction pointer and bases must be user
-//! addresses, the flags only the user-settable ones; the selectors are
-//! Linux's fixed ones and stay
+//! addresses, the flags only the user-settable ones. The selectors are
+//! Linux's fixed ones and stay: R13b PR 5, a CS or SS other than the
+//! reported one is EIO (see set_regs32()); the data selectors are not used
+//! by 64-bit code and are not written
 static int64
 set_regs(tracee* t, const uint64* regs)
 {
+	if (t->ia32)
+		return set_regs32(t, regs);
+	if (regs[17] != kLinuxUserCS || regs[20] != kLinuxUserSS)
+		return -LX_EIO;
 	if (!IS_USER_ADDRESS(regs[16]) || (regs[21] != 0
 			&& !IS_USER_ADDRESS(regs[21]))
 		|| (regs[22] != 0 && !IS_USER_ADDRESS(regs[22]))) {
@@ -1625,6 +1814,56 @@ set_regs(tracee* t, const uint64* regs)
 		// loaded when the thread is switched in (arch_thread.cpp's
 		// foreign-ABI case)
 	return 0;
+}
+
+
+/*!	R13b PR 5: the i386 struct user_regs_struct (PTRACE_GETREGSET
+	NT_PRSTATUS of an i386 tracee, as Linux's regset view of a compat task)
+	from the x86-64 one, and back over it (set_regs() checks the result).
+*/
+static void
+regs_to_i386(const uint64* regs, i386_user_regs* out)
+{
+	out->ebx = (uint32)regs[5];
+	out->ecx = (uint32)regs[11];
+	out->edx = (uint32)regs[12];
+	out->esi = (uint32)regs[13];
+	out->edi = (uint32)regs[14];
+	out->ebp = (uint32)regs[4];
+	out->eax = (uint32)regs[10];
+	out->xds = (uint32)regs[23];
+	out->xes = (uint32)regs[24];
+	out->xfs = (uint32)regs[25];
+	out->xgs = (uint32)regs[26];
+	out->orig_eax = (uint32)regs[15];
+	out->eip = (uint32)regs[16];
+	out->xcs = (uint32)regs[17];
+	out->eflags = (uint32)regs[18];
+	out->esp = (uint32)regs[19];
+	out->xss = (uint32)regs[20];
+}
+
+
+static void
+regs_from_i386(const i386_user_regs* in, uint64* regs)
+{
+	regs[5] = in->ebx;
+	regs[11] = in->ecx;
+	regs[12] = in->edx;
+	regs[13] = in->esi;
+	regs[14] = in->edi;
+	regs[4] = in->ebp;
+	regs[10] = in->eax;
+	regs[23] = in->xds & 0xffff;
+	regs[24] = in->xes & 0xffff;
+	regs[25] = in->xfs & 0xffff;
+	regs[26] = in->xgs & 0xffff;
+	regs[15] = (uint64)(int64)(int32)in->orig_eax;
+	regs[16] = in->eip;
+	regs[17] = in->xcs & 0xffff;
+	regs[18] = in->eflags;
+	regs[19] = in->esp;
+	regs[20] = in->xss & 0xffff;
 }
 
 
@@ -2177,12 +2416,29 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 			uint64 vector[2];
 			if (renguin_copy_in(vector, data, sizeof(vector)) != B_OK)
 				return -LX_EFAULT;
+			// R13b PR 5: an i386 tracee's regsets are the i386 ones, as
+			// Linux's regset view of a compat task: user_regs_struct of 68
+			// bytes, user_i387_struct (FSAVE) for NT_PRFPREG, the FXSAVE
+			// image as NT_PRXFPREG
+			bool ia32;
+			{
+				MutexLocker locker(sLock);
+				tracee* t = caller_tracee_locked(tid, true);
+				if (t == NULL)
+					return -LX_ESRCH;
+				ia32 = t->ia32;
+			}
 			size_t size;
 			switch (addr) {
 				case PT_NT_PRSTATUS:
-					size = kUserRegsSize;
+					size = ia32 ? sizeof(i386_user_regs) : kUserRegsSize;
 					break;
 				case PT_NT_PRFPREG:
+					size = ia32 ? kI386FsaveSize : kFXSaveSize;
+					break;
+				case PT_NT_PRXFPREG:
+					if (!ia32)
+						return -LX_EINVAL;
 					size = kFXSaveSize;
 					break;
 				case PT_NT_X86_XSTATE:
@@ -2202,19 +2458,42 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 			{
 				MutexLocker locker(sLock);
 				tracee* t = caller_tracee_locked(tid, true);
-				if (t == NULL)
+				if (t == NULL || t->ia32 != ia32)
 					return -LX_ESRCH;
 				if (addr == PT_NT_PRSTATUS) {
 					uint64 regs[27];
 					get_regs(t, regs);
-					if (set) {
+					if (ia32) {
+						i386_user_regs regs32;
+						regs_to_i386(regs, &regs32);
+						if (set) {
+							memcpy(&regs32, buffer, size);
+							regs_from_i386(&regs32, regs);
+							int64 result = set_regs(t, regs);
+							if (result != 0)
+								return result;
+						} else
+							memcpy(buffer, &regs32, size);
+					} else if (set) {
 						memcpy(regs, buffer, size);
 						int64 result = set_regs(t, regs);
 						if (result != 0)
 							return result;
 					} else
 						memcpy(buffer, regs, size);
-				} else if (addr == PT_NT_PRFPREG) {
+				} else if (addr == PT_NT_PRFPREG && ia32) {
+					uint8 fpregs[kFXSaveSize];
+					uint8 fsave[kI386FsaveSize + 4];
+					get_fpregs(t, fpregs);
+					renguin_i386_fsave_from_fxsave(fpregs, fsave);
+					if (set) {
+						memcpy(fsave, buffer, size);
+						renguin_i386_fxsave_from_fsave(fsave, fpregs);
+						set_fpregs(t, fpregs);
+					} else
+						memcpy(buffer, fsave, size);
+				} else if (addr == PT_NT_PRFPREG
+					|| addr == PT_NT_PRXFPREG) {
 					uint8 fpregs[kFXSaveSize];
 					get_fpregs(t, fpregs);
 					if (set) {
@@ -2245,6 +2524,31 @@ renguin_sys_ptrace(int64 request, int64 pid, uint64 addr, uint64 data)
 			}
 			return 0;
 		}
+
+		case PT_GET_THREAD_AREA:
+		{
+			// R13b PR 5: one of the tracee's GDT TLS entries (12-14), as
+			// its get_thread_area() would give it (ia32_tls.cpp)
+			uint8 desc[16];
+			{
+				MutexLocker locker(sLock);
+				tracee* t = caller_tracee_locked(tid, true);
+				if (t == NULL)
+					return -LX_ESRCH;
+				int64 result = renguin_i386_thread_area_of(t->thread,
+					(int32)addr, desc);
+				if (result != 0)
+					return result;
+			}
+			if (renguin_copy_out(data, desc, sizeof(desc)) != B_OK)
+				return -LX_EFAULT;
+			return 0;
+		}
+
+		case PT_SET_THREAD_AREA:
+			// not offered: a tracer changes a tracee's thread areas only
+			// through its code (security model section 7)
+			return -LX_EIO;
 
 		case PT_GETSIGINFO:
 		{

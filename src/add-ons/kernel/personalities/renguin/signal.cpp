@@ -1154,9 +1154,11 @@ renguin_setup_signal_frame(Thread* thread, struct sigaction* action,
 	}
 	uint64 linuxFlags = flags_from_haiku(action->sa_flags)
 		| (linuxAction.flags & LX_SA_RESTORER);
-	if ((linuxFlags & LX_SA_RESTORER) == 0 || linuxAction.restorer == 0) {
+	if (!teamData->ia32
+		&& ((linuxFlags & LX_SA_RESTORER) == 0 || linuxAction.restorer == 0)) {
 		// x86-64 Linux needs the trampoline from libc; without one the
-		// kernel can't build a frame either.
+		// kernel can't build a frame either. (An i386 program may have
+		// none: the vDSO's, setup_signal_frame_i386().)
 		frame_setup_failed(thread, frame, haikuSignal, data);
 		return B_BAD_VALUE;
 	}
@@ -1495,8 +1497,8 @@ static const uint64 kI386SigreturnFlags = X86_EFLAGS_USER_FLAGS
 	clear, otherwise zero (1), special (2: NaN, infinity, denormal,
 	unnormal) or valid (0).
 */
-static void
-fsave_from_fxsave(const uint8* fxsave, uint8* fsave)
+void
+renguin_i386_fsave_from_fxsave(const uint8* fxsave, uint8* fsave)
 {
 	uint16 fcw, fsw, fop;
 	memcpy(&fcw, fxsave, 2);
@@ -1552,8 +1554,8 @@ fsave_from_fxsave(const uint8* fxsave, uint8* fsave)
 	(magic 0xffff): the x87 part of \a fxsave from the FSAVE image
 	\a fsave; MXCSR and the XMM registers stay as \a fxsave holds them.
 */
-static void
-fxsave_from_fsave(const uint8* fsave, uint8* fxsave)
+void
+renguin_i386_fxsave_from_fsave(const uint8* fsave, uint8* fxsave)
 {
 	uint32 env[7];
 	memcpy(env, fsave, sizeof(env));
@@ -1595,6 +1597,23 @@ setup_signal_frame_i386(Thread* thread, struct sigaction* action,
 	renguin_thread* threadData, bool forced, addr_t forcedIP)
 {
 	const bool rt = (linuxFlags & LX_SA_SIGINFO) != 0;
+
+	// R13b PR 5: the handler returns to the program's SA_RESTORER
+	// trampoline, or without one to the i386 vDSO's __kernel_sigreturn or
+	// __kernel_rt_sigreturn, as Linux's ia32_setup_(rt_)frame() (i386 glibc
+	// sets no SA_RESTORER when it has a vDSO). Without either there is no
+	// frame (Linux's retcode on the stack: Renguin's stacks do not execute)
+	uint32 restorer = 0;
+	if ((linuxFlags & LX_SA_RESTORER) != 0 && linuxAction.restorer != 0)
+		restorer = (uint32)linuxAction.restorer;
+	else {
+		restorer = (uint32)renguin_vdso32_sigreturn(
+			(renguin_team*)thread->team->personality_data, rt);
+	}
+	if (restorer == 0) {
+		frame_setup_failed(thread, frame, haikuSignal, data);
+		return B_BAD_VALUE;
+	}
 
 	i386_sigcontext context;
 	memset(&context, 0, sizeof(context));
@@ -1674,7 +1693,7 @@ setup_signal_frame_i386(Thread* thread, struct sigaction* action,
 	prepare_fpu_frame(state, legacy);
 	size_t legacySize = kFXSaveSize + (gHasXsave ? kXSaveHeaderSize : 0);
 	uint8 fsave[kI386FsaveSize];
-	fsave_from_fxsave(legacy, fsave);
+	renguin_i386_fsave_from_fxsave(legacy, fsave);
 
 	status_t status = renguin_copy_out(fpState, fsave, sizeof(fsave));
 	if (status == B_OK)
@@ -1687,7 +1706,7 @@ setup_signal_frame_i386(Thread* thread, struct sigaction* action,
 	if (status == B_OK && rt) {
 		i386_rt_sigframe sigframe;
 		memset(&sigframe, 0, sizeof(sigframe));
-		sigframe.pretcode = (uint32)linuxAction.restorer;
+		sigframe.pretcode = restorer;
 		sigframe.sig = linuxSignal;
 		sigframe.pinfo = (uint32)(frameAddress
 			+ offsetof(i386_rt_sigframe, info));
@@ -1713,7 +1732,7 @@ setup_signal_frame_i386(Thread* thread, struct sigaction* action,
 	} else if (status == B_OK) {
 		i386_sigframe sigframe;
 		memset(&sigframe, 0, sizeof(sigframe));
-		sigframe.pretcode = (uint32)linuxAction.restorer;
+		sigframe.pretcode = restorer;
 		sigframe.sig = linuxSignal;
 		sigframe.sc = context;
 		sigframe.extramask = (uint32)(oldMask >> 32);
@@ -1751,7 +1770,15 @@ setup_signal_frame_i386(Thread* thread, struct sigaction* action,
 	// (the current FS and GS stay valid: an entry in use never becomes
 	// unloadable, ia32_segments.h)
 	selectors.ds = selectors.es = USER_DATA_SELECTOR;
-	x86_ia32_set_selectors(selectors);
+	if (x86_ia32_set_selectors(selectors) != B_OK) {
+		// R13b PR 5 (follow-up (b) of the #133 approval): should FS or GS
+		// not be loadable after all, the handler still starts with the
+		// user data segment in DS and ES, and null FS and GS (always
+		// valid), never with what the interrupted code had there
+		const ia32_selectors fallback = { USER_DATA_SELECTOR,
+			USER_DATA_SELECTOR, 0, 0 };
+		x86_ia32_set_selectors(fallback);
+	}
 	return B_OK;
 }
 
@@ -1877,7 +1904,7 @@ renguin_sys_sigreturn_i386(bool rt)
 		} else {
 			// only the FSAVE image: x87 from it, SSE as it is now
 			memcpy(legacy, state, legacySize);
-			fxsave_from_fsave(fsave, legacy);
+			renguin_i386_fxsave_from_fsave(fsave, legacy);
 		}
 	}
 

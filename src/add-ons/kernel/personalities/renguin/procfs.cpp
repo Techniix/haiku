@@ -3399,6 +3399,13 @@ content_names(int fd, char* path, size_t size, char* reopen,
 
 
 bool
+renguin_proc_device(uint64 device)
+{
+	return device == (uint32)PROC_DEVICE || device == (uint32)SYS_DEVICE;
+}
+
+
+bool
 renguin_proc_fstat(int fd, struct stat* st)
 {
 	// (an open /proc file answers fstat() itself: content_read_stat())

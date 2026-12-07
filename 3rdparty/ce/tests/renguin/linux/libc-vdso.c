@@ -13,6 +13,11 @@
  *              agree with the system call within 50 ms
  *  getcpu      sched_getcpu() (the vDSO's getcpu) names an online CPU
  *  faster      a vDSO clock read takes less time than the system call
+ *
+ * Built with -m32 as i386.libc-vdso too (batch 18, R13b PR 5): there
+ * AT_SYSINFO must name the 32-bit vDSO's __kernel_vsyscall ("sysinfo",
+ * after "auxv"), and "faster" is not checked: Renguin's i386 vDSO makes
+ * the system calls (int $0x80), it has no time data below 4 GiB to read.
  */
 
 #define _GNU_SOURCE
@@ -67,6 +72,26 @@ test_auxv(void)
 	CHECK(found, "no [vdso] line at %#lx in /proc/self/maps", base);
 	printf("auxv\n");
 }
+
+
+#ifdef __i386__
+static void
+test_sysinfo(void)
+{
+	unsigned long base = getauxval(AT_SYSINFO_EHDR);
+	unsigned long entry = getauxval(AT_SYSINFO);
+	const Elf32_Ehdr* ehdr = (const Elf32_Ehdr*)base;
+	CHECK(ehdr->e_ident[EI_CLASS] == ELFCLASS32
+		&& ehdr->e_machine == EM_386, "the vDSO is not an i386 image");
+	CHECK(entry > base && entry < base + 0x10000, "AT_SYSINFO %#lx, vDSO "
+		"at %#lx", entry, base);
+	long pid;
+	__asm__ volatile("call *%1" : "=a"(pid) : "r"(entry),
+		"0"((long)SYS_getpid) : "memory", "cc");
+	CHECK(pid == getpid(), "getpid through AT_SYSINFO: %ld", pid);
+	printf("sysinfo\n");
+}
+#endif
 
 
 static void
@@ -147,10 +172,15 @@ main(void)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
 	test_auxv();
+#ifdef __i386__
+	test_sysinfo();
+#endif
 	test_monotonic();
 	test_realtime();
 	test_getcpu();
+#ifndef __i386__
 	test_faster();
+#endif
 	printf("ok\n");
 	return 0;
 }
