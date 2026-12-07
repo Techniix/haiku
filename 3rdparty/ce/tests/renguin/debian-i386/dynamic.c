@@ -21,6 +21,14 @@
  *  dlopen     libm.so.6 by soname (the multiarch search path), and the
  *             test's own libplugin32.so with a thread-local variable of
  *             its own (dynamic TLS)
+ *
+ * "dynamic aslr" (batch 18, i386 ASLR) prints one line instead:
+ *   aslr <program> <interpreter> <vdso> <stack> <mmap> ok
+ * the start of the /proc/self/maps area holding main() (the program is
+ * PIE), AT_BASE, AT_SYSINFO_EHDR, a local variable and a new anonymous
+ * mapping, after checking that the five areas end at or below 0xffffe000
+ * and do not overlap ("aslr FAIL: ..." otherwise). renguin_test runs it
+ * several times and wants each base to differ between runs.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -33,6 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -102,9 +111,77 @@ vdso_symbol(uintptr_t base, const char* name)
 }
 
 
+/*!	The /proc/self/maps area holding \a address: its start and end. */
+static int
+find_area(unsigned long address, unsigned long long* _start,
+	unsigned long long* _end)
+{
+	FILE* maps = fopen("/proc/self/maps", "r");
+	if (maps == NULL)
+		return 0;
+	char line[512];
+	int found = 0;
+	while (!found && fgets(line, sizeof(line), maps) != NULL) {
+		unsigned long long start, end;
+		if (sscanf(line, "%llx-%llx", &start, &end) == 2 && address >= start
+			&& address < end) {
+			*_start = start;
+			*_end = end;
+			found = 1;
+		}
+	}
+	fclose(maps);
+	return found;
+}
+
+
+int main(int argc, char** argv);
+
+
+static int
+aslr(void)
+{
+	volatile int local = 0;
+	void* mapping = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	unsigned long addresses[5] = { (unsigned long)&main,
+		getauxval(AT_BASE), getauxval(AT_SYSINFO_EHDR),
+		(unsigned long)&local, (unsigned long)mapping };
+	static const char* const kNames[5] = { "program", "interpreter", "vdso",
+		"stack", "mmap" };
+	unsigned long long starts[5], ends[5];
+	for (int i = 0; i < 5; i++) {
+		if (addresses[i] == 0 || mapping == MAP_FAILED
+			|| !find_area(addresses[i], &starts[i], &ends[i])) {
+			printf("aslr FAIL: no area for %s (%#lx)\n", kNames[i],
+				addresses[i]);
+			return 1;
+		}
+		if (ends[i] > 0xffffe000ULL) {
+			printf("aslr FAIL: %s ends at %#llx\n", kNames[i], ends[i]);
+			return 1;
+		}
+	}
+	for (int i = 0; i < 5; i++) {
+		for (int j = i + 1; j < 5; j++) {
+			if (starts[i] < ends[j] && starts[j] < ends[i]) {
+				printf("aslr FAIL: %s and %s overlap\n", kNames[i],
+					kNames[j]);
+				return 1;
+			}
+		}
+	}
+	printf("aslr %08llx %08llx %08llx %08llx %08llx ok\n", starts[0],
+		starts[1], starts[2], starts[3], starts[4]);
+	return 0;
+}
+
+
 int
 main(int argc, char** argv)
 {
+	if (argc == 2 && strcmp(argv[1], "aslr") == 0)
+		return aslr();
 	// hello
 	pthread_t thread;
 	void* result = NULL;

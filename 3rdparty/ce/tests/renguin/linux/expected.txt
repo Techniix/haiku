@@ -54,6 +54,7 @@ hello32||42|hello32
 i386-basic||0|ids\nuname\nmmap2\nbrk\nfiles\nenosys\nok
 libc-seccomp-i386||0|arch_kill\ni386_nr\nptrace_info\nint80_64\npersona\nok
 i386-regs||0|untraced
+high32||0|high
 libc-ptrace-i386||0|regs64\nregset32\npeekuser\nthread_area\nrefused\nsetregs\ntracee\ncs_seccomp\ncs_seccomp64\nok
 i386-files||0|stat64\nstatfs64\niovec\noffsets\nlseek\ndirents\nflock64\nutimes\npoll\nok
 i386-time||0|time32\ntime64\nsleep\nitimer\nrlimit\nrusage\nsysinfo\ntimes\nok

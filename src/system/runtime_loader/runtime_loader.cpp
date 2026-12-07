@@ -435,15 +435,17 @@ test_executable(const char *name, char *invoker)
 #endif	// __x86_64__
 #endif	// _COMPAT_MODE
 #ifdef __x86_64__
-	// Renga (batch 18, R13b): a static i386 executable (ELFCLASS32,
-	// little-endian, EM_386, ET_EXEC) is passed on to the kernel, where the
+	// Renga (batch 18, R13b): an i386 executable (ELFCLASS32,
+	// little-endian, EM_386, ET_EXEC, or ET_DYN since the review of #136: a
+	// PIE or static-pie program) is passed on to the kernel, where the
 	// Linux personality may claim it; Haiku has no 32-bit programs of its
 	// own here, and an unclaimed one fails to load there as before
 	if (status == B_NOT_AN_EXECUTABLE && length >= 52
 		&& !memcmp(buffer, ELFMAG, 4) && buffer[EI_CLASS] == ELFCLASS32
 		&& buffer[EI_DATA] == ELFDATA2LSB
 		&& ((Elf32_Ehdr*)buffer)->e_machine == EM_386
-		&& ((Elf32_Ehdr*)buffer)->e_type == ET_EXEC
+		&& (((Elf32_Ehdr*)buffer)->e_type == ET_EXEC
+			|| ((Elf32_Ehdr*)buffer)->e_type == ET_DYN)
 		&& ((Elf32_Ehdr*)buffer)->e_entry != 0) {
 		if (invoker != NULL)
 			invoker[0] = '\0';

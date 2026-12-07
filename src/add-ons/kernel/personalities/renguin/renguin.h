@@ -40,6 +40,9 @@
 #define RENGUIN_ELFCLASS32		1	// R13b: i386 programs
 #define RENGUIN_EM_386			3
 #define RENGUIN_I386_TOP		0xffffe000UL
+// i386 ASLR (batch 18): the random part of an i386 team's bases, 8 bits of
+// page offset as Linux's mmap_rnd_compat_bits default
+#define RENGUIN_I386_RANDOM_PAGES	256
 	// R13b: the end of an i386 program's address space; nothing Renguin
 	// maps for it reaches above (the top page stays unmapped, as on Linux
 	// where TASK_SIZE for a compat task is 0xffffe000)
@@ -241,6 +244,8 @@ struct renguin_team {
 								// image, copied at fork, never changed by
 								// personality()
 	addr_t	stack32_base;		// R13b: its stack area below 4 GiB, or 0
+	addr_t	mmap32_base;		// i386 ASLR: where its mmap() looks first
+								// (a random page offset from 1 GiB), or 0
 	uint32	persona;			// R13b: personality() (PER_LINUX or
 								// PER_LINUX32), inherited at fork and kept
 								// at exec

@@ -164,6 +164,10 @@
 	                           __kernel_vsyscall, dlopen() of libm and of
 	                           a library with TLS of its own
 	                           (run_i386_root_checks())
+	  i386.aslr                (batch 18) six runs of it: program,
+	                           interpreter, vDSO, stack and mmap() bases
+	                           each differ between runs, below 0xffffe000,
+	                           without overlaps
 
 	Programs listed in kPending are reported as CE-INFO lines with their
 	result, not as checks, until they pass (each with the reason, recorded
@@ -709,6 +713,16 @@ static const RootCheck kI386RootChecks[] = {
 	{ "i386.dynamic", "RENGUIN_TEST_ENV=1 " BB " chroot $I "
 		"/opt/renguin-tests/dynamic x", 0,
 		"hello ok\nauxv ok\nvdso ok\nvsyscall ok\ndlopen ok\nok" },
+	// batch 18 (i386 ASLR): six runs; every one finds its program,
+	// interpreter, vDSO, stack and mmap() areas below 0xffffe000 without
+	// overlaps, and each of the five bases takes more than one value
+	{ "i386.aslr", "for i in 1 2 3 4 5 6; do " BB " chroot $I "
+		"/opt/renguin-tests/dynamic aslr; done > /tmp/rg-aslr.txt\n"
+		BB " grep -c ' ok$' /tmp/rg-aslr.txt\n"
+		"for f in 2 3 4 5 6; do " BB " cut -d' ' -f$f /tmp/rg-aslr.txt | "
+		BB " sort -u | " BB " wc -l; done | " BB " awk '$1 >= 2 { n++ } "
+		"END { print n + 0 }'\n"
+		"cat /tmp/rg-aslr.txt >&2; rm -f /tmp/rg-aslr.txt", 0, "6\n5" },
 	{ NULL, NULL, 0, NULL }
 };
 
