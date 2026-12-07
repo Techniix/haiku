@@ -1644,8 +1644,8 @@ therefore runs again from user mode and goes through the filter again. Restartin
     `xdg-desktop-portal` does on Linux.
   - Until a server has had that review, the Manager's Flatpak permission list marks it "not
     confined".
-- **X11 (Xwayland, batch 18 R12).** X11 has no isolation between clients: any client that connects
-  can read the others' input and windows. So:
+- **X11 (Xwayland, batch 18 R12, R12b).** X11 has no isolation between clients: any client that
+  connects can read the others' input and windows. So:
   - there is one Xwayland per user, started by the compositor on demand, and its socket is only
     `<runtime dir>/X0` (mode 0600, in the 0700 runtime directory). No `/tmp/.X11-unix` socket, no
     abstract name, no TCP listener; a uid-1001 client gets `EACCES`;
@@ -1656,12 +1656,25 @@ therefore runs again from user mode and goes through the filter again. Restartin
   - Xwayland runs as the user, without extra rights; when it crashes, the compositor stays up
     and starts it again on the next connection (at most 3 starts a minute; beyond that,
     connections are refused until the minute has passed);
-  - it is off by default until the X window manager (R12b) shows X windows; the Screen
-    preferences switch it on.
+  - it is on by default since R12b (the compositor is its window manager); the Screen
+    preferences switch it off.
+  - The window manager (R12b) is a privileged X client inside the compositor. It forwards an X
+    client's `CLIPBOARD` text to the Haiku clipboard only when that client takes `CLIPBOARD`
+    (the user copied), and gives the Haiku clipboard to X only when an X client asks for it
+    (a paste) while an X window has the focus. `PRIMARY` and drag and drop are not bridged.
+    Window titles are shown as text only.
   - Flatpak apps would reach it only with `--socket=x11` or `fallback-x11`, which the Manager
     already marks "not confined"; a sandbox without that grant has no bind of the runtime
-    directory and so no route to the socket. Checks for the grant and for Chromium's renderer
-    come with R12b, when X11 is on by default.
+    directory and so no route to the socket.
+  - **Open item (R12c): MIT-SHM across IPC namespaces.** Xwayland resolves a client's shmid
+    in its own (the first) IPC namespace and checks only the peer's uid (`shm_access()`,
+    `SO_PEERCRED`). A client in an IPC namespace of its own could name one of the user's other
+    System V segments and read or write it. This needs a client that is in an IPC namespace of
+    its own **and** can reach `<runtime dir>/X0`: today only through a bind of the runtime
+    directory, of `xdg-run`, or of `/boot` into the sandbox, and the Manager marks every such
+    grant "not confined". R12c adds a Renguin query (is a team in the first IPC namespace) and an
+    Xwayland patch that refuses `ShmAttach` to other peers (`renguin.xwayland_shm_ns`), with
+    Flatpak's X11 grant.
 - **Native debuggers and the debug server.** A Linux team has no call that reaches Haiku's debugger
   interface or `debug_server`. Renguin's table has no route to `_kern_*` debug calls, and ptrace is
   Renguin's own (section 5).

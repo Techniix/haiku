@@ -8,6 +8,10 @@ Renga's side of the Chromium work is item `F-43` in `RENGA_MASTER_ROADMAP.md`. E
 
 ## Latest
 
+### 2026-12-06: batch 18 (R12b): X11 programs on by default
+
+- The compositor is now Xwayland's window manager, and X11 programs are on by default: `DISPLAY` (a socket path) and `XAUTHORITY` are set for native and Linux programs. Chromium should keep preferring Wayland (Ozone) when both `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` and `DISPLAY` are present; the renderer-sandbox check (`renguin.chrome.sandbox_x11`) is in R12c.
+
 ### 2026-12-05: batch 18 (R12): an X server for X11 programs; Chromium stays on Wayland
 
 - Renga can now run X11 programs on Xwayland, which the Wayland compositor starts on demand (`3rdparty/ce/PORTING.md`, "X11 programs (Xwayland)"). It is off by default until its window manager lands (R12b).
