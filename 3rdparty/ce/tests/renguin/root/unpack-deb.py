@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unpacks a Debian package's files into a root (build-debian-root.sh).
 
-    unpack-deb.py <package.deb> <root directory>
+    unpack-deb.py [--multiarch] <package.deb> <root directory>
     unpack-deb.py --check <root directory>
 
 Does what "dpkg-deb -x" does, without depending on the host's dpkg or tar
@@ -28,6 +28,14 @@ change what an earlier, dangling one means. "--check" does only that pass
 target starts with /boot/ are host paths for Renguin and are left out of
 that pass; packages may not make them (only build-debian-root.sh does, for
 /etc/resolv.conf).
+"--multiarch" (batch 18, R14) is for a second architecture's packages
+unpacked over the first one's (the i386 layers of the multiarch Debian
+root): a member whose path already exists must be what is there, as dpkg
+requires of Multi-Arch: same packages' shared files. A regular file with
+the same contents and mode, a link with the same (normalised) target, a
+directory where a directory is: left as they are, so each shared file is
+written once. Anything else (other contents or mode, another target,
+another kind) is refused before it is written.
 The data member may be xz, gzip, uncompressed or zstd (through "zstd").
 test-unpack-deb.sh is its regression test (crafted packages).
 """
@@ -114,7 +122,32 @@ def check_links(root):
 					% (os.path.relpath(path, root), os.readlink(path), real))
 
 
-def unpack(package, root):
+def same_file(member, archive, destination, root):
+	"""--multiarch: whether the regular-file or hard-link member has the
+	contents and mode of the regular file at destination."""
+	if os.path.islink(destination) or not os.path.isfile(destination):
+		return False
+	if member.islnk():
+		source = os.path.join(root, *walk(root, [],
+			posixpath.normpath(member.linkname)))
+		reader = open(source, "rb")
+		mode = stat.S_IMODE(os.stat(source).st_mode)
+	else:
+		reader = archive.extractfile(member)
+		mode = stat.S_IMODE(member.mode)
+	if stat.S_IMODE(os.lstat(destination).st_mode) != mode:
+		return False
+	with reader, open(destination, "rb") as existing:
+		while True:
+			a = reader.read(1 << 16)
+			b = existing.read(1 << 16)
+			if a != b:
+				return False
+			if not a:
+				return True
+
+
+def unpack(package, root, multiarch=False):
 	name, content = data_member(package)
 	with open_data(name, content) as archive:
 		for member in archive.getmembers():
@@ -127,6 +160,34 @@ def unpack(package, root):
 			parent = walk(root, [], posixpath.dirname(path))
 			base = posixpath.basename(path)
 			destination = os.path.join(root, *parent, base)
+			if multiarch and os.path.lexists(destination):
+				# a second architecture's package: what is there must be
+				# what the member is; it is left as it is
+				if member.isdir():
+					if os.path.islink(destination):
+						walk(root, parent, base)	# must stay inside
+					elif not os.path.isdir(destination):
+						raise Refused("%s: a directory where another kind "
+							"of file is" % path)
+					continue
+				if member.issym():
+					target = member.linkname
+					if target.startswith("/"):
+						absolute = posixpath.normpath("/" + target.lstrip("/"))
+						target = posixpath.relpath(absolute,
+							"/" + "/".join(parent))
+					if not os.path.islink(destination) \
+							or os.readlink(destination) != target:
+						raise Refused("%s: a link that differs from the one "
+							"already there (Multi-Arch)" % path)
+					continue
+				if member.isreg() or member.islnk():
+					if not same_file(member, archive, destination, root):
+						raise Refused("%s: differs from the file already "
+							"there (Multi-Arch: same files must be "
+							"identical)" % path)
+					continue
+				raise Refused("member %s is a device or FIFO" % member.name)
 			if member.isdir():
 				if os.path.islink(destination):
 					walk(root, parent, base)	# must stay inside
@@ -166,6 +227,8 @@ def main():
 			check_links(os.path.realpath(sys.argv[2]))
 		elif len(sys.argv) == 3:
 			unpack(sys.argv[1], os.path.realpath(sys.argv[2]))
+		elif len(sys.argv) == 4 and sys.argv[1] == "--multiarch":
+			unpack(sys.argv[2], os.path.realpath(sys.argv[3]), True)
 		else:
 			sys.exit(__doc__)
 	except Refused as error:

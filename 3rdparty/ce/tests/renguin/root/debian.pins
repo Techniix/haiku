@@ -9,12 +9,24 @@
 #  debug gdb and strace (batch 17, R7: renguin_test's ladder.gdb and
 #        ladder.strace): renga-* harness images
 #  dev   headers and link files for the test programs; never installed
+# batch 18 (R14): the root is a multiarch one, i386 beside amd64:
+#  base-i386  glibc, libstdc++ and SDL2 for i386 (Debian's binary-i386
+#             index), unpacked into the same root (/usr/lib/i386-linux-gnu,
+#             /usr/lib/ld-linux.so.2): every harness image
+#  dev-i386   their headers and link files, for the i386 test programs
+#             (debian/i386/) and the static i386 libc test programs
+#             (build-i386-libc-tests.sh); never installed
 suite trixie
-snapshot 20261204T131432Z
+snapshot 20261207T224424Z
 seeds base base-files libc6 libc-bin libstdc++6 dash mawk libsdl2-2.0-0 libudev1
 exclude base mesa-libgallium
 seeds gl libegl1 libegl-mesa0 libgles2 libgl1 libopengl0
 seeds debug gdb strace
+arch base-i386 i386
+arch dev-i386 i386
+seeds base-i386 libc6 libgcc-s1 libstdc++6 libsdl2-2.0-0 libudev1
+exclude base-i386 mesa-libgallium
+nodeps dev-i386 libc6-dev libgcc-14-dev linux-libc-dev libstdc++-14-dev libsdl2-dev
 nodeps dev libc6-dev linux-libc-dev libgcc-14-dev libstdc++-14-dev libsdl2-dev libegl-dev libgles-dev libgl-dev
 base pool/main/b/base-files/base-files_13.8+deb13u8_amd64.deb f5a0546098f38bad5843380521781fe7214e5a283d3bed63f79c505545f262af
 base pool/main/d/dash/dash_0.5.12-12_amd64.deb a8902cb6d8650134764a25fb80aec8589d858ef71ece1680a62e84816c37bb04
@@ -78,6 +90,49 @@ base pool/main/r/readline/readline-common_8.2-6_all.deb f77e8aa0bf0de618f11cb0b2
 base pool/main/s/sysvinit/sysvinit-utils_3.14-4_amd64.deb c7e957360dff89675b491e501b00047cf750695178cabab167c92fc260d358ec
 base pool/main/x/xorg/x11-common_7.7+24+deb13u1_all.deb 57a981938506b26dc552f19cafeaa8c04e9b59dc7508509151f8507a9d4e5f24
 base pool/main/x/xkeyboard-config/xkb-data_2.42-1_all.deb 196ff18533382f64e057ea49df2bb486bd4275a4cc0917361edb560b8756dada
+base-i386 pool/main/g/gcc-14/gcc-14-base_14.2.0-19_i386.deb cab3cc6782d6cd3445d184ad317bbd8cc46395eb2675ccd75f4b57147469887a
+base-i386 pool/main/a/alsa-lib/libasound2t64_1.2.14-1+deb13u1_i386.deb 8e5c56690975924768c32ad126034e5888de0df3d6beced709da08566d77350d
+base-i386 pool/main/liba/libasyncns/libasyncns0_0.8-6+b5_i386.deb 57528d6cb22dbc007ba432a8a3294144fc88144eb49c645cb3a8e671e357f412
+base-i386 pool/main/g/glibc/libc6_2.41-12+deb13u5_i386.deb 8b29b5d68814a9dd4cbc37e2ddbae7cef608e54083a369e6545d7fcca76e813b
+base-i386 pool/main/libc/libcap2/libcap2_2.75-10+deb13u1+b3_i386.deb 15cdfa6ca972c7c81e48e0c030a2b3ae16acb146cca45659bf72919f4af94aeb
+base-i386 pool/main/d/dbus/libdbus-1-3_1.16.2-2_i386.deb 2a6491a71245ea6863b5873743ee3f57b89dc9b3698441a94704b9360050652e
+base-i386 pool/main/libd/libdecor-0/libdecor-0-0_0.2.2-2_i386.deb 1e82b6972a14ef3467d2e7dac86ed9c1a9f4a1680d193cc999369464cfffd556
+base-i386 pool/main/libd/libdrm/libdrm2_2.4.124-2_i386.deb 366cf26a5c5f1003225ef57b442b3dce8a5dd555487633bd2de5278edca9e854
+base-i386 pool/main/e/expat/libexpat1_2.9.0-1~deb13u1_i386.deb dacea4f5745522893556052bf5f387fbab019e1547b8dd4a120fa593d9d1f15d
+base-i386 pool/main/libf/libffi/libffi8_3.4.8-2_i386.deb 8bafefb38c320ca27796070c881595ce04d900c3b534ac142a494daf1fe1db13
+base-i386 pool/main/f/flac/libflac14_1.5.0+ds-2_i386.deb a83bfb785cf7dd1c99d22f3e1f62d6faba5a982bf13461bf31bced4c2305aba5
+base-i386 pool/main/m/mesa/libgbm1_25.0.7-2+deb13u1_i386.deb 2912458ba1037c30e9116efccfa0977507b2a0eb6ef904ce1ae14ffd20e81331
+base-i386 pool/main/g/gcc-14/libgcc-s1_14.2.0-19_i386.deb a4c71fd856d2a48a7505a087b4186e3cca23f94603c05e3fb7c799b27e72f761
+base-i386 pool/main/l/lame/libmp3lame0_3.100-6+b3_i386.deb df68cd18e2f747fe2d93f740b2d0df206da80adac9fff2a2346faa5690a66fc3
+base-i386 pool/main/m/mpg123/libmpg123-0t64_1.32.10-1+deb13u1_i386.deb 4080376b9d3e730f5020552223507e1c93696ab1d7ba56da2afccf97978c7238
+base-i386 pool/main/libo/libogg/libogg0_1.3.5-3+b2_i386.deb 4ee76bfbd7c9408571a0dbe2b21223d4bac7598e93c2d5082f2752a59332ebbc
+base-i386 pool/main/o/opus/libopus0_1.5.2-2_i386.deb eac2162ec314a46d5b93f1d7943368cc7704ec627629c342361fb8101cc67dbb
+base-i386 pool/main/p/pulseaudio/libpulse0_17.0+dfsg1-2+b1_i386.deb ec7887ebe910ea46f6c0fd9f813e1338608361ce6d50582d7e2474fd753d582e
+base-i386 pool/main/libs/libsamplerate/libsamplerate0_0.2.2-4+b2_i386.deb 479ce14f4a978b9be7d49f0c3c335134d726575fe1f7e968842b2e53b8cdf31b
+base-i386 pool/main/libs/libsdl2/libsdl2-2.0-0_2.32.4+dfsg-1_i386.deb d772d020b6f159b13d113ea56a2b277e7813e0a6152dad9b3a5bdaf174d173c0
+base-i386 pool/main/libs/libsndfile/libsndfile1_1.2.2-2+deb13u1_i386.deb 004654d5a78eb710586807322f41144e54c8c88ea3347f007c4b6b0d59b37d21
+base-i386 pool/main/g/gcc-14/libstdc++6_14.2.0-19_i386.deb b6020260b92a97ac33ae58a73b16f3ab31fed7632e9b861f7cd5fc393facd6ed
+base-i386 pool/main/s/systemd/libsystemd0_257.13-1~deb13u1_i386.deb e034259827e162c4c01ef4412bc6a2c4b4c3e2744767e5c08338132a0e2cf0ad
+base-i386 pool/main/s/systemd/libudev1_257.13-1~deb13u1_i386.deb ba085b6e9587a9e5f5aec062ae493b35901ee0e07aebe3aec4261c85e87812f6
+base-i386 pool/main/libv/libvorbis/libvorbis0a_1.3.7-3_i386.deb 32b6df776b5504097392c04045728e8920f28fee73a0748845e89852c6d372c5
+base-i386 pool/main/libv/libvorbis/libvorbisenc2_1.3.7-3_i386.deb d15bd9a2f93f0742ddf53b2a7cf25038cc2a52ff532327af47eaa77a366010be
+base-i386 pool/main/w/wayland/libwayland-client0_1.23.1-3_i386.deb 90b8eead79f4d4b11497752e58a848a3684e4a922b14bdd6445aab1f17573461
+base-i386 pool/main/w/wayland/libwayland-cursor0_1.23.1-3_i386.deb 3bbcfde3f8a862578e241e69800e9c17e2dbbe2a160184f8b8d1a1170f9341da
+base-i386 pool/main/w/wayland/libwayland-egl1_1.23.1-3_i386.deb 055ad770511071a20a7ae4f9e34bbdc48ff1bf4382343cf330bc8f64da4e0a6e
+base-i386 pool/main/w/wayland/libwayland-server0_1.23.1-3_i386.deb 44d52ef7b5ce89bee25133e3eaafa2cac130e7c2b31d3862f97bfeadc8ad76cb
+base-i386 pool/main/libx/libx11/libx11-6_1.8.12-1_i386.deb 0a4ee67fffb3299953a9bd298c33e4f66d1b7f2f112eb83eb32c8e4351927741
+base-i386 pool/main/libx/libx11/libx11-xcb1_1.8.12-1_i386.deb c17ba14a5a1c8b5733eef8eb54e640df27816d5fa6636c512d75374ca5305029
+base-i386 pool/main/libx/libxau/libxau6_1.0.11-1_i386.deb 1645415b2ea8b64268f87944b733b9f9a2f243f89eb73555120eaf459fa06a57
+base-i386 pool/main/libx/libxcb/libxcb1_1.17.0-2+b1_i386.deb a4c421cf27ef4f66b32f650e3ac8bbd12bc8ec28b70a3be5dcc56dc3453e8d3e
+base-i386 pool/main/libx/libxcursor/libxcursor1_1.2.3-1_i386.deb 730d69855b63ad950143bd3b1a4629b25633eaa691148e9fde1dfe38495da809
+base-i386 pool/main/libx/libxdmcp/libxdmcp6_1.1.5-1_i386.deb 06b3a5d82fd69b1ff66e4e68fd4cf55f616864a29f456609a1f92b275b6126f7
+base-i386 pool/main/libx/libxext/libxext6_1.3.4-1+b3_i386.deb 9e15d0b7f325c70081acb33e21bf019a1bb7c9f0df262ece49bef91d072705a1
+base-i386 pool/main/libx/libxfixes/libxfixes3_6.0.0-2+b4_i386.deb 5ab7a33e21647a5398d422eff7426595c1bcbb8a58574c0cc8aa1a4f0a44c6cc
+base-i386 pool/main/libx/libxi/libxi6_1.8.2-1_i386.deb 5a423e684387b8595cd9de0496279cef5a2bf54afd6a5c165d92b6e692e5a0fe
+base-i386 pool/main/libx/libxkbcommon/libxkbcommon0_1.7.0-2_i386.deb d361e004077b38125070283c065cc342fd00b0cab07ab9d938520dc3570fa9f0
+base-i386 pool/main/libx/libxrandr/libxrandr2_1.5.4-1+b3_i386.deb b3940d28cd51c5fb295737085bcca24064f3288a3b98cea3f9f92a4dfa757c72
+base-i386 pool/main/libx/libxrender/libxrender1_0.9.12-1_i386.deb c1666fddcb0ded151fbe3a2569264761b4e8a18e862bcc2bce156aa0f06d3473
+base-i386 pool/main/libx/libxss/libxss1_1.2.3-1+b3_i386.deb 6ed6fe056094d5267460c8af77400e6a743e7a3dd88c1931623094f97aaf98d3
 gl pool/main/libb/libbsd/libbsd0_0.12.2-2_amd64.deb e5a85986fa6bec3307ab1bc860736b478b331882bc45e17675a7bdf88eecb43a
 gl pool/main/libd/libdrm/libdrm-amdgpu1_2.4.124-2_amd64.deb c1d97a5e32e2bc68e833b8abeae026b6306198e87ee4396a7ffecd4779caefbf
 gl pool/main/libd/libdrm/libdrm-intel1_2.4.124-2_amd64.deb 188ab1fd74c838b3c8055d62107351e16a4bb7a25d39c30bbb9aac30ddd37238
@@ -187,3 +242,8 @@ dev pool/main/libg/libglvnd/libgles-dev_1.7.0-1+b2_amd64.deb 87af52464cb40d54e78
 dev pool/main/libs/libsdl2/libsdl2-dev_2.32.4+dfsg-1_amd64.deb 277dc6373473df2079ed44ac8661575b97b39fa263bfa424b0324c1501d21413
 dev pool/main/g/gcc-14/libstdc++-14-dev_14.2.0-19_amd64.deb 4b962fac5f1af0bd8b1b3f97e0f47b9d8e9a79e88802143f00ebfbd78ad87a7b
 dev pool/main/l/linux/linux-libc-dev_6.12.117-1_all.deb 8b4848725a2705e5b1612f2135c44300716690ba762368ab87df127e9a5ed416
+dev-i386 pool/main/g/glibc/libc6-dev_2.41-12+deb13u5_i386.deb e78c6c77e7752d62a7dddb50d0b634545f2e444d9165c53fc2e0b8abbebe0b65
+dev-i386 pool/main/g/gcc-14/libgcc-14-dev_14.2.0-19_i386.deb d7e960c3c23fc017cb958ad7497bf1d2dce8a70fd6341614580c249cb5859265
+dev-i386 pool/main/libs/libsdl2/libsdl2-dev_2.32.4+dfsg-1_i386.deb 63001e2af0c4932aada9e8506da281cef63f3bdbf4cb0d53175433daeb6b2097
+dev-i386 pool/main/g/gcc-14/libstdc++-14-dev_14.2.0-19_i386.deb 0a00995164a90062dda06b7169b22986f23c5e497805e513d6a82db84484dc43
+dev-i386 pool/main/l/linux/linux-libc-dev_6.12.117-1_all.deb 8b4848725a2705e5b1612f2135c44300716690ba762368ab87df127e9a5ed416

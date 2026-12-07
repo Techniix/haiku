@@ -16,7 +16,23 @@
 # renga-* harness images only), and "debug" (batch 17, R7: gdb and strace,
 # 25.6 MB to download; renga-* harness images). The "dev" layer (11.4 MB to download) is
 # only used to build the test programs. Downloads are kept in the cache
-# directory. Measured on the 300 MiB minimum image: 129 MiB free without
+# directory.
+#
+# Batch 18 (R14): a multiarch root, i386 beside amd64 as a Steam host has
+# it. The "base-i386" layer (libc6, libgcc-s1, libstdc++6, SDL2 and libudev1
+# from Debian's binary-i386 index, with their i386 dependencies; the "all"
+# packages they need are the amd64 layers' own) is in every root, given
+# after "base"; "dev-i386" builds the i386 test programs. The i386 layers
+# are unpacked last, with unpack-deb.py --multiarch: a file both
+# architectures ship (Multi-Arch: same packages' shared files) is written
+# once, and one whose contents differ stops the build. The i386 libraries
+# are in /usr/lib/i386-linux-gnu, the loader is /usr/lib/ld-linux.so.2
+# (/lib/ld-linux.so.2 through the merged-/usr link); the root's own amd64
+# ldconfig puts both architectures into one /etc/ld.so.cache (libc6:i386's
+# /etc/ld.so.conf.d/i386-linux-gnu.conf). PR 5's separate i386 root is
+# gone; its programs are in /opt/renguin-tests/i386.
+#
+# Measured on the 300 MiB minimum image: 129 MiB free without
 # the base layer, 95 MiB with it, which is why harness minimum images are
 # 512 MiB (3rdparty/ce/build/RengaBuildProfiles) and renguin_test checks
 # the free space (renguin.boot_free). Nothing of it is kept in the git
@@ -43,7 +59,10 @@
 #  - the test programs from <test source dir> in /opt/renguin-tests, built
 #    by the host compiler against the root's own glibc, libstdc++ and
 #    libraries (a sysroot of the root plus the "dev" layer's headers and
-#    link files, which are not installed). gl-check only with "gl".
+#    link files, which are not installed). gl-check only with "gl". With
+#    "base-i386", the i386 ones (<test source dir>/i386 and sdl-game.c)
+#    in /opt/renguin-tests/i386, built with -m32 against the "dev-i386"
+#    layer (the build host needs no 32-bit multilib).
 set -e
 umask 022
 
@@ -116,21 +135,55 @@ merged_usr()
 	done
 }
 
+# The amd64 layers first, then the i386 ones (R14), each over all of them.
+amd64Layers= i386Layers=
+for layer in $layers; do
+	case $layer in
+		*-i386) i386Layers="$i386Layers $layer" ;;
+		*) amd64Layers="$amd64Layers $layer" ;;
+	esac
+done
+i386=no
+[ -n "$i386Layers" ] && i386=yes
+
 merged_usr "$root"
-for layer in $layers dev; do
+for layer in $amd64Layers $i386Layers dev dev-i386; do
 	grep "^$layer " "$pins" | while read -r _ path sum; do
 		fetch "$path" "$sum"
 		echo "$fetched"
 	done > "$work/$layer.files"
-	[ "$layer" = dev ] && continue
-	while read -r file; do
-		unpack "$file" "$root"
-	done < "$work/$layer.files"
+	[ -s "$work/$layer.files" ] || {
+		echo "build-debian-root.sh: no $layer lines in $pins" >&2
+		exit 1
+	}
+	case $layer in
+		dev|dev-i386) continue ;;
+		*-i386)
+			while read -r file; do
+				python3 -I "$unpackDeb" --multiarch "$file" "$root"
+			done < "$work/$layer.files" ;;
+		*)
+			while read -r file; do
+				unpack "$file" "$root"
+			done < "$work/$layer.files" ;;
+	esac
 done
 
 # Every link resolves inside the root (unpack-deb.py checked it after each
-# package; once more before the steps below write through the root).
+# package; once more, after the i386 layers too, before the steps below
+# write through the root).
 python3 -I "$unpackDeb" --check "$root"
+if [ $i386 = yes ]; then
+	for path in usr/lib/ld-linux.so.2 lib/ld-linux.so.2 \
+			usr/lib/i386-linux-gnu/libc.so.6 \
+			usr/lib/i386-linux-gnu/libSDL2-2.0.so.0 \
+			etc/ld.so.conf.d/i386-linux-gnu.conf; do
+		[ -e "$root/$path" ] || {
+			echo "build-debian-root.sh: no /$path in the multiarch root" >&2
+			exit 1
+		}
+	done
+fi
 
 # batch 17 (R9): Renguin plays udevd's part: it sends udevd's monitor
 # messages (netlink group 2, "libudev" format, sysfs.cpp). systemd's
@@ -174,11 +227,16 @@ rm -rf "$root/usr/share/doc" "$root/usr/share/man" "$root/usr/share/info" \
 rm -f "$root/etc/resolv.conf"
 ln -s /boot/system/settings/network/resolv.conf "$root/etc/resolv.conf"
 
-# The sysroot for the test programs: the root, plus the dev layer.
+# The sysroot for the test programs: the root, plus the dev layers.
 cp -a "$root" "$sysroot"
 while read -r file; do
 	unpack "$file" "$sysroot"
 done < "$work/dev.files"
+if [ $i386 = yes ]; then
+	while read -r file; do
+		python3 -I "$unpackDeb" --multiarch "$file" "$sysroot"
+	done < "$work/dev-i386.files"
+fi
 python3 -I "$unpackDeb" --check "$sysroot"
 
 tests=$root/opt/renguin-tests
@@ -216,12 +274,65 @@ case " $layers " in
 		cc -o "$tests/strace-target" "$sources/strace-target.c" ;;
 esac
 
+# batch 18 (R14): the i386 programs, with -m32 against the dev-i386 layer
+# (its crt files, libgcc and libstdc++ link files through -B and -L, the
+# i386 headers in /usr/include/i386-linux-gnu), asking for Debian's
+# /lib/ld-linux.so.2. sdl-game.c is the amd64 one's source (debian.i386_sdl
+# mirrors debian.sdl_game).
+if [ $i386 = yes ]; then
+	tests32=$tests/i386
+	mkdir -p "$tests32"
+	gccDir32=$sysroot/usr/lib/gcc/i686-linux-gnu/$gccVersion
+	# GCC $gccVersion's i386 crt files through -B, from a directory of
+	# their own: -B on its directory would also put GCC $gccVersion's
+	# include directory (intrinsics) before the host compiler's own
+	mkdir -p "$work/crt32"
+	for file in "$gccDir32"/crt*.o; do
+		ln -s "$file" "$work/crt32/"
+	done
+	cc32()
+	{
+		$hostCC -m32 --sysroot="$sysroot" -O2 -Wall -Wno-unused-result \
+			-B"$sysroot/usr/lib/i386-linux-gnu" -B"$work/crt32/" -L"$gccDir32" \
+			-L"$sysroot/usr/lib/i386-linux-gnu" -Wl,--build-id=none \
+			-Wl,-rpath-link,"$sysroot/usr/lib/i386-linux-gnu" \
+			-Wl,--dynamic-linker=/lib/ld-linux.so.2 "$@"
+	}
+	cc32 -fPIC -shared -o "$tests32/libplugin32.so" "$sources/i386/plugin.c"
+	cc32 -fPIE -pie -pthread -o "$tests32/dynamic" "$sources/i386/dynamic.c" \
+		-ldl
+	cc32 -x c++ -std=gnu++17 -nostdinc++ \
+		-isystem "$sysroot/usr/include/c++/$gccVersion" \
+		-isystem "$sysroot/usr/include/i386-linux-gnu/c++/$gccVersion" \
+		-pthread -o "$tests32/hello" "$sources/i386/hello.cpp" -x none \
+		-lstdc++ -lm
+	cc32 -o "$tests32/sdl-game" "$sources/sdl-game.c" -lSDL2
+	# each is i386; the programs ask for Debian's loader
+	for program in "$tests32"/*; do
+		readelf -h "$program" | grep -q "Machine: *Intel 80386" || {
+			echo "build-debian-root.sh: $program is not i386" >&2
+			exit 1
+		}
+	done
+	for program in dynamic hello sdl-game; do
+		readelf -l "$tests32/$program" \
+			| grep -q "interpreter: /lib/ld-linux.so.2" || {
+			echo "build-debian-root.sh: $program does not use" \
+				"/lib/ld-linux.so.2" >&2
+			exit 1
+		}
+	done
+fi
+
 # Nothing may need a newer glibc or libstdc++ than the root's: each
 # GLIBC_/GLIBCXX_/CXXABI_ version a program needs, compared as numbers with
-# the newest the root's libc, libm and libstdc++ define.
+# the newest the root's libc, libm and libstdc++ of its architecture
+# define.
+check_versions()
+{
 python3 -I -c '
 import re, subprocess, sys
-root, programs = sys.argv[1], sys.argv[2:]
+root, multiarch, programs = sys.argv[1], sys.argv[2], sys.argv[3:]
 def versions(path, section):
     text = subprocess.run(["readelf", "-V", "--wide", path],
         stdout=subprocess.PIPE, text=True, check=True).stdout
@@ -231,7 +342,7 @@ def versions(path, section):
     return [(name, tuple(int(n) for n in number.split("."))) for name, number in found]
 newest = {}
 for lib in ("libc.so.6", "libm.so.6", "libstdc++.so.6"):
-    for name, number in versions(root + "/usr/lib/x86_64-linux-gnu/" + lib,
+    for name, number in versions(root + "/usr/lib/" + multiarch + "/" + lib,
             "Version definition section"):
         newest[name] = max(newest.get(name, ()), number)
 bad = []
@@ -242,7 +353,10 @@ for program in programs:
                 ".".join(map(str, number))))
 if bad:
     sys.exit("build-debian-root.sh: newer than the root has: " + "; ".join(bad))
-' "$root" "$tests"/*
+' "$@"
+}
+check_versions "$root" x86_64-linux-gnu $(find "$tests" -maxdepth 1 -type f)
+[ $i386 = no ] || check_versions "$root" i386-linux-gnu "$tests32"/*
 
 python3 -I "$unpackDeb" --check "$root"
 

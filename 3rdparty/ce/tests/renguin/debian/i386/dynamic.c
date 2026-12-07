@@ -4,9 +4,10 @@
  *
  * Renguin test (batch 18, roadmap R13b PR 5): a dynamically linked i386
  * program, built with -m32 against Debian 13's i386 glibc (libc6:i386,
- * pinned in root/debian-i386.pins) and run in the i386 test root through
- * chroot(), as debian/glibc-check is in the Debian root. One line per
- * check ("<name> ok" or "<name> FAIL: ..."), then "ok".
+ * pinned in root/debian.pins' base-i386 layer) and run from the Debian
+ * root's /opt/renguin-tests/i386 (the multiarch root since R14) through
+ * chroot(), as debian/glibc-check is. One line per check ("<name> ok" or
+ * "<name> FAIL: ..."), then "ok".
  *
  *  hello      argc, argv and the environment through ld-linux.so.2, a
  *             thread-local variable in the main thread and in a second
@@ -258,7 +259,7 @@ main(int argc, char** argv)
 	void* libm = dlopen("libm.so.6", RTLD_NOW);
 	double (*cosine)(double) = libm != NULL
 		? (double (*)(double))dlsym(libm, "cos") : NULL;
-	void* plugin = dlopen("/opt/renguin-tests/libplugin32.so", RTLD_NOW);
+	void* plugin = dlopen("/opt/renguin-tests/i386/libplugin32.so", RTLD_NOW);
 	int (*pluginValue)(int) = plugin != NULL
 		? (int (*)(int))dlsym(plugin, "plugin_value") : NULL;
 	int first = pluginValue != NULL ? pluginValue(1) : -1;

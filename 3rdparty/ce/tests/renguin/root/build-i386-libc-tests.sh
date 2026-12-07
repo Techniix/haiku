@@ -5,14 +5,14 @@
 #       <download cache dir> <test source dir> <program...>
 #
 # Each linux/<program>.c is built with -m32 -static against Debian 13's
-# i386 glibc (libc6-dev, libgcc-14-dev and linux-libc-dev, pinned by pool
-# path and SHA-256 in debian-i386.pins; update-debian-pins.py resolves
-# them) as i386.<program>; the archive holds them, and the image extracts
+# i386 glibc (the "dev-i386" layer of debian.pins since R14: libc6-dev,
+# libgcc-14-dev, linux-libc-dev and the rest, pinned by pool path and
+# SHA-256; update-debian-pins.py resolves them) as i386.<program>; the archive holds them, and the image extracts
 # it beside the other test programs, where renguin_test runs them with
 # linux/expected.txt's i386.<program> lines. The build host needs no 32-bit
 # multilib: the packages are unpacked (by unpack-deb.py, no maintainer
 # scripts) into a sysroot used only for the build. Downloads (5 MB) are
-# kept in the cache directory. Nothing of it is kept in the git tree; the
+# kept in the cache directory, shared with build-debian-root.sh. Nothing of it is kept in the git tree; the
 # programs exist only in harness images, which are never distributed.
 set -e
 umask 022
@@ -20,7 +20,7 @@ umask 022
 output=$1
 hostCC=$2
 pins=$3
-cache=$4/debian-i386
+cache=$4/debian
 sources=$5
 shift 5
 unpackDeb=$(dirname "$0")/unpack-deb.py
@@ -35,7 +35,11 @@ sysroot=$work/sysroot
 out=$work/out
 mkdir -p "$sysroot" "$out"
 
-grep "^dev " "$pins" | while read -r _ path sum; do
+[ -n "$(grep "^dev-i386 " "$pins")" ] || {
+	echo "build-i386-libc-tests.sh: no dev-i386 lines in $pins" >&2
+	exit 1
+}
+grep "^dev-i386 " "$pins" | while read -r _ path sum; do
 	file=$cache/$(basename "$path")
 	if [ ! -f "$file" ]; then
 		if ! wget -q --timeout 60 -O "$file.part" "$mirror/$path"; then
