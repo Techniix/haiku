@@ -97,6 +97,17 @@ struct linux_robust_list_head {
 #define LX_FUTEX_TID_MASK		0x3fffffff
 #define LX_ROBUST_LIST_LIMIT	2048		// ROBUST_LIST_LIMIT
 
+// R16 PR 1: the i386 head (Linux's struct compat_robust_list_head):
+// compat_uptr_t list, compat_long_t futex_offset, compat_uptr_t
+// list_op_pending
+struct linux_robust_list_head32 {
+	uint32	list;
+	int32	futex_offset;
+	uint32	list_op_pending;
+};
+static_assert(sizeof(linux_robust_list_head32) == 12,
+	"the i386 robust list head is 12 bytes");
+
 // The flags of a thread-style clone: what glibc's and musl's pthread_create()
 // pass, plus the CLONE_DETACHED and tracing flags Linux ignores. Sharing the
 // file system information and descriptors is not optional on Haiku, where all
@@ -627,6 +638,41 @@ release_robust_futex(addr_t entry, int64 offset, int32 tid, team_id team,
 }
 
 
+/*!	R16 PR 1: exit_robust_list() for an i386 head, as Linux's
+	compat_exit_robust_list(): the same walk on 32-bit values. Every
+	address is zero-extended, and an entry plus the (sign-extended) offset
+	is taken modulo 4 GiB, so nothing the walk touches lies outside the
+	i386 program's own address range; release_robust_futex() checks the
+	user range and the alignment again.
+*/
+static void
+exit_robust_list32(addr_t head, int32 tid, team_id team)
+{
+	linux_robust_list_head32 list;
+	if (renguin_copy_in(&list, head, sizeof(list)) != B_OK)
+		return;
+
+	uint32 pending = list.list_op_pending & ~(uint32)1;
+	uint32 entry = list.list & ~(uint32)1;
+	for (int count = 0; entry != (uint32)head
+			&& count < LX_ROBUST_LIST_LIMIT; count++) {
+		uint32 next;
+		if (renguin_copy_in(&next, entry, sizeof(next)) != B_OK)
+			return;
+		if (entry != pending) {
+			release_robust_futex((uint32)(entry + list.futex_offset), 0, tid,
+				team, false);
+		}
+		entry = next & ~(uint32)1;
+	}
+
+	if (pending != 0) {
+		release_robust_futex((uint32)(pending + list.futex_offset), 0, tid,
+			team, true);
+	}
+}
+
+
 static void
 exit_robust_list(addr_t head, int32 tid, team_id team)
 {
@@ -654,6 +700,78 @@ exit_robust_list(addr_t head, int32 tid, team_id team)
 }
 
 
+/*!	R16 PR 1: exit_group() releases the robust futexes of every thread of
+	the team, as Linux does when each of them exits (mm_release()); before
+	this only exit() of a single thread did, so a process that ended with
+	_exit() or exit() while holding a process-shared robust mutex left it
+	locked for good. Runs in the calling thread, before the team is ended:
+	the team's memory is the caller's. The other threads still run until
+	_user_exit_team() stops them (Linux stops them first); a lock taken or
+	given up in that window is not seen, which only matters for a program
+	that races its own exit_group(). A team ended by a fatal signal does
+	not come through here: that needs a thread-exit hook in the kernel
+	(R16 PR 3).
+*/
+void
+renguin_exit_group_robust_lists()
+{
+	Thread* current = thread_get_current_thread();
+	renguin_team* teamData = (renguin_team*)current->team->personality_data;
+	if (teamData == NULL)
+		return;
+
+	struct robust_entry {
+		thread_id	id;
+		addr_t		head;
+		bool		is32;
+	};
+	int32 count = 0;
+	{
+		MutexLocker locker(teamData->lock);
+		for (renguin_thread* data = teamData->threads; data != NULL;
+				data = data->next) {
+			if (data->robust_list != 0)
+				count++;
+		}
+	}
+	if (count == 0)
+		return;
+	robust_entry* entries = (robust_entry*)malloc(count * sizeof(*entries));
+	if (entries == NULL)
+		return;
+	{
+		// threads made since the count are left out (they have not run)
+		MutexLocker locker(teamData->lock);
+		int32 filled = 0;
+		for (renguin_thread* data = teamData->threads;
+				data != NULL && filled < count; data = data->next) {
+			if (data->robust_list == 0)
+				continue;
+			entries[filled].id = data->id;
+			entries[filled].head = data->robust_list;
+			entries[filled].is32 = data->robust_list32;
+			filled++;
+		}
+		count = filled;
+	}
+	for (int32 i = 0; i < count; i++) {
+		Thread* thread = Thread::Get(entries[i].id);
+		if (thread == NULL)
+			continue;
+		int32 tid = thread->team == current->team
+			? renguin_self_tid(thread) : -1;
+		thread->ReleaseReference();
+		if (tid < 0)
+			continue;
+		if (entries[i].is32)
+			exit_robust_list32(entries[i].head, tid, current->team->id);
+		else
+			exit_robust_list(entries[i].head, tid, current->team->id);
+	}
+	free(entries);
+}
+
+
 /*!	exit(): ends the calling thread. As in Linux's mm_release(), the thread's
 	robust futexes are released and, for CLONE_CHILD_CLEARTID or
 	set_tid_address(), the TID word is cleared and one waiter woken: that is
@@ -675,8 +793,13 @@ renguin_thread_exit(status_t status)
 		if (data->robust_list != 0) {
 			// R4: the owner TID in the futex words is the one the team's
 			// PID namespace gave the thread
-			exit_robust_list(data->robust_list, renguin_self_tid(thread),
-				thread->team->id);
+			if (data->robust_list32) {
+				exit_robust_list32(data->robust_list,
+					renguin_self_tid(thread), thread->team->id);
+			} else {
+				exit_robust_list(data->robust_list, renguin_self_tid(thread),
+					thread->team->id);
+			}
 		}
 
 		if (data->clear_child_tid != 0) {
@@ -727,15 +850,20 @@ renguin_sys_set_tid_address(uint64 tidptr)
 int64
 renguin_sys_set_robust_list(uint64 head, uint64 length)
 {
-	if (length != sizeof(linux_robust_list_head))
-		return -LX_EINVAL;
-	if (head != 0 && !IS_USER_ADDRESS((addr_t)head))
-		return -LX_EFAULT;
-
+	// R16 PR 1: an i386 call (311) registers the 12-byte compat head
 	renguin_thread* data = renguin_current_thread_data(true);
 	if (data == NULL)
 		return -LX_ENOMEM;
+	const bool is32 = renguin_call_is_i386(data);
+	if (length != (is32 ? sizeof(linux_robust_list_head32)
+			: sizeof(linux_robust_list_head))) {
+		return -LX_EINVAL;
+	}
+	if (head != 0 && !IS_USER_ADDRESS((addr_t)head))
+		return -LX_EFAULT;
+
 	data->robust_list = (addr_t)head;
+	data->robust_list32 = is32;
 	return 0;
 }
 
@@ -780,6 +908,17 @@ renguin_sys_get_robust_list(int64 tid, uint64 headPtr, uint64 lengthPtr)
 		}
 	}
 
+	// R16 PR 1: an i386 caller gets a compat_uptr_t and a 32-bit size_t
+	if (renguin_call_is_i386((renguin_thread*)current->personality_data)) {
+		uint32 head32 = (uint32)head;
+		uint32 length32 = sizeof(linux_robust_list_head32);
+		if (renguin_copy_out(headPtr, &head32, sizeof(head32)) != B_OK
+			|| renguin_copy_out(lengthPtr, &length32, sizeof(length32))
+				!= B_OK) {
+			return -LX_EFAULT;
+		}
+		return 0;
+	}
 	uint64 length = sizeof(linux_robust_list_head);
 	if (renguin_copy_out(headPtr, &head, sizeof(head)) != B_OK
 		|| renguin_copy_out(lengthPtr, &length, sizeof(length)) != B_OK) {

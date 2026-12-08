@@ -1291,6 +1291,10 @@ renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 		case 308:	SX(0); KIND(RENGUIN_I386_PSELECT6); return LINUX_pselect6;
 		case 309:	KIND(RENGUIN_I386_PPOLL); return LINUX_ppoll;
 		case 310:	return LINUX_unshare;
+		// R16 PR 1: the compat robust list (threads.cpp reads the ABI of
+		// the call: a 12-byte head, 32-bit values out)
+		case 311:	return LINUX_set_robust_list;
+		case 312:	SX(0); return LINUX_get_robust_list;
 		case 314:	// sync_file_range(fd, low, high, low, high, flags)
 			args[1] = JOIN(1, 2);
 			args[2] = JOIN(3, 4);
@@ -2447,6 +2451,8 @@ syscall_entry(struct iframe* frame, bool i386)
 					a1 & 0xff);
 			}
 			renguin_ptrace_exit_event((int)(a1 & 0xff));
+			// R16 PR 1: every thread's robust futexes, as Linux's exits do
+			renguin_exit_group_robust_lists();
 			_user_exit_team((status_t)(a1 & 0xff));
 			frame->ax = 0;
 			return;
