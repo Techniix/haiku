@@ -34,14 +34,25 @@
  * PulseAudio's client library asserts on the answer (Chromium's
  * single-process mode aborted there). The requeue-PI operations (for
  * condition variables on PI mutexes; glibc only) return ENOSYS.
+ *
+ * futex_waitv() (R16 PR 2; Wine's and Proton's fsync) waits on up to 128
+ * futexes at once. No BSD implements it, so it is written from the
+ * futex_waitv(2) manual page and the uapi header's constants (no Linux code
+ * was used): the array is copied in once and checked whole before
+ * anything is queued, one waiter per entry is queued in its bucket under the
+ * same "compare under the bucket lock" rule, all of them notifying one
+ * condition variable, and the call returns the index of a futex that was
+ * woken.
  */
 
 
 #include "renguin.h"
 #include "linux_defs.h"
 
+#include <stdlib.h>
 #include <string.h>
 
+#include <AutoDeleter.h>
 #include <KernelExport.h>
 #include <OS.h>
 
@@ -84,6 +95,21 @@
 	(~(uint32)(LX_FUTEX_PRIVATE_FLAG | LX_FUTEX_CLOCK_REALTIME))
 #define LX_FUTEX_BITSET_MATCH_ANY	0xffffffff
 
+// futex_waitv() (include/uapi/linux/futex.h)
+#define LX_FUTEX_WAITV_MAX			128
+#define LX_FUTEX2_SIZE_U32			0x02
+#define LX_FUTEX2_SIZE_MASK			0x03
+#define LX_FUTEX2_PRIVATE			LX_FUTEX_PRIVATE_FLAG
+
+//! struct futex_waitv: the same 24 bytes for x86-64 and i386 callers.
+struct linux_futex_waitv {
+	uint64	val;
+	uint64	uaddr;
+	uint32	flags;
+	uint32	reserved;
+};
+STATIC_ASSERT(sizeof(linux_futex_waitv) == 24);
+
 // FUTEX_WAKE_OP encoding.
 #define LX_FUTEX_OP_SET				0
 #define LX_FUTEX_OP_ADD				1
@@ -103,12 +129,6 @@ static const int32 kBucketCount = 256;	// power of two
 
 struct futex_bucket;
 
-/*!	A thread blocked in FUTEX_WAIT. Lives on the waiting thread's stack and
-	is linked into its bucket while it waits. Everything but the condition
-	variable is protected by the bucket's lock. A requeue moves the waiter to
-	another bucket while holding both locks, so the waiter re-reads its bucket
-	pointer until it has locked the right one.
-*/
 /*!	What a futex word is: \a space is the team ID (private), or the shared
 	memory's cache pointer with the top bit set; \a offset is the address,
 	or the offset in that cache.
@@ -125,6 +145,15 @@ struct futex_key {
 
 static const uint64 kSharedFutexSpace = 1ULL << 63;
 
+/*!	A thread blocked in FUTEX_WAIT, or one of the futexes of a thread blocked
+	in futex_waitv(). Lives with the waiting thread (its stack, or its
+	futex_waitv() block) and is linked into its bucket while it waits.
+	Everything but the condition variable is protected by the bucket's lock.
+	A requeue moves the waiter to another bucket while holding both locks, so
+	the waiter re-reads its bucket pointer until it has locked the right one.
+	\a condition is the waiting thread's: one per FUTEX_WAIT, shared by all
+	the waiters of a futex_waitv().
+*/
 struct futex_waiter {
 	futex_waiter*		next;
 	futex_waiter*		previous;
@@ -132,7 +161,7 @@ struct futex_waiter {
 	futex_key			key;
 	uint32				bitset;
 	bool				woken;
-	ConditionVariable	condition;
+	ConditionVariable*	condition;
 };
 
 struct futex_bucket {
@@ -208,9 +237,10 @@ wake_waiter(futex_bucket* bucket, futex_waiter* waiter)
 {
 	dequeue_waiter(bucket, waiter);
 	waiter->woken = true;
-	waiter->condition.NotifyAll(B_OK);
+	waiter->condition->NotifyAll(B_OK);
 		// The waiter cannot leave (and take the condition variable with it)
-		// before it has locked the bucket again, which we hold.
+		// before it has locked the bucket again, which we hold; a
+		// futex_waitv() caller locks the bucket of every woken waiter too.
 }
 
 
@@ -359,6 +389,39 @@ get_timeout(uint64 userTimeout, bool absolute, bool realtime, uint32* _flags,
 }
 
 
+/*!	Locks the bucket \a waiter is in now (a requeue may have moved it) and
+	returns it.
+*/
+static futex_bucket*
+lock_waiter_bucket(futex_waiter* waiter)
+{
+	while (true) {
+		futex_bucket* bucket = atomic_pointer_get(&waiter->bucket);
+		mutex_lock(&bucket->lock);
+		if (atomic_pointer_get(&waiter->bucket) == bucket)
+			return bucket;
+		mutex_unlock(&bucket->lock);
+	}
+}
+
+
+//! The futex error for a wait that ended without a wake-up.
+static int64
+wait_status_error(status_t status)
+{
+	switch (status) {
+		case B_TIMED_OUT:
+		case B_WOULD_BLOCK:
+			return -LX_ETIMEDOUT;
+		case B_INTERRUPTED:
+			return -LX_EINTR;
+		default:
+			// a spurious wakeup is allowed
+			return status == B_OK ? 0 : renguin_encode(status);
+	}
+}
+
+
 static int64
 futex_wait(const futex_key& key, uint64 address, uint32 value, uint32 flags,
 	bigtime_t timeout, uint32 bitset)
@@ -366,12 +429,15 @@ futex_wait(const futex_key& key, uint64 address, uint32 value, uint32 flags,
 	if (bitset == 0)
 		return -LX_EINVAL;
 
+	ConditionVariable condition;
+	condition.Init(&condition, "renguin futex");
+
 	futex_waiter waiter;
 	waiter.next = waiter.previous = NULL;
 	waiter.key = key;
 	waiter.bitset = bitset;
 	waiter.woken = false;
-	waiter.condition.Init(&waiter, "renguin futex");
+	waiter.condition = &condition;
 
 	ConditionVariableEntry entry;
 
@@ -392,40 +458,175 @@ futex_wait(const futex_key& key, uint64 address, uint32 value, uint32 flags,
 	}
 
 	enqueue_waiter(bucket, &waiter);
-	waiter.condition.Add(&entry);
+	condition.Add(&entry);
 	mutex_unlock(&bucket->lock);
 
 	status_t status = entry.Wait(flags, timeout);
 
-	// Lock the bucket we are in now; a requeue may have moved us.
-	while (true) {
-		bucket = atomic_pointer_get(&waiter.bucket);
-		mutex_lock(&bucket->lock);
-		if (atomic_pointer_get(&waiter.bucket) == bucket)
-			break;
-		mutex_unlock(&bucket->lock);
-	}
+	bucket = lock_waiter_bucket(&waiter);
 
 	int64 result;
 	if (waiter.woken) {
 		result = 0;
 	} else {
 		dequeue_waiter(bucket, &waiter);
-		switch (status) {
-			case B_TIMED_OUT:
-			case B_WOULD_BLOCK:
-				result = -LX_ETIMEDOUT;
-				break;
-			case B_INTERRUPTED:
-				result = -LX_EINTR;
-				break;
-			default:
-				// a spurious wakeup is allowed
-				result = status == B_OK ? 0 : renguin_encode(status);
-				break;
-		}
+		result = wait_status_error(status);
 	}
 	mutex_unlock(&bucket->lock);
+	return result;
+}
+
+
+/*!	Takes the \a count waiters of a futex_waitv() out of their buckets
+	again. Returns the index of the first one that was woken, or -1. Every
+	waiter's bucket is locked once, the woken ones' too: a waker notifies
+	the shared condition variable while it holds the bucket lock, so after
+	this the waiters' memory may go.
+*/
+static int32
+dequeue_waitv(futex_waiter* waiters, int32 count)
+{
+	int32 wokenIndex = -1;
+	for (int32 i = 0; i < count; i++) {
+		futex_bucket* bucket = lock_waiter_bucket(&waiters[i]);
+		if (waiters[i].woken) {
+			if (wokenIndex < 0)
+				wokenIndex = i;
+		} else
+			dequeue_waiter(bucket, &waiters[i]);
+		mutex_unlock(&bucket->lock);
+	}
+	return wokenIndex;
+}
+
+
+/*!	futex_waitv(waiters, nr_futexes, flags, timeout, clockid): waits until
+	one of the futexes is woken and returns its index. The timeout is
+	absolute, on CLOCK_MONOTONIC or CLOCK_REALTIME; none means forever.
+*/
+int64
+renguin_sys_futex_waitv(uint64 userWaiters, uint64 count, uint64 flags,
+	uint64 userTimeout, uint64 clock)
+{
+	// Everything is checked before anything is allocated or queued.
+	if (flags != 0)
+		return -LX_EINVAL;
+	if (userWaiters == 0 || count == 0 || count > LX_FUTEX_WAITV_MAX)
+		return -LX_EINVAL;
+
+	uint32 waitFlags = B_CAN_INTERRUPT;
+	bigtime_t timeout = 0;
+	if (userTimeout != 0) {
+		if ((int32)clock != LX_CLOCK_MONOTONIC
+			&& (int32)clock != LX_CLOCK_REALTIME) {
+			return -LX_EINVAL;
+		}
+		int64 error = get_timeout(userTimeout, true,
+			(int32)clock == LX_CLOCK_REALTIME, &waitFlags, &timeout);
+		if (error != 0)
+			return error;
+	}
+
+	// The array is copied in once; the checks and the waits use the copy.
+	struct waitv_block {
+		linux_futex_waitv	entries[LX_FUTEX_WAITV_MAX];
+		futex_waiter		waiters[LX_FUTEX_WAITV_MAX];
+		ConditionVariable	condition;
+	};
+	waitv_block* block = (waitv_block*)malloc(sizeof(waitv_block));
+	if (block == NULL)
+		return -LX_ENOMEM;
+	MemoryDeleter blockDeleter(block);
+	linux_futex_waitv* entries = block->entries;
+	futex_waiter* waiters = block->waiters;
+
+	if (renguin_copy_in(entries, userWaiters,
+			count * sizeof(linux_futex_waitv)) != B_OK) {
+		return -LX_EFAULT;
+	}
+
+	// An i386 caller's addresses end at 4 GiB, as its pointers do.
+	Thread* thread = thread_get_current_thread();
+	uint64 addressEnd = renguin_call_is_i386(
+			(renguin_thread*)thread->personality_data)
+		? RENGUIN_I386_TOP : ~(uint64)0;
+	for (uint32 i = 0; i < count; i++) {
+		const linux_futex_waitv& entry = entries[i];
+		if ((entry.flags & ~(uint32)(LX_FUTEX2_SIZE_MASK | LX_FUTEX2_PRIVATE))
+				!= 0
+			|| (entry.flags & LX_FUTEX2_SIZE_MASK) != LX_FUTEX2_SIZE_U32
+			|| entry.reserved != 0 || entry.val > 0xffffffffULL) {
+			return -LX_EINVAL;
+		}
+		int64 error = check_address(entry.uaddr);
+		if (error == 0 && entry.uaddr >= addressEnd)
+			error = -LX_EFAULT;
+		if (error != 0)
+			return error;
+	}
+
+	for (uint32 i = 0; i < count; i++) {
+		futex_key_for(entries[i].uaddr,
+			(entries[i].flags & LX_FUTEX2_PRIVATE) != 0, &waiters[i].key);
+		waiters[i].next = waiters[i].previous = NULL;
+		waiters[i].bucket = NULL;
+		waiters[i].bitset = LX_FUTEX_BITSET_MATCH_ANY;
+		waiters[i].woken = false;
+		waiters[i].condition = &block->condition;
+	}
+
+	ConditionVariable& condition = block->condition;
+	condition.Init(block, "renguin futex_waitv");
+
+	int64 result = 0;
+	int32 wokenIndex;
+	{
+		// Added before the first waiter is queued, so that no wake-up is
+		// missed; removed (by Wait() or its destructor) before the block
+		// goes.
+		ConditionVariableEntry waitEntry;
+		condition.Add(&waitEntry);
+
+		// Queue one waiter per futex, each compared under its bucket lock;
+		// a mismatch or fault stops it before the thread sleeps.
+		int32 queued = 0;
+		for (; queued < (int32)count; queued++) {
+			futex_waiter* waiter = &waiters[queued];
+			futex_bucket* bucket = bucket_for(waiter->key);
+			mutex_lock(&bucket->lock);
+			uint32 current;
+			if (renguin_copy_in(&current, entries[queued].uaddr,
+					sizeof(current)) != B_OK) {
+				result = -LX_EFAULT;
+			} else if (current != (uint32)entries[queued].val)
+				result = -LX_EAGAIN;
+			if (result != 0) {
+				mutex_unlock(&bucket->lock);
+				break;
+			}
+			enqueue_waiter(bucket, waiter);
+			mutex_unlock(&bucket->lock);
+		}
+
+		status_t status = B_OK;
+		if (result == 0)
+			status = waitEntry.Wait(waitFlags, timeout);
+
+		wokenIndex = dequeue_waitv(waiters, queued);
+		if (result == 0 && wokenIndex < 0) {
+			result = wait_status_error(status);
+			if (result == 0) {
+				// Only a wake-up notifies the variable; anything else
+				// makes the caller look at its futexes again.
+				result = -LX_EAGAIN;
+			}
+		}
+	}
+
+	// A futex that was woken wins over a timeout, a signal or a mismatch
+	// found later, so that the wake-up is not lost.
+	if (wokenIndex >= 0)
+		return wokenIndex;
 	return result;
 }
 
