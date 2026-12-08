@@ -183,6 +183,11 @@ programs += [ RenguinLinuxProgram libc-pidfd : libc-pidfd.c : libc
 # i386 below
 programs += [ RenguinLinuxProgram libc-robust : libc-robust.c : libc
 	: -static -pthread ] ;
+# batch 18 (R16 PR 2): futex_waitv() (Wine's and Proton's fsync), its
+# limits and errors, and a shared futex across fork(); also built for i386
+# below
+programs += [ RenguinLinuxProgram libc-futex-waitv : libc-futex-waitv.c
+	: libc : -static -pthread ] ;
 # batch 17 (PR C): Renguin's scratch space is the kernel's only: racing
 # threads cannot change a checked path or name before the kernel reads it
 # (docs/design/renguin-security-model.md section 6.4).
@@ -480,7 +485,7 @@ if $(CE_HARNESS) && $(TARGET_ARCH) = x86_64 {
 local i386LibcPrograms = libc pthread libc-signals libc-fs libc-ipc
 	libc-unix libc-wait libc-passcred libc-pshared libc-xattr libc-link
 	libc-madvise libc-memgrow libc-dualstack libc-pidfd libc-procfs
-	libc-caps libc-chromens libc-vdso libc-robust ;
+	libc-caps libc-chromens libc-vdso libc-robust libc-futex-waitv ;
 local i386LibcTests = <renguin-linux>renguin-i386-libc-tests.tar.gz ;
 MakeLocate $(i386LibcTests) : $(outputDir) ;
 local i386LibcInputs = <renguin-root>build-i386-libc-tests.sh

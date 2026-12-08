@@ -46,6 +46,7 @@ libc-mountns||0|unshare\nbind\nrdonly\nroutes\nhaiku\nrace\nlocked\nmountinfo\nf
 libc-mountns2||0|tmpfs\nproc\ndevpts\nmqueue\npivot\npivotlocked\nchroot\nrevealing\nbwrap\nbwrapreal\nbwrapsys\nopath\nbindlock\npredesc\nnoexec\nmove\ntmpfsmeta\npivotsibling\nproclinkscope\nnoexecrace\nfdrace\nreadrace\nok
 libc-ns||0|pid_unshare\npid_isolation\npid_init\npid_zap\npid_proc\npid_tid\npid_setns\npid_clone\npid_errors\nfix_threads\nfix_sigign\nfix_sigqueue\nfix_timer\nfix_ids\nnative_signal\nthread_storm\nkill_all\nuts\nipc\nnet\ncgroup\nnet_unbound\nnet_race\nabstract\nipc_checks\nipc_teardown\nconnect_race\nnet_loopback\nnet_bwrap\ndepth 32 ENOSPC\nok
 libc-robust||0|thread\nnotrecoverable\nfork_shared\nwaiter\nraw\npending\nget\nok
+libc-futex-waitv||0|wake\neagain\ntimeout\nmax\neinval\nefault\nshared\nok
 libc-pidfd||0|open\npoll\nwaitid\nsignal\nsiginfo\ngetfd\nclone\nerrors\nzombie\nclone_exit\nok
 libc-scratch||0|link_race\nstat_race\nchroot_race\nkwrite_race\nwindow\narea\nmemory\nok
 libc-ia32||0|compat\nint80_exit fault\nint80_write fault\nint80_mkdir fault\nint80_haiku_exit fault\nint80_32 fault\nint80_persona fault\nint80_32_persona fault\nsysenter_64 fault\nsysenter_32 fault\nsyscall32_exit fault\nsyscall32_write fault\nsyscall32_mkdir fault\nsyscall32_haiku_exit fault\nhandler32\nsigreturn_cs\nno_side_effects\nok
@@ -92,3 +93,4 @@ i386.libc-vdso||0|auxv\nsysinfo\nmonotonic\nrealtime\ngetcpu\nok
 libc-sysfs||0|tree\ncpu\nnet\ninput\nlinks\nuevent\nudevfmt\nkcred\nremove\nreadonly\ninject\nnlcap\nnetns\nnlreuse\nchase\nok
 libc-ptrace||0|traceme\npeekpoke\nregs\nfpregs\nsinglestep\nsyscall\nevents\nvfork\nseize\nattach\nkill\nsiginfo\nexitkill\nnonparent\nprocess_vm\nprocmem\nseccomp\nperm\ndumpable\nmemexec\nmemexec_native\nforkpoke\nexitkill_many\nexitkill_stopped\nfilters\nuid\nsetuid\nmemexec_suid\ntraceme_suid\ndumpdrop\nunreadable unchecked (a --x program does not run here)\npidns\nscratch\nok
 i386.libc-robust||0|thread\nnotrecoverable\nfork_shared\nwaiter\nraw\npending\nget\nok
+i386.libc-futex-waitv||0|wake\neagain\ntimeout\nmax\neinval\nefault\nshared\nok
