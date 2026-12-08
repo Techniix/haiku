@@ -21,6 +21,7 @@
 #include "XWayland.h"
 
 extern "C" void RengaXwmShowPendingPopups();
+extern "C" void renga_xwm_dispatch_queued(void);
 
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
@@ -322,6 +323,10 @@ ServerHandler::DispatchEvents()
 	}
 	struct wl_event_loop* loop = wl_display_get_event_loop(sDisplay);
 	wl_event_loop_dispatch(loop, 0);
+	// fix/xwm-stall: X events that a synchronous reply of the window
+	// manager read into xcb's queue during this dispatch (no descriptor
+	// would wake the poll thread for them)
+	renga_xwm_dispatch_queued();
 	wl_display_flush_clients(sDisplay);
 	release_sem(sDispatchDone);
 }
