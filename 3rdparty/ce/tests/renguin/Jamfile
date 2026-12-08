@@ -321,11 +321,22 @@ BuildRenguinLinuxRoot $(linuxRoot) : $(rootInputs) <build>wayland_scanner ;
 # download, 32 MB more extracted, of which PR 5's separate i386 root had
 # 12 MB) with the debian/i386/ test programs in /opt/renguin-tests/i386;
 # the dev-i386 layer (11 MB) only builds them.
+# batch 18 (R16 PR 4): with RENGUIN_WINE=1 (ce-test.py --wine), renga-*
+# images only, the optional Wine layers too (Debian's wine64 and
+# wine32:i386; 310 MiB to download, 789 MiB more extracted; see the
+# script); not in Renga's images.
 local debianLayers = base base-i386 ;
 local debianRoot = <renguin-linux>renguin-debian-multiarch-root.tar.gz ;
 if $(HAIKU_RENGA_IMAGE) {
 	debianLayers = base gl debug base-i386 ;
 	debianRoot = <renguin-linux>renguin-debian-gl-debug-multiarch-root.tar.gz ;
+	if $(RENGUIN_WINE) = 1 {
+		debianLayers = base gl debug wine base-i386 wine-i386 ;
+		debianRoot
+			= <renguin-linux>renguin-debian-gl-debug-wine-multiarch-root.tar.gz ;
+	}
+} else if $(RENGUIN_WINE) = 1 {
+	Exit "RENGUIN_WINE=1 (ce-test.py --wine) needs a renga-* profile" ;
 }
 MakeLocate $(debianRoot) : $(outputDir) ;
 local debianInputs = <renguin-root>build-debian-root.sh

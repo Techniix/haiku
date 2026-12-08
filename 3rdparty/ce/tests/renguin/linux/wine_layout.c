@@ -33,6 +33,8 @@
  *  topdown     each later unhinted mapping lies below the one before
  *  hint        a hint inside a reservation is not honoured there: the
  *              mapping goes above 0x82000000; a free hint is honoured
+ *  replace     MAP_FIXED over a range that wholly contains a mapping
+ *              replaces it
  *  thread      a new thread's stack (glibc's mmap()) lies above 0x82000000
  */
 
@@ -142,6 +144,25 @@ main(int argc __attribute__((unused)), char** argv)
 			reserved = 0;
 		}
 	}
+	if (!reserved) {
+		// which part cannot be had: the first 1 MiB piece that fails
+		for (size_t i = 0; i < sizeof(kRanges) / sizeof(kRanges[0]); i++) {
+			for (unsigned long piece = kRanges[i].start;
+					piece < kRanges[i].end; piece += 0x100000) {
+				unsigned long size = kRanges[i].end - piece < 0x100000
+					? kRanges[i].end - piece : 0x100000;
+				void* got = mmap((void*)piece, size, PROT_NONE, MAP_FIXED
+					| MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+				if (got != (void*)piece) {
+					size_t length = strlen(detail);
+					snprintf(detail + length, sizeof(detail) - length,
+						"; first failing MiB %#lx (%s)", piece,
+						strerror(errno));
+					break;
+				}
+			}
+		}
+	}
 	check("reserve", reserved, detail);
 
 	// mmap_above and topdown
@@ -192,6 +213,20 @@ main(int argc __attribute__((unused)), char** argv)
 		"%p", inReserved, freeHint);
 	check("hint", above(inReserved, 65536) && freeHint == (void*)0x90000000,
 		detail);
+
+	// replace: MAP_FIXED over a range that wholly contains a mapping (the
+	// preloader's reservation over an early mapping; on the old layout
+	// this failed with EINVAL)
+	void* inner = mmap(NULL, 65536, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	void* outerWanted = inner != MAP_FAILED
+		? (void*)(((unsigned long)inner & ~0xfffffUL) - 0x100000) : NULL;
+	void* outer = inner != MAP_FAILED ? mmap(outerWanted, 0x300000, PROT_NONE,
+		MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)
+		: MAP_FAILED;
+	snprintf(detail, sizeof(detail), "inner %p, outer %p at %p (%s)", inner,
+		outerWanted, outer, outer == MAP_FAILED ? strerror(errno) : "ok");
+	check("replace", outer == outerWanted && outer != NULL, detail);
 
 	// thread
 	unsigned long stack = 0;
