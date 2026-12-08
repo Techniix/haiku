@@ -1149,6 +1149,36 @@ _user_recvfrom(int socket, void *data, size_t length, int flags,
 }
 
 
+/*!	Renga (fix/unix-creds-boundary): closes the descriptors that a receive
+	installed (SCM_RIGHTS in the kernel's copy of the control data) when
+	they cannot be handed to the caller: the copy to userland failed.
+*/
+static void
+close_received_descriptors(void* control, socklen_t length)
+{
+	msghdr message = {};
+	message.msg_control = control;
+	message.msg_controllen = length;
+	io_context* context = get_current_io_context(false);
+	for (cmsghdr* header = CMSG_FIRSTHDR(&message); header != NULL;
+			header = CMSG_NXTHDR(&message, header)) {
+		if (header->cmsg_len < CMSG_LEN(0)
+			|| header->cmsg_len > (size_t)length
+				- ((uint8*)header - (uint8*)control)) {
+			break;
+		}
+		if (header->cmsg_level != SOL_SOCKET
+			|| header->cmsg_type != SCM_RIGHTS) {
+			continue;
+		}
+		int count = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+		int* fds = (int*)CMSG_DATA(header);
+		for (int i = 0; i < count; i++)
+			close_fd_index(context, fds[i]);
+	}
+}
+
+
 ssize_t
 _user_recvmsg(int socket, struct msghdr *userMessage, int flags)
 {
@@ -1199,6 +1229,10 @@ _user_recvmsg(int socket, struct msghdr *userMessage, int flags)
 		|| (userAncillary != NULL && user_memcpy(userAncillary, ancillary,
 				message.msg_controllen) != B_OK)
 		|| user_memcpy(userMessage, &message, sizeof(msghdr)) != B_OK) {
+		// Renga (fix/unix-creds-boundary): the caller never learns the
+		// numbers of descriptors received, so they must not stay open
+		if (ancillary != NULL)
+			close_received_descriptors(ancillary, message.msg_controllen);
 		return B_BAD_ADDRESS;
 	}
 

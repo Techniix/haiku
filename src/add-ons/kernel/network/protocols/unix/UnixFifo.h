@@ -94,7 +94,7 @@ private:
 
 	typedef DoublyLinkedList<AncillaryDataEntry> AncillaryDataList;
 
-			size_t				_DescriptorBoundary() const;
+			size_t				_ReadBoundary(size_t readable) const;
 
 	struct DatagramEntry : DoublyLinkedListLinkImpl<DatagramEntry> {
 		DatagramEntry() : size(0), ancillaryData(NULL) {}

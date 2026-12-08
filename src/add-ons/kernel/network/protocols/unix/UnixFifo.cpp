@@ -12,6 +12,8 @@
 #include <net_stack.h>
 #include <util/ring_buffer.h>
 
+#include <unix_credentials.h>
+
 #include "unix.h"
 
 
@@ -199,26 +201,74 @@ UnixBufferQueue::HasMessage() const
 }
 
 
-/*!	Renga (fix/unix-scm-rights-boundary): the number of bytes a stream read
-	may take before it would reach the first byte of a later write that
-	carries descriptors (SIZE_MAX if there is none). Ancillary data that
-	starts at the first byte to be read belongs to this read. Before, one
-	read merged the descriptors of several writes, so a reader with room for
-	fewer (libwayland: 28) lost the rest and its data and descriptors went
-	out of step (Xwayland died with "file descriptor expected"). Linux also
-	ends a read after a message that carries descriptors.
+/*!	Renga (fix/unix-creds-boundary): the sender's credentials in
+	\a container (SCM_CREDENTIALS_PRIVATE, unix_credentials.h), if any
+*/
+static bool
+find_credentials(ancillary_data_container* container, ucred& _credentials)
+{
+	ancillary_data_header header;
+	void* data = NULL;
+	while ((data = gStackModule->next_ancillary_data(container, data,
+			&header)) != NULL) {
+		if (header.level == SOL_SOCKET
+			&& header.type == SCM_CREDENTIALS_PRIVATE
+			&& header.len == sizeof(ucred)) {
+			memcpy(&_credentials, data, sizeof(ucred));
+			return true;
+		}
+	}
+	return false;
+}
+
+
+/*!	The number of bytes a stream read may take from the queue, at most
+	\a readable. Ancillary data that starts at the first byte to be read
+	belongs to this read. The read ends before the first byte of a later
+	write
+	- that carries descriptors (fix/unix-scm-rights-boundary): one read
+	  merged the descriptors of several writes, so a reader with room for
+	  fewer (libwayland: 28) lost the rest and its data and descriptors went
+	  out of step (Xwayland died with "file descriptor expected");
+	- or whose credentials differ from those of the read's first write
+	  (fix/unix-creds-boundary): a read joined the writes of different
+	  senders and returned the first one's credentials for all of them.
+	  Data left over from a write that an earlier read began has no
+	  credentials of its own any more, so it differs from any.
+	Linux also ends a read after a message with descriptors, and never
+	joins messages with different credentials.
 */
 size_t
-UnixBufferQueue::_DescriptorBoundary() const
+UnixBufferQueue::_ReadBoundary(size_t readable) const
 {
 	size_t position = 0;
+	bool firstHasCredentials = false;
+	ucred firstCredentials = {};
 	for (AncillaryDataList::ConstIterator it = fAncillaryData.GetIterator();
 			AncillaryDataEntry* entry = it.Next();) {
 		position += entry->offset;
-		if (position > 0 && carries_descriptors(entry->data))
+		if (position >= readable)
+			break;
+
+		ucred credentials;
+		bool hasCredentials = find_credentials(entry->data, credentials);
+		if (position == 0) {
+			// the read's first write
+			firstHasCredentials = hasCredentials;
+			if (hasCredentials)
+				firstCredentials = credentials;
+			continue;
+		}
+		if (carries_descriptors(entry->data))
 			return position;
+		if (hasCredentials && (!firstHasCredentials
+				|| credentials.pid != firstCredentials.pid
+				|| credentials.uid != firstCredentials.uid
+				|| credentials.gid != firstCredentials.gid)) {
+			return position;
+		}
 	}
-	return SIZE_MAX;
+	return readable;
 }
 
 
@@ -244,9 +294,7 @@ UnixBufferQueue::Read(UnixRequest& request)
 		else
 			readable = datagramEntry->size;
 	} else {
-		size_t boundary = _DescriptorBoundary();
-		if (readable > boundary)
-			readable = boundary;
+		readable = _ReadBoundary(readable);
 	}
 
 	while (readable > 0 && request.GetCurrentChunk(data, size)) {
