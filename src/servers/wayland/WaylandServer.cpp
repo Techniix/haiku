@@ -154,6 +154,18 @@ void Application::MessageReceived(BMessage *msg)
 		msg->SendReply(&reply);
 		return;
 	}
+	case 'RgXr': {
+		// Renga harness (wayland_test xwayland_map_after_start,
+		// fix/xwm-stall): forget Xwayland's counted starts (3 a minute)
+		bool reset = access("/boot/system/non-packaged/data/ce-harness",
+			F_OK) == 0;
+		if (reset)
+			XWaylandResetStartLimit();
+		BMessage reply(B_REPLY);
+		reply.AddBool("reset", reset);
+		msg->SendReply(&reply);
+		return;
+	}
 	case 'RgTa':
 	case 'RgTr':
 	case 'RgTq': {
