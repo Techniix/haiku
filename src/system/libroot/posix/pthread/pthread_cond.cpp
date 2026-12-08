@@ -77,15 +77,29 @@ cond_wait(pthread_cond_t* cond, pthread_mutex_t* mutex, uint32 flags,
 	// make sure the user mutex we use for blocking is locked
 	atomic_test_and_set((int32*)&cond->lock, B_USER_MUTEX_LOCKED, 0);
 
-	// atomically unlock the mutex and start waiting on the user mutex
-	mutex->owner = -1;
-	mutex->owner_count = 0;
-
 	if ((cond->flags & COND_FLAG_SHARED) != 0)
 		flags |= B_USER_MUTEX_SHARED;
-	status_t status = _kern_mutex_switch_lock((int32*)&mutex->lock,
-		((mutex->flags & MUTEX_FLAG_SHARED) ? B_USER_MUTEX_SHARED : 0),
-		(int32*)&cond->lock, "pthread condition", flags, timeout);
+
+	status_t status;
+	if ((mutex->flags & MUTEX_FLAG_ROBUST) != 0) {
+		// Renga (R16 PR 3): a robust mutex's lock word is a futex, which
+		// _kern_mutex_switch_lock() does not know: unlock it, then wait on
+		// the condition's lock. A signal in between has already unlocked
+		// that (cond_signal()), so the wait returns at once: no wake-up is
+		// lost.
+		mutex->owner_count = 1;
+		pthread_mutex_unlock(mutex);
+		status = _kern_mutex_lock((int32*)&cond->lock, "pthread condition",
+			flags, timeout);
+	} else {
+		// atomically unlock the mutex and start waiting on the user mutex
+		mutex->owner = -1;
+		mutex->owner_count = 0;
+
+		status = _kern_mutex_switch_lock((int32*)&mutex->lock,
+			((mutex->flags & MUTEX_FLAG_SHARED) ? B_USER_MUTEX_SHARED : 0),
+			(int32*)&cond->lock, "pthread condition", flags, timeout);
+	}
 
 	if (status == B_INTERRUPTED) {
 		// EINTR is not an allowed return value. We either have to restart
@@ -93,7 +107,12 @@ cond_wait(pthread_cond_t* cond, pthread_mutex_t* mutex, uint32 flags,
 		status = 0;
 	}
 
-	pthread_mutex_lock(mutex);
+	int lockStatus = pthread_mutex_lock(mutex);
+	if (lockStatus == EOWNERDEAD || lockStatus == ENOTRECOVERABLE) {
+		// a robust mutex's owner died meanwhile (POSIX lets the wait
+		// report it)
+		status = lockStatus;
+	}
 
 	cond->waiter_count--;
 

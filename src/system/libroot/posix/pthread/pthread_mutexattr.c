@@ -24,6 +24,7 @@ pthread_mutexattr_init(pthread_mutexattr_t *_mutexAttr)
 
 	attr->type = PTHREAD_MUTEX_DEFAULT;
 	attr->process_shared = false;
+	attr->robust = false;
 
 	*_mutexAttr = attr;
 	return B_OK;
@@ -168,5 +169,40 @@ pthread_mutexattr_setprotocol(pthread_mutexattr_t *_mutexAttr, int protocol)
 	if (protocol != PTHREAD_PRIO_NONE)
 		return ENOTSUP;
 	// not implemented
+	return B_OK;
+}
+
+
+/* Robust mutexes (Renga, R16 PR 3; POSIX.1-2008) */
+
+
+int
+pthread_mutexattr_getrobust(const pthread_mutexattr_t *_mutexAttr,
+	int *_robust)
+{
+	pthread_mutexattr *attr;
+
+	if (_mutexAttr == NULL || (attr = *_mutexAttr) == NULL
+		|| _robust == NULL) {
+		return B_BAD_VALUE;
+	}
+
+	*_robust = attr->robust ? PTHREAD_MUTEX_ROBUST : PTHREAD_MUTEX_STALLED;
+	return B_OK;
+}
+
+
+int
+pthread_mutexattr_setrobust(pthread_mutexattr_t *_mutexAttr, int robust)
+{
+	pthread_mutexattr *attr;
+
+	if (_mutexAttr == NULL || (attr = *_mutexAttr) == NULL
+		|| (robust != PTHREAD_MUTEX_STALLED
+			&& robust != PTHREAD_MUTEX_ROBUST)) {
+		return B_BAD_VALUE;
+	}
+
+	attr->robust = robust == PTHREAD_MUTEX_ROBUST;
 	return B_OK;
 }

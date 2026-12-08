@@ -21,6 +21,9 @@
 
 // _pthread_mutex::flags values
 #define MUTEX_FLAG_SHARED	0x80000000
+#define MUTEX_FLAG_ROBUST	0x40000000
+	// Renga (R16 PR 3): a robust mutex; its lock word holds the owner's
+	// thread ID, FUTEX_WAITERS and FUTEX_OWNER_DIED (pthread_mutex.cpp)
 
 
 struct thread_creation_attributes;
@@ -38,6 +41,7 @@ typedef struct _pthread_condattr {
 typedef struct _pthread_mutexattr {
 	int32		type;
 	bool		process_shared;
+	bool		robust;			// Renga (R16 PR 3)
 } pthread_mutexattr;
 
 typedef struct _pthread_barrierattr {
@@ -89,6 +93,7 @@ extern "C" {
 
 void __pthread_key_call_destructors(pthread_thread *thread);
 void __pthread_destroy_thread(void);
+void __pthread_robust_thread_exit(void);
 void __cxa_thread_call_dtors(void);
 pthread_thread *__allocate_pthread(void* (*entry)(void*), void *data);
 void __init_pthread(pthread_thread* thread, void* (*entry)(void*), void* data);
