@@ -57,6 +57,14 @@
 # lib:libcheck (a test library of its build), and the image's dependency
 # resolution refuses it without. libxcb_devel only provides the headers and
 # link libraries of the build feature.
+# Xwayland (batch 18, R12b follow-up): RengaPorts' xwayland 24.1.15 (pinned
+# in ../RengaPorts) requires xkeyboard_config, lib:libmd, lib:libpixman_1
+# and lib:libXfont2, which upstream's list does not have: xkeyboard_config
+# 2.41, libmd 1.1.0, pixman 0.46.4 and libxfont2 2.0.5 (with libfontenc
+# 1.1.4, which libxfont2 requires) come from here, the builds Xwayland was
+# built against. The renga-* images add them by name next to xwayland
+# (3rdparty/ce/Jamfile); libxfont2's other requires (freetype, zlib) are
+# in every image, and libxau and libxcb are pinned above for the compositor.
 CurrentLayoutPackageRepository HaikuPortsCurrent
 	: x86_64
 	: https://eu.hpkg.haiku-os.org/haikuports/master
@@ -75,8 +83,12 @@ CurrentLayoutPackageRepository HaikuPortsCurrent
 		94264ecb38af2403a4ad5db31f84ae98ee92e669cc564bfbe6fd49f4204b2e8f
 	lcms-2.20-1
 		4cc361369847326fac644bfe75b6295eea6d088a31262b8f066d8059a0e46573
+	libfontenc-1.1.4-2
+		bd22fb811221365cfbdb8ddd44d3450b448dbfa8a829766bd2a08492dc11d183
 	libiconv-1.19.1-1
 		fa6d2579698403dd28d334df4665b490a0e1af63239cb0e499ac82b7eb789b4c
+	libmd-1.1.0-1
+		f99decf3dad46f0660e3408b715e7b86a0c6719e4b11e298eb82c9f5bd35ea90
 	libpng16-1.6.59-1
 		d10954a9df23e1f1ef1e613feaeade32d8ffe3c9af6ff8e5ac9bd64902125dfa
 	libpng16_devel-1.6.59-1
@@ -89,16 +101,22 @@ CurrentLayoutPackageRepository HaikuPortsCurrent
 		fd866c4b0a115381200244e6e2474c38f16e6afae11648dfa87ac8ffebb1d95c
 	libxdmcp-1.1.4-1
 		16d7dc391ef0b04ce3883fb544db1eebdfbe554ee295c83028d94622722b6b5d
+	libxfont2-2.0.5-2
+		8913802ac6cce36997fccecc6b5c7e3a89d1e761672ae292f549eb3100678aab
 	llvm21_libs-21.1.8-4
 		da1f92f62cae3741c8b811ba27139b613433135338e866f76a9fab75301bfeb0
 	mpfr-4.2.2-1
 		0b060915bccdf9b4e1d5c549640a77184e6a210c3a56c19aabd98bb683cc51a2
 	openjpeg-2.5.4-1
 		ff96df5c37fd60b288411dfa7af4dcee79e205d9f5df5bca53a75967bfcce6ae
+	pixman-0.46.4-1
+		8f5592416c0b79c2ba65873c0428fb8a920bf26521d17e07a646c83221460db6
 	sqlite-3.53.4.0-1
 		190dab2d922573dcb426845ddf52ebe774956c54fc465948b0ab3e25629875c4
 	vulkan_loader-1.4.367-1
 		99cf3507de32353752a2afad5b8a4cc23319eac028c7ee39867baeb7d4233df1
+	xkeyboard_config-2.41-1
+		6206bf0c08840873d9912bcb74cc16bf5811527c992349f8b30cd5cf3e495f05
 	xz_utils-5.8.4-1
 		89218f740277bb8334b5baecd93b861eeab29430818d7ec25b6f22b1b5f3649a
 	;
