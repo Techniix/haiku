@@ -12,5 +12,6 @@ struct wl_display;
 // See XWayland.cpp.
 void XWaylandInit(struct wl_display* display, const char* runtimeDir);
 void XWaylandExited(int status);
+void XWaylandResetStartLimit();
 	// on the looper thread, from ServerHandler (xwaylandExitedMsg)
 void XWaylandShutdown();

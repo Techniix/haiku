@@ -48,6 +48,10 @@ bool renga_xwm_start(int wmFd);
 //! Xwayland ended
 void renga_xwm_stop(void);
 
+/*!	fix/xwm-stall: handles X events that synchronous replies read into
+	xcb's queue; on the Wayland looper, after each dispatch */
+void renga_xwm_dispatch_queued(void);
+
 //! A wl_surface of Xwayland's client was made; returns its stand-in
 struct wlr_surface* renga_xwm_surface_created(void* haikuSurface,
 	struct wl_resource* resource);
