@@ -27,6 +27,14 @@
 # build feature (the Media Kit plug-in). Its newer libiconv, xz_utils and
 # openjpeg are pinned in ../HaikuPortsCurrent.
 #
+# xwayland 24.1.15-100 (batch 18, R12b follow-up; RengaPorts #9): Xwayland
+# for X11 programs on the Wayland compositor, built in the Renga build VM
+# from RengaPorts main f9af158 (/Ports/build.sh) and published with
+# tools/update-repo.sh. Its requires that upstream's list lacks
+# (xkeyboard_config, libmd, pixman, libxfont2, libfontenc) are pinned in
+# ../HaikuPortsCurrent; the renga-* images add them by name
+# (3rdparty/ce/Jamfile).
+#
 # The raw.githubusercontent.com address serves the branch as committed;
 # GitHub Pages (the repository's baseurl for pkgman) can lag behind a push.
 CurrentLayoutPackageRepository RengaPorts
@@ -51,4 +59,6 @@ CurrentLayoutPackageRepository RengaPorts
 		67bb81589c610c6dd6827d8307af13bad345e8021bd51e91eedd556d3e712bc5
 	ffmpeg6_devel-6.1.6-101
 		9366da42b7a9315db9bf0c6f900ce53e800d260cfb1996aa450faf2fc53f9095
+	xwayland-24.1.15-100
+		8c60601f3544b31ac537f49aeabd576abeff6aa7f2497721079baac5f8219232
 	;

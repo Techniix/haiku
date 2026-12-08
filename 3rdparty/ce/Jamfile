@@ -249,6 +249,18 @@ if $(HAIKU_RENGA_IMAGE) {
 	# (libpng16 is added to every regular image by the top Jamfile.)
 	AddHaikuImageSystemPackages sqlite lcms ;
 
+	# Xwayland (batch 18, R12b follow-up): X11 programs on the Wayland
+	# compositor, on by default since R12b. RengaPorts' xwayland is pinned
+	# in build/jam/repositories/RengaPorts; what it requires and upstream's
+	# list lacks is pinned in build/jam/repositories/HaikuPortsCurrent and
+	# added by name here (the image's dependency resolution only sees
+	# upstream's list). renga_wayland, libxau and libxcb are already in
+	# every image.
+	if [ IsPackageAvailable xwayland ] {
+		AddHaikuImageSystemPackages xwayland xkeyboard_config libmd pixman
+			libxfont2 libfontenc ;
+	}
+
 	# Development files, active (maintainer, 2026-11-13: early users are
 	# porters): haiku_devel built from this tree, with every Renga header
 	# and library, and the compiler (from HaikuPorts, in the profile). The
