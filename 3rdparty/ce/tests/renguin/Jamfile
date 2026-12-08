@@ -183,6 +183,10 @@ programs += [ RenguinLinuxProgram libc-pidfd : libc-pidfd.c : libc
 # i386 below
 programs += [ RenguinLinuxProgram libc-robust : libc-robust.c : libc
 	: -static -pthread ] ;
+# batch 18 (R16 PR 3): the Linux side of the native futex_test's
+# linux_waits and linux_wakes (posix_compat/futex_test.cpp runs it)
+programs += [ RenguinLinuxProgram libc-futex-native : libc-futex-native.c
+	: libc : -static ] ;
 # batch 17 (PR C): Renguin's scratch space is the kernel's only: racing
 # threads cannot change a checked path or name before the kernel reads it
 # (docs/design/renguin-security-model.md section 6.4).
