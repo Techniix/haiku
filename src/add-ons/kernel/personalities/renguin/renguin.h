@@ -397,6 +397,8 @@ struct renguin_thread {
 	addr_t		clear_child_tid;	// set_tid_address()/CLONE_CHILD_CLEARTID:
 									// zeroed and futex-woken on thread exit
 	addr_t		robust_list;		// set_robust_list() head, or 0
+	bool		robust_list32;		// R16: an i386 head (12 bytes, 32-bit
+									// pointers), set by i386 call 311
 	struct renguin_fork_request* fork_request;
 		// what clone() asked of _user_fork(), for renguin_team_forked()
 	bool		starting;			// created by clone(CLONE_THREAD), has not
@@ -540,6 +542,7 @@ void		renguin_thread_exit(status_t status);
 	// the calling thread ends on its way back to userland
 int64		renguin_sys_set_tid_address(uint64 tidptr);
 int64		renguin_sys_set_robust_list(uint64 head, uint64 length);
+void		renguin_exit_group_robust_lists();
 int64		renguin_sys_get_robust_list(int64 tid, uint64 head, uint64 length);
 int64		renguin_sys_clone3(uint64 args, uint64 size);
 int64		renguin_sys_sched_getaffinity(int64 pid, uint64 size, uint64 mask);
