@@ -17,8 +17,12 @@
 	with the sending team's id and effective user and group ids, filled in by
 	the unix module at send time: the values cannot be forged. Messages sent
 	before the option was set carry none. A stream read returns at most one
-	such control message (the first of the data it returns). Accepted
-	sockets inherit the option from the listening socket.
+	such control message, and never joins writes with different
+	credentials (fix/unix-creds-boundary, as Linux): the credentials belong
+	to all of the data it returns. Data left over from a write that an
+	earlier read began comes without credentials, and is not joined with
+	a later write that has them. Accepted sockets inherit the option from
+	the listening socket.
 */
 
 #define SO_PASSCRED_PRIVATE		0x40001000
