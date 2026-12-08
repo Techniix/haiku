@@ -20,6 +20,8 @@ updates this file in the same commit.
 | `timerfd_create()` / `_settime()` / `_gettime()` | `<sys/timerfd.h>` | `-lgnu` | Missing | Available |
 | Process descriptors: `pidfd_open()`, `pidfd_send_signal()`, `pidfd_getfd()`, `pidfd_getpid()`, `waitid(P_PIDFD)`; pidfds in `poll()`/`select()`/epoll | `<sys/pidfd.h>`, `<sys/wait.h>` | libroot (nothing extra) | Missing | Available (see "Process descriptors (pidfd)") |
 | `process_vm_readv()`, `process_vm_writev()` | `<sys/uio.h>` | libroot (nothing extra) | Missing | Available (see "Another process's memory (process_vm_readv)") |
+| `futex()` with Linux's shape (`FUTEX_WAIT`, `WAKE`, `REQUEUE`, `CMP_REQUEUE`, `WAIT_BITSET`, `WAKE_BITSET`, `FUTEX_PRIVATE_FLAG`) | `<sys/futex.h>` | libroot (nothing extra) | Missing | Available (see "futex()") |
+| Robust mutexes: `pthread_mutexattr_setrobust()`/`getrobust()`, `pthread_mutex_consistent()`, `EOWNERDEAD`, `ENOTRECOVERABLE` | `<pthread.h>` | libroot (nothing extra) | Missing | Available (see "Robust mutexes") |
 | `memfd_create()`, file sealing (`F_ADD_SEALS`, `F_GET_SEALS`) | `<sys/mman.h>`, `<fcntl.h>` | `-lgnu` | Missing | Available |
 | `open("/proc/self/fd/N")` / `open("/dev/fd/N")` (new open file description), `/proc/self/maps`, `/proc/sys/fs/inotify/max_user_watches` | (paths) | (nothing extra) | Missing (no `/proc`) | Available (`open()` only; see "A small /proc") |
 | POSIX message queues (`mq_*`) | `<mqueue.h>` | libroot (nothing extra) | Missing | Available |
@@ -550,6 +552,59 @@ object serves Linux programs in Renguin.
 Since: batch 17 (R4, roadmap `F-69`). Tests:
 `3rdparty/ce/tests/posix_compat/pidfd_test.cpp`; Linux programs:
 `3rdparty/ce/tests/renguin/linux/libc-pidfd.c`.
+
+### futex()
+
+A fast user-space lock primitive with Linux's shape and semantics
+(`futex(2)`), for ports written against Linux: Mesa, Wine and others wait on
+32-bit words with it. OpenBSD's `futex()` is a subset of the same call; a
+port written for it works unchanged. The kernel's futexes are shared with
+Linux programs in Renguin: a native and a Linux process can wait for and wake
+each other on one word in shared memory.
+
+- `futex(uaddr, op, val, timeout, uaddr2, val3)` returns what Linux's call
+  returns (the number woken, or woken and moved; 0 for a wait that was woken)
+  or -1 with `errno`.
+- `FUTEX_WAIT` (relative timeout), `FUTEX_WAIT_BITSET` (absolute, on
+  `CLOCK_MONOTONIC`, or `CLOCK_REALTIME` with `FUTEX_CLOCK_REALTIME`),
+  `FUTEX_WAKE`, `FUTEX_WAKE_BITSET`, `FUTEX_REQUEUE` and `FUTEX_CMP_REQUEUE`
+  (the number to move goes in `timeout`, as in Linux), each also with
+  `FUTEX_PRIVATE_FLAG`.
+- Private futexes are keyed by the process and the address; shared ones in
+  shared memory (`MAP_SHARED` mappings, files, `clone_area()`d and System V
+  memory) by the memory and the offset, so they work across `fork()` and
+  between processes.
+- Errors as Linux's: `EAGAIN` (the word changed), `ETIMEDOUT`, `EINTR`,
+  `EINVAL` (misaligned, bitset 0, bad timeout), `EFAULT`.
+- Not offered: `FUTEX_WAKE_OP`, the PI operations and `futex_waitv()` for
+  native programs (`ENOSYS`); a Linux-style `syscall(SYS_futex)` comes with
+  `<sys/syscall.h>` (batch 19). Declared unless strict POSIX is asked for.
+
+Since: batch 18 (R16 PR 3, roadmap `F-27`). Tests:
+`3rdparty/ce/tests/posix_compat/futex_test.cpp`.
+
+### Robust mutexes
+
+POSIX.1-2008 robust mutexes: when the owner of a mutex with
+`PTHREAD_MUTEX_ROBUST` dies holding it, the next locker gets `EOWNERDEAD`
+and owns it; `pthread_mutex_consistent()` makes it usable again, and
+unlocking it without that makes it `ENOTRECOVERABLE`. Process-shared robust
+mutexes in shared memory survive the death of the owning process (by
+`exit()`, a crash or `SIGKILL`).
+
+- `pthread_mutexattr_setrobust()`/`getrobust()` with `PTHREAD_MUTEX_STALLED`
+  (the default) or `PTHREAD_MUTEX_ROBUST`; all mutex types and
+  `PTHREAD_PROCESS_SHARED` combine with it; condition variables work with
+  it (a wait may return `EOWNERDEAD`).
+- The owner may die by returning from its thread, `pthread_exit()`,
+  `kill_thread()`, a fatal signal or its team's exit; the kernel releases
+  its robust mutexes in every case.
+- A thread holds at most 64 robust mutexes at once; one more is `EAGAIN`.
+- Mutexes without the attribute are unchanged (Haiku's protocol;
+  `struct _pthread_mutex` keeps its size and layout).
+
+Since: batch 18 (R16 PR 3, roadmap `F-27`); the lock protocol is adapted from
+musl. Tests: `3rdparty/ce/tests/posix_compat/robust_mutex_test.cpp`.
 
 ### Another process's memory (process_vm_readv)
 
