@@ -700,75 +700,33 @@ exit_robust_list(addr_t head, int32 tid, team_id team)
 }
 
 
-/*!	R16 PR 1: exit_group() releases the robust futexes of every thread of
-	the team, as Linux does when each of them exits (mm_release()); before
-	this only exit() of a single thread did, so a process that ended with
-	_exit() or exit() while holding a process-shared robust mutex left it
-	locked for good. Runs in the calling thread, before the team is ended:
-	the team's memory is the caller's. The other threads still run until
-	_user_exit_team() stops them (Linux stops them first); a lock taken or
-	given up in that window is not seen, which only matters for a program
-	that races its own exit_group(). A team ended by a fatal signal does
-	not come through here: that needs a thread-exit hook in the kernel
-	(R16 PR 3).
+/*!	R16 PR 3: the kernel's thread_exiting hook (foreign_personality.h),
+	called by thread_exit() in every dying thread of a Linux team, in the
+	thread itself and while the team's memory is still there: each thread
+	releases its own robust futexes, whether it ends with exit(), with
+	exit_group() (Linux's order: the other threads are stopped and each
+	releases its own list as it dies, so no thread walks a list another
+	thread still changes), or by a fatal signal such as SIGKILL. exit()
+	already released the list (renguin_thread_exit() frees the thread's
+	data), so then there is nothing left to do here.
 */
 void
-renguin_exit_group_robust_lists()
+renguin_thread_exiting(Thread* thread)
 {
-	Thread* current = thread_get_current_thread();
-	renguin_team* teamData = (renguin_team*)current->team->personality_data;
-	if (teamData == NULL)
+	renguin_thread* data = (renguin_thread*)thread->personality_data;
+	if (thread != thread_get_current_thread() || data == NULL
+		|| data->robust_list == 0) {
 		return;
+	}
 
-	struct robust_entry {
-		thread_id	id;
-		addr_t		head;
-		bool		is32;
-	};
-	int32 count = 0;
-	{
-		MutexLocker locker(teamData->lock);
-		for (renguin_thread* data = teamData->threads; data != NULL;
-				data = data->next) {
-			if (data->robust_list != 0)
-				count++;
-		}
-	}
-	if (count == 0)
-		return;
-	robust_entry* entries = (robust_entry*)malloc(count * sizeof(*entries));
-	if (entries == NULL)
-		return;
-	{
-		// threads made since the count are left out (they have not run)
-		MutexLocker locker(teamData->lock);
-		int32 filled = 0;
-		for (renguin_thread* data = teamData->threads;
-				data != NULL && filled < count; data = data->next) {
-			if (data->robust_list == 0)
-				continue;
-			entries[filled].id = data->id;
-			entries[filled].head = data->robust_list;
-			entries[filled].is32 = data->robust_list32;
-			filled++;
-		}
-		count = filled;
-	}
-	for (int32 i = 0; i < count; i++) {
-		Thread* thread = Thread::Get(entries[i].id);
-		if (thread == NULL)
-			continue;
-		int32 tid = thread->team == current->team
-			? renguin_self_tid(thread) : -1;
-		thread->ReleaseReference();
-		if (tid < 0)
-			continue;
-		if (entries[i].is32)
-			exit_robust_list32(entries[i].head, tid, current->team->id);
-		else
-			exit_robust_list(entries[i].head, tid, current->team->id);
-	}
-	free(entries);
+	addr_t head = data->robust_list;
+	data->robust_list = 0;
+	// R4: the owner TID in the futex words is the one the team's PID
+	// namespace gave the thread
+	if (data->robust_list32)
+		exit_robust_list32(head, renguin_self_tid(thread), thread->team->id);
+	else
+		exit_robust_list(head, renguin_self_tid(thread), thread->team->id);
 }
 
 
@@ -910,6 +868,10 @@ renguin_sys_get_robust_list(int64 tid, uint64 headPtr, uint64 lengthPtr)
 
 	// R16 PR 1: an i386 caller gets a compat_uptr_t and a 32-bit size_t
 	if (renguin_call_is_i386((renguin_thread*)current->personality_data)) {
+		// R16 PR 3 (#141 review): a head a 64-bit call registered above
+		// 4 GiB has no 32-bit value; it is not truncated
+		if (head > 0xffffffffULL)
+			return -LX_EFAULT;
 		uint32 head32 = (uint32)head;
 		uint32 length32 = sizeof(linux_robust_list_head32);
 		if (renguin_copy_out(headPtr, &head32, sizeof(head32)) != B_OK

@@ -171,6 +171,14 @@ typedef struct foreign_personality_module_info {
 		// change), advances the instruction pointer past the instruction
 		// and handles the call as syscall() does: true. false: the fault
 		// is delivered as before. May be NULL: always a fault.
+	void			(*thread_exiting)(Thread* thread);
+		// Renga (batch 18, R16 PR 3): called by thread_exit() in a thread
+		// of a team using this personality, in the thread itself, before
+		// anything of it is torn down and while its team's memory is still
+		// there: whether it returns, exits, is killed, or dies with its
+		// team (a fatal signal, its team's exit). For the thread's
+		// end-of-life work on user memory, such as Linux's robust futex
+		// lists. May be NULL.
 } foreign_personality_module_info;
 
 
@@ -197,6 +205,8 @@ status_t	foreign_personality_fork(Team* parent, Team* child,
 
 void		foreign_personality_thread_entering_userspace(Thread* thread,
 				bool forked);
+void		foreign_personality_thread_exiting(Thread* thread);
+	// Renga (R16 PR 3): called from thread_exit() (thread_exiting hook)
 	// called from enter_userspace() for threads with THREAD_FLAGS_FOREIGN_ABI
 
 void		foreign_personality_syscall(struct iframe* frame);
