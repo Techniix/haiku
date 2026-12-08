@@ -35,6 +35,7 @@
 #include <elf.h>
 #include <interrupts.h>
 #include <foreign_personality.h>
+#include <futex.h>
 #include <kimage.h>
 #include <kscheduler.h>
 #include <ksignal.h>
@@ -293,6 +294,8 @@ Thread::Thread(const char* name, thread_id threadID, struct cpu_ent* cpu)
 	user_stack_base(0),
 	user_local_storage(0),
 	personality_data(NULL),
+	robust_list(0),
+	robust_list_count(0),
 	kernel_errno(0),
 	user_time(0),
 	kernel_time(0),
@@ -2220,6 +2223,13 @@ thread_exit(void)
 	scheduler_set_thread_priority(thread, B_URGENT_DISPLAY_PRIORITY);
 
 	if (team != kernelTeam) {
+		// Renga (R16 PR 3): the thread's robust futexes, native ones and
+		// its personality's, are released here, in the thread itself while
+		// its team's memory is still there, however it dies (return,
+		// exit(), kill_thread(), a fatal signal, its team's end), as each
+		// thread does in Linux's exit path
+		futex_thread_exiting(thread);
+		foreign_personality_thread_exiting(thread);
 		// Delete all user timers associated with the thread.
 		ThreadLocker threadLocker(thread);
 		thread->DeleteUserTimers(false);
@@ -2618,6 +2628,11 @@ void
 thread_reset_for_exec(void)
 {
 	Thread* thread = thread_get_current_thread();
+
+	// Renga (R16 PR 3): exec releases the thread's native robust futexes
+	// and clears its list, as Linux's exec does (the old image's memory is
+	// still there)
+	futex_thread_exiting(thread);
 
 	ThreadLocker threadLocker(thread);
 

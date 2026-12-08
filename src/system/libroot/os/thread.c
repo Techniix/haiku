@@ -82,6 +82,10 @@ _thread_do_exit_work(void)
 
 	__pthread_destroy_thread();
 
+	// Renga (R16 PR 3): the robust mutexes the thread still holds are
+	// released (EOWNERDEAD for the next locker) and its list goes
+	__pthread_robust_thread_exit();
+
 	__gRuntimeLoader->destroy_thread_tls();
 }
 

@@ -49,6 +49,17 @@ Application pidfd_test :
 	: libgnu.so
 ;
 
+# futex() (Renga, R16 PR 3): Linux's shape, in libroot; shared with
+# Renguin's Linux programs (renguin tests' libc-futex-native).
+Application futex_test :
+	futex_test.cpp
+;
+
+# Robust pthread mutexes (Renga, R16 PR 3), in libroot.
+Application robust_mutex_test :
+	robust_mutex_test.cpp
+;
+
 # process_vm_readv()/writev() (Renga, F-69 and R7) are in libroot.
 Application process_vm_test :
 	process_vm_test.cpp
@@ -177,7 +188,7 @@ LINKFLAGS on execinfo_test += -Wl,-z,separate-code
 	-Wl,-Ttext-segment=0x10000000 ;
 
 if $(CE_HARNESS) {
-	AddFilesToHaikuImage system non-packaged bin ce-tests : affinity_test epoll_test execinfo_test proc_test eventfd_test getdents_test inotify_test libc_ext_test memfd_test pidfd_test process_vm_test seqpacket_test
+	AddFilesToHaikuImage system non-packaged bin ce-tests : affinity_test epoll_test execinfo_test proc_test eventfd_test futex_test getdents_test inotify_test libc_ext_test memfd_test pidfd_test process_vm_test robust_mutex_test seqpacket_test
 		mqueue_test quic_udp_test shm_test signalfd_test socket_ext_test tcp_close_test tcp_info_test tcp_keepalive_test thread_atexit_test thread_stack_test thread_tls_test timerfd_test ucontext_test user_locks_test vm_semantics_test ;
 	AddFilesToHaikuImage system non-packaged lib : libthread_tls_needed.so
 		libthread_tls_early.so libthread_tls_late.so libthread_tls_gone.so

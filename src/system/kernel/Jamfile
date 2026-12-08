@@ -69,6 +69,7 @@ KernelMergeObject kernel_core.o :
 	timerfd.cpp
 
 	# locks
+	futex.cpp
 	lock.cpp
 	user_mutex.cpp
 

@@ -328,6 +328,19 @@ foreign_personality_thread_entering_userspace(Thread* thread, bool forked)
 
 
 void
+foreign_personality_thread_exiting(Thread* thread)
+{
+	// The team's personality only changes in its main thread while it
+	// starts a new program (when no other thread is left) and on deletion
+	// (when none is left at all), so it is stable here.
+	const foreign_personality_module_info* personality
+		= thread->team->personality;
+	if (personality != NULL && personality->thread_exiting != NULL)
+		personality->thread_exiting(thread);
+}
+
+
+void
 foreign_personality_syscall(struct iframe* frame)
 {
 	Thread* thread = thread_get_current_thread();

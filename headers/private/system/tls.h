@@ -23,6 +23,8 @@ enum {
 	TLS_DYNAMIC_THREAD_VECTOR,
 	TLS_MALLOC_SLOT,
 	TLS_LOCALE_SLOT,
+	TLS_ROBUST_LIST_SLOT,
+		// Renga (R16 PR 3): the thread's robust mutex list (pthread_mutex.cpp)
 
 	// Note: these entries can safely be changed between
 	// releases; 3rd party code always calls tls_allocate()

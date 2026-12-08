@@ -733,6 +733,14 @@ extern ssize_t		_kern_process_vm_writev(pid_t pid,
 						const struct iovec* remoteVectors, size_t remoteCount,
 						uint32 flags);
 
+/* futex() and robust lists (Renga, R16 PR 3; user API in libroot,
+   <sys/futex.h> and robust pthread mutexes). Appended at the end,
+   add-only. */
+extern int			_kern_futex(uint32* address, int op, uint32 value,
+						const struct timespec* timeout, uint32* address2,
+						uint32 value3);
+extern status_t		_kern_set_robust_list(addr_t* list, size_t count);
+
 // The end mark for gensyscallinfos.
 #ifdef GEN_SYSCALL_INFOS_PROCESSING
 #pragma syscalls end

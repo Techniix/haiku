@@ -35,6 +35,7 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 			errno.c
 			eventfd.cpp
 			pidfd.cpp
+			futex.cpp
 			fcntl.cpp
 			glob.c
 			inttypes.c

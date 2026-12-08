@@ -18,6 +18,10 @@
  *                  parent
  *  waiter          the parent already waits in pthread_mutex_lock() when
  *                  the owning child dies: it is woken with EOWNERDEAD
+ *  sigkill         R16 PR 3: the owning child is killed by SIGKILL while
+ *                  its main thread holds one process-shared robust mutex and
+ *                  a second thread another: both are EOWNERDEAD in the
+ *                  parent (the kernel's thread-exit hook, not exit_group())
  *  raw             set_robust_list() by hand: one entry whose futex word
  *                  holds the thread's TID and FUTEX_WAITERS; at the
  *                  thread's exit the kernel writes FUTEX_OWNER_DIED and
@@ -31,6 +35,7 @@
 #include <errno.h>
 #include <linux/futex.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -55,6 +60,21 @@ static void*
 die_holding(void* arg)
 {
 	pthread_mutex_lock((pthread_mutex_t*)arg);
+	return NULL;
+}
+
+static int sReportFd = -1;
+
+// sigkill: locks the mutex, reports it through the pipe, then waits to die
+static void*
+hold_and_report(void* arg)
+{
+	pthread_mutex_lock((pthread_mutex_t*)arg);
+	char byte = 1;
+	if (write(sReportFd, &byte, 1) != 1)
+		_exit(1);
+	for (;;)
+		pause();
 	return NULL;
 }
 
@@ -147,6 +167,7 @@ main(void)
 	// waiter
 	int pipeFds[2];
 	CHECK(pipe(pipeFds) == 0, "pipe");
+	sReportFd = pipeFds[1];
 	child = fork();
 	CHECK(child >= 0, "fork");
 	if (child == 0) {
@@ -164,6 +185,33 @@ main(void)
 	pthread_mutex_unlock(shared);
 	waitpid(child, &status, 0);
 	printf("waiter\n");
+
+	// sigkill
+	pthread_mutex_t* second = shared + 1;
+	make_robust(second, 1);
+	child = fork();
+	CHECK(child >= 0, "fork");
+	if (child == 0) {
+		pthread_mutex_lock(shared);
+		pthread_t holder;
+		if (pthread_create(&holder, NULL, hold_and_report, second) != 0)
+			_exit(1);
+		pause();
+		_exit(0);
+	}
+	CHECK(read(pipeFds[0], &byte, 1) == 1, "sigkill: child locked");
+	CHECK(kill(child, SIGKILL) == 0, "sigkill: kill");
+	CHECK(waitpid(child, &status, 0) == child && WIFSIGNALED(status),
+		"sigkill: killed");
+	CHECK(pthread_mutex_lock(shared) == EOWNERDEAD,
+		"sigkill: main thread's mutex EOWNERDEAD");
+	pthread_mutex_consistent(shared);
+	pthread_mutex_unlock(shared);
+	CHECK(pthread_mutex_lock(second) == EOWNERDEAD,
+		"sigkill: other thread's mutex EOWNERDEAD");
+	pthread_mutex_consistent(second);
+	pthread_mutex_unlock(second);
+	printf("sigkill\n");
 
 	// raw and pending
 	pthread_t rawThread;

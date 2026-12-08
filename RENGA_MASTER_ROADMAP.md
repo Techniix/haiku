@@ -919,7 +919,7 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 | Upstream maturity | Haiku has none of the Linux-style calls beyond POSIX; ports patch them out or emulate them |
 | Renga maturity | The calls in PORTING.md (epoll, inotify, signalfd, eventfd, timerfd, memfd, `F-06` to `F-15`); `F-52` designed |
 | Status | **Designed** (survey and schedule approved, A-8, 2026-11-29) |
-| Completed | pidfd (R4 PR A, 2026-12-04, QEMU Tested: `pidfd_test`, `libc-pidfd`; PORTING.md "Process descriptors (pidfd)"); `process_vm_readv`/`writev` (R7, 2026-12-04, QEMU Tested: `process_vm_test`, `libc-ptrace`; #103) |
+| Completed | pidfd (R4 PR A, 2026-12-04, QEMU Tested: `pidfd_test`, `libc-pidfd`; PORTING.md "Process descriptors (pidfd)"); `process_vm_readv`/`writev` (R7, 2026-12-04, QEMU Tested: `process_vm_test`, `libc-ptrace`; #103); native `futex()` (Linux's shape) and robust mutexes (R16 PR 3, 2026-12-08, QEMU Tested: `futex_test`, `robust_mutex_test`; PORTING.md "futex()", "Robust mutexes") |
 | Remaining | Schedule (A-8): batch 17 with the Renguin steps: one shared `/proc` (R3b), `statfs`/`getmntent` and `openat2` (R3a), pidfd (R4), `prctl` subset (R1c), `process_vm_readv` (R7); batch 18: native `futex()` and robust mutexes (R16); batch 19: the rest of the ranked list (`/proc/self/exe`, `gettid` and `<sys/syscall.h>`, `sysinfo()`, a BSD `sysctl` subset, header gaps, mmap flags, `CLOCK_BOOTTIME`/`MONOTONIC_RAW`, `statx`, `mremap`), then the patch-removal pass in RengaPorts and the partner ports; reuse first (M-6) |
 | Known bugs/limitations | Not applicable |
 | Dependencies | `F-27` Renguin (shared kernel pieces); `F-52` and `F-49` (overlapping calls, merged into this ranking); `F-15` |
