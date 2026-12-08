@@ -558,6 +558,9 @@ int64		renguin_sys_futex(uint64 address, uint64 op, uint64 value,
 				uint64 timeout, uint64 address2, uint64 value3);
 int32		renguin_futex_wake(team_id team, addr_t address, int32 count);
 	// wakes up to count waiters on a futex word of the given team
+int64		renguin_sys_futex_waitv(uint64 waiters, uint64 count, uint64 flags,
+				uint64 timeout, uint64 clock);
+				// R16 PR 2
 
 // signal.cpp
 enum {

@@ -306,6 +306,7 @@ enum {
 	LINUX_openat2			= 437,
 	LINUX_faccessat2		= 439,
 	LINUX_epoll_pwait2		= 441,
+	LINUX_futex_waitv		= 449,	// R16 PR 2
 	LINUX_fchmodat2			= 452,
 	LINUX_shmget			= 29,
 	LINUX_shmat				= 30,
@@ -1409,6 +1410,7 @@ renguin_i386_translate(int number, uint64 args[6], renguin_i386_call* call)
 		case 438:	return LINUX_pidfd_getfd;
 		case 439:	return LINUX_faccessat2;
 		case 441:	return LINUX_epoll_pwait2;
+		case 449:	return LINUX_futex_waitv;	// same layout on both ABIs
 		case 452:	return LINUX_fchmodat2;
 	}
 	return -LX_ENOSYS;
@@ -2461,6 +2463,10 @@ syscall_entry(struct iframe* frame, bool i386)
 		// --- Threads and futexes (threads.cpp, futex.cpp) ---
 		case LINUX_futex:
 			result = renguin_sys_futex(a1, a2, a3, a4, a5, a6);
+			break;
+		// R16 PR 2: Wine's and Proton's fsync (futex.cpp)
+		case LINUX_futex_waitv:
+			result = renguin_sys_futex_waitv(a1, a2, a3, a4, a5);
 			break;
 		// R4 PR B: the names of the caller's UTS namespace (simplens.cpp)
 		case LINUX_sethostname:
