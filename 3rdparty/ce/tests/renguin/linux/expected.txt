@@ -94,3 +94,4 @@ libc-sysfs||0|tree\ncpu\nnet\ninput\nlinks\nuevent\nudevfmt\nkcred\nremove\nread
 libc-ptrace||0|traceme\npeekpoke\nregs\nfpregs\nsinglestep\nsyscall\nevents\nvfork\nseize\nattach\nkill\nsiginfo\nexitkill\nnonparent\nprocess_vm\nprocmem\nseccomp\nperm\ndumpable\nmemexec\nmemexec_native\nforkpoke\nexitkill_many\nexitkill_stopped\nfilters\nuid\nsetuid\nmemexec_suid\ntraceme_suid\ndumpdrop\nunreadable unchecked (a --x program does not run here)\npidns\nscratch\nok
 i386.libc-robust||0|thread\nnotrecoverable\nfork_shared\nwaiter\nraw\npending\nget\nok
 i386.libc-futex-waitv||0|wake\neagain\ntimeout\nmax\neinval\nefault\nshared\nok
+i386.wine_layout||0|free\nfirst_mmap\nreserve\nmmap_above\ntopdown\nhint\nthread\nok
