@@ -81,3 +81,30 @@ The 5-hour usage limit must not stop the work either. If nothing like this is in
 
 ## A-11 (2026-12-05 09:02 UTC)
 All three recommendations: (1) A, one native PipeWire per user with a Haiku Media Kit plugin; (2) A, native XWayland built in RengaPorts, started by the compositor on demand; (3) A, no offline copy of the Steam bootstrap in the harness; R15 checked on hardware plus a QEMU check that the bootstrap starts.
+
+## A-12 (2026-12-13 20:25 UTC)
+Q-12: A. Wine stays optional: not in the renga-* images, one-click install from the Renguin Manager with its size shown, tested through the harness's extra-package path.
+
+## M-9 (2026-12-13 20:25 UTC): importing from the RenkuOS fork (standing rule)
+RenkuOS (github.com/RenkuOS/Source, branch main; another AI-assisted Haiku fork since 2026-09, about 1,000 merged PRs) has drivers, fixes and hardening Renga lacks. Use it as a source under M-6, with these rules. The goal is a more usable, stable and complete Renga: nothing Renga already does better may be replaced, and nothing may regress or be lost.
+
+Rules (add to section 1.2 of the roadmap and to the hand-over as a standing rule, and to the decisions log with today's date):
+1. Compare before taking. For every candidate, first write down what Renga (ce/main) and current upstream Haiku already have for the same thing: features, fixes, tests, settings. Take Renku's change only where it adds something Renga lacks or fixes a bug Renga still has. Where Renga's code is already better, take only the specific missing fix, ported into Renga's code, or skip it. Record the comparison and the decision for every candidate, including skips and their reasons.
+2. Never replace a Renga component wholesale. Components Renga has improved (for example LinuxKPI Wi-Fi, Renguin, the Wayland compositor and app_server changes, the package guard, KDL keyboard and unattended restart, packagefs rollback, the AF_UNIX and VFS fixes, the harness) keep their behaviour; Renku code is merged into them, not swapped for them.
+3. Alternatives coexist. Where Renku offers a second way to do something Renga already does (first case: OpenBSD mwx(4) MediaTek Wi-Fi beside Renga's LinuxKPI mt7921/mt7922 driver), add it as an option, not a replacement: the better-tested path stays the default, the alternative gets an on/off setting in a GUI (add-only, "advanced customization, easy to find"), and only one driver binds a device at a time.
+4. No regressions. Each import piece: the suites for the changed paths plus the full four-way sweep at the batch end, the ABI check (no removed symbols), largefont for UI paths, and a regression test for each fix, shown failing on the old code where practical. Any existing check that fails blocks the merge; failed tests are never dropped silently.
+5. Provenance and licences. Cherry-pick with `git cherry-pick -x` (original author kept), or port by hand with the Renku commit named in the message. List every import in docs/THIRD-PARTY-IMPORTS.md (Renku commit, licence, what it adds, the Renga comparison). Licences per M-6 (MIT/BSD/ISC fine; CDDL file by file; GPL only in separate modules). If a Renku commit is itself an upstream Haiku commit, take it from upstream instead.
+6. Protected paths (kernel, boot, runtime_loader, app_server, drivers, headers) follow A-3: design, independent review, `Architect-Approved: yes`.
+7. Hardware. New or changed drivers go on the maintainer's hardware list; results stay "QEMU Tested" until a real machine confirms them.
+8. Keep a ledger: docs/design/renku-imports.md, one row per candidate (Renku commit or PR, area, Renga equivalent, decision: taken / merged into ours / skipped and why, Renga PR, tests), plus the last Renku commit scanned. Rescan Renku from that commit at the start of every batch.
+9. No posting to Renku's or Haiku's trackers; upstream reports stay the maintainer's own (as for Haiku).
+
+Placement in the batches (the architect may refine the order within these limits and record it):
+- Batch 18: finish as planned. Add one last piece before the sweep: the first Renku scan and comparison, written into docs/design/renku-imports.md (no code), with a ranked list.
+- Batch 19: Renku import pieces run beside the native-API pack, low risk first:
+  (a) bug fixes in shared code: kernel (thread_suspend prepare/block race, send_signal_to_thread unsuspend, unlock_memory_etc wiring race, slab depot wait on free, malloc pool scaling), NVMe (reset on command timeout, APST quirk, I/O queue failure), ACPI EC queue, file-system hardening (btrfs, xfs, ntfs, fat, FAT UTF-8 names), network buffer bounds;
+  (b) USB and audio: xHCI (controller removal, hub recovery, ESIT payload, isochronous), usb_disk, usb_audio, HDA, multi_audio and media_server device handling;
+  (c) app_server and input_server hardening (bounds and owner checks on client data), merged into Renga's app_server;
+  (d) new capability: Bluetooth HID with stored bonds, UVC webcams, amd_acp and other drivers Renga lacks, and mwx(4) as the optional second MediaTek Wi-Fi driver (rule 3).
+- Batch 20 (GPU): before designing the Quasar/GPU item, study Renku's vendor-neutral GPU interface in radeon_hd (RADV and Zink on it) and VK_RENKU_surface, and the third-party renku-gpu project (NVK), licences first; take the design or code only where it fits rules 1-3.
+- Every later batch: the Renku rescan is its first piece.
