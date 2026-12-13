@@ -708,7 +708,9 @@ exit_robust_list(addr_t head, int32 tid, team_id team)
 	releases its own list as it dies, so no thread walks a list another
 	thread still changes), or by a fatal signal such as SIGKILL. exit()
 	already released the list (renguin_thread_exit() frees the thread's
-	data), so then there is nothing left to do here.
+	data), so then there is nothing left to do here. Exec calls it too
+	(thread_reset_for_exec(), as Linux's exec_mm_release()): the list is
+	released and cleared while the old program's memory is still there.
 */
 void
 renguin_thread_exiting(Thread* thread)

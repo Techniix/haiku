@@ -90,6 +90,13 @@ robust_list_for_thread(bool create)
 	if (!create)
 		return NULL;
 
+	// A lock word has 30 bits for its owner's ID (ROBUST_TID_MASK). The
+	// kernel's thread IDs wrap below it; should one ever be above it, it
+	// cannot own a robust mutex, or its ID would read as another thread's,
+	// or as none: robust_lock() answers EAGAIN, as for a full list.
+	if (self > ROBUST_TID_MASK)
+		return NULL;
+
 	if (list == NULL) {
 		list = (robust_list*)malloc(sizeof(robust_list));
 		if (list == NULL)

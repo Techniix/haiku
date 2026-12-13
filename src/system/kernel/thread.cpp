@@ -2633,6 +2633,11 @@ thread_reset_for_exec(void)
 	// and clears its list, as Linux's exec does (the old image's memory is
 	// still there)
 	futex_thread_exiting(thread);
+	// ... and so does a foreign personality's hook for the thread's foreign
+	// robust list (Linux's exec_mm_release(); security review of #144, L3).
+	// The personality and its thread data are still the old program's: they
+	// only change once the new image is loaded.
+	foreign_personality_thread_exiting(thread);
 
 	ThreadLocker threadLocker(thread);
 
@@ -2668,8 +2673,12 @@ allocate_thread_id()
 	do {
 		id = sNextThreadID++;
 
-		// deal with integer overflow
-		if (sNextThreadID < 0)
+		// Renga (#144 review, M2): wrap at FUTEX_WORD_TID_MASK (2^30 - 1),
+		// not at INT32_MAX: a robust futex word holds 30 bits of its
+		// owner's ID, so a higher ID would read as another thread's, or as
+		// none. (Linux's pid_max is at most 2^22.) Team IDs come from here
+		// too.
+		if (sNextThreadID < 0 || sNextThreadID > (int32)FUTEX_WORD_TID_MASK)
 			sNextThreadID = 2;
 
 		// check whether the ID is already in use

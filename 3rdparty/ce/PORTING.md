@@ -574,6 +574,12 @@ each other on one word in shared memory.
   shared memory (`MAP_SHARED` mappings, files, `clone_area()`d and System V
   memory) by the memory and the offset, so they work across `fork()` and
   between processes.
+- An area becomes shared memory when it is first `clone_area()`d. A shared
+  (non-private) wait already queued on a word in it before that is keyed the
+  old way and misses later wakes until it times out or is interrupted:
+  clone an area before threads wait on it, or create it shared
+  (`B_CLONEABLE_AREA` and a clone, or `mmap(MAP_SHARED)`). A clone that is
+  refused leaves the area as it was.
 - Errors as Linux's: `EAGAIN` (the word changed), `ETIMEDOUT`, `EINTR`,
   `EINVAL` (misaligned, bitset 0, bad timeout), `EFAULT`.
 - Not offered: `FUTEX_WAKE_OP`, the PI operations and `futex_waitv()` for
@@ -599,7 +605,10 @@ mutexes in shared memory survive the death of the owning process (by
 - The owner may die by returning from its thread, `pthread_exit()`,
   `kill_thread()`, a fatal signal or its team's exit; the kernel releases
   its robust mutexes in every case.
+- `exec()` releases the calling thread's robust mutexes too, as in Linux.
 - A thread holds at most 64 robust mutexes at once; one more is `EAGAIN`.
+- The lock word holds 30 bits of the owner's thread ID (as Linux's
+  `FUTEX_TID_MASK`); thread and team IDs wrap below `0x40000000` for this.
 - Mutexes without the attribute are unchanged (Haiku's protocol;
   `struct _pthread_mutex` keeps its size and layout).
 

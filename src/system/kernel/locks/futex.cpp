@@ -44,6 +44,7 @@
 #include <KernelExport.h>
 
 #include <condition_variable.h>
+#include <debug.h>
 #include <foreign_personality.h>
 #include <kernel.h>
 #include <lock.h>
@@ -79,6 +80,10 @@ struct futex_waiter {
 	futex_key			key;
 	uint32				bitset;
 	bool				woken;
+	bool				ownsKeyReference;
+		// a requeue moved it: it holds its own reference to \a key's cache,
+		// which put_moved_key() releases once the wait is over (the caller
+		// holds one to the key it started with only)
 	ConditionVariable*	condition;
 };
 
@@ -263,6 +268,19 @@ wait_status(status_t status)
 }
 
 
+/*!	Releases the reference a requeued waiter holds to its key's cache. Not
+	with a bucket locked: it may be the cache's last reference.
+*/
+static void
+put_moved_key(futex_waiter* waiter)
+{
+	if (waiter->ownsKeyReference) {
+		waiter->ownsKeyReference = false;
+		futex_put_key(&waiter->key);
+	}
+}
+
+
 // #pragma mark - operations
 
 
@@ -321,6 +339,7 @@ futex_wait(const futex_key* key, addr_t address, uint32 value, uint32 bitset,
 	waiter.key = *key;
 	waiter.bitset = bitset;
 	waiter.woken = false;
+	waiter.ownsKeyReference = false;
 	waiter.condition = &condition;
 
 	ConditionVariableEntry entry;
@@ -354,6 +373,7 @@ futex_wait(const futex_key* key, addr_t address, uint32 value, uint32 bitset,
 		result = wait_status(status);
 	}
 	mutex_unlock(&bucket->lock);
+	put_moved_key(&waiter);
 	return result;
 }
 
@@ -397,11 +417,18 @@ futex_requeue(const futex_key* key, addr_t address, const futex_key* key2,
 				wake_waiter(bucket, waiter);
 				woken++;
 			} else {
-				// The moved waiter's thread holds a reference to its first
-				// key only; the second one's is held for this call, so a
-				// second cache that goes away while the waiter sleeps can
-				// at worst cause a spurious wake-up, which waiters allow.
+				// The moved waiter takes its own reference to the second
+				// key's cache, as Linux's requeue_futex() does, so that the
+				// cache, and with it the key, stays while the waiter sleeps
+				// (a freed cache's address could be reused by another team).
+				// A reference from an earlier move goes: the caller still
+				// holds one to the first key, so this is never the last one.
 				dequeue_waiter(bucket, waiter);
+				if (key2->cache != NULL)
+					((VMCache*)key2->cache)->AcquireRef();
+				if (waiter->ownsKeyReference)
+					futex_put_key(&waiter->key);
+				waiter->ownsKeyReference = key2->cache != NULL;
 				waiter->key = *key2;
 				enqueue_waiter(bucket2, waiter);
 				requeued++;
@@ -460,6 +487,7 @@ dequeue_multiple(futex_waiter* waiters, int32 count)
 		} else
 			dequeue_waiter(bucket, &waiters[i]);
 		mutex_unlock(&bucket->lock);
+		put_moved_key(&waiters[i]);
 	}
 	return wokenIndex;
 }
@@ -492,6 +520,7 @@ futex_wait_multiple(const futex_key* keys, const addr_t* addresses,
 		waiters[i].key = keys[i];
 		waiters[i].bitset = FUTEX_BITSET_MATCH_ANY_WORD;
 		waiters[i].woken = false;
+		waiters[i].ownsKeyReference = false;
 		waiters[i].condition = &condition;
 	}
 
@@ -551,16 +580,17 @@ futex_wait_multiple(const futex_key* keys, const addr_t* addresses,
 int32
 futex_wake_address(team_id team, addr_t address, int32 count)
 {
-	if (team == thread_get_current_thread()->team->id) {
-		FutexKeyReference key;
-		key.Set(address, false);
-		return futex_wake(key.Get(), count, FUTEX_BITSET_MATCH_ANY_WORD);
+	// Only the current team's own futexes: a key is derived from the
+	// caller's mappings, so that nothing can reach another team's private
+	// futexes (security review of #144).
+	if (team != thread_get_current_thread()->team->id) {
+		ASSERT_PRINT(false, "futex_wake_address(): team %" B_PRId32
+			" is not the current team", team);
+		return 0;
 	}
-	futex_key key;
-	key.space = (uint32)team;
-	key.offset = address;
-	key.cache = NULL;
-	return futex_wake(&key, count, FUTEX_BITSET_MATCH_ANY_WORD);
+	FutexKeyReference key;
+	key.Set(address, false);
+	return futex_wake(key.Get(), count, FUTEX_BITSET_MATCH_ANY_WORD);
 }
 
 
@@ -622,7 +652,12 @@ futex_thread_exiting(Thread* thread)
 	thread->robust_list = 0;
 	thread->robust_list_count = 0;
 
-	uint32 tid = (uint32)thread->id & FUTEX_WORD_TID_MASK;
+	// A lock word holds 30 bits of its owner's ID; a thread above that never
+	// gets a list registered (_user_set_robust_list()), but its masked ID
+	// would name another thread, so check again.
+	if ((uint32)thread->id > FUTEX_WORD_TID_MASK)
+		return;
+	uint32 tid = (uint32)thread->id;
 	addr_t entries[64];
 	for (uint32 done = 0; done < count && done < FUTEX_ROBUST_LIST_MAX;) {
 		uint32 chunk = min_c(count - done, (uint32)B_COUNT_OF(entries));
@@ -768,6 +803,12 @@ _user_set_robust_list(addr_t* list, size_t count)
 		|| !IS_USER_ADDRESS((addr_t)list + count * sizeof(addr_t) - 1)) {
 		return B_BAD_ADDRESS;
 	}
+	// Thread IDs run to INT32_MAX, but a robust lock word has 30 bits for
+	// its owner (FUTEX_WORD_TID_MASK, as Linux's FUTEX_TID_MASK): above that
+	// the owner would read as another thread, or as none (security review of
+	// #144, M2). libroot answers EAGAIN to the lock call.
+	if ((uint32)thread->id > FUTEX_WORD_TID_MASK)
+		return B_WOULD_BLOCK;
 	thread->robust_list = (addr_t)list;
 	thread->robust_list_count = (uint32)count;
 	return B_OK;
