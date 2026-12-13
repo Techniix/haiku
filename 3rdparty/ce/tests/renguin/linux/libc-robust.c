@@ -22,6 +22,11 @@
  *                  its main thread holds one process-shared robust mutex and
  *                  a second thread another: both are EOWNERDEAD in the
  *                  parent (the kernel's thread-exit hook, not exit_group())
+ *  exec            #144 review (L3): the owning child execs (itself, which
+ *                  sleeps and exits) while it holds a process-shared robust
+ *                  mutex: exec releases the old image's robust list, as
+ *                  Linux's exec_mm_release() does, so the parent gets
+ *                  EOWNERDEAD at once and not after the alarm
  *  raw             set_robust_list() by hand: one entry whose futex word
  *                  holds the thread's TID and FUTEX_WAITERS; at the
  *                  thread's exit the kernel writes FUTEX_OWNER_DIED and
@@ -118,8 +123,15 @@ raw_thread(void* arg)
 }
 
 int
-main(void)
+main(int argc, char** argv)
 {
+	// exec: the new image of the child; the mutex it held must already be
+	// released while it runs
+	if (argc > 1 && strcmp(argv[1], "exec-child") == 0) {
+		usleep(3 * 1000 * 1000);
+		return 0;
+	}
+
 	alarm(30);
 	// unbuffered: the parts done so far are seen when the alarm ends a hang
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -212,6 +224,28 @@ main(void)
 	pthread_mutex_consistent(second);
 	pthread_mutex_unlock(second);
 	printf("sigkill\n");
+
+	// exec
+	child = fork();
+	CHECK(child >= 0, "fork");
+	if (child == 0) {
+		pthread_mutex_lock(shared);
+		char lockedByte = 1;
+		if (write(pipeFds[1], &lockedByte, 1) != 1)
+			_exit(1);
+		execl("/proc/self/exe", argv[0], "exec-child", (char*)NULL);
+		_exit(2);
+	}
+	CHECK(read(pipeFds[0], &byte, 1) == 1, "exec: child locked");
+	alarm(2);
+		// the exec'd child lives 3 s: only the exec releases the mutex
+	CHECK(pthread_mutex_lock(shared) == EOWNERDEAD, "exec: EOWNERDEAD");
+	alarm(30);
+	pthread_mutex_consistent(shared);
+	pthread_mutex_unlock(shared);
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status)
+		&& WEXITSTATUS(status) == 0, "exec: child exit");
+	printf("exec\n");
 
 	// raw and pending
 	pthread_t rawThread;

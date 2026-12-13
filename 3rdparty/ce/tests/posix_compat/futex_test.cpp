@@ -367,6 +367,88 @@ test_fork()
 }
 
 
+static void*
+blocked_waiter(void* data)
+{
+	// SIGCHLD from the child below must not end the wait
+	sigset_t set;
+	sigemptyset(&set);
+	sigaddset(&set, SIGCHLD);
+	pthread_sigmask(SIG_BLOCK, &set, NULL);
+
+	wait_args* args = (wait_args*)data;
+	struct timespec timeout = relative(5000);
+	args->result = call(args->word, FUTEX_WAIT, args->value, &timeout);
+	args->error = errno;
+	return NULL;
+}
+
+
+/*!	#144 security review, M1: another team's clone_area() of an area it may
+	not clone is refused, and leaves the area as it was. It used to mark the
+	area B_SHARED_AREA before the check, which changed the futex key of every
+	word in it, so a waiter already queued missed its wake-up (and the area
+	was no longer copy-on-write at the next fork()).
+*/
+static void
+test_refused_clone()
+{
+	uint32_t* word = NULL;
+	area_id area = create_area("futex refused clone", (void**)&word,
+		B_ANY_ADDRESS, B_PAGE_SIZE, B_NO_LOCK, B_READ_AREA | B_WRITE_AREA);
+	if (area < 0) {
+		report("refused_clone", false, "create_area: %s", strerror(area));
+		return;
+	}
+	*word = 1;
+
+	wait_args args = { word, 1, FUTEX_WAIT, 0, -2, 0 };
+	pthread_t thread;
+	pthread_create(&thread, NULL, blocked_waiter, &args);
+	usleep(300000);
+		// queued under the area's key before the clone is tried
+
+	// The child stays until the wake is done: its SIGCHLD must not be what
+	// ends the wait.
+	int toParent[2];
+	int toChild[2];
+	if (pipe(toParent) != 0 || pipe(toChild) != 0) {
+		report("refused_clone", false, "pipe: %s", strerror(errno));
+		return;
+	}
+	pid_t child = fork();
+	if (child == 0) {
+		close(toChild[1]);
+		void* address = NULL;
+		area_id clone = clone_area("futex refused clone", &address,
+			B_ANY_ADDRESS, B_READ_AREA, area);
+		char refused = clone == B_NOT_ALLOWED ? 1 : 0;
+		write(toParent[1], &refused, 1);
+		char done;
+		read(toChild[0], &done, 1);
+		_exit(0);
+	}
+	close(toChild[0]);
+	char refused = 0;
+	if (read(toParent[0], &refused, 1) != 1)
+		refused = 0;
+
+	long woken = wake_when_queued(word, FUTEX_WAKE);
+	pthread_join(thread, NULL);
+
+	close(toChild[1]);
+	int status = 0;
+	waitpid(child, &status, 0);
+	close(toParent[0]);
+	close(toParent[1]);
+	report("refused_clone", refused == 1 && woken == 1 && args.result == 0,
+		"clone %s, woken %ld, wait %ld (errno %d)",
+		refused == 1 ? "refused" : "not refused", woken, args.result,
+		args.error);
+	delete_area(area);
+}
+
+
 //! Runs the Linux helper in \a mode on \a path; returns its PID.
 static pid_t
 start_linux_helper(const char* mode, const char* path)
@@ -450,6 +532,7 @@ main()
 	test_requeue();
 	test_errors();
 	test_fork();
+	test_refused_clone();
 	test_linux();
 
 	printf("CE-SUITE " SUITE " DONE failures=%d\n", sFailures);
