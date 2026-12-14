@@ -327,6 +327,11 @@ enum {
 	LINUX_timer_delete		= 226,
 	// R19: calls refused on purpose or answered without effect (see the
 	// dispatch below and COVERAGE.md)
+	LINUX_getdents				= 78,
+	LINUX_restart_syscall		= 219,
+	LINUX_sched_setattr			= 314,
+	LINUX_sched_getattr			= 315,
+	LINUX_execveat				= 322,
 	LINUX_mq_open				= 240,
 	LINUX_mq_unlink				= 241,
 	LINUX_mq_timedsend			= 242,
@@ -738,6 +743,8 @@ translate_pid_arguments(int number, uint64* a1, uint64* a2)
 		case LINUX_sched_getparam:
 		case LINUX_sched_setparam:
 		case LINUX_sched_rr_get_interval:
+		case LINUX_sched_getattr:
+		case LINUX_sched_setattr:
 		case LINUX_prlimit64:
 		case LINUX_rt_sigqueueinfo:
 			first = a1;
@@ -2661,6 +2668,29 @@ syscall_entry(struct iframe* frame, bool i386)
 		case LINUX_pkey_mprotect:
 			result = (int32)a4 == -1 ? renguin_sys_mprotect(a1, a2, a3)
 				: -LX_EINVAL;
+			break;
+		// R19: the old getdents() with struct linux_dirent (file.cpp)
+		case LINUX_getdents:
+			result = renguin_sys_getdents((int)a1, a2, a3);
+			break;
+		// R19: restart_syscall() continues a call the kernel interrupted
+		// with ERESTART_RESTARTBLOCK; Renguin never answers that (its
+		// interrupted sleeps restart with their remaining time or end with
+		// EINTR), so there is nothing to continue: EINTR, as Linux answers
+		// a thread without a restart block.
+		case LINUX_restart_syscall:
+			result = -LX_EINTR;
+			break;
+		case LINUX_execveat:
+			result = renguin_sys_execveat((int64)(int32)a1, a2, a3, a4, a5);
+			break;
+		case LINUX_sched_getattr:
+			result = renguin_sys_sched_getattr((int64)(int32)a1, a2,
+				(uint32)a3, (uint32)a4);
+			break;
+		case LINUX_sched_setattr:
+			result = renguin_sys_sched_setattr((int64)(int32)a1, a2,
+				(uint32)a3);
 			break;
 		// R19: POSIX message queues on Renga's native ones (mqueue.cpp)
 		case LINUX_mq_open:

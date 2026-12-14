@@ -527,6 +527,13 @@ int64		renguin_sys_close_range(uint32 first, uint32 last,
 				uint64 flags);
 int64		renguin_sys_execve(uint64 path, uint64 argv, uint64 envp,
 				bool pointers32 = false);
+int64		renguin_execve_common(const char* kernelPath, uint64 userPath,
+				uint64 argv, uint64 envp, bool pointers32, bool noFollow);
+int64		renguin_sys_execveat(int64 dirFD, uint64 path, uint64 argv,
+				uint64 envp, uint64 flags, bool pointers32 = false);
+	// R19 (exec.cpp)
+status_t	renguin_fd_dir_linux_path(int fd, char* path, size_t size);
+	// R19 (procfs.cpp): the Linux path of a directory descriptor
 	// R13b PR 3: with \a pointers32, argv and envp are i386 arrays
 
 // threads.cpp
@@ -1349,6 +1356,12 @@ int64		renguin_sys_mprotect(uint64 addr, uint64 length, uint64 prot);
 #define LINUX_CLOCK_REALTIME_ID	0
 int64		renguin_sys_adjtimex(int32 clock, uint64 userTimex);
 int64		renguin_sys_ioprio(int32 which, int32 who, int32 ioprio);
+
+// R19: getdents() (file.cpp), sched_getattr()/sched_setattr() (sysinfo.cpp)
+int64		renguin_sys_getdents(int fd, uint64 buffer, uint64 count);
+int64		renguin_sys_sched_getattr(int64 pid, uint64 attr, uint64 size,
+				uint64 flags);
+int64		renguin_sys_sched_setattr(int64 pid, uint64 attr, uint64 flags);
 
 // mqueue.cpp (R19)
 int64		renguin_sys_mq_open(uint64 name, uint64 flags, uint64 mode,

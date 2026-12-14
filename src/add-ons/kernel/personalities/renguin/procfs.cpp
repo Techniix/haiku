@@ -3417,6 +3417,27 @@ renguin_proc_fstat(int fd, struct stat* st)
 }
 
 
+/*!	R19 (execveat()): the Linux path of the directory open as \a fd in
+	the current team, as readlink("/proc/self/fd/<fd>") says it.
+*/
+status_t
+renguin_fd_dir_linux_path(int fd, char* path, size_t size)
+{
+	struct stat st;
+	status_t status = vfs_read_stat(fd, NULL, false, &st, false);
+	if (status != B_OK) {
+		// a generated /proc or /sys directory has no vnode of its own
+		char procPath[kMaxProcPath];
+		if (!proc_dir_for_fd(fd, procPath, sizeof(procPath)))
+			return status;
+	} else if (!S_ISDIR(st.st_mode))
+		return B_NOT_A_DIRECTORY;
+
+	describe_fd(thread_get_current_thread()->team->id, fd, path, size);
+	return path[0] == '/' ? B_OK : B_ENTRY_NOT_FOUND;
+}
+
+
 bool
 renguin_proc_dir_path(int fd, char* path, size_t size)
 {
