@@ -56,10 +56,11 @@ static const char* kRengaImageMarker
 
 // The number of tests of ltp.list that pass, as of the last batch: 205
 // since R19 (runs 20261214-035240 and -040155), 213 since batch 20 piece 1
-// (run 20261214-093436, with connect01 failing as it does from run to run;
-// root/ltp-known-failures.txt lists the others with LTP's reasons). Raise
-// it when more pass.
-static const int kLtpPassed = 213;
+// (run 20261214-093436, with connect01 failing as it does from run to run),
+// 215 since piece 2 (run 20261214-105418, of 378: execve01_child left the
+// list; root/ltp-known-failures.txt lists the others with LTP's reasons).
+// Raise it when more pass.
+static const int kLtpPassed = 215;
 static const bigtime_t kTestSeconds = 90;
 static const bigtime_t kBudgetSeconds = 1000;
 
@@ -121,9 +122,10 @@ report(const char* name, bool pass, const char* format, ...)
 }
 
 
-//! The lines of a test's log that say why it failed (at most three).
+//! The lines of a test's log that say why it failed (at most three), or,
+//! with \a skipped, why it was skipped (TCONF; batch 20).
 static std::string
-failure_lines(const std::string& log)
+failure_lines(const std::string& log, bool skipped = false)
 {
 	FILE* file = fopen(log.c_str(), "r");
 	if (file == NULL)
@@ -132,7 +134,8 @@ failure_lines(const std::string& log)
 	int count = 0;
 	char line[512];
 	while (fgets(line, sizeof(line), file) != NULL && count < 3) {
-		if (strstr(line, "TFAIL") == NULL && strstr(line, "TBROK") == NULL)
+		if (skipped ? strstr(line, "TCONF") == NULL
+				: strstr(line, "TFAIL") == NULL && strstr(line, "TBROK") == NULL)
 			continue;
 		size_t length = strlen(line);
 		while (length > 0 && (line[length - 1] == '\n'
@@ -144,7 +147,8 @@ failure_lines(const std::string& log)
 		count++;
 	}
 	fclose(file);
-	return lines.empty() ? "no TFAIL or TBROK line" : lines;
+	return lines.empty()
+		? (skipped ? "no TCONF line" : "no TFAIL or TBROK line") : lines;
 }
 
 
@@ -185,6 +189,10 @@ run_test(const std::string& test, std::string& detail, int& signal)
 		setenv("TMPDIR", "/tmp", 1);
 		setenv("LTP_TIMEOUT_MUL", "2", 1);
 		setenv("LTP_COLORIZE_OUTPUT", "0", 1);
+		// batch 20: LTP copies a test's resource files (execveat_child,
+		// execveat_errno) from the directory it started in
+		if (chdir(kLtpDir) != 0)
+			_exit(126);
 		execl(program.c_str(), name.c_str(), (char*)NULL);
 		_exit(127);
 	}
@@ -231,7 +239,7 @@ run_test(const std::string& test, std::string& detail, int& signal)
 		return kPassed;
 	}
 	if (code == 32) {
-		detail = timing;
+		detail = timing + std::string(": ") + failure_lines(log, true);
 		return kSkipped;
 	}
 	char text[64];

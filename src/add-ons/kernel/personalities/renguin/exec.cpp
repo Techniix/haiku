@@ -1233,7 +1233,22 @@ renguin_sys_execveat(int64 dirFD, uint64 userPath, uint64 userArgv,
 	if (length == 0) {
 		if ((flags & LX_AT_EMPTY_PATH) == 0)
 			return -LX_ENOENT;
-		return -LX_ENOSYS;
+		// batch 20 (LTP execveat01/02, whose probe is execveat(-1, "",
+		// NULL, NULL, AT_EMPTY_PATH) and takes ENOSYS for "not supported"):
+		// the descriptor is checked first, as on Linux. A bad one is EBADF,
+		// the working directory or a directory EACCES (not a program); only
+		// the fexecve() of a file stays ENOSYS (above)
+		if ((int32)dirFD == LX_AT_FDCWD)
+			return -LX_EACCES;
+		int pinned = renguin_pin_fd((int)dirFD);
+		if (pinned < 0)
+			return renguin_encode(pinned);
+		struct stat st;
+		status_t status = vfs_read_stat(pinned, NULL, false, &st, true);
+		_kern_close(pinned);
+		if (status != B_OK)
+			return renguin_encode(status);
+		return S_ISDIR(st.st_mode) ? -LX_EACCES : -LX_ENOSYS;
 	}
 
 	const bool noFollow = (flags & LX_AT_SYMLINK_NOFOLLOW) != 0;

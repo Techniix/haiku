@@ -2,9 +2,26 @@
 # run 20261214-040155 (renga-raw, QEMU): 206 of 379 passed, 72 failed, 101
 # skipped (TCONF). Batch 20 piece 1 (run 20261214-093436): 213 passed, 65
 # failed (connect01 among them), 101 skipped; eight lines removed.
-# renguin_ltp.subset requires at least 213 passes: the count with
-# connect01 failing (it passes and fails from run to run, and is listed
-# below for that reason). Each line: the test, then
+# renguin_ltp.subset requires at least 215 passes (213 after piece 1): the
+# count with connect01 failing (it passes and fails from run to run, and
+# is listed below for that reason).
+#
+# Checked against Linux (batch 20): each listed test, the same static
+# binaries, run on a Linux 6.18 host (WSL2, as a normal user, QEMU not
+# involved). 55 pass there, so they are Renguin's to fix. The others are
+# marked at the start of their line:
+#  [Linux too: musl]  fails the same way on Linux. LTP built against musl:
+#    the rt_sig* tests take their signal restorer from the old action that
+#    sigaction() returns, a field musl's sigaction() does not fill (they
+#    jump to stack garbage); musl's readlinkat() turns a 0 buffer size into
+#    a 1-byte buffer, so readlinkat02's EINVAL case cannot happen.
+#  [Linux: ... not conclusive]  the host run was skipped or needs root.
+# Removed after the check: execve01_child, a helper of execve01, not a test
+# (also taken out of ltp.list), and execveat01/02, which pass since batch 20
+# piece 2: the harness starts tests in the LTP directory, where LTP finds
+# their helper programs, and execveat(AT_EMPTY_PATH) checks the descriptor
+# (EBADF) instead of answering ENOSYS (run 20261214-105418: 215 of 378
+# passed, 62 failed, the lines below, 101 skipped). Each line: the test, then
 # LTP's reason (the first TFAIL or TBROK line), as renguin_ltp_test prints
 # them. A fix that makes one pass removes its line and raises the floor.
 accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x2c0f78, 136) failed: ENOPROTOOPT (92)
@@ -13,19 +30,16 @@ brk/brk02 exit 33: brk02.c:58: TFAIL: Cannot expand brk() by page size: ENOENT (
 chdir/chdir02 exit 1: chdir02.c:23: TFAIL: chdir('/' * 1024) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1025) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1026) faile
 clock_nanosleep/clock_nanosleep01 exit 1: clock_nanosleep01.c:212: TFAIL: returned -1, expected -1, expected errno: EOPNOTSUPP (95): EINVAL (22) | clock_nanosleep01.c:212: TFAIL: returned -1, expected
 clone/clone02 exit 1: clone02     1  TFAIL  :  clone02.c:140: clone() failed: TEST_ERRNO=ENOSYS(38): Function not implemented
-clone3/clone301 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
+[Linux: TCONF, not conclusive] clone3/clone301 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
 close_range/close_range02 exit 2: close_range02.c:84: TBROK: clone failed: ENOSYS (38)
 connect/connect01 exit 1 (from run to run): connect01.c:139: TFAIL: socket is already connected expected EISCONN: EALREADY (114)
 connect/connect02 exit 2: tst_taint.c:43: TBROK: Failed to open FILE '/proc/sys/kernel/tainted' for reading: ENOENT (2)
-copy_file_range/copy_file_range01 exit 6: tst_device.c:450: TBROK: Failed to acquire device
+[Linux: needs root, not conclusive] copy_file_range/copy_file_range01 exit 6: tst_device.c:450: TBROK: Failed to acquire device
 eventfd/eventfd01 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
 eventfd/eventfd02 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
-execve/execve01_child exit 2: tst_test.c:201: TBROK: LTP_IPC_PATH is not defined
-execveat/execveat01 exit 2: tst_test.c:1140: TBROK: Failed to copy resource 'execveat_child'
-execveat/execveat02 exit 2: tst_test.c:1140: TBROK: Failed to copy resource 'execveat_errno'
 fallocate/fallocate02 exit 1: fallocate02.c:80: TFAIL: fallocate(4, 0, 1024) succeeded
 fdatasync/fdatasync02 exit 1: fdatasync02    2  TFAIL  :  fdatasync02.c:135: Unexpected results for file descriptor to a special file ; returned 0 (expected -1), errno 0 (expected 22)
-fsetxattr/fsetxattr02 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
+[Linux: TCONF, not conclusive] fsetxattr/fsetxattr02 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
 fstat/fstat02 exit 1: fstat02.c:33: TFAIL: stat_buf.st_nlink (1) != NLINK (2)
 fstat/fstat02_64 exit 1: fstat02.c:33: TFAIL: stat_buf.st_nlink (1) != NLINK (2)
 getgroups/getgroups01 exit 1: getgroups01    4  TFAIL  :  getgroups01.c:168: getgroups(NGROUPS,gidset) ret 3, does not contain gid 1000 (from getgid)
@@ -49,15 +63,15 @@ prctl/prctl01 exit 1: prctl01.c:33: TFAIL: prctl(PR_GET_PDEATHSIG) failed: EINVA
 prctl/prctl02 exit 1: prctl02.c:155: TFAIL: prctl() succeeded unexpectedly
 read/read02 exit 1: read02.c:86: TFAIL: read() failed unexpectedly, expected EISDIR: EINVAL (22) | read02.c:86: TFAIL: read() failed unexpectedly, expected EFAULT: EACCES (13)
 readlinkat/readlinkat01 exit 2: readlinkat01.c:72: TBROK: open(readlink_symlink,2228224,0000) failed: ELOOP (40)
-readlinkat/readlinkat02 exit 1: readlinkat02.c:54: TFAIL: readlinkat(4, symlink_file, NULL, 0) succeeded
+[Linux too: musl] readlinkat/readlinkat02 exit 1: readlinkat02.c:54: TFAIL: readlinkat(4, symlink_file, NULL, 0) succeeded
 readv/readv02 exit 1: readv02.c:72: TFAIL: readv(4, 0x4330c0, 1) expected EINVAL: EFAULT (14) | readv02.c:72: TFAIL: readv(5, 0x433020, 1) expected EISDIR: EINVAL (22)
 recvmsg/recvmsg01 exit 1: recvmsg01.c:242: TFAIL: invalid socket length: expected EINVAL: EOPNOTSUPP (95) | recvmsg01.c:242: TFAIL: invalid MSG_OOB flag set: expected EINVAL: EOPNOTSUPP (95) | recvmsg
 renameat2/renameat201 exit 1: renameat201    1  TFAIL  :  renameat201.c:159: renameat2() got unexpected return value: expected: 17 - EEXIST: TEST_ERRNO=EINVAL(22): Invalid argument | renameat201    2
 renameat2/renameat202 exit 1: renameat202    1  TFAIL  :  renameat202.c:128: renameat2() failed unexpectedly: TEST_ERRNO=EINVAL(22): Invalid argument
-rt_sigaction/rt_sigaction01 signal 11: no TFAIL or TBROK line
-rt_sigprocmask/rt_sigprocmask01 signal 11: no TFAIL or TBROK line
+[Linux too: musl] rt_sigaction/rt_sigaction01 signal 11: no TFAIL or TBROK line
+[Linux too: musl] rt_sigprocmask/rt_sigprocmask01 signal 11: no TFAIL or TBROK line
 rt_sigqueueinfo/rt_sigqueueinfo01 exit 1: rt_sigqueueinfo01.c:70: TFAIL: rt_sigqueueinfo() failed: ESRCH (3)
-rt_sigsuspend/rt_sigsuspend01 exit 2: tst_test.c:1973: TBROK: Test killed by SIGSEGV!
+[Linux too: musl] rt_sigsuspend/rt_sigsuspend01 exit 2: tst_test.c:1973: TBROK: Test killed by SIGSEGV!
 rt_sigtimedwait/rt_sigtimedwait01 exit 2: tse_sigwait.c:165: TBROK: kill(999,SIGTERM) failed: ESRCH (3)
 sched_setattr/sched_setattr02 exit 1: sched_setattr02.c:126: TFAIL: sched_setattr() with runtime exceeding deadline expected EINVAL: EPERM (1)
 semctl/semctl01 exit 3: semctl01.c:122: TFAIL: number of sleeping processes is not correct | semctl01.c:146: TBROK: Failed to open FILE '/proc/1058/stat' for reading: ENOENT (2)
