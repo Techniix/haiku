@@ -103,8 +103,27 @@ renguin_sys_prctl(int option, uint64 arg2, uint64 arg3, uint64 arg4,
 			return 0;
 		}
 
-		case 1:		// PR_SET_PDEATHSIG: accepted, not yet delivered
+		// batch 20 (LTP prctl01, prctl02): the parent-death signal, sent
+		// to this team when its parent team ends (renguin_thread_exiting())
+		case 1:		// PR_SET_PDEATHSIG
+		{
+			if (arg2 > LX_NSIG)
+				return -LX_EINVAL;
+			renguin_team* data = renguin_current_team();
+			if (data == NULL)
+				return -LX_EINVAL;
+			MutexLocker locker(data->lock);
+			data->pdeath_signal = (int32)arg2;
 			return 0;
+		}
+		case 2:		// PR_GET_PDEATHSIG
+		{
+			renguin_team* data = renguin_current_team();
+			int32 signal = data != NULL ? data->pdeath_signal : 0;
+			if (renguin_copy_out(arg2, &signal, sizeof(signal)) != B_OK)
+				return -LX_EFAULT;
+			return 0;
+		}
 
 		// R7: dumpable decides whether another team of the same user may
 		// trace this one (ptrace.cpp); SUID_DUMP_ROOT (2) is not for

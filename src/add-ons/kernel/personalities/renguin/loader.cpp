@@ -1365,6 +1365,10 @@ renguin_load(foreign_exec_args* args)
 	// (none can be set today: personality() refuses every flag)
 	if (data->secure_exec)
 		data->persona &= ~RENGUIN_PER_CLEAR_ON_SETID;
+	// batch 20: PR_SET_PDEATHSIG stays across exec, but not a set-id one
+	// (begin_new_exec(): "me->pdeath_signal = 0" for a secure exec)
+	data->pdeath_signal = creds.valid && !data->secure_exec
+		? creds.pdeath_signal : 0;
 	// R7: a set-uid or set-gid program is not dumpable (Linux's
 	// suid_dumpable 0): only CAP_SYS_PTRACE may trace it. PR #103 review
 	// (finding 6): nor is one its user may execute but not read (Linux's

@@ -234,6 +234,8 @@ struct renguin_exec_creds {
 								// (/proc/self/exe, security review of R3a)
 	int32	oom_score_adj;		// R19: kept across exec, with
 	int32	oom_score_adj_min;	// its lower bound for unprivileged writes
+	int32	pdeath_signal;		// batch 20: prctl(PR_SET_PDEATHSIG), kept
+								// across an exec that is not set-id
 };
 
 #define RENGUIN_ALL_CAPABILITIES	((1ULL << 41) - 1)	// CAP_LAST_CAP 40
@@ -319,6 +321,9 @@ struct renguin_team {
 								// stay computed from the effective uid
 	bool	secure_exec;		// R2 review: AT_SECURE of the running
 								// program (renguin_exec_apply_creds())
+	int32	pdeath_signal;		// batch 20: prctl(PR_SET_PDEATHSIG), a Linux
+								// signal sent when the parent team ends
+								// (renguin_thread_exiting()); 0 at fork
 	bool	not_dumpable;		// R7: prctl(PR_SET_DUMPABLE, 0), or a
 								// set-uid program (secure_exec): only
 								// CAP_SYS_PTRACE may trace it
@@ -420,6 +425,8 @@ struct renguin_thread {
 	bool		starting;			// created by clone(CLONE_THREAD), has not
 									// entered userland yet
 	bool		altstack_autodisarm;	// sigaltstack(SS_AUTODISARM)
+	bool		in_exec;			// batch 20: in _user_exec(), whose
+									// thread-exit hook is not an end
 	uint8		restart_policy;		// RENGUIN_RESTART_*: how the current system
 									// call may be restarted after a signal
 	bool		forced_sigsegv;		// force_sigsegv() sent the thread to

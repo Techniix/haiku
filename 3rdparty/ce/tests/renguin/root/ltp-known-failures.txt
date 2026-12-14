@@ -2,7 +2,7 @@
 # run 20261214-040155 (renga-raw, QEMU): 206 of 379 passed, 72 failed, 101
 # skipped (TCONF). Batch 20 piece 1 (run 20261214-093436): 213 passed, 65
 # failed (connect01 among them), 101 skipped; eight lines removed.
-# renguin_ltp.subset requires at least 227 passes. (connect01, which passed
+# renguin_ltp.subset requires at least 229 passes. (connect01, which passed
 # and failed from run to run, passes since piece 5.)
 #
 # Checked against Linux (batch 20): each listed test, the same static
@@ -30,7 +30,9 @@
 # skipped. Piece 5 (run 20261214-135158): connect01's cause fixed (Haiku's
 # TCP answered EALREADY in CLOSE_WAIT), sendto01 passes; 226 passed, 51
 # failed, 101 skipped. Piece 6 (run 20261214-143833): recvmsg01 passes;
-# 227 passed, 50 failed (the lines below), 101 skipped. Each line: the test, then
+# 227 passed, 50 failed, 101 skipped. Piece 7 (run 20261214-154011):
+# prctl01 and prctl02 pass; 229 passed, 48 failed (the lines below), 101
+# skipped. Each line: the test, then
 # LTP's reason (the first TFAIL or TBROK line), as renguin_ltp_test prints
 # them. A fix that makes one pass removes its line and raises the floor.
 [Haiku: no multicast on TCP] accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x279f78, 136) failed: EOPNOTSUPP (95)
@@ -65,8 +67,6 @@ msgsnd/msgsnd01 exit 1: msgsnd01.c:46: TFAIL: queue bytes or number of queues mi
 pidfd_send_signal/pidfd_send_signal01 exit 1: pidfd_send_signal01.c:59: TFAIL: pidfd_send_signal() failed: EBADF (9)
 pidfd_send_signal/pidfd_send_signal02 exit 1: pidfd_send_signal02.c:55: TFAIL: pidfd_send_signal() did not fail with EINVAL but: EBADF (9) | pidfd_send_signal02.c:55: TFAIL: pidfd_send_signal() did no
 ppoll/ppoll01 exit 1: ppoll01.c:279: TFAIL: revents=0x0007, expected=0x0005 | ppoll01.c:279: TFAIL: revents=0x0007, expected=0x0005
-prctl/prctl01 exit 1: prctl01.c:33: TFAIL: prctl(PR_GET_PDEATHSIG) failed: EINVAL (22)
-prctl/prctl02 exit 1: prctl02.c:155: TFAIL: prctl() succeeded unexpectedly
 readlinkat/readlinkat01 exit 2: readlinkat01.c:72: TBROK: open(readlink_symlink,2228224,0000) failed: ELOOP (40)
 [Linux too: musl] readlinkat/readlinkat02 exit 1: readlinkat02.c:54: TFAIL: readlinkat(4, symlink_file, NULL, 0) succeeded
 renameat2/renameat201 exit 1: renameat201    1  TFAIL  :  renameat201.c:159: renameat2() got unexpected return value: expected: 17 - EEXIST: TEST_ERRNO=EINVAL(22): Invalid argument | renameat201    2

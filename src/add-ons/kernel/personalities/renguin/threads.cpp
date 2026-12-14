@@ -42,10 +42,12 @@
 #include <arch/x86/64/iframe.h>
 #include <cpu.h>
 #include <kernel.h>
+#include <ksignal.h>
 #include <smp.h>
 #include <team.h>
 #include <thread.h>
 #include <util/AutoLock.h>
+#include <util/ThreadAutoLock.h>
 
 
 // clone() flags (include/uapi/linux/sched.h).
@@ -712,14 +714,81 @@ exit_robust_list(addr_t head, int32 tid, team_id team)
 	(thread_reset_for_exec(), as Linux's exec_mm_release()): the list is
 	released and cleared while the old program's memory is still there.
 */
+/*!	batch 20 (LTP prctl01): PR_SET_PDEATHSIG. The team \a parent ends (its
+	main thread exits; Haiku has no process without it): each Linux child
+	that asked for a parent-death signal gets it now, before Haiku hands the
+	children to the kernel team. Linux sends it when the thread that forked
+	the child exits; Renguin sends it when the parent process ends, which is
+	the same for a program that forks from its main thread, and what most
+	programs that use it mean.
+
+	Lock order: the parent team, then each child (team.cpp: parent ->
+	child); the signals are sent with no lock held.
+*/
+static void
+send_parent_death_signals(Team* parent)
+{
+	struct target {
+		team_id	team;
+		int		signal;
+	};
+	int32 capacity = 0;
+	{
+		TeamLocker locker(parent);
+		for (Team* child = parent->children.First(); child != NULL;
+				child = parent->children.GetNext(child)) {
+			capacity++;
+		}
+	}
+	if (capacity == 0)
+		return;
+	target* targets = (target*)malloc(capacity * sizeof(target));
+	if (targets == NULL)
+		return;
+	MemoryDeleter targetsDeleter(targets);
+
+	int32 count = 0;
+	{
+		TeamLocker locker(parent);
+		for (Team* child = parent->children.First();
+				child != NULL && count < capacity;
+				child = parent->children.GetNext(child)) {
+			TeamLocker childLocker(child);
+			if (!renguin_is_linux_team(child))
+				continue;
+			renguin_team* childData
+				= (renguin_team*)child->personality_data;
+			if (childData == NULL || childData->pdeath_signal == 0)
+				continue;
+			int signal = renguin_signal_to_haiku(childData->pdeath_signal);
+			if (signal == 0)
+				continue;
+			targets[count].team = child->id;
+			targets[count].signal = signal;
+			count++;
+		}
+	}
+	for (int32 i = 0; i < count; i++) {
+		Signal signal(targets[i].signal, SI_USER, B_OK, parent->id);
+		send_signal_to_team_id(targets[i].team, signal, 0);
+	}
+}
+
+
 void
 renguin_thread_exiting(Thread* thread)
 {
 	renguin_thread* data = (renguin_thread*)thread->personality_data;
-	if (thread != thread_get_current_thread() || data == NULL
-		|| data->robust_list == 0) {
+	if (thread != thread_get_current_thread())
 		return;
+	// batch 20: the team ends with its main thread (an exec runs this hook
+	// too, and ends nothing)
+	if (thread == thread->team->main_thread
+		&& (data == NULL || !data->in_exec)) {
+		send_parent_death_signals(thread->team);
 	}
+	if (data == NULL || data->robust_list == 0)
+		return;
 
 	addr_t head = data->robust_list;
 	data->robust_list = 0;

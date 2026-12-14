@@ -111,6 +111,9 @@ programs += [ RenguinLinuxProgram libc-passcred : libc-passcred.c : libc
 # MCAST_JOIN_GROUP/MCAST_LEAVE_GROUP (batch 20, found by LTP accept02).
 programs += [ RenguinLinuxProgram libc-mcast : libc-mcast.c : libc
 	: -static ] ;
+# prctl(PR_SET_PDEATHSIG) (batch 20, found by LTP prctl01).
+programs += [ RenguinLinuxProgram libc-pdeathsig : libc-pdeathsig.c : libc
+	: -static ] ;
 programs += [ RenguinLinuxProgram libc-vdso : libc-vdso.c : libc
 	: -static ] ;
 programs += [ RenguinLinuxProgram libc-evdev : libc-evdev.c : libc

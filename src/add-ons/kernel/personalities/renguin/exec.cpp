@@ -149,6 +149,8 @@ renguin_team_forked(Team* parent, Team* child)
 		data->scratch_free_count = 0;
 		data->scratch_free_capacity = 0;
 		data->scratch_next_slot = 0;
+		// batch 20: Linux's copy_process() clears pdeath_signal
+		data->pdeath_signal = 0;
 		// batch 17 (R1a): the child's main thread has the forking thread's
 		// seccomp mode and no_new_privs (rule 2.5), from its first
 		// instruction; R1b: and its filter chain, shared with a reference
@@ -1544,6 +1546,7 @@ renguin_execve_common(const char* kernelPath, uint64 userPath,
 		creds.persona = data->persona;
 		creds.oom_score_adj = data->oom_score_adj;
 		creds.oom_score_adj_min = data->oom_score_adj_min;
+		creds.pdeath_signal = data->pdeath_signal;
 		creds.bounding = data->cap_bounding;
 		creds.inheritable = data->cap_inheritable;
 		creds.permitted = permitted;
@@ -1567,8 +1570,19 @@ renguin_execve_common(const char* kernelPath, uint64 userPath,
 	envp.Clear();
 	free(buffersDeleter.Detach());
 
+	// batch 20: exec runs the thread-exit hook (thread_reset_for_exec());
+	// the team does not end, so its children's PR_SET_PDEATHSIG stays
+	renguin_thread* execThread = (renguin_thread*)
+		thread_get_current_thread()->personality_data;
+	if (execThread != NULL)
+		execThread->in_exec = true;
 	status = _user_exec((const char*)(base + flatSize),
 		(const char* const*)base, flatSize, argCount, envCount, umask);
+	// (read again: a failed exec may have released the old data)
+	execThread = (renguin_thread*)
+		thread_get_current_thread()->personality_data;
+	if (execThread != NULL)
+		execThread->in_exec = false;
 
 	// Only reached on failure (the program keeps its own root).
 	renguin_exec_keep(team, NULL, NULL);
