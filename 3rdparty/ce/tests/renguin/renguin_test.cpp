@@ -1528,9 +1528,13 @@ run_wine_window(const std::string& env)
 	                       classic multiarch path: no wow64.dll loaded)
 	  wine.win16_refused   a Win16 program (a minimal NE image written
 	                       here: Wine starts winevdm.exe for it) fails
-	                       cleanly: a non-zero exit within 120 s, no
-	                       unhandled exception or backtrace, no Linux
-	                       thread fault in the kernel log. Renguin's LDT is
+	                       cleanly and for the right reason: a non-zero
+	                       exit within 120 s, winevdm's own messages and
+	                       "modify_ldt: Invalid argument" in Wine's
+	                       output (the image is minimal: winevdm then
+	                       rejects it as a DOS program), no unhandled
+	                       exception, backtrace or unimplemented function,
+	                       no Linux thread fault in the kernel log. Renguin's LDT is
 	                       data-only (R13), so 16-bit code cannot run.
 	  wine.window          notepad (a builtin Wine program) through
 	                       Xwayland: a Renga window titled "Notepad" on
@@ -1650,18 +1654,33 @@ run_wine_checks()
 	started = system_time();
 	output = run_with_heartbeat(env + "cd /tmp && "
 		"timeout 120 $W64 'C:\\win16.exe' > /tmp/rg-wine-win16.log 2>&1; "
-		"echo \"rc $?\"; grep -c -i -E 'unhandled|backtrace|page fault' "
-		"/tmp/rg-wine-win16.log");
-	int status = -1, crashes = -1;
-	sscanf(output.c_str(), "rc %d\n%d", &status, &crashes);
+		"echo \"rc $?\"; grep -c -i -E "
+		"'unhandled|backtrace|page fault|unimplemented function' "
+		"/tmp/rg-wine-win16.log; grep -c 'modify_ldt: Invalid argument' "
+		"/tmp/rg-wine-win16.log; grep -c '^winevdm:' /tmp/rg-wine-win16.log");
+	int status = -1, crashes = -1, ldtRefusals = -1, winevdmLines = -1;
+	sscanf(output.c_str(), "rc %d\n%d\n%d\n%d", &status, &crashes,
+		&ldtRefusals, &winevdmLines);
 	int faults = chromium_faults_logged(true) - faultsBefore;
+	// Wine must take the Win16 path (winevdm.exe runs and reports) and
+	// the refusal must be the LDT's: krnl386's 16-bit segments fail in
+	// modify_ldt() with EINVAL. Any other failure (an unimplemented
+	// function, a missing DLL) is not this check's pass. The image is
+	// minimal: after the LDT refusals LoadModule16() rejects it as a bad
+	// format and winevdm reports a DOS application, so the check shows
+	// a clean refusal, not a valid Win16 program reaching 16-bit code.
 	bool refused = file != NULL && status != 0 && status != 124
-		&& status < 128 && crashes == 0 && faults == 0;
+		&& status < 128 && crashes == 0 && ldtRefusals > 0
+		&& winevdmLines > 0 && faults == 0;
 	report("wine.win16_refused", refused, "exit %d (want non-zero, not a "
-		"timeout or signal), %d crash lines, %d Linux thread faults logged, "
-		"%.0f s; output: %s", status, crashes, faults,
+		"timeout or signal), %d crash lines, %d modify_ldt refusals and %d "
+		"winevdm lines (want some of each), %d Linux thread faults logged, "
+		"%.0f s; output: %s ... %s",
+		status, crashes, ldtRefusals, winevdmLines, faults,
 		(system_time() - started) / 1000000.0,
-		one_line(run("tail -c 400 /tmp/rg-wine-win16.log")).c_str());
+		one_line(run("grep -v modify_ldt /tmp/rg-wine-win16.log "
+			"| head -c 300")).c_str(),
+		one_line(run("tail -c 120 /tmp/rg-wine-win16.log")).c_str());
 
 	run_wine_window(env);
 
