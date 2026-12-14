@@ -2,9 +2,8 @@
 # run 20261214-040155 (renga-raw, QEMU): 206 of 379 passed, 72 failed, 101
 # skipped (TCONF). Batch 20 piece 1 (run 20261214-093436): 213 passed, 65
 # failed (connect01 among them), 101 skipped; eight lines removed.
-# renguin_ltp.subset requires at least 224 passes (213 after piece 1): the
-# count with connect01 failing (it passes and fails from run to run, and
-# is listed below for that reason).
+# renguin_ltp.subset requires at least 226 passes. (connect01, which passed
+# and failed from run to run, passes since piece 5.)
 #
 # Checked against Linux (batch 20): each listed test, the same static
 # binaries, run on a Linux 6.18 host (WSL2, as a normal user, QEMU not
@@ -23,8 +22,10 @@
 # (EBADF) instead of answering ENOSYS (run 20261214-105418: 215 of 378
 # passed, 62 failed, 101 skipped). Piece 3 (run 20261214-113251): read02,
 # readv02 and writev01 pass; 218 passed, 59 failed, 101 skipped. Piece 4
-# (run 20261214-123437): six socket tests pass; 224 passed, 53 failed (the
-# lines below), 101 skipped. Each line: the test, then
+# (run 20261214-123437): six socket tests pass; 224 passed, 53 failed, 101
+# skipped. Piece 5 (run 20261214-135158): connect01's cause fixed (Haiku's
+# TCP answered EALREADY in CLOSE_WAIT), sendto01 passes; 226 passed, 51
+# failed (the lines below), 101 skipped. Each line: the test, then
 # LTP's reason (the first TFAIL or TBROK line), as renguin_ltp_test prints
 # them. A fix that makes one pass removes its line and raises the floor.
 accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x2c0f78, 136) failed: ENOPROTOOPT (92)
@@ -35,7 +36,6 @@ clock_nanosleep/clock_nanosleep01 exit 1: clock_nanosleep01.c:212: TFAIL: return
 clone/clone02 exit 1: clone02     1  TFAIL  :  clone02.c:140: clone() failed: TEST_ERRNO=ENOSYS(38): Function not implemented
 [Linux: TCONF, not conclusive] clone3/clone301 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
 close_range/close_range02 exit 2: close_range02.c:84: TBROK: clone failed: ENOSYS (38)
-connect/connect01 exit 1 (from run to run): connect01.c:139: TFAIL: socket is already connected expected EISCONN: EALREADY (114)
 connect/connect02 exit 2: tst_taint.c:43: TBROK: Failed to open FILE '/proc/sys/kernel/tainted' for reading: ENOENT (2)
 [Linux: needs root, not conclusive] copy_file_range/copy_file_range01 exit 6: tst_device.c:450: TBROK: Failed to acquire device
 eventfd/eventfd01 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
@@ -74,7 +74,6 @@ rt_sigqueueinfo/rt_sigqueueinfo01 exit 1: rt_sigqueueinfo01.c:70: TFAIL: rt_sigq
 rt_sigtimedwait/rt_sigtimedwait01 exit 2: tse_sigwait.c:165: TBROK: kill(999,SIGTERM) failed: ESRCH (3)
 sched_setattr/sched_setattr02 exit 1: sched_setattr02.c:126: TFAIL: sched_setattr() with runtime exceeding deadline expected EINVAL: EPERM (1)
 semctl/semctl01 exit 3: semctl01.c:122: TFAIL: number of sleeping processes is not correct | semctl01.c:146: TBROK: Failed to open FILE '/proc/1058/stat' for reading: ENOENT (2)
-sendto/sendto01 exit 1: sendto01    4  TFAIL  :  sendto01.c:329: connected TCP ; returned -1 (expected 0), errno 106 (expected 14) | sendto01    5  TFAIL  :  sendto01.c:329: not connected TCP ; return
 setitimer/setitimer01 exit 3: setitimer01.c:80: TFAIL: ovalue->it_interval.tv_sec (0) != time_sec (9) | setitimer01.c:81: TFAIL: ovalue->it_interval.tv_usec (0) != time_usec (3) | tst_test.c:1969: TBR
 shmctl/shmctl01 exit 2: shmctl01.c:233: TBROK: shmctl(1, 14, 0x7fc204dc69e0) failed: EINVAL (22)
 shmget/shmget03 exit 2: shmget03.c:37: TBROK: fopen(/proc/sysvipc/shm,r) failed: ENOENT (2)

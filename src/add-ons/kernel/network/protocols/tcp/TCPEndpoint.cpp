@@ -662,10 +662,16 @@ TCPEndpoint::Connect(const sockaddr* address)
 	if (fState == LISTEN) {
 		// this socket is about to connect; remove pending connections in the backlog
 		gSocketModule->set_max_backlog(socket, 0);
-	} else if (fState == ESTABLISHED) {
-		return EISCONN;
-	} else if (fState != CLOSED)
+	} else if (fState == SYNCHRONIZE_SENT || fState == SYNCHRONIZE_RECEIVED) {
+		// a connection attempt is in progress
 		return EALREADY;
+	} else if (fState != CLOSED) {
+		// Renga (batch 20, LTP connect01): connected, also after the peer
+		// or this side began to close (CLOSE_WAIT, FIN_WAIT...), is
+		// EISCONN, as POSIX and Linux say; EALREADY only for an attempt in
+		// progress
+		return EISCONN;
+	}
 
 	// consider destination address INADDR_ANY as INADDR_LOOPBACK
 	sockaddr_storage _address;

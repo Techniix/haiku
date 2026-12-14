@@ -59,9 +59,10 @@ static const char* kRengaImageMarker
 // (run 20261214-093436, with connect01 failing as it does from run to run),
 // 215 since piece 2 (run 20261214-105418, of 378: execve01_child left the
 // list), 218 since piece 3 (run 20261214-113251), 224 since piece 4 (run
-// 20261214-123437; root/ltp-known-failures.txt lists the others with LTP's
+// 20261214-123437), 226 since piece 5 (run 20261214-135158, connect01's
+// cause fixed; root/ltp-known-failures.txt lists the others with LTP's
 // reasons). Raise it when more pass.
-static const int kLtpPassed = 224;
+static const int kLtpPassed = 226;
 static const bigtime_t kTestSeconds = 90;
 static const bigtime_t kBudgetSeconds = 1000;
 

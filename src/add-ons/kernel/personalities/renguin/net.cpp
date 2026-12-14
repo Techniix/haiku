@@ -77,6 +77,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 
 #include <ByteOrder.h>
 
@@ -3709,9 +3710,41 @@ renguin_sys_sendto(int fd, uint64 buffer, uint64 length, uint64 flags,
 		return result;
 	}
 
+	// batch 20 (LTP sendto01): Linux's TCP ignores the destination of
+	// sendto() (tcp_sendmsg() never reads msg_name); Haiku refuses one on
+	// a connected socket with EISCONN
+	int32 type = socket_type_of(fd);
+	int family = type != 0 ? socket_family(fd) : -1;
+	const bool inetStream = type == SOCK_STREAM
+		&& (family == AF_INET || family == AF_INET6);
+	// UDP has no out-of-band data (udp_sendmsg(): EOPNOTSUPP)
+	if (type == SOCK_DGRAM && (family == AF_INET || family == AF_INET6)
+		&& (flags & LX_MSG_OOB) != 0) {
+		return -LX_EOPNOTSUPP;
+	}
+	if (inetStream && address != 0 && addressLength != 0) {
+		// the address is still copied and checked first (sys_sendto()'s
+		// move_addr_to_kernel(): EFAULT, EINVAL)
+		sockaddr_storage ignored;
+		socklen_t ignoredLength;
+		int64 check = address_from_linux(address, addressLength, &ignored,
+			&ignoredLength, false);
+		if (check != 0)
+			return check;
+		address = 0;
+	}
+
 	if (address == 0 || addressLength == 0) {
 		ssize_t sent = _user_send(fd, (const void*)(addr_t)buffer, length,
 			msg_flags_to_haiku(flags));
+		if ((sent == ENOTCONN || sent == EDESTADDRREQ) && inetStream) {
+			// Linux: EPIPE, with SIGPIPE unless MSG_NOSIGNAL, on a TCP
+			// socket that is not connected (sk_stream_wait_connect());
+			// Haiku says ENOTCONN, as POSIX does, or EDESTADDRREQ
+			if ((flags & LX_MSG_NOSIGNAL) == 0)
+				send_signal(thread_get_current_thread()->id, SIGPIPE);
+			return renguin_encode(EPIPE);
+		}
 		return sent == B_TIMED_OUT ? -LX_EAGAIN : renguin_encode(sent);
 	}
 
@@ -3721,6 +3754,55 @@ renguin_sys_sendto(int fd, uint64 buffer, uint64 length, uint64 flags,
 		&haikuLength, false);
 	if (result != 0)
 		return result;
+	if (type == SOCK_DGRAM && (family == AF_INET || family == AF_INET6)) {
+		// batch 20 (LTP sendto01): a connected datagram socket may name its
+		// own peer on Linux; Haiku answers EISCONN for any address. Sent
+		// without the address when it is the peer's. (Another destination
+		// on a connected socket stays EISCONN: Linux sends there.)
+		renguin_scratch scratch;
+		renguin_scratch_init(&scratch);
+		sockaddr_storage peer;
+		socklen_t peerLength = sizeof(peer);
+		// an unspecified destination is loopback, as Haiku's connect()
+		// made it (and as Linux sends it)
+		sockaddr_storage destination = haiku;
+		if (destination.ss_family == AF_INET
+			&& ((sockaddr_in&)destination).sin_addr.s_addr == INADDR_ANY) {
+			((sockaddr_in&)destination).sin_addr.s_addr
+				= htonl(INADDR_LOOPBACK);
+		} else if (destination.ss_family == AF_INET6) {
+			// (IN6_IS_ADDR_UNSPECIFIED() needs libroot's in6addr_any)
+			const in6_addr unspecified = {};
+			const in6_addr loopback = IN6ADDR_LOOPBACK_INIT;
+			if (memcmp(&((sockaddr_in6&)destination).sin6_addr, &unspecified,
+					sizeof(in6_addr)) == 0) {
+				((sockaddr_in6&)destination).sin6_addr = loopback;
+			}
+		}
+		uint64 userPeer = renguin_scratch_alloc(&scratch, sizeof(peer));
+		uint64 userLength = renguin_scratch_put(&scratch, &peerLength,
+			sizeof(peerLength));
+		if (userPeer != 0 && userLength != 0
+			&& _user_getpeername(fd, (sockaddr*)(addr_t)userPeer,
+				(socklen_t*)(addr_t)userLength) == B_OK
+			&& renguin_copy_in(&peer, userPeer, sizeof(peer)) == B_OK
+			&& peer.ss_family == destination.ss_family
+			&& ((destination.ss_family == AF_INET
+					&& ((sockaddr_in&)peer).sin_port
+						== ((sockaddr_in&)destination).sin_port
+					&& ((sockaddr_in&)peer).sin_addr.s_addr
+						== ((sockaddr_in&)destination).sin_addr.s_addr)
+				|| (destination.ss_family == AF_INET6
+					&& ((sockaddr_in6&)peer).sin6_port
+						== ((sockaddr_in6&)destination).sin6_port
+					&& memcmp(&((sockaddr_in6&)peer).sin6_addr,
+						&((sockaddr_in6&)destination).sin6_addr,
+						sizeof(in6_addr)) == 0))) {
+			ssize_t sent = _user_send(fd, (const void*)(addr_t)buffer, length,
+				msg_flags_to_haiku(flags));
+			return sent == B_TIMED_OUT ? -LX_EAGAIN : renguin_encode(sent);
+		}
+	}
 	result = prepare_mapped(fd, haiku, haikuLength);
 	if (result != 0)
 		return result;
