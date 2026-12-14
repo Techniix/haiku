@@ -37,6 +37,12 @@ public:
 
 	virtual ssize_t				Read(void* buffer, size_t size);
 	virtual ssize_t				Write(const void* buffer, size_t size);
+
+private:
+	// Renga: kept for binaries built before upstream made sockets
+	// non-copyable (6e8d1d0fc8); private, so new code cannot copy.
+	// SocketCompat.cpp.
+								BDatagramSocket(const BDatagramSocket& other);
 };
 
 

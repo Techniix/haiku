@@ -23,6 +23,12 @@ public:
 									bigtime_t timeout = B_INFINITE_TIMEOUT);
 
 private:
+	// Renga: kept for binaries built before upstream made sockets
+	// non-copyable (6e8d1d0fc8); private, so new code cannot copy.
+	// SocketCompat.cpp.
+								BProxySecureSocket(
+									const BProxySecureSocket& other);
+
 	const BNetworkAddress		fProxyAddress;
 };
 

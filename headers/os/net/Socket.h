@@ -33,6 +33,12 @@ protected:
 
 			void				_SetTo(int fd, const BNetworkAddress& local,
 									const BNetworkAddress& peer);
+
+private:
+	// Renga: kept for binaries built before upstream made sockets
+	// non-copyable (6e8d1d0fc8); private, so new code cannot copy.
+	// SocketCompat.cpp.
+								BSocket(const BSocket& other);
 };
 
 

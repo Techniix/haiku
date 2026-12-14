@@ -46,6 +46,11 @@ protected:
 			status_t			_SetupAccept();
 
 private:
+	// Renga: kept for binaries built before upstream made sockets
+	// non-copyable (6e8d1d0fc8); private, so new code cannot copy.
+	// SocketCompat.cpp.
+								BSecureSocket(const BSecureSocket& other);
+
 	friend class BCertificate;
 			class Private;
 			Private*			fPrivate;
