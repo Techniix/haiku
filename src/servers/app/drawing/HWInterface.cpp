@@ -17,6 +17,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <Debug.h>
 #include <vesa/vesa_info.h>
 
 #include "drawing_support.h"
@@ -588,7 +589,9 @@ HWInterface::ShowFloatingOverlays()
 bool
 HWInterface::AddListener(HWInterfaceListener* listener)
 {
-	if (listener && !fListeners.HasItem(listener))
+	ASSERT(IsExclusiveAccessLocked());
+
+	if (listener != NULL && !fListeners.HasItem(listener))
 		return fListeners.AddItem(listener);
 	return false;
 }
@@ -597,6 +600,8 @@ HWInterface::AddListener(HWInterfaceListener* listener)
 void
 HWInterface::RemoveListener(HWInterfaceListener* listener)
 {
+	ASSERT(IsExclusiveAccessLocked());
+
 	fListeners.RemoveItem(listener);
 }
 
