@@ -60,3 +60,13 @@
 - 2026-12-14 02:40 UTC: M-10 done in #147: partner notes READY (Quasar, OBS, Chromium: catch-up entries and request status tables, every hash checked), the GPU design draft docs/design/gpu-stack.md with a review request in Quasar's note, A-11/A-12/M-9/M-10 in the decisions log and section 1.2, a renga-guard warning for port-visible changes. The partner sessions can start once #147 is merged (the notes are on that branch until then). The tables list open decisions (Quasar R-7..R-13, R-15; OBS O-14, O-15; Chromium V4L2 back end, udev enumeration): a question with recommendations follows. Next: the first RenkuOS scan (M-9), then R19.
 - 2026-12-14 04:30 UTC: First RenkuOS scan done (#148, docs/design/renku-imports.md: 925 units in seven area ledgers, batch 19 plan). Found security bugs in Renga (fixed upstream or in Renku, verified in Renga's code); a fix/ branch with tests follows now. Q-13 (partner requests) and Q-14 (upstream sync) posted with working answers. Open for review: #144, #146, #147, #148. Batch 18 sweep after the security branch.
 - 2026-12-14 05:40 UTC: Security fixes ready for review: #149. It takes 29 upstream commits and 10 RenkuOS commits (kernel signal stack and GS base, set-id debugging, /dev/acpi/call, Expander injection, TCP/IP, app_server and input_server). Its regression test fails 7 checks on the old code and passes on the new. QEMU: full minimum-raw 1843/0, renga-raw app_server suites 180/0, no ABI change. Open for review: #144, #146, #147, #148, #149. Next: the batch 18 four-way sweep, with R19 and R20 moved to batch 19 per A-6 unless you say otherwise.
+
+## K status 2026-12-14 05:00 UTC: batch 18 sweep passed (QEMU Tested)
+
+Four-way sweep on local branch batch/18-integration (ce/main + #144, #147, #148, #146, #149, with the merge-order resolutions noted on #146 and #149), tree key 4815c9de5eefb185, selftest passed:
+- default 20261213-222414: PASS, 1880 checks, 0 failed
+- --smp 2 20261213-224016: PASS, 1880 checks, 0 failed
+- --firmware uefi 20261213-225306: PASS, 1877 checks, 0 failed
+- --profile renga-raw 20261213-230722: PASS, 2583 checks, 0 failed
+
+Batch 18 PRs are ready to merge in the order #144, #147, #148, #146, #149. The image follows from ce/main after merging. The upstream-merge sweep (batch 19, Q-14 working answer A) runs next.
