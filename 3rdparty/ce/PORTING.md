@@ -1614,6 +1614,17 @@ programs), so they run natively. Cross-image references to IFUNC symbols
 (an IFUNC exported by one library and called from another) are not
 resolved through the resolver yet.
 
+Which programs Renguin runs (batch 20, A-17): a program with a Linux
+interpreter (`ld-linux*`, `ld-musl-*`); a program without shared
+libraries that says it is Linux (`EI_OSABI` 3, or a GNU ABI note saying
+Linux, as glibc's static programs have); and a fully static, unmarked
+`ET_EXEC` program (no `PT_INTERP`, no `PT_DYNAMIC`, `EI_OSABI` 0), such as
+a static musl or Go program, wherever it is started from, Terminal and
+Tracker included. Haiku's own programs always have `PT_DYNAMIC`
+(libroot.so), so they never match. An unmarked static-pie program has
+`PT_DYNAMIC` and needs a brand (`EI_OSABI` 3, as FreeBSD's `brandelf -t
+Linux` sets it).
+
 Diagnosing Linux programs under Renguin (2026-11-19): faults of Linux
 threads are logged with the faulting address, image or mapped file plus
 offset, and up to 8 callers (syslog, "foreign ABI fault"). An opt-in
