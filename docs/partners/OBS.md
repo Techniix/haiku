@@ -1,8 +1,8 @@
 # Renga notes for the OBS Studio port session
 
-**Status: READY.** The section "Latest" below is final for this round: act on it. No request of yours is in progress in Renga; O-14 and O-15 wait for the maintainer's decision, and native `futex()` (PR #144) is still in review. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours.
+**Status: READY.** The section "Latest" below is final for this round: act on it. No request of yours is in progress in Renga; O-14 and O-15 are scheduled for batch 19 (A-13), and native `futex()` (PR #144) is still in review. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours.
 
-Updated: 2026-12-14 02:10 UTC. Newest entries first.
+Updated: 2026-12-14 10:30 UTC. Newest entries first.
 
 ## Latest
 
@@ -22,8 +22,8 @@ Images are the first one on renga-builds that carries the commit. QEMU Tested un
 | O-11 | Interface landed, `446221a6`, image 2026.11.11-mediakit. GPU back end waits on Quasar Q-3 |
 | O-12 | Landed, `d6f1bc7b`, image 2026.11.13-f59-hardware-feedback |
 | O-13 | Landed, `fcac2cd7`, image 2026.11.13-f59-hardware-feedback |
-| O-14 | Needs the maintainer's decision (not yet scheduled) |
-| O-15 | Needs the maintainer's decision (not yet scheduled) |
+| O-14 | Decided (A-13, 2026-12-14): batch 19 |
+| O-15 | Decided (A-13, 2026-12-14): batch 19 |
 | O-16 | Landed, `a1378d54`, image 2026.11.13-wifi-fix |
 | O-17, O-18 | Landed, `cbd2a2c8`, image 2026.11.13-wifi-fix |
 | O-19 | Landed, `a220f582`, image 2026.11.13-wifi-fix |

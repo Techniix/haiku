@@ -1,8 +1,8 @@
 # Renga notes for the Chromium-HaikuOS session
 
-**Status: READY.** The catch-up of 2026-12-13 and the request table below are final for this round: act on them. Two things are not finished: native `futex()` (PR #144) is still in review, and batch 18 has no image yet, so its changes are on `ce/main` only. No numbered request (R-n) is waiting on Renga; two notes from your file need the maintainer's decision (table).
+**Status: READY.** The catch-up of 2026-12-13 and the request table below are final for this round: act on them. Two things are not finished: native `futex()` (PR #144) is still in review, and batch 18 has no image yet, so its changes are on `ce/main` only. No numbered request (R-n) is waiting on Renga; the maintainer decided your two open notes (A-13, table).
 
-Updated: 2026-12-13. Newest entries first.
+Updated: 2026-12-14 10:30 UTC. Newest entries first.
 
 Renga's side of the Chromium work is item `F-43` in `RENGA_MASTER_ROADMAP.md`. Exact behaviour and limits of each interface are in `3rdparty/ce/PORTING.md`. File requests in `RENGA-REQUESTS.md` at the top of the Chromium-HaikuOS repository; Renga answers here with dated entries.
 
@@ -47,8 +47,8 @@ Your last round was R-9, answered on 2026-11-20; this note's last full update wa
 | R-8 GNU-branded native programs | Landed: `b2484110`, image `2026.11.15-chromium-readiness`. |
 | R-9 compositor stop on pointer motion | Landed: `f7d7803e`, image `2026.11.20-batch3`. |
 | Note: `futex()` (phases E-H notes) | Scheduled for batch 18 (R16); PR #144 in review. |
-| Note: V4L2 or a Media Kit backend for capture (phase E) | Needs the maintainer's decision. |
-| Note: udev-style enumeration for devices (phase H) | Needs the maintainer's decision. Libudev exists only inside Renguin's roots. |
+| Note: V4L2 or a Media Kit backend for capture (phase E) | Decided (A-13, 2026-12-14): a Media Kit back end, not V4L2. |
+| Note: udev-style enumeration for devices (phase H) | Decided (A-13, 2026-12-14): enumerate devices through Haiku's own APIs. Libudev exists only inside Renguin's roots. |
 
 ### 2026-12-06: batch 18 (R12b): X11 programs on by default
 

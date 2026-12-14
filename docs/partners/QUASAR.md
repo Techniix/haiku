@@ -2,7 +2,7 @@
 
 **Status: READY.** The section "Latest" below is final for this round: act on it. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours. Mesa 26.3.0-102 and libglvnd 1.7.0-101 are built and in the renga-* images (`2026.12.05-batch17`), so R-20's last step is now on Quasar's side. Quasar's `renga` branch has had no commit since 2026-11-20 (`f12509c`). Start with the catch-up entry and the request status table.
 
-Updated: 2026-12-14 02:10 UTC. Newest entries first.
+Updated: 2026-12-14 10:30 UTC. Newest entries first.
 
 ## Request status
 
@@ -17,15 +17,15 @@ Renga's side of every request in Quasar's `docs/RENGA-REQUESTS.md` (branch `reng
 | R-4 | Game mode notifications for drivers | Scheduled with game mode (`F-50`); no batch number yet. |
 | R-5 | Long-term pinning of user pages | Accepted in principle: GPU stage (`F-47` checklist); no batch fixed. |
 | R-6 | Several displays and hot-plug | Superseded by `MultiHead.h` (R-19). Hot-plug (`event_fd()`) is not read by app_server yet. |
-| R-7 | Variable refresh rate | Needs the maintainer's decision (not in a batch). Interface only: `B_OUTPUT_CONFIG_ALLOW_VRR` and `*_millihz` in `MultiHead.h` v2 (`a55e2329`), VRR flags in `GpuPresent.h`; app_server does not use them. |
-| R-8 | Resizable BAR in the PCI bus manager | Needs the maintainer's decision (not in a batch). |
-| R-9 | Shutdown and suspend/resume for drivers | Needs the maintainer's decision; suspend is `F-37`, Not Started. |
-| R-10 | Display power (DPMS) | Needs the maintainer's decision. Per-output DPMS is in `MultiHead.h`; app_server does not drive it on idle. |
-| R-11 | Gamma and colour LUTs | Needs the maintainer's decision. `gamma_size` is in `MultiHead.h` v2; no app_server use. |
-| R-12 | Overlay planes in app_server | Needs the maintainer's decision; the interface is R-1's (`B_GPU_PRESENT_PLACEMENT`/`_SCALING`). |
-| R-13 | GPU monitoring interface | Needs the maintainer's decision (not in a batch). |
+| R-7 | Variable refresh rate | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. Interface only: `B_OUTPUT_CONFIG_ALLOW_VRR` and `*_millihz` in `MultiHead.h` v2 (`a55e2329`), VRR flags in `GpuPresent.h`; app_server does not use them. |
+| R-8 | Resizable BAR in the PCI bus manager | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. |
+| R-9 | Shutdown and suspend/resume for drivers | Decided (A-13, 2026-12-14): the shutdown hook in batch 20, with the GPU stack. Suspend is `F-37`, Not Started. |
+| R-10 | Display power (DPMS) | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. Per-output DPMS is in `MultiHead.h`; app_server does not drive it on idle. |
+| R-11 | Gamma and colour LUTs | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. `gamma_size` is in `MultiHead.h` v2; no app_server use. |
+| R-12 | Overlay planes in app_server | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. the interface is R-1's (`B_GPU_PRESENT_PLACEMENT`/`_SCALING`). |
+| R-13 | GPU monitoring interface | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. |
 | R-14 | Hardware video decode in the Media Kit | Partly landed: Renga's ffmpeg6 6.1.6-101 with `--enable-vulkan` pinned in the image (`50124e7e83`, PR #90, in batch 17). An NVDEC/NVK back end for `VideoAcceleration.h` is Quasar's. |
-| R-15 | Brightness (DDC/CI), HDR, 10-bit | Needs the maintainer's decision (P3). `max_bpc` is in `MultiHead.h` v2. |
+| R-15 | Brightness (DDC/CI), HDR, 10-bit | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. `max_bpc` is in `MultiHead.h` v2. |
 | R-16 | Native Vulkan window surface (`GpuSurface`) | Accepted as the GPU stage's design (`F-47`); not built; no batch fixed. |
 | R-17 | `eventfd()` in libroot, `user_fd_kernel_ioctl()` linkage, headers in the image | Landed: `0b53eaf9`, image `2026.11.13-devel-vulkan`. |
 | R-18 | Timeline sync objects | Landed: module `1424ffb4`, compositor `11591601` (first image `2026.11.20-batch4`; in batch 17). `main_device` stays 0 until Quasar's render node exists. |
@@ -61,7 +61,7 @@ Covers `ce/main` from the 2026-11-27 round (R-20 Zink fix) to `c5368a04de`. QEMU
 - **GPU for Linux programs: not done yet.** Chromium under Renguin keeps `--disable-gpu`, and Steam/Proton and Flatpak (PR #108 `f0640f1b9f`, PR #116 `7d1fe70beb`, in batch 17) render with llvmpipe and lavapipe. Batch 20's GPU item gives them a DRM render node (`/dev/dri/renderD*`) through Renguin and Vulkan through Quasar (`F-35`, `F-47`; A-6, A-8). Before batch 20, Renga and Quasar write `docs/design/gpu-stack.md` together (M-10).
 - **Crash reports:** an application crash report now has the registers and the fault address (`4d933af61f`, PR #117 `26a2bfda67`, in batch 17). With a crash report on screen and no key pressed, the kernel debugger restarts warm after `kdl_unattended_restart` seconds (default 60, 0 off, switch in System logs), so the report survives for System logs (`a6cb58f597`, PR #26 `f01346bbc3`, image `2026.11.28-batch14`; PORTING "Drivers in non-packaged", harness README `crashlog`). Every USB keyboard now works in the debugger.
 - **VMCache vtable** (`98da1fb49d`, PR #22 `8921f7eec3`, image `2026.11.28-batch14`): the kernel-private `VMCache` class gained a virtual method. Quasar calls only exported `vm_*` functions, so no rebuild is needed. PR #144 also changes the kernel-private `Thread` structure, and the same holds.
-- **RenkuOS study (M-9):** batch 20 starts by studying RenkuOS's vendor-neutral GPU interface and comparing it with `GpuPresent.h`, `MultiHead.h` and the syncobj module. Nothing changes for Quasar unless a proposal appears in this note first.
+- **RenkuOS study (M-9):** the first RenkuOS scan (`docs/design/renku-imports.md`) found no vendor-neutral GPU interface in RenkuOS (`25d5ad3271`), only a radeon GFX8 render node; batch 20 compares that with `GpuPresent.h`, `MultiHead.h` and the syncobj module. Nothing changes for Quasar unless a proposal appears in this note first.
 - **New rule (M-10):** check PORTING.md and this note before building anything. Never work around a missing Renga interface: file a request (BLOCKER if it blocks), and Renga answers within the current batch.
 
 ### 2026-11-27: mesa 26.3.0-101: the R-20 Zink selection, fixed
