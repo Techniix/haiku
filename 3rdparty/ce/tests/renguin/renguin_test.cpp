@@ -173,6 +173,12 @@
 	                           interpreter, vDSO, stack and mmap() bases
 	                           each differ between runs, below 0xffffe000,
 	                           without overlaps
+	  wine.*                   (batch 18, R16 PR 4) Wine from the Debian
+	                           root's optional Wine layer (ce-test.py
+	                           --wine, renga-* images): wine.prefix,
+	                           wine.cmd (64-bit and syswow64 cmd.exe),
+	                           wine.win16_refused, wine.window through
+	                           Xwayland (see run_wine_checks())
 
 	Programs listed in kPending are reported as CE-INFO lines with their
 	result, not as checks, until they pass (each with the reason, recorded
@@ -1444,6 +1450,221 @@ run_chromium_check()
 	run_chromium_window("chrome.window_multi", 90);
 	// batch 16: the compositor run_chromium_window() started is still up
 	run_chromium_usable();
+}
+
+
+/*!	wine.window (run_wine_checks()): Renga's compositor started as
+	run_chromium_window() does when no session runs; Wine reaches
+	Xwayland as an X11 program, DISPLAY=<runtime>/X0 with the cookie
+	(XAUTHORITY), as the linux command sets it.
+*/
+static void
+run_wine_window(const std::string& env)
+{
+	std::string runtime = runtime_dir();
+	std::string socketText = runtime + "/wayland-0";
+	std::string xSocket = runtime + "/X0";
+	if (access(socketText.c_str(), F_OK) != 0) {
+		run("/boot/system/servers/wayland_compositor > /dev/null 2>&1 &");
+		for (int i = 0; i < 100 && access(xSocket.c_str(), F_OK) != 0; i++)
+			snooze(100000);
+	}
+	if (access("/boot/system/bin/Xwayland", X_OK) != 0
+		|| access(xSocket.c_str(), F_OK) != 0) {
+		report("wine.window", false, "no Xwayland socket %s (Xwayland %s)",
+			xSocket.c_str(), access("/boot/system/bin/Xwayland", X_OK) == 0
+				? "installed" : "not installed");
+		return;
+	}
+	// get_token_list() and get_window_info() need an app_server connection
+	BApplication* application = be_app == NULL
+		? new BApplication("application/x-vnd.Renga-renguin_test") : NULL;
+	run(env + "export DISPLAY=" + xSocket + " XAUTHORITY=" + runtime
+		+ "/Xauthority; cd /tmp && { timeout 300 $W64 notepad "
+		"> /tmp/rg-wine-notepad.log 2>&1 & }");
+	bigtime_t started = system_time();
+	std::string size = "none";
+	for (int i = 0; i < 1200 && size.compare(0, 4, "none") == 0; i++) {
+		snooze(100000);
+		size = compositor_window_size("Notepad");
+		if (i % 300 == 299) {
+			printf("CE-INFO renguin wine: waiting for the window\n");
+			fflush(stdout);
+		}
+	}
+	bool shown = size.compare(0, 4, "none") != 0;
+	if (shown) {
+		snooze(2000000);
+		printf("CE-HOST screenshot wine_window\n");
+		fflush(stdout);
+		snooze(1000000);
+	}
+	delete application;
+	report("wine.window", shown, "a window titled \"Notepad\": %s after "
+		"%.0f s%s%s", size.c_str(), (system_time() - started) / 1000000.0,
+		shown ? "" : "; log: ", shown ? "" : one_line(run(
+			"tail -c 500 /tmp/rg-wine-notepad.log")).c_str());
+}
+
+
+/*!	batch 18 (R16 PR 4): Wine from the Debian root's optional Wine layer
+	(root/build-debian-root.sh, layers wine and wine-i386: Debian 13's
+	wine64 and wine32:i386, the classic multiarch build, 10.0), in images
+	built with ce-test.py --wine (renga-* only; not in Renga's images:
+	architect's decision 4 of the R16 brief). Wine runs through busybox's
+	chroot like the other Debian programs; its prefix is a directory of the
+	user's (/boot/home/rg-wine-prefix, removed afterwards), its wineserver
+	socket Wine's own /tmp/.wine-<uid> (Linux programs share Haiku's /tmp).
+	The headless parts run without DISPLAY and WAYLAND_DISPLAY (Wine's null
+	driver); Mono and Gecko are not installed (WINEDLLOVERRIDES).
+	  wine.prefix          wineboot --init makes a 64-bit prefix with
+	                       syswow64
+	  wine.cmd             the 64-bit cmd.exe (/usr/lib/wine/wine64) and
+	                       the 32-bit syswow64\cmd.exe each print their
+	                       PROCESSOR_ARCHITECTURE (AMD64, then x86); the
+	                       32-bit one runs on Wine's i386 loader (the
+	                       classic multiarch path: no wow64.dll loaded)
+	  wine.win16_refused   a Win16 program (a minimal NE image written
+	                       here: Wine starts winevdm.exe for it) fails
+	                       cleanly: a non-zero exit within 120 s, no
+	                       unhandled exception or backtrace, no Linux
+	                       thread fault in the kernel log. Renguin's LDT is
+	                       data-only (R13), so 16-bit code cannot run.
+	  wine.window          notepad (a builtin Wine program) through
+	                       Xwayland: a Renga window titled "Notepad" on
+	                       the compositor (screenshot wine_window); then
+	                       wineserver -k ends every Wine process
+*/
+static const char* kWinePrefix = "/boot/home/rg-wine-prefix";
+
+static void
+run_wine_checks()
+{
+	std::string wine64 = std::string(kDebianRoot) + "/usr/lib/wine/wine64";
+	std::string wine32 = std::string(kDebianRoot) + "/usr/lib/wine/wine";
+	if (access(wine64.c_str(), X_OK) != 0) {
+		printf("CE-INFO renguin: no Wine layer in the Debian root (build "
+			"with ce-test.py --wine, renga-* profiles); wine.* not "
+			"checked\n");
+		fflush(stdout);
+		return;
+	}
+	bool present = access(wine32.c_str(), X_OK) == 0;
+	report("wine.present", present, "wine64 %s, wine (i386) %s",
+		"present", present ? "present" : "missing");
+
+	// the environment of every Wine run: the user's prefix, no display
+	char environment[700];
+	snprintf(environment, sizeof(environment),
+		"R=%s; D=%s; export HOME=/boot/home WINEPREFIX=%s WINEDEBUG=-all "
+		"WINEDLLOVERRIDES='mscoree,mshtml=' LANG=C; "
+		"unset DISPLAY WAYLAND_DISPLAY XAUTHORITY; "
+		"W64=\"$R/bin/busybox chroot $D /usr/lib/wine/wine64\"; "
+		"WS=\"$R/bin/busybox chroot $D /usr/lib/wine/wineserver\"; ",
+		kRoot, kDebianRoot, kWinePrefix);
+	const std::string env = environment;
+	int faultsBefore = chromium_faults_logged(true);
+
+	// wine.prefix
+	bigtime_t started = system_time();
+	std::string output = run_with_heartbeat(env + "rm -rf $WINEPREFIX; "
+		"cd /tmp && timeout 600 $W64 wineboot --init "
+		"> /tmp/rg-wine-boot.log 2>&1; echo \"rc $?\"; "
+		// Wine writes system.reg when its wineserver exits (about 3 s
+		// after the last client): wait for that before looking
+		"timeout 60 $WS -w; "
+		"[ -d $WINEPREFIX/drive_c/windows/syswow64 ] && echo syswow64; "
+		"[ -f $WINEPREFIX/system.reg ] && echo registry");
+	bool prefix = output.find("rc 0") != std::string::npos
+		&& output.find("syswow64") != std::string::npos
+		&& output.find("registry") != std::string::npos;
+	report("wine.prefix", prefix, "%s, %.0f s%s%s", one_line(output).c_str(),
+		(system_time() - started) / 1000000.0, prefix ? "" : "; log: ",
+		prefix ? "" : one_line(run("tail -c 600 /tmp/rg-wine-boot.log"))
+			.c_str());
+	if (output.find("rc 0") == std::string::npos) {
+		// diagnosis when wineboot itself fails (2026-12-13: zlib1.dll not
+		// found, so user32.dll did not load): the loader's errors and
+		// unresolved imports, one CE-INFO line each. A second wineboot on
+		// the same prefix; its trace goes through grep, not to /boot
+		std::string trace = run(env + "timeout 60 $WS -k > /dev/null 2>&1; "
+			"cd /tmp && WINEDEBUG=err+module,warn+module,+loaddll "
+			"timeout 300 $W64 wineboot --init 2>&1 | "
+			"grep -i -E 'err:|warn:module|not found|unimplemented' | "
+			"head -40 | cut -c1-240; timeout 60 $WS -w");
+		size_t start = 0;
+		while (start < trace.size()) {
+			size_t end = trace.find('\n', start);
+			if (end == std::string::npos)
+				end = trace.size();
+			if (end > start)
+				printf("CE-INFO renguin wine trace: %s\n",
+					trace.substr(start, end - start).c_str());
+			start = end + 1;
+		}
+		fflush(stdout);
+	}
+
+	// wine.cmd
+	started = system_time();
+	output = run_with_heartbeat(env + "cd /tmp && "
+		"timeout 300 $W64 cmd /c echo %PROCESSOR_ARCHITECTURE% "
+		"2> /tmp/rg-wine-cmd64.err | tr -d '\\r'; "
+		"WINEDEBUG=+loaddll timeout 300 $W64 "
+		"'C:\\windows\\syswow64\\cmd.exe' /c echo %PROCESSOR_ARCHITECTURE% "
+		"2> /tmp/rg-wine-cmd32.err | tr -d '\\r'; "
+		// +loaddll prints Windows paths with doubled backslashes
+		// (L"C:\\windows\\syswow64\\kernel32.dll")
+		"if grep -q -i 'syswow64[\\\\]*kernel32\\.dll' "
+		"/tmp/rg-wine-cmd32.err; then "
+		"if grep -q -i '[\\\\]wow64\\.dll' /tmp/rg-wine-cmd32.err; then "
+		"echo wow64; "
+		"else echo classic; fi; else echo no-loaddll; fi");
+	while (!output.empty() && output.back() == '\n')
+		output.pop_back();
+	report("wine.cmd", output == "AMD64\nx86\nclassic", "[%s] (want "
+		"[AMD64|x86|classic]), %.0f s%s%s", one_line(output).c_str(),
+		(system_time() - started) / 1000000.0,
+		output == "AMD64\nx86\nclassic" ? "" : "; stderr: ",
+		output == "AMD64\nx86\nclassic" ? "" : one_line(run(
+			"tail -c 300 /tmp/rg-wine-cmd64.err; echo ' / '; "
+			"grep -v -i loaddll /tmp/rg-wine-cmd32.err | tail -c 300"))
+			.c_str());
+
+	// wine.win16_refused: an "MZ" header pointing at an "NE" header whose
+	// ne_exetyp (offset 0x36) is 2, Windows: what Wine takes for Win16
+	FILE* file = fopen("/boot/home/rg-wine-prefix/drive_c/win16.exe", "wb");
+	if (file != NULL) {
+		unsigned char image[0x80] = {};
+		image[0] = 'M';
+		image[1] = 'Z';
+		image[0x3c] = 0x40;
+		image[0x40] = 'N';
+		image[0x41] = 'E';
+		image[0x40 + 0x36] = 2;
+		fwrite(image, 1, sizeof(image), file);
+		fclose(file);
+	}
+	started = system_time();
+	output = run_with_heartbeat(env + "cd /tmp && "
+		"timeout 120 $W64 'C:\\win16.exe' > /tmp/rg-wine-win16.log 2>&1; "
+		"echo \"rc $?\"; grep -c -i -E 'unhandled|backtrace|page fault' "
+		"/tmp/rg-wine-win16.log");
+	int status = -1, crashes = -1;
+	sscanf(output.c_str(), "rc %d\n%d", &status, &crashes);
+	int faults = chromium_faults_logged(true) - faultsBefore;
+	bool refused = file != NULL && status != 0 && status != 124
+		&& status < 128 && crashes == 0 && faults == 0;
+	report("wine.win16_refused", refused, "exit %d (want non-zero, not a "
+		"timeout or signal), %d crash lines, %d Linux thread faults logged, "
+		"%.0f s; output: %s", status, crashes, faults,
+		(system_time() - started) / 1000000.0,
+		one_line(run("tail -c 400 /tmp/rg-wine-win16.log")).c_str());
+
+	run_wine_window(env);
+
+	run(env + "timeout 60 $WS -k > /dev/null 2>&1; rm -rf $WINEPREFIX "
+		"/tmp/rg-wine-*.log /tmp/rg-wine-*.err");
 }
 
 
@@ -3646,6 +3867,7 @@ main(int argc, char** argv)
 	run_debian_checks();
 	run_debian_i386_checks();
 	run_chromium_check();
+	run_wine_checks();
 	run_ladder_checks();
 	run_flatpak_checks();
 

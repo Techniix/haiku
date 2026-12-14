@@ -32,6 +32,18 @@
 # /etc/ld.so.conf.d/i386-linux-gnu.conf). PR 5's separate i386 root is
 # gone; its programs are in /opt/renguin-tests/i386.
 #
+# Batch 18 (R16 PR 4): the optional Wine layers, "wine" (Debian's wine and
+# wine64) and "wine-i386" (wine32:i386), the classic multiarch Wine 10
+# (no WoW64, no preloader in Debian's build), for renga-* harness images
+# built with ce-test.py --wine; never in Renga's images. Debian's Wine
+# PE files (x86_64-windows, i386-windows) carry their DWARF debug
+# sections (1.3 GB of 1.6 GB); they are stripped here (strip
+# --strip-debug with SOURCE_DATE_EPOCH=0, so the PE time stamp is fixed;
+# the "Wine builtin DLL" marker and every loaded section stay), as
+# Debian's other packages ship theirs in -dbgsym packages. Measured
+# (2026-12-08): 310 MiB to download (257 packages), 789 MiB more
+# extracted than the root without it.
+#
 # Measured on the 300 MiB minimum image: 129 MiB free without
 # the base layer, 95 MiB with it, which is why harness minimum images are
 # 512 MiB (3rdparty/ce/build/RengaBuildProfiles) and renguin_test checks
@@ -184,6 +196,64 @@ if [ $i386 = yes ]; then
 		}
 	done
 fi
+
+# R16 PR 4: the Wine layers' PE files without their debug sections (see
+# the top), and Wine's two loaders present
+case " $layers " in
+	*" wine "*)
+		for path in usr/lib/wine/wine64 usr/lib/wine/wineserver64 \
+				usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ntdll.dll; do
+			[ -e "$root/$path" ] || {
+				echo "build-debian-root.sh: no /$path in the Wine layer" >&2
+				exit 1
+			}
+		done
+		find "$root/usr/lib/x86_64-linux-gnu/wine" \
+			"$root/usr/lib/i386-linux-gnu/wine" -path '*-windows/*' -type f \
+			2>/dev/null | while read -r file; do
+			SOURCE_DATE_EPOCH=0 strip --strip-debug "$file" || {
+				echo "build-debian-root.sh: cannot strip $file" >&2
+				exit 1
+			}
+		done
+		# What libwine's postinst (amd64 and i386) would have made: Debian
+		# builds Wine against libz-mingw-w64's PE zlib1.dll, and the
+		# postinst copies it into each multiarch Wine's i386-windows and
+		# x86_64-windows directories with the "Wine builtin DLL" marker at
+		# offset 64 (bytes 65-96 replaced), so Wine's loader takes it as
+		# a builtin. Without it user32.dll and shell32.dll do not load
+		# (zlib1.dll not found) and wineboot aborts.
+		for multiarch in x86_64-linux-gnu i386-linux-gnu; do
+			[ -d "$root/usr/lib/$multiarch/wine" ] || continue
+			for mingw_arch in i686 x86_64; do
+				wine_arch=$mingw_arch
+				[ "$mingw_arch" = i686 ] && wine_arch=i386
+				in="$root/usr/$mingw_arch-w64-mingw32/lib/zlib1.dll"
+				outdir="$root/usr/lib/$multiarch/wine/$wine_arch-windows"
+				[ -f "$in" ] || {
+					echo "build-debian-root.sh: no $in (libz-mingw-w64)" >&2
+					exit 1
+				}
+				mkdir -p "$outdir"
+				{
+					head -c 64 "$in"
+					printf 'Wine builtin DLL'
+					head -c 16 /dev/zero
+					tail -c +97 "$in"
+				} > "$outdir/zlib1.dll"
+				chmod 644 "$outdir/zlib1.dll"
+			done
+		done ;;
+esac
+case " $layers " in
+	*" wine-i386 "*)
+		[ -e "$root/usr/lib/wine/wine" ] \
+			&& [ -e "$root/usr/lib/i386-linux-gnu/wine/i386-windows/ntdll.dll" ] \
+			|| {
+			echo "build-debian-root.sh: no i386 Wine in the Wine layer" >&2
+			exit 1
+		} ;;
+esac
 
 # batch 17 (R9): Renguin plays udevd's part: it sends udevd's monitor
 # messages (netlink group 2, "libudev" format, sysfs.cpp). systemd's

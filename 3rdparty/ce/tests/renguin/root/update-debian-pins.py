@@ -24,7 +24,9 @@ what they come from:
 
 Layers, in order: base (always in harness images), base-i386 (its i386
 side, always beside it), gl (Mesa, renga-* harness images only), debug
-(gdb and strace, renga-* harness images only), dev and dev-i386 (only used
+(gdb and strace, renga-* harness images only), wine and wine-i386 (batch
+18, R16 PR 4: Wine, an optional layer of renga-* harness images built
+with ce-test.py --wine), dev and dev-i386 (only used
 to build the test programs, never installed). A package already in an
 earlier layer of the same architecture is not repeated.
 
@@ -56,7 +58,8 @@ import sys
 import tempfile
 import urllib.request
 
-LAYERS = ("base", "base-i386", "gl", "debug", "dev", "dev-i386")
+LAYERS = ("base", "base-i386", "gl", "debug", "wine", "wine-i386", "dev",
+	"dev-i386")
 MIRROR = os.environ.get("RENGUIN_DEBIAN_MIRROR", "https://deb.debian.org/debian")
 
 

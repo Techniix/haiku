@@ -325,11 +325,24 @@ BuildRenguinLinuxRoot $(linuxRoot) : $(rootInputs) <build>wayland_scanner ;
 # download, 32 MB more extracted, of which PR 5's separate i386 root had
 # 12 MB) with the debian/i386/ test programs in /opt/renguin-tests/i386;
 # the dev-i386 layer (11 MB) only builds them.
+# batch 18 (R16 PR 4): with RENGUIN_WINE=1 (ce-test.py --wine), renga-*
+# images only, the optional Wine layers too (Debian's wine64 and
+# wine32:i386; 310 MiB to download, 789 MiB more extracted; see the
+# script); not in Renga's images.
 local debianLayers = base base-i386 ;
 local debianRoot = <renguin-linux>renguin-debian-multiarch-root.tar.gz ;
 if $(HAIKU_RENGA_IMAGE) {
 	debianLayers = base gl debug base-i386 ;
 	debianRoot = <renguin-linux>renguin-debian-gl-debug-multiarch-root.tar.gz ;
+	if $(RENGUIN_WINE) = 1 {
+		debianLayers = base gl debug wine base-i386 wine-i386 ;
+		debianRoot
+			= <renguin-linux>renguin-debian-gl-debug-wine-multiarch-root.tar.gz ;
+	}
+} else if $(RENGUIN_WINE) = 1 && $(HAIKU_BUILD_PROFILE) {
+	# only when building an image: ce-test.py's compile step runs jam
+	# without the @profile, so HAIKU_RENGA_IMAGE is not set there
+	Exit "RENGUIN_WINE=1 (ce-test.py --wine) needs a renga-* profile" ;
 }
 MakeLocate $(debianRoot) : $(outputDir) ;
 local debianInputs = <renguin-root>build-debian-root.sh
@@ -485,11 +498,13 @@ if $(CE_HARNESS) && $(TARGET_ARCH) = x86_64 {
 # documents it; root/debian.pins' dev-i386 layer since R14), run as
 # i386.<program> with the same expected output as the x86-64 ones. Those
 # that use x86-64 registers or Renguin's 64-bit-only features are not
-# among them.
+# among them. R16 PR 4: wine_layout is i386 only (Wine's preloader ranges;
+# linked at 0x7d400000 by the script).
 local i386LibcPrograms = libc pthread libc-signals libc-fs libc-ipc
 	libc-unix libc-wait libc-passcred libc-pshared libc-xattr libc-link
 	libc-madvise libc-memgrow libc-dualstack libc-pidfd libc-procfs
-	libc-caps libc-chromens libc-vdso libc-robust libc-futex-waitv ;
+	libc-caps libc-chromens libc-vdso libc-robust libc-futex-waitv
+	wine_layout ;
 local i386LibcTests = <renguin-linux>renguin-i386-libc-tests.tar.gz ;
 MakeLocate $(i386LibcTests) : $(outputDir) ;
 local i386LibcInputs = <renguin-root>build-i386-libc-tests.sh
