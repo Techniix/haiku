@@ -386,6 +386,14 @@ InputServer::ReadyToRun()
 status_t
 InputServer::_AcquireInput(BMessage& message, BMessage& reply)
 {
+	// Only one app_server gets the input: a new one only once the old one
+	// is gone (it was restarted).
+	team_info teamInfo;
+	if (fAppServerPort >= 0 && fAppServerTeam >= 0
+		&& get_team_info(fAppServerTeam, &teamInfo) == B_OK) {
+		return B_NOT_ALLOWED;
+	}
+
 	// TODO: it currently just gets everything we have
 	area_id area;
 	if (message.FindInt32("cursor area", &area) == B_OK) {
@@ -422,8 +430,18 @@ InputServer::_AcquireInput(BMessage& message, BMessage& reply)
 
 
 void
-InputServer::_ReleaseInput(BMessage* /*message*/)
+InputServer::_ReleaseInput(BMessage* message)
 {
+	// Only the app_server that has the input may release it. (The team in
+	// the message can't prove who sent it; a complete check would need the
+	// sender team from the kernel.)
+	team_info teamInfo;
+	if (message != NULL && fAppServerTeam >= 0
+		&& message->ReturnAddress().Team() != fAppServerTeam
+		&& get_team_info(fAppServerTeam, &teamInfo) == B_OK) {
+		return;
+	}
+
 	if (fCursorBuffer != NULL) {
 		fCursorBuffer = NULL;
 		delete_sem(fCursorSem);
@@ -434,6 +452,8 @@ InputServer::_ReleaseInput(BMessage* /*message*/)
 	}
 
 	delete_port(fAppServerPort);
+	fAppServerPort = -1;
+	fAppServerTeam = -1;
 }
 
 
@@ -952,6 +972,9 @@ InputServer::HandleGetSetMouseMap(BMessage* message, BMessage* reply)
 	mouse_map *map;
 	ssize_t size;
 	if (message->FindData("mousemap", B_RAW_TYPE, (const void**)&map, &size) == B_OK) {
+		if (size != sizeof(mouse_map))
+			return B_BAD_VALUE;
+
 		if (settings == NULL) {
 			BList allSettings;
 			_RunningMiceSettings(allSettings);
@@ -1179,7 +1202,7 @@ InputServer::EnqueueMethodMessage(BMessage* message)
 status_t
 InputServer::SetNextMethod(bool direction)
 {
-	gInputMethodListLocker.Lock();
+	BAutolock _(gInputMethodListLocker);
 
 	int32 index = gInputMethodList.IndexOf(fActiveMethod);
 	int32 oldIndex = index;
@@ -1200,8 +1223,6 @@ InputServer::SetNextMethod(bool direction)
 		method = (BInputServerMethod *)gInputMethodList.ItemAt(index);
 
 	SetActiveMethod(method);
-
-	gInputMethodListLocker.Unlock();
 	return B_OK;
 }
 
@@ -1630,7 +1651,7 @@ InputServer::_EventLoop()
 void
 InputServer::_UpdateMouseAndKeys(EventList& events)
 {
-	for (int32 index = 0;BMessage* event = (BMessage*)events.ItemAt(index);
+	for (int32 index = 0; BMessage* event = (BMessage*)events.ItemAt(index);
 			index++) {
 		switch (event->what) {
 			case B_MOUSE_DOWN:
@@ -1680,6 +1701,7 @@ InputServer::_UpdateMouseAndKeys(EventList& events)
 					// this event isn't sent to the user
 					events.RemoveItemAt(index);
 					delete event;
+					index--;
 					continue;
 				}
 				break;

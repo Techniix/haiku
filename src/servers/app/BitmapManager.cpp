@@ -107,6 +107,10 @@ BitmapManager::CreateBitmap(ClientMemoryAllocator* allocator,
 
 	ServerBitmap* bitmap = new(std::nothrow) ServerBitmap(bounds, space, flags,
 		bytesPerRow);
+	if (bitmap != NULL && bitmap->BitsLength() == 0) {
+		delete bitmap;
+		bitmap = NULL;
+	}
 	if (bitmap == NULL) {
 		if (overlayToken != NULL)
 			hwInterface.ReleaseOverlayChannel(overlayToken);
@@ -197,14 +201,14 @@ BitmapManager::CloneFromClient(area_id clientArea, size_t areaOffset,
 		return NULL;
 	BReference<ServerBitmap> bitmap(new(std::nothrow) ServerBitmap(bounds, space, flags,
 		bytesPerRow), true);
-	if (bitmap == NULL)
+	if (bitmap == NULL || bitmap->BitsLength() == 0)
 		return NULL;
 
 	ClonedAreaMemory* memory = new(std::nothrow) ClonedAreaMemory;
-	if (memory == NULL) {
+	if (memory == NULL)
 		return NULL;
-	}
-	int8* buffer = (int8*)memory->Clone(clientArea, areaOffset);
+
+	int8* buffer = (int8*)memory->Clone(clientArea, areaOffset, bitmap->BitsLength());
 	if (buffer == NULL) {
 		delete memory;
 		return NULL;

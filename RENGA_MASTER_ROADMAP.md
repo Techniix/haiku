@@ -2830,6 +2830,7 @@ Append new rows at the bottom of 10.1. Do not rewrite earlier rows; add a correc
 | 2026-11-21 | [`35ce7b3b`](https://github.com/Techniix/haiku/commit/35ce7b3b) | Audio routing: virtual devices, ducking, microphone processing, push-to-talk and mute key, presets (F-31/F-32) | `media_mixing` |
 | 2026-11-21 | [`6a76247d`](https://github.com/Techniix/haiku/commit/6a76247d) | Gamepads: layout pictures, Identify/Change player, quiet mode, Mapping tab (F-42) | `gamepad_ui` |
 | 2026-11-21 | [`de1f4da4`](https://github.com/Techniix/haiku/commit/de1f4da4) | Renguin: BMimeType supported-types fix (Open with), posix_spawn launches, IPv4-mapped IPv6, HiDPI (F-27) | `linux_apps`, `renguin` |
+| 2026-12-14 | [`f457258e`](https://github.com/Techniix/haiku/commit/f457258e) | Security fixes from upstream (29 commits: kernel signal stack/frame, GS base, set-id debugging, TCP/IP sizing, app_server/input_server/kits hardening) and RenkuOS (10: `/dev/acpi/call`, Expander, view and input owners, TCP, getaddrinfo, DHCP, HTTP); QEMU Tested 2026-12-13: minimum-raw 1843/0, renga-raw app_server suites 180/0 | `security_regress` (old code: 7 fail) |
 
 ### 10.2 Upstream Haiku bugs found and fixed in Renga
 

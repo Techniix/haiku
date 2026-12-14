@@ -19,6 +19,7 @@
 #include <string.h>
 #include <new>
 
+#include <AppMisc.h>
 #include <ServerProtocol.h>
 #include <String.h>
 #include <Region.h>
@@ -302,6 +303,11 @@ LinkReceiver::Read(void *data, ssize_t passedSize)
 		if (get_area_info(sourceArea, &areaInfo) < B_OK)
 			fReadError = B_BAD_VALUE;
 
+		if (areaInfo.team != BPrivate::current_team()
+				|| areaInfo.size < (size_t)passedSize
+				|| strcmp(areaInfo.name, kLinkSenderAreaName) != 0)
+			fReadError = B_BAD_VALUE;
+
 		if (fReadError >= B_OK) {
 			void* areaAddress = areaInfo.address;
 
@@ -449,6 +455,8 @@ status_t
 LinkReceiver::ReadRegion(BRegion* region)
 {
 	status_t status = Read(&region->fCount, sizeof(int32));
+	if (status >= B_OK && region->fCount < 0)
+		status = B_BAD_DATA;
 	if (status >= B_OK)
 		status = Read(&region->fBounds, sizeof(clipping_rect));
 	if (status >= B_OK) {
@@ -458,9 +466,9 @@ LinkReceiver::ReadRegion(BRegion* region)
 			status = Read(region->fData,
 				region->fCount * sizeof(clipping_rect));
 		}
-		if (status < B_OK)
-			region->MakeEmpty();
 	}
+	if (status < B_OK)
+		region->MakeEmpty();
 	return status;
 }
 
@@ -468,7 +476,7 @@ LinkReceiver::ReadRegion(BRegion* region)
 status_t
 LinkReceiver::ReadShape(BShape* shape)
 {
-	int32 opCount, ptCount;
+	int32 opCount = 0, ptCount = 0;
 	Read(&opCount, sizeof(int32));
 	Read(&ptCount, sizeof(int32));
 
@@ -479,6 +487,9 @@ LinkReceiver::ReadShape(BShape* shape)
 	BStackOrHeapArray<BPoint, 64> ptList(ptCount);
 	if (ptCount > 0)
 		Read(ptList, ptCount * sizeof(BPoint));
+
+	if (fReadError != 0)
+		return fReadError;
 
 	BShape::Private(*shape).SetData(opCount, ptCount, opList, ptList);
 	return B_OK;
