@@ -1344,6 +1344,11 @@ addr_t		renguin_find_free_topdown(team_id team, addr_t top, addr_t floor,
 	// R16 PR 4: the highest free range below top (i386 mmap(), the i386
 	// interpreter), or 0
 int64		renguin_sys_mprotect(uint64 addr, uint64 length, uint64 prot);
+
+// coverage.cpp (R19)
+#define LINUX_CLOCK_REALTIME_ID	0
+int64		renguin_sys_adjtimex(int32 clock, uint64 userTimex);
+int64		renguin_sys_ioprio(int32 which, int32 who, int32 ioprio);
 int64		renguin_sys_mremap(uint64 oldAddr, uint64 oldSize, uint64 newSize,
 				uint64 flags, uint64 newAddr);
 int64		renguin_sys_msync(uint64 addr, uint64 length, uint64 flags);
