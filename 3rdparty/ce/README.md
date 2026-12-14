@@ -1514,6 +1514,19 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   `/run/udev/control`, the name systemd's libudev looks for) and, in
   renga-* images,
   `debian.gl_llvmpipe` (a failure there when the gl layer is missing).
+- **renguin_ltp** (`renguin_ltp_test`, x86_64, renga-* images; batch 19,
+  R19): a pinned subset of the Linux Test Project's system call tests
+  under Renguin, the measure of `COVERAGE.md`. `tests/renguin/root/
+  build-ltp-tests.sh` builds the 379 tests of `ltp.list` (LTP 20260930,
+  static against Alpine's musl, branded Linux; `ltp.pins`) into renga-*
+  harness images only (about 80 MB; LTP is GPL-2.0-or-later, never in
+  the tree or a published image). One CE-INFO line per test (PASS, SKIP
+  for TCONF, FAIL with LTP's reason, and the syslog after the first test
+  a signal ends), then `renguin_ltp.subset`: at least `kLtpPassed` pass
+  (205 since R19; the others are in `ltp-known-failures.txt`). Its own
+  program because the run (about 4 minutes with KVM) would strain
+  `renguin_test`'s watchdog; minimum images print one line and check
+  nothing.
 - **wayland** (`wayland_test`, x86_64): Renga's Wayland compositor
   (roadmap F-43 phase C) seen by a native Wayland client on Renga's
   libwayland over `$XDG_RUNTIME_DIR/wayland-0`: the compositor runs,
