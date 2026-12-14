@@ -40,6 +40,11 @@
 #    the tree by the next sync (manifest) and a leftover fails check;
 #    packages of RengaPorts names with another vendor or a version no
 #    recipe has fail check and are moved to the quarantine by sync.
+# 7. guard-upstream-identical: renga-guard's "git diff --check" skips a file
+#    whose content is identical to upstream's (RENGA_UPSTREAM), as an
+#    upstream merge brings it (A-16), and still fails on the same
+#    whitespace error in a file that differs from upstream, and on every
+#    file when there is no upstream ref. Before, the upstream file failed.
 #
 # Creates a temporary detached worktree of HEAD (or of RENGA_SELFTEST_REV,
 # to show a check failing on older scripts) and removes it again.
@@ -257,5 +262,41 @@ bp_want 0 "sync quarantines them" sync
 	[ -e "$bpd/hp/packages/libfoo-2.0-100-x86_64.hpkg" ] && [ -e "$bpd/hp/packages/libbar-1.0-1-x86_64.hpkg" ] ||
 	bp_fail="$bp_fail; sync moved the wrong packages"
 check buildvm-ports "$([ -z "$bp_fail" ] && echo 0 || echo 1)" "${bp_fail#; }"
+
+# 7. guard-upstream-identical: a stand-in repository with the worktree's
+#    guard. Base: clean files. Upstream: a.txt with trailing whitespace.
+#    Head: base merged with upstream (a.txt as upstream has it), then
+#    b.txt with the same error, in a second commit.
+gu=$dir/guard
+mkdir -p "$gu/tools"
+iso_git git init -q -b main "$gu/repo"
+mkdir -p "$gu/repo/tools/renga"
+cp "$dir/wt/tools/renga/renga-guard" "$dir/wt/tools/renga/lib.sh" "$gu/repo/tools/renga/"
+printf 'src/system/kernel/\n' > "$gu/repo/tools/renga/protected-paths"
+gu_git() { iso_git git -C "$gu/repo" -c user.name=selftest -c user.email=selftest@invalid "$@"; }
+printf 'a\n' > "$gu/repo/a.txt"
+gu_git add -- tools a.txt && gu_git commit -q -m "base
+
+Co-Authored-By: selftest"
+gu_git branch -q base
+gu_git switch -q -c upstream
+printf 'a \n' > "$gu/repo/a.txt"
+gu_git commit -q -m upstream -- a.txt
+gu_git switch -q main
+gu_git merge -q --no-ff -m "merge upstream
+
+Co-Authored-By: selftest" upstream
+gu_guard() { (cd "$gu/repo" && iso_git env RENGA_UPSTREAM="$1" tools/renga/renga-guard --committed-only base 2>&1); }
+gu_fail=
+out=$(gu_guard upstream) || gu_fail="$gu_fail; merge alone failed: $(echo "$out" | grep -A1 'diff --check' | tr '\n' ' ')"
+out=$(gu_guard no-such-ref) && gu_fail="$gu_fail; without an upstream ref a.txt was not checked"
+printf 'b \n' > "$gu/repo/b.txt"
+gu_git add -- b.txt && gu_git commit -q -m "b
+
+Co-Authored-By: selftest"
+out=$(gu_guard upstream) && gu_fail="$gu_fail; b.txt (not upstream's) was not checked"
+case $out in *b.txt*) ;; *) gu_fail="$gu_fail; b.txt not named" ;; esac
+case $out in *a.txt:*) gu_fail="$gu_fail; a.txt (identical to upstream) was checked" ;; esac
+check guard-upstream-identical "$([ -z "$gu_fail" ] && echo 0 || echo 1)" "${gu_fail#; }"
 
 [ $failures = 0 ]

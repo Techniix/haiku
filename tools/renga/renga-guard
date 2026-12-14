@@ -17,7 +17,10 @@
 #    entry RENGA_MASTER_ROADMAP.md#decisions means the roadmap's decisions
 #    log (section 10.3); other roadmap edits are not protected.
 # 2. "git diff --check": whitespace errors and leftover conflict markers in
-#    the changed lines fail.
+#    the changed lines fail. Files whose content is identical to upstream
+#    Haiku's (RENGA_UPSTREAM, default haiku-upstream/master) are skipped:
+#    an upstream merge brings upstream's whitespace with it (maintainer,
+#    A-16, 2026-12-14). Without that ref every file is checked.
 # 3. Commits in <base>..HEAD without a "Co-Authored-By:" trailer get a
 #    warning (expected on every Claude-written commit; the maintainer's own
 #    commits do not need it). Warnings never fail.
@@ -118,7 +121,23 @@ else
 fi
 
 # --- 2. git diff --check ---------------------------------------------------
-check_out=$(git diff --check "$mergebase" "$head" 2>&1 || true)
+upstream=${RENGA_UPSTREAM:-haiku-upstream/master}
+skipped=0
+if git rev-parse -q --verify "$upstream^{commit}" >/dev/null; then
+	# Changed files that do not differ from upstream are identical to it.
+	tmp=$(mktemp -d)
+	git diff --name-only "$upstream" "$head" > "$tmp/differ"
+	git diff --name-only "$mergebase" "$head" > "$tmp/changed"
+	grep -Fx -f "$tmp/differ" "$tmp/changed" > "$tmp/check" || true
+	skipped=$(( $(wc -l < "$tmp/changed") - $(wc -l < "$tmp/check") ))
+	tocheck=$(cat "$tmp/check")
+	rm -rf "$tmp"
+else
+	upstream=
+	tocheck=$(git diff --name-only "$mergebase" "$head")
+fi
+check_out=$(printf '%s\n' "$tocheck" | sed '/^$/d' \
+	| xargs -r -d '\n' git diff --check "$mergebase" "$head" -- 2>&1 || true)
 if [ $committed_only = no ]; then
 	check_out=$(printf '%s\n%s' "$check_out" "$(git diff --check HEAD 2>&1 || true)" | sed '/^$/d')
 fi
@@ -129,6 +148,7 @@ if [ -n "$check_out" ]; then
 else
 	echo "diff --check: clean"
 fi
+[ "$skipped" -gt 0 ] && echo "  ($skipped files identical to $upstream not checked)"
 
 # --- 3. Co-Authored-By trailers (warning only) -------------------------------
 missing=
