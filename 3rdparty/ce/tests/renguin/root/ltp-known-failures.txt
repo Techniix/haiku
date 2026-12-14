@@ -2,7 +2,7 @@
 # run 20261214-040155 (renga-raw, QEMU): 206 of 379 passed, 72 failed, 101
 # skipped (TCONF). Batch 20 piece 1 (run 20261214-093436): 213 passed, 65
 # failed (connect01 among them), 101 skipped; eight lines removed.
-# renguin_ltp.subset requires at least 215 passes (213 after piece 1): the
+# renguin_ltp.subset requires at least 218 passes (213 after piece 1): the
 # count with connect01 failing (it passes and fails from run to run, and
 # is listed below for that reason).
 #
@@ -21,7 +21,9 @@
 # piece 2: the harness starts tests in the LTP directory, where LTP finds
 # their helper programs, and execveat(AT_EMPTY_PATH) checks the descriptor
 # (EBADF) instead of answering ENOSYS (run 20261214-105418: 215 of 378
-# passed, 62 failed, the lines below, 101 skipped). Each line: the test, then
+# passed, 62 failed, 101 skipped). Piece 3 (run 20261214-113251): read02,
+# readv02 and writev01 pass; 218 passed, 59 failed (the lines below), 101
+# skipped. Each line: the test, then
 # LTP's reason (the first TFAIL or TBROK line), as renguin_ltp_test prints
 # them. A fix that makes one pass removes its line and raises the floor.
 accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x2c0f78, 136) failed: ENOPROTOOPT (92)
@@ -61,10 +63,8 @@ pidfd_send_signal/pidfd_send_signal02 exit 1: pidfd_send_signal02.c:55: TFAIL: p
 ppoll/ppoll01 exit 1: ppoll01.c:279: TFAIL: revents=0x0007, expected=0x0005 | ppoll01.c:279: TFAIL: revents=0x0007, expected=0x0005
 prctl/prctl01 exit 1: prctl01.c:33: TFAIL: prctl(PR_GET_PDEATHSIG) failed: EINVAL (22)
 prctl/prctl02 exit 1: prctl02.c:155: TFAIL: prctl() succeeded unexpectedly
-read/read02 exit 1: read02.c:86: TFAIL: read() failed unexpectedly, expected EISDIR: EINVAL (22) | read02.c:86: TFAIL: read() failed unexpectedly, expected EFAULT: EACCES (13)
 readlinkat/readlinkat01 exit 2: readlinkat01.c:72: TBROK: open(readlink_symlink,2228224,0000) failed: ELOOP (40)
 [Linux too: musl] readlinkat/readlinkat02 exit 1: readlinkat02.c:54: TFAIL: readlinkat(4, symlink_file, NULL, 0) succeeded
-readv/readv02 exit 1: readv02.c:72: TFAIL: readv(4, 0x4330c0, 1) expected EINVAL: EFAULT (14) | readv02.c:72: TFAIL: readv(5, 0x433020, 1) expected EISDIR: EINVAL (22)
 recvmsg/recvmsg01 exit 1: recvmsg01.c:242: TFAIL: invalid socket length: expected EINVAL: EOPNOTSUPP (95) | recvmsg01.c:242: TFAIL: invalid MSG_OOB flag set: expected EINVAL: EOPNOTSUPP (95) | recvmsg
 renameat2/renameat201 exit 1: renameat201    1  TFAIL  :  renameat201.c:159: renameat2() got unexpected return value: expected: 17 - EEXIST: TEST_ERRNO=EINVAL(22): Invalid argument | renameat201    2
 renameat2/renameat202 exit 1: renameat202    1  TFAIL  :  renameat202.c:128: renameat2() failed unexpectedly: TEST_ERRNO=EINVAL(22): Invalid argument
@@ -85,4 +85,3 @@ socket/socket01 exit 1: socket01.c:61: TFAIL: raw open as non-root returned -1 (
 socketpair/socketpair01 exit 1: socketpair01.c:73: TFAIL: expected EINVAL(22): EOPNOTSUPP (95) | socketpair01.c:73: TFAIL: expected EPROTONOSUPPORT(93): EOPNOTSUPP (95) | socketpair01.c:73: TFAIL: exp
 tgkill/tgkill02 exit 1: tgkill02.c:57: TFAIL: tgkill() should have failed with EAGAIN: SUCCESS (0)
 vmsplice/vmsplice01 exit 2: tst_test.c:1969: TBROK: Test killed! (timeout?)
-writev/writev01 exit 1: writev01.c:124: TFAIL: invalid iov_len, expected: -1 (EINVAL), got: -1 (EFAULT)

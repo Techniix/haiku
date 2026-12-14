@@ -256,13 +256,41 @@ renguin_current_umask()
 // #pragma mark - I/O
 
 
+/*!	Batch 20 (LTP read02, readv02): Linux's answer for a read or write that
+	Haiku refused. A descriptor without a read or write hook is
+	B_BAD_VALUE in Haiku; for a directory Linux says EISDIR. A buffer the
+	program cannot access (PROT_NONE) fails Haiku's copy with
+	B_PERMISSION_DENIED; Linux says EFAULT. The buffer is probed only then,
+	so a file system's own EACCES stays EACCES when the buffer is fine.
+*/
+static int64
+io_result(int fd, ssize_t result, uint64 buffer)
+{
+	if (result >= 0)
+		return result;
+	if (result == B_BAD_VALUE) {
+		struct stat st;
+		if (vfs_read_stat(fd, NULL, false, &st, false) == B_OK
+			&& S_ISDIR(st.st_mode)) {
+			return -LX_EISDIR;
+		}
+	}
+	if (result == B_PERMISSION_DENIED) {
+		uint8 probe;
+		if (user_memcpy(&probe, (const void*)(addr_t)buffer, 1) != B_OK)
+			return -LX_EFAULT;
+	}
+	return renguin_encode(result);
+}
+
+
 int64
 renguin_sys_read(int fd, uint64 buffer, uint64 count)
 {
 	if (renguin_is_signalfd(fd))
 		return renguin_signalfd_read(fd, buffer, count);
-	return renguin_encode(_user_read(fd, -1, (void*)(addr_t)buffer,
-		(size_t)count));
+	return io_result(fd, _user_read(fd, -1, (void*)(addr_t)buffer,
+		(size_t)count), buffer);
 }
 
 
@@ -275,8 +303,8 @@ renguin_sys_write(int fd, uint64 buffer, uint64 count)
 	int64 result = renguin_netlink_write(fd, buffer, count, false, &handled);
 	if (handled)
 		return result;
-	return renguin_encode(_user_write(fd, -1, (const void*)(addr_t)buffer,
-		(size_t)count));
+	return io_result(fd, _user_write(fd, -1, (const void*)(addr_t)buffer,
+		(size_t)count), buffer);
 }
 
 
@@ -285,8 +313,8 @@ renguin_sys_pread64(int fd, uint64 buffer, uint64 count, int64 offset)
 {
 	if (offset < 0)
 		return -LX_EINVAL;
-	return renguin_encode(_user_read(fd, offset, (void*)(addr_t)buffer,
-		(size_t)count));
+	return io_result(fd, _user_read(fd, offset, (void*)(addr_t)buffer,
+		(size_t)count), buffer);
 }
 
 
@@ -295,8 +323,8 @@ renguin_sys_pwrite64(int fd, uint64 buffer, uint64 count, int64 offset)
 {
 	if (offset < 0)
 		return -LX_EINVAL;
-	return renguin_encode(_user_write(fd, offset, (const void*)(addr_t)buffer,
-		(size_t)count));
+	return io_result(fd, _user_write(fd, offset,
+		(const void*)(addr_t)buffer, (size_t)count), buffer);
 }
 
 
@@ -307,6 +335,22 @@ do_vector_io(int fd, uint64 iov, uint64 count, bool write, off_t position = -1)
 {
 	if ((int64)count < 0 || count > 1024)	// UIO_MAXIOV
 		return -LX_EINVAL;
+
+	// batch 20 (LTP readv02, writev01): the whole vector is checked before
+	// any I/O, as Linux's import_iovec() does: an unreadable vector is
+	// EFAULT, a length that is negative as an ssize_t, or a sum of lengths
+	// that overflows one, EINVAL
+	uint64 sum = 0;
+	for (uint64 i = 0; i < count; i++) {
+		linux_iovec vec;
+		if (renguin_copy_in(&vec, iov + i * sizeof(linux_iovec), sizeof(vec))
+				!= B_OK) {
+			return -LX_EFAULT;
+		}
+		if ((int64)vec.iov_len < 0 || vec.iov_len > (uint64)INT64_MAX - sum)
+			return -LX_EINVAL;
+		sum += vec.iov_len;
+	}
 
 	// (R2: a map or setgroups file takes one write(); as in Linux's loop
 	// over the vector, the second piece fails with EINVAL because the
@@ -334,7 +378,7 @@ do_vector_io(int fd, uint64 iov, uint64 count, bool write, off_t position = -1)
 				renguin_cancel_restart();
 				return total;
 			}
-			return renguin_encode(done);
+			return io_result(fd, done, vec.iov_base);
 		}
 		total += done;
 		if (position >= 0)
