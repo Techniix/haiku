@@ -78,3 +78,11 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Re-sweep (QEMU Tested), tree dd1b6314136d1ef1, selftest passed: default 1845/0, --smp 2 1845/0, --firmware uefi 1842/0, renga-raw 2548/0.
 - ABI: 11 public symbols restored after the sweep (build-only check); 50 private removals remain (Q-15).
 - Push blocked by renga-guard diff --check on upstream's own whitespace (Q-16).
+
+## K status 2026-12-14 11:00 UTC: A-13 to A-17 handled; batch 18 merged
+
+- Decisions-log rows for A-13 to A-17 are on ce/main (via #147); partner request tables updated for A-13.
+- Batch 18 merged after independent reviews, in order #147, #148, #144, #146, #149 (merge commits 5e7cadac8b, 35ce830461, 08402b1570, 86f3efb52e, e50608758f). ce/main's code equals the swept integration tree (only docs differ). Review follow-ups (non-blocking) are listed on #146 and #149.
+- A-15/A-16 tool changes: renga-guard skips upstream-identical files; renga-abi-check reads tools/renga/abi-accepted-removals (50 entries, each with its reason). On batch/19-upstream-merge, PR #150 (selftest 7/7; new check fails on the old guard).
+- A-17 written on batch/20-renguin-perf with regression programs hello-unbranded and hello32-unbranded; to be built and tested once the R19 sweep finishes.
+- Next: R19 sweep's renga-raw leg (the other three legs passed: 1886/1886/1883, 0 failed), then the batch 18 image from ce/main, then #150 brought up to date with ce/main.
