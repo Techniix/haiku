@@ -24,6 +24,10 @@ This file lets a new coordinating session continue the work exactly as before. T
 - Docs are professional and never mention personal matters. Roadmap and partner-note entries are short (a line or two); commit messages carry the detail.
 - Usage is limited: prefer fewer, larger helper briefs; keep check-ins short.
 - Reuse before writing (maintainer, 2026-11-29, M-6): adapt existing open-source code (FreeBSD incl. Linuxulator, OpenBSD/NetBSD, illumos, musl, epoll-shim, libinotify-kqueue, Linux, Haiku ports) before writing any API, subsystem, driver or tool from scratch; state in the design note or PR what was reused (repository, commit, path) and why, or why nothing fit. Kernel and system libraries stay MIT-compatible: MIT/BSD/ISC preferred, CDDL file by file, GPL only in separate modules where already allowed, never in the MIT core or headers. Keep original headers, add a notice, list each import in `docs/THIRD-PARTY-IMPORTS.md`; if the licence is unclear, ask in `relay/questions.md` first.
+- Work autonomously (M-7): a decision goes to the relay's `questions.md` with options, a recommendation and a default; the recommendation is the working answer, and the session moves on and comes back when the answer arrives.
+- RenkuOS imports (M-9, 2026-12-13): nine rules in the roadmap's section 1.2 (compare first, never replace a Renga component wholesale, alternatives coexist behind a switch, no regressions, `cherry-pick -x` and `THIRD-PARTY-IMPORTS.md`, A-3 for protected paths, hardware list, the ledger `docs/design/renku-imports.md` rescanned first in every batch, nothing posted to Renku's or Haiku's trackers).
+- Partners (M-10, 2026-12-13): partners check `PORTING.md`, the register and their note first; a missing Renga interface is a request, never a workaround (a temporary one only with the maintainer's agreement, naming the request); Renga does not re-implement what a partner owns. A port-visible interface change also changes `PORTING.md` and adds a dated entry to the affected partner notes, and keeps their request status tables current.
+- Durable records (M-10): the relay is transport, not the record. Every A-n and M-n becomes a decisions-log row in the batch it arrives (standing ones also a section 1.2 rule and a line here); "continue from here" below is updated after every merged piece. Before designing anything, search `PORTING.md`, the register, `docs/design` and `THIRD-PARTY-IMPORTS.md` and say in the brief what was found.
 
 ## Working with the maintainer
 
@@ -86,6 +90,16 @@ Batch 11 (2026-11-21) is finished. Commits: Renga Depot decision (`f3b1ae0c`), b
 - **Batch 12** gets the Renguin display-scale setting the maintainer asked for at the end of batch 11 (not started).
 
 Open, queued by the coordinator in batch 11 and not done: the large-font UI audit of every Renga window with a harness mode (Control Panel sidebar width, resizable window, minimum size; only the Windows page menus done); Linux Chromium zygote and separate GPU process (flags work around it); the initial-size mismatch of Linux Chromium's window (needs a hardware retest with the scale fix); several inputs at once (no buffers reach the mixer); AppImage through the roster; Open with copy flaky; ptrace, sysfs/udev, V4L2, Debian/Arch roots, Renguin badge on window tab/list; Chrome 10 of 10; system bus socket in the Linux root.
+
+## Batch 18: continue from here
+
+**Local session, 2026-12-13.** Batch 18 (Renguin features, A-6, A-11): agent K (kernel and Renguin module: R13b-e, R14, R16, R19, R20) and agent U (userland: R12, R10, R11, R17, R15, R18). Decisions: roadmap 10.3 (2026-12-05 to 2026-12-13).
+
+- **Merged:** #128-#143, #145: R13b PR 1-5 (#129-#131, #133, #136, #138), R12 and R12b Xwayland (#132, #134, #142), R14 multiarch Debian root (#139), AF_UNIX credential and fd fixes (#137, #140), R16 PR 1-2 (#141, #143), the XWM stall fix (#145).
+- **Open:** #144 (R16 PR 3: native `futex()`, robust mutexes, kernel futex core; review fixes pushed 2026-12-13, waiting for the architect), #146 (R16 PR 4: Debian's i386 Wine in harness images, renga-raw 201/0).
+- **Next, K:** this M-10 records PR; then the first RenkuOS scan (M-9: `docs/design/renku-imports.md`, no code, the last piece before the sweep); then R19, R20 (or batch 19 per A-6).
+- **Next, U:** R10 (native PipeWire, A-11), R11, R17, R15, R18 (with the Wine install in the Renguin Manager, A-12).
+- **Batch end:** the four-way sweep (`renga-gate batch18`), then the image.
 
 ## Batch 17: continue from here
 
