@@ -120,6 +120,10 @@ programs += [ RenguinLinuxProgram libc-sigtarget : libc-sigtarget.c : libc
 # The raw brk system call, also after fork() (batch 20, LTP brk01).
 programs += [ RenguinLinuxProgram libc-brk : libc-brk.c : libc
 	: -static ] ;
+# Interval timers on CPU time (batch 20, LTP getitimer01/setitimer01;
+# the bugs were in Haiku's UserTimer.cpp).
+programs += [ RenguinLinuxProgram libc-itimer : libc-itimer.c : libc
+	: -static ] ;
 programs += [ RenguinLinuxProgram libc-vdso : libc-vdso.c : libc
 	: -static ] ;
 programs += [ RenguinLinuxProgram libc-evdev : libc-evdev.c : libc

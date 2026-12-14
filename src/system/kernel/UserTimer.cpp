@@ -496,10 +496,22 @@ RealTimeUserTimer::HandleTimer()
 // #pragma mark - TeamTimeUserTimer
 
 
+/*	Renga (batch 20, LTP getitimer01/setitimer01): a team CPU time timer is
+	armed while fNextTime is not B_INFINITE_TIMEOUT, and exactly then it is in
+	its team's list (UserTimerActivated()). fScheduled only says whether the
+	kernel timer is pending, which is so while threads of the team run.
+	Before, _Update() took the timer out of the list whenever the team's last
+	running thread was unscheduled; the scheduler only updates the timers in
+	the list, so the timer never ran again (ITIMER_PROF, a CPU-time clock's
+	timer_create()). GetInfo() and Schedule() reported an armed timer as
+	unarmed while no thread ran, and an unarmed or fired one with the stale
+	fNextTime (1 us once the syscall clamps it).
+*/
 TeamTimeUserTimer::TeamTimeUserTimer(Team* team)
 	:
 	fTeam(team)
 {
+	fNextTime = B_INFINITE_TIMEOUT;
 	if (fTeam != NULL)
 		fTeam->AcquireReference();
 }
@@ -532,6 +544,8 @@ TeamTimeUserTimer::Schedule(bigtime_t nextTime, bigtime_t interval,
 	if (fScheduled) {
 		fScheduled = false;
 		cancel_timer(&fTimer);
+	}
+	if (fNextTime != B_INFINITE_TIMEOUT) {
 		fTeam->UserTimerDeactivated(this);
 
 		_oldRemainingTime = fNextTime - now;
@@ -551,6 +565,7 @@ TeamTimeUserTimer::Schedule(bigtime_t nextTime, bigtime_t interval,
 
 	// if the team is going away, don't reschedule
 	if (fTeam->state >= TEAM_STATE_SHUTDOWN) {
+		fNextTime = B_INFINITE_TIMEOUT;
 		timeLocker.Unlock();
 		fTeam->ReleaseReference();
 		fTeam = NULL;
@@ -563,6 +578,9 @@ TeamTimeUserTimer::Schedule(bigtime_t nextTime, bigtime_t interval,
 	if (!fAbsolute)
 		fNextTime += now;
 
+	// armed: in the team's list until it is disarmed or fires (one-shot)
+	fTeam->UserTimerActivated(this);
+
 	// schedule/update the kernel timer
 	Update(NULL);
 }
@@ -574,8 +592,13 @@ TeamTimeUserTimer::GetInfo(bigtime_t& _remainingTime, bigtime_t& _interval,
 {
 	if (fTeam != NULL) {
 		InterruptsSpinLocker timeLocker(fTeam->time_lock);
-		_remainingTime = fNextTime - fTeam->CPUTime(false);
-		_interval = fInterval;
+		if (fNextTime != B_INFINITE_TIMEOUT) {
+			_remainingTime = fNextTime - fTeam->CPUTime(false);
+			_interval = fInterval;
+		} else {
+			_remainingTime = B_INFINITE_TIMEOUT;
+			_interval = 0;
+		}
 		_overrunCount = fOverrunCount;
 	} else {
 		_remainingTime = B_INFINITE_TIMEOUT;
@@ -595,11 +618,14 @@ TeamTimeUserTimer::Deactivate()
 	if (fTeam == NULL)
 		return;
 
-	// unschedule & deactivate, if scheduled
+	// unschedule & deactivate, if armed
 	if (fScheduled) {
 		fScheduled = false;
 		cancel_timer(&fTimer);
+	}
+	if (fNextTime != B_INFINITE_TIMEOUT) {
 		fTeam->UserTimerDeactivated(this);
+		fNextTime = B_INFINITE_TIMEOUT;
 	}
 }
 
@@ -661,18 +687,20 @@ TeamTimeUserTimer::HandleTimer()
 
 	UserTimer::HandleTimer();
 
-	// If the timer is not periodic, it is no longer active. Otherwise
+	// If the timer is not periodic, it is no longer armed. Otherwise
 	// reschedule the kernel timer.
-	fTeam->UserTimerDeactivated(this);
-
-	if (fInterval != 0) {
+	if (fInterval == 0) {
+		fTeam->UserTimerDeactivated(this);
+		fNextTime = B_INFINITE_TIMEOUT;
+	} else {
 		UpdatePeriodicStartTime();
 		_Update(NULL, false);
 	}
 }
 
 
-/*!	Schedules/cancels the kernel timer as necessary.
+/*!	Schedules/cancels the kernel timer as necessary. The timer stays in the
+	team's list (it is armed) either way.
 
 	The caller must hold \c time_lock.
 
@@ -697,11 +725,10 @@ TeamTimeUserTimer::_Update(Thread* unscheduledThread, bool checkRunning, Thread*
 	if (fScheduled) {
 		fScheduled = false;
 		cancel_timer(&fTimer);
-		fTeam->UserTimerDeactivated(this);
 	}
 
-	// if no more threads are running, we're done
-	if (fRunningThreads == 0)
+	// if not armed, or no more threads are running, we're done
+	if (fNextTime == B_INFINITE_TIMEOUT || fRunningThreads == 0)
 		return;
 
 	// There are still threads running. Reschedule the kernel timer.
@@ -728,7 +755,6 @@ TeamTimeUserTimer::_Update(Thread* unscheduledThread, bool checkRunning, Thread*
 		// We use B_TIMER_USE_TIMER_STRUCT_TIMES, so period remains 0, which
 		// our base class expects.
 
-	fTeam->UserTimerActivated(this);
 	fScheduled = true;
 }
 
@@ -736,10 +762,19 @@ TeamTimeUserTimer::_Update(Thread* unscheduledThread, bool checkRunning, Thread*
 // #pragma mark - TeamUserTimeUserTimer
 
 
+/*	Renga (batch 20, LTP setitimer01): a team user time timer is polled
+	(user_timer_check_team_user_timers() checks the timers in the team's
+	list). It is armed while fNextTime is not B_INFINITE_TIMEOUT, and exactly
+	then it is in the list, with fScheduled set. Before, Schedule() did not
+	put a timer that was not due yet in the list, so ITIMER_VIRTUAL never
+	fired; and a periodic timer that fired at once was added to the list a
+	second time on each period.
+*/
 TeamUserTimeUserTimer::TeamUserTimeUserTimer(Team* team)
 	:
 	fTeam(team)
 {
+	fNextTime = B_INFINITE_TIMEOUT;
 	if (fTeam != NULL)
 		fTeam->AcquireReference();
 }
@@ -768,10 +803,9 @@ TeamUserTimeUserTimer::Schedule(bigtime_t nextTime, bigtime_t interval,
 
 	bigtime_t now = fTeam->UserCPUTime();
 
-	// Cancel the old timer, if still active, and get the previous values.
-	if (fScheduled) {
+	// Disarm the old timer, if still armed, and get the previous values.
+	if (fNextTime != B_INFINITE_TIMEOUT) {
 		fScheduled = false;
-		cancel_timer(&fTimer);
 		fTeam->UserTimerDeactivated(this);
 
 		_oldRemainingTime = fNextTime - now;
@@ -791,6 +825,7 @@ TeamUserTimeUserTimer::Schedule(bigtime_t nextTime, bigtime_t interval,
 
 	// if the team is going away, don't reschedule
 	if (fTeam->state >= TEAM_STATE_SHUTDOWN) {
+		fNextTime = B_INFINITE_TIMEOUT;
 		timeLocker.Unlock();
 		fTeam->ReleaseReference();
 		fTeam = NULL;
@@ -800,6 +835,10 @@ TeamUserTimeUserTimer::Schedule(bigtime_t nextTime, bigtime_t interval,
 	// convert relative to absolute timeouts
 	if ((flags & B_RELATIVE_TIMEOUT) != 0)
 		fNextTime += now;
+
+	// armed: polled from the team's list
+	fTeam->UserTimerActivated(this);
+	fScheduled = true;
 
 	// fire the event, if already timed out
 	Check();
@@ -812,8 +851,13 @@ TeamUserTimeUserTimer::GetInfo(bigtime_t& _remainingTime, bigtime_t& _interval,
 {
 	if (fTeam != NULL) {
 		InterruptsSpinLocker timeLocker(fTeam->time_lock);
-		_remainingTime = fNextTime - fTeam->UserCPUTime();
-		_interval = fInterval;
+		if (fNextTime != B_INFINITE_TIMEOUT) {
+			_remainingTime = fNextTime - fTeam->UserCPUTime();
+			_interval = fInterval;
+		} else {
+			_remainingTime = B_INFINITE_TIMEOUT;
+			_interval = 0;
+		}
 		_overrunCount = fOverrunCount;
 	} else {
 		_remainingTime = B_INFINITE_TIMEOUT;
@@ -833,10 +877,11 @@ TeamUserTimeUserTimer::Deactivate()
 	if (fTeam == NULL)
 		return;
 
-	if (fScheduled) {
+	if (fNextTime != B_INFINITE_TIMEOUT) {
 		fTeam->UserTimerDeactivated(this);
-		fScheduled = false;
+		fNextTime = B_INFINITE_TIMEOUT;
 	}
+	fScheduled = false;
 }
 
 
@@ -847,7 +892,7 @@ TeamUserTimeUserTimer::Deactivate()
 void
 TeamUserTimeUserTimer::Check()
 {
-	if (fTeam == NULL)
+	if (fTeam == NULL || fNextTime == B_INFINITE_TIMEOUT)
 		return;
 
 	// check whether we need to fire the event yet
@@ -856,11 +901,13 @@ TeamUserTimeUserTimer::Check()
 		return;
 
 	HandleTimer();
+		// (clears fScheduled)
 
-	// If the timer is not periodic, it is no longer active. Otherwise compute
-	// the event time.
+	// If the timer is not periodic, it is no longer armed. Otherwise compute
+	// the event time; it stays in the team's list.
 	if (fInterval == 0) {
 		fTeam->UserTimerDeactivated(this);
+		fNextTime = B_INFINITE_TIMEOUT;
 		return;
 	}
 
@@ -869,7 +916,6 @@ TeamUserTimeUserTimer::Check()
 	CheckPeriodicOverrun(now);
 	fNextTime += fInterval;
 
-	fTeam->UserTimerActivated(this);
 	fScheduled = true;
 }
 

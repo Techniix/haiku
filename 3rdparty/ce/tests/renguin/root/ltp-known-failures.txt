@@ -2,7 +2,7 @@
 # run 20261214-040155 (renga-raw, QEMU): 206 of 379 passed, 72 failed, 101
 # skipped (TCONF). Batch 20 piece 1 (run 20261214-093436): 213 passed, 65
 # failed (connect01 among them), 101 skipped; eight lines removed.
-# renguin_ltp.subset requires at least 233 passes. (connect01, which passed
+# renguin_ltp.subset requires at least 235 passes. (connect01, which passed
 # and failed from run to run, passes since piece 5.)
 #
 # Checked against Linux (batch 20): each listed test, the same static
@@ -34,7 +34,9 @@
 # prctl01 and prctl02 pass; 229 passed, 48 failed, 101 skipped. Piece 8
 # (run 20261214-163751): rt_sigqueueinfo01 and rt_sigtimedwait01 pass; 231
 # passed, 46 failed, 101 skipped. Piece 9 (run 20261214-175005): brk01 and
-# brk02 pass; 233 passed, 44 failed (the lines below), 101 skipped. Each line: the test, then
+# brk02 pass; 233 passed, 44 failed, 101 skipped. Piece 10 (run
+# 20261214-184157): getitimer01 and setitimer01 pass (Haiku's team CPU time
+# timers); 235 passed, 42 failed (the lines below), 101 skipped. Each line: the test, then
 # LTP's reason (the first TFAIL or TBROK line), as renguin_ltp_test prints
 # them. A fix that makes one pass removes its line and raises the floor.
 [Haiku: no multicast on TCP] accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x279f78, 136) failed: EOPNOTSUPP (95)
@@ -53,7 +55,6 @@ fdatasync/fdatasync02 exit 1: fdatasync02    2  TFAIL  :  fdatasync02.c:135: Une
 fstat/fstat02 exit 1: fstat02.c:33: TFAIL: stat_buf.st_nlink (1) != NLINK (2)
 fstat/fstat02_64 exit 1: fstat02.c:33: TFAIL: stat_buf.st_nlink (1) != NLINK (2)
 getgroups/getgroups01 exit 1: getgroups01    4  TFAIL  :  getgroups01.c:168: getgroups(NGROUPS,gidset) ret 3, does not contain gid 1000 (from getgid)
-getitimer/getitimer01 exit 1: getitimer01.c:54: TFAIL: value->it_value.tv_usec (1) != 0 (0) | getitimer01.c:54: TFAIL: value->it_value.tv_usec (1) != 0 (0)
 inotify/inotify02 exit 1: inotify02.c:166: TFAIL: get event: wd=1 mask=00000002 (expected 20) cookie=0     len=16 name="test_file1" (expected "test_file1") 0 | inotify02.c:166: TFAIL: get event: wd=1
 link/link02 exit 1: link02.c:36: TFAIL: link(oldpath,newpath) returned 0 but stat link counts do not match 1 1
 linkat/linkat01 exit 2: linkat01    1  TBROK  :  linkat01.c:252: Short read(7,0x7f1f8f8b1cfc,4) returned only 0 | linkat01    2  TBROK  :  linkat01.c:252: Remaining cases broken
@@ -76,7 +77,6 @@ renameat2/renameat202 exit 1: renameat202    1  TFAIL  :  renameat202.c:128: ren
 [Linux too: musl] rt_sigsuspend/rt_sigsuspend01 exit 2: tst_test.c:1973: TBROK: Test killed by SIGSEGV!
 sched_setattr/sched_setattr02 exit 1: sched_setattr02.c:126: TFAIL: sched_setattr() with runtime exceeding deadline expected EINVAL: EPERM (1)
 semctl/semctl01 exit 3: semctl01.c:122: TFAIL: number of sleeping processes is not correct | semctl01.c:146: TBROK: Failed to open FILE '/proc/1058/stat' for reading: ENOENT (2)
-setitimer/setitimer01 exit 3: setitimer01.c:80: TFAIL: ovalue->it_interval.tv_sec (0) != time_sec (9) | setitimer01.c:81: TFAIL: ovalue->it_interval.tv_usec (0) != time_usec (3) | tst_test.c:1969: TBR
 shmctl/shmctl01 exit 2: shmctl01.c:233: TBROK: shmctl(1, 14, 0x7fc204dc69e0) failed: EINVAL (22)
 shmget/shmget03 exit 2: shmget03.c:37: TBROK: fopen(/proc/sysvipc/shm,r) failed: ENOENT (2)
 tgkill/tgkill02 exit 1: tgkill02.c:57: TFAIL: tgkill() should have failed with EAGAIN: SUCCESS (0)
