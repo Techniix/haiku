@@ -123,7 +123,7 @@ Options: A) renga-guard skips diff --check for files whose content equals the up
 Recommendation: A.
 Working answer meanwhile: none possible without you; batch/19-upstream-merge waits locally (sweep passed, see status).
 
-## Q-17 (2026-12-14 08:45 UTC): Renguin and unmarked static Linux programs
+## Q-17 (2026-12-14 08:31 UTC): Renguin and unmarked static Linux programs
 Renguin claims a static program without a Linux marker (no GNU ABI note, EI_OSABI 0) only when a Linux program executes it (loader.cpp probe_executable(); the comment names renguin-brand as the way). musl and Go add no marker, so a static musl or Go binary started from Terminal or Tracker runs as a native Haiku program and crashes at once (found with the R19 LTP subset, built with musl: every test died in __init_libc under debug_server until branded). Haiku's own executables always have PT_DYNAMIC (runtime_loader links them), so a fully static ET_EXEC (no PT_INTERP, no PT_DYNAMIC) cannot be native.
 Options: A) also claim fully static ET_EXEC programs started from native teams (kernel change in Renguin, R19 follow-up, with a regression test); static-pie (ET_DYN with PT_DYNAMIC) stays as now / B) keep the rule; document renguin-brand in COVERAGE.md and the linux command's help / C) A, plus a Tracker prompt for unknown binaries.
 Recommendation: A.
