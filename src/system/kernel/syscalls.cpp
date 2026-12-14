@@ -83,7 +83,7 @@ struct generic_syscall : DoublyLinkedListLinkImpl<generic_syscall> {
 typedef DoublyLinkedList<generic_syscall> GenericSyscallList;
 
 
-static mutex sGenericSyscallLock = MUTEX_INITIALIZER("generic syscall");
+static rw_lock sGenericSyscallLock = RW_LOCK_INITIALIZER("generic syscall");
 static GenericSyscallList sGenericSyscalls;
 
 
@@ -98,14 +98,14 @@ static int dump_syscall_tracing(int argc, char** argv);
 
 
 static generic_syscall*
-find_generic_syscall(const char* subsystem)
+find_generic_syscall(const char* subsystem, size_t subsystemLength)
 {
-	ASSERT_LOCKED_MUTEX(&sGenericSyscallLock);
+	ASSERT_READ_LOCKED_RW_LOCK(&sGenericSyscallLock);
 
 	GenericSyscallList::Iterator iterator = sGenericSyscalls.GetIterator();
 
 	while (generic_syscall* syscall = iterator.Next()) {
-		if (!strcmp(syscall->subsystem, subsystem))
+		if (memcmp(syscall->subsystem, subsystem, subsystemLength + 1) == 0)
 			return syscall;
 	}
 
@@ -123,17 +123,19 @@ status_t
 _user_generic_syscall(const char* userSubsystem, uint32 function,
 	void* buffer, size_t bufferSize)
 {
-	char subsystem[B_FILE_NAME_LENGTH];
-
-	if (!IS_USER_ADDRESS(userSubsystem)
-		|| user_strlcpy(subsystem, userSubsystem, sizeof(subsystem)) < B_OK)
+	if (!IS_USER_ADDRESS(userSubsystem) || IS_KERNEL_ADDRESS(buffer))
 		return B_BAD_ADDRESS;
+
+	char subsystem[B_FILE_NAME_LENGTH];
+	ssize_t subsystemLength = user_strlcpy(subsystem, userSubsystem, sizeof(subsystem));
+	if (subsystemLength < 0)
+		return subsystemLength;
 
 	//dprintf("generic_syscall(subsystem = \"%s\", function = %lu)\n", subsystem, function);
 
-	MutexLocker locker(sGenericSyscallLock);
+	ReadLocker locker(sGenericSyscallLock);
 
-	generic_syscall* syscall = find_generic_syscall(subsystem);
+	generic_syscall* syscall = find_generic_syscall(subsystem, subsystemLength);
 	if (syscall == NULL)
 		return B_NAME_NOT_FOUND;
 
@@ -163,7 +165,7 @@ _user_generic_syscall(const char* userSubsystem, uint32 function,
 		generic_syscall* next;
 
 		if (syscall->valid) {
-			syscall->use_count++;
+			atomic_add(&syscall->use_count, 1);
 			locker.Unlock();
 
 			status_t status
@@ -171,7 +173,7 @@ _user_generic_syscall(const char* userSubsystem, uint32 function,
 
 			locker.Lock();
 
-			if (--syscall->use_count == 0)
+			if (atomic_add(&syscall->use_count, -1) == 1)
 				syscall->unused_condition.NotifyAll();
 
 			if (status != B_BAD_HANDLER)
@@ -179,7 +181,7 @@ _user_generic_syscall(const char* userSubsystem, uint32 function,
 		}
 
 		// the syscall may have been removed in the mean time
-		next = find_generic_syscall(subsystem);
+		next = find_generic_syscall(subsystem, subsystemLength);
 		if (next == syscall)
 			syscall = syscall->previous;
 		else
@@ -254,9 +256,9 @@ register_generic_syscall(const char* subsystem, syscall_hook hook,
 	if (hook == NULL)
 		return B_BAD_VALUE;
 
-	MutexLocker _(sGenericSyscallLock);
+	WriteLocker _(sGenericSyscallLock);
 
-	generic_syscall* previous = find_generic_syscall(subsystem);
+	generic_syscall* previous = find_generic_syscall(subsystem, strlen(subsystem));
 	if (previous != NULL) {
 		if ((flags & B_DO_NOT_REPLACE_SYSCALL) != 0
 			|| version < previous->version) {
@@ -294,9 +296,9 @@ unregister_generic_syscall(const char* subsystem, uint32 version)
 	// TODO: we should only remove the syscall with the matching version
 
 	while (true) {
-		MutexLocker locker(sGenericSyscallLock);
+		WriteLocker locker(sGenericSyscallLock);
 
-		generic_syscall* syscall = find_generic_syscall(subsystem);
+		generic_syscall* syscall = find_generic_syscall(subsystem, strlen(subsystem));
 		if (syscall == NULL)
 			return B_NAME_NOT_FOUND;
 

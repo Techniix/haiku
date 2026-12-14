@@ -165,6 +165,7 @@ VMUserAddressSpace::InsertArea(VMArea* _area, size_t size,
 	uint32 allocationFlags, void** _address)
 {
 	ASSERT_WRITE_LOCKED_RW_LOCK(&fLock);
+	ASSERT(size != 0);
 
 	VMUserArea* area = static_cast<VMUserArea*>(_area);
 
@@ -174,7 +175,9 @@ VMUserAddressSpace::InsertArea(VMArea* _area, size_t size,
 	switch (addressRestrictions->address_specification) {
 		case B_EXACT_ADDRESS:
 			searchBase = (addr_t)addressRestrictions->address;
-			searchEnd = (addr_t)addressRestrictions->address + (size - 1);
+			searchEnd = searchBase + (size - 1);
+			if (searchEnd < searchBase)
+				return B_BAD_ADDRESS;
 			break;
 
 		case B_BASE_ADDRESS:
@@ -763,7 +766,10 @@ second_chance:
 								alignment);
 
 							addr_t startRange = next->Base() + next->Size();
-							startRange -= size + kMaxRandomize;
+							if (startRange > (size + kMaxRandomize))
+								startRange -= size + kMaxRandomize;
+							else
+								startRange = 0;
 							startRange = ROUNDDOWN(startRange, alignment);
 							startRange = std::max(startRange, alignedNextBase);
 

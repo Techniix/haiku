@@ -39,7 +39,7 @@ enum {
 #define EVENT_BEHAVIOR(events) ((events) & (B_EVENT_LEVEL_TRIGGERED | B_EVENT_ONE_SHOT))
 #define USER_EVENTS(events) ((events) & ~B_EVENT_PRIVATE_MASK)
 
-#define B_EVENT_NON_MASKABLE (B_EVENT_INVALID | B_EVENT_ERROR | B_EVENT_DISCONNECTED)
+#define B_EVENT_NON_MASKABLE SELECT_OUTPUT_ONLY_FLAGS
 
 
 
@@ -262,7 +262,10 @@ EventQueue::Select(int32 object, uint16 type, int32* _events, void* userData)
 	status_t status = select_object(event->type, event->object, event, fKernel);
 	if (status < 0) {
 		locker.Lock();
-		fEventTree.Remove(event);
+		if ((event->events & B_EVENT_INVALID) == 0)
+			fEventTree.Remove(event);
+		if ((event->events & B_EVENT_QUEUED) != 0)
+			fEventList.Remove(event);
 		fEventCondition.NotifyAll();
 		return status;
 	}
