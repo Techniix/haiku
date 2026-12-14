@@ -847,6 +847,17 @@ def build(args, results_dir, report):
 		jam.append("-sRENGUIN_LINUX_CHROMIUM=1")
 		if not args.installer_upgrade:
 			jam.append("-sHAIKU_IMAGE_SIZE=%d" % CHROMIUM_IMAGE_SIZE)
+	if args.wine:
+		# batch 18 (R16 PR 4): the Debian root's optional Wine layers
+		# (renguin_test wine.*); room for them on top of whatever size the
+		# other options chose (a renga-* image's 1400 MB by default)
+		jam.append("-sRENGUIN_WINE=1")
+		sizes = [int(item.split("=", 1)[1]) for item in jam
+			if item.startswith("-sHAIKU_IMAGE_SIZE=")]
+		jam = [item for item in jam
+			if not item.startswith("-sHAIKU_IMAGE_SIZE=")]
+		jam.append("-sHAIKU_IMAGE_SIZE=%d" % (max(sizes) + WINE_EXTRA_SIZE
+			if sizes else WINE_IMAGE_SIZE))
 	if args.verbose:
 		# Trace output is a compile-time switch (see the drivers' Jamfiles).
 		# jam does not notice changed defines, so force the recompile.
@@ -1855,6 +1866,14 @@ priority=1
 CREATE_DIRECTORY_FOR = (INSTALLER_SOURCE_MIGRATION_MARKER,)
 # MB; the Chromium layer of the Linux root is about 500 MB extracted
 CHROMIUM_IMAGE_SIZE = 1600
+# MB; the Wine layers of the Debian root (--wine) are 789 MiB extracted
+# (310 MiB to download) on top of a renga-* image (1400 MB): measured
+# 2026-12-08, R16 PR 4. The prefix renguin_test makes needs about 500 MiB
+# more: Wine 10 copies its PE DLLs into system32 (249 MiB) and syswow64
+# (232 MiB); with 1000 MB extra /boot had 499 MiB free and the Wine checks
+# ran out of space (2026-12-13).
+WINE_IMAGE_SIZE = 3000
+WINE_EXTRA_SIZE = 1600
 # MB; --mesa-upgrade downloads mesa 26.3.0, libglvnd and LLVM 21's
 # libraries (about 200 MB of packages) on top of a renga-* image (1400 MB)
 MESA_UPGRADE_IMAGE_SIZE = 2000
@@ -6200,6 +6219,12 @@ def main():
 		help="put Alpine's Chromium into the Linux root (about 230 MB to "
 			"download once, a %d MB image, at least 2048 MB of memory) for "
 			"renguin_test's chrome checks" % CHROMIUM_IMAGE_SIZE)
+	parser.add_argument("--wine", action="store_true",
+		help="put Debian's Wine (wine64 and wine32:i386, the optional Wine "
+			"layers of the Debian root; about 310 MB to download once, a "
+			"%d MB image, at least 2048 MB of memory) into the image for "
+			"renguin_test's wine checks; renga-* profiles only"
+			% WINE_IMAGE_SIZE)
 	parser.add_argument("--verbose", action="store_true",
 		help="build the drivers under test with their TRACE() output on")
 	parser.add_argument("--suite-timeout", type=int, default=None,
@@ -6231,6 +6256,8 @@ def main():
 	args.output = os.path.abspath(args.output)
 	if args.linux_chromium and args.memory < 2048:
 		args.memory = 2048
+	if args.wine and args.memory < 2048:
+		args.memory = 2048
 	if args.mesa_upgrade and args.memory < 2048:
 		# llvmpipe and the package solver
 		args.memory = 2048
@@ -6244,6 +6271,9 @@ def main():
 			or args.two_installs or args.only):
 		parser.error("--loader-writes picks its own media and boots only "
 			"as far as the boot loader")
+	if args.wine and not args.profile.startswith("renga-"):
+		parser.error("--wine needs a renga-* profile (the Wine layers go "
+			"on top of the Debian root's gl and debug layers)")
 	if args.timeout is None:
 		args.timeout = 3600 if args.profile.startswith("renga-") else 1800
 	available = installed_tests(args.profile,

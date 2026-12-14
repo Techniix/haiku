@@ -24,6 +24,9 @@
 # 3. Commits in <base>..HEAD without a "Co-Authored-By:" trailer get a
 #    warning (expected on every Claude-written commit; the maintainer's own
 #    commits do not need it). Warnings never fail.
+# 4. Port-visible interfaces (tools/renga/port-visible-paths, M-10): a
+#    branch that changes them without also changing 3rdparty/ce/PORTING.md
+#    and a partner note (docs/partners/) gets a warning (not a failure yet).
 #
 # A process control that stops accidents, not a security boundary.
 # Exit status: 0 when the checks pass, 1 when one fails, 2 on usage errors.
@@ -163,6 +166,37 @@ if [ -n "$missing" ]; then
 	printf '%s\n' "$missing" | head -10
 else
 	echo "trailers: ok"
+fi
+
+# --- 4. port-visible interfaces (warning only, M-10) -------------------------
+ports=$RENGA_TOOLS/port-visible-paths
+if [ -f "$ports" ]; then
+	port_hits=$(printf '%s\n' "$changed" | awk '
+		FNR == NR {
+			if ($0 ~ /^[ \t]*(#|$)/) next
+			p[++n] = $1; next
+		}
+		$0 != "" {
+			for (i = 1; i <= n; i++)
+				if (substr($0, 1, length(p[i])) == p[i]) { print $0; break }
+		}' "$ports" -)
+	if [ -z "$port_hits" ]; then
+		echo "port-visible interfaces: none changed"
+	else
+		lacking=
+		printf '%s\n' "$changed" | grep -qx '3rdparty/ce/PORTING.md' \
+			|| lacking="3rdparty/ce/PORTING.md"
+		printf '%s\n' "$changed" | grep -q '^docs/partners/' \
+			|| lacking="${lacking:+$lacking and }a partner note (docs/partners/)"
+		count=$(printf '%s\n' "$port_hits" | wc -l | tr -d ' ')
+		if [ -n "$lacking" ]; then
+			echo "port-visible interfaces: warning, $count changed without $lacking (M-10):"
+			printf '%s\n' "$port_hits" | head -10 | sed 's/^/  /'
+			[ "$count" -gt 10 ] && echo "  ... and $((count - 10)) more"
+		else
+			echo "port-visible interfaces: $count changed, PORTING.md and a partner note too"
+		fi
+	fi
 fi
 
 if [ $failed = 1 ]; then

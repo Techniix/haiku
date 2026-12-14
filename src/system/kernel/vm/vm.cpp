@@ -2733,27 +2733,16 @@ vm_clone_area(team_id team, const char* name, void** address,
 	if (status != B_OK)
 		return status;
 
-	// Check whether the source area exists and is cloneable. If so, mark it
-	// B_SHARED_AREA, so that we don't get problems with copy-on-write.
-	{
-		AddressSpaceWriteLocker locker;
-		VMArea* sourceArea;
-		status = locker.SetFromArea(sourceID, sourceArea);
-		if (status != B_OK)
-			return status;
-
-		if (!kernel && (sourceArea->protection & B_KERNEL_AREA) != 0)
-			return B_NOT_ALLOWED;
-
-		sourceArea->protection |= B_SHARED_AREA;
-		protection |= B_SHARED_AREA;
-	}
-
-	// Now lock both address spaces and actually do the cloning.
+	// Lock both address spaces and do the cloning. The source address space
+	// is write locked: the source area is marked B_SHARED_AREA below, once
+	// every check has passed, and fork() reads that flag under the same lock.
+	// (Renga: setting the flag before the B_CLONEABLE_AREA check let a refused
+	// clone_area() from another team change the area for good, which changed
+	// its futex keys and, at the owner's next fork(), its copy-on-write.)
 
 	MultiAddressSpaceLocker locker;
 	VMAddressSpace* sourceAddressSpace;
-	status = locker.AddArea(sourceID, false, &sourceAddressSpace);
+	status = locker.AddArea(sourceID, true, &sourceAddressSpace);
 	if (status != B_OK)
 		return status;
 
@@ -2803,6 +2792,11 @@ vm_clone_area(team_id team, const char* name, void** address,
 	}
 	if (sourceArea->cache_type == CACHE_TYPE_NULL)
 		return B_NOT_ALLOWED;
+
+	// The clone is allowed: share the source area from now on, so that a
+	// later fork() does not make it copy-on-write.
+	sourceArea->protection |= B_SHARED_AREA;
+	protection |= B_SHARED_AREA;
 
 	uint32 mappingFlags = 0;
 	if (mapping != REGION_PRIVATE_MAP)

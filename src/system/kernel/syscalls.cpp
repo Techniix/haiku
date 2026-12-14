@@ -27,6 +27,7 @@
 #include <event_queue.h>
 #include <eventfd.h>
 #include <inotify.h>
+#include <futex.h>
 #include <pidfd.h>
 #include <process_vm.h>
 #include <signalfd.h>

@@ -98,6 +98,12 @@ static const char* const kLinuxI386InterpreterPrefixes[] = {
 // the stack's top minus one
 static const addr_t kI386ProgramBase = 0x56555000;
 static const addr_t kI386MmapBase = 0x40000000;
+// R16 PR 4: an i386 team's mmap() grows down from 128 MiB below its top,
+// as Linux's mmap_base() puts it for a compat task (the stack's gap of at
+// least 128 MiB; the stack and the vDSO are above it), and so does its
+// interpreter; kI386MmapBase is only the bottom-up fallback (mem.cpp).
+// Wine's preloader and ntdll need the ranges below 0x82000000.
+static const addr_t kI386MmapTop = RENGUIN_I386_TOP - 128 * 1024 * 1024;
 
 
 /*!	i386 ASLR (batch 18): a random offset of 0 to 255 pages, from the
@@ -678,7 +684,9 @@ map_segment(team_id teamID, int fd, const renguin_phdr* phdr, addr_t bias,
 	an interpreter must be of the program's class (\a want32, R13b PR 5:
 	ld-linux.so.2 for an i386 program, never the x86-64 one, and the other
 	way round). An i386 ET_DYN image goes at the first free range from
-	\a i386Base up.
+	\a i386Base up; R16 PR 4: an i386 interpreter at the highest free range
+	below \a i386Base (top-down, as Linux maps it), and only where there
+	is none, at the first free range from kI386MmapBase up.
 */
 static status_t
 load_elf_image(Team* team, int fd, bool isInterpreter, bool want32,
@@ -767,8 +775,17 @@ load_elf_image(Team* team, int fd, bool isInterpreter, bool want32,
 		// up: the caller's base, randomized (i386 ASLR, renguin_load();
 		// security model section 7)
 		void* base = is32 ? (void*)i386Base : NULL;
-		status = vm_reserve_address_range(team->id, &base,
-			is32 ? B_BASE_ADDRESS : B_RANDOMIZED_ANY_ADDRESS, high - low, 0);
+		uint32 spec = is32 ? B_BASE_ADDRESS : B_RANDOMIZED_ANY_ADDRESS;
+		if (is32 && isInterpreter) {
+			// R16 PR 4: top-down below i386Base (nothing else runs in the
+			// new team yet: the range stays free)
+			addr_t slot = renguin_find_free_topdown(team->id, i386Base,
+				kI386MmapBase, high - low);
+			base = (void*)(slot != 0 ? slot : kI386MmapBase);
+			spec = slot != 0 ? B_EXACT_ADDRESS : B_BASE_ADDRESS;
+		}
+		status = vm_reserve_address_range(team->id, &base, spec, high - low,
+			0);
 		if (status != B_OK) {
 			ERROR("no room for a %#" B_PRIxADDR "-byte image\n", high - low);
 			return status;
@@ -1363,6 +1380,8 @@ renguin_load(foreign_exec_args* args)
 	// i386 ASLR (batch 18): an i386 team's PIE program and its mmap()
 	// range (the interpreter first) start at random page offsets
 	data->mmap32_base = kI386MmapBase + i386_random_offset();
+	// R16 PR 4: top-down below this (the interpreter first)
+	data->mmap32_top = kI386MmapTop - i386_random_offset();
 	status_t status = load_elf_image(team, args->fd, false, false,
 		kI386ProgramBase + i386_random_offset(), &executable);
 	if (status != B_OK)
@@ -1395,7 +1414,7 @@ renguin_load(foreign_exec_args* args)
 
 		linux_image_info interpreter;
 		status = load_elf_image(team, fd, true, executable.is32,
-			data->mmap32_base, &interpreter);
+			data->mmap32_top, &interpreter);
 		if (status != B_OK) {
 			ERROR("loading interpreter %s failed: %s\n", hostPath,
 				strerror(status));
