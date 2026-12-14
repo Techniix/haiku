@@ -70,3 +70,11 @@ Four-way sweep on local branch batch/18-integration (ce/main + #144, #147, #148,
 - --profile renga-raw 20261213-230722: PASS, 2583 checks, 0 failed
 
 Batch 18 PRs are ready to merge in the order #144, #147, #148, #146, #149. The image follows from ce/main after merging. The upstream-merge sweep (batch 19, Q-14 working answer A) runs next.
+
+## K status 2026-12-14 07:40 UTC: upstream merge (batch 19, Q-14 A) tested, waiting on Q-15/Q-16
+
+batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4c70, ABI 5823084371.
+- First sweep failed (12/12/12/38 failed): an upstream assertion panicked on UDP reconnect, plus two merge regressions (ECN codepoint lost on loopback sendmsg; POLLRDHUP reported unasked). Fixed, with a pre-existing UDP AF_UNSPEC-disconnect bug; new check quic_udp.*_reconnect.
+- Re-sweep (QEMU Tested), tree dd1b6314136d1ef1, selftest passed: default 1845/0, --smp 2 1845/0, --firmware uefi 1842/0, renga-raw 2548/0.
+- ABI: 11 public symbols restored after the sweep (build-only check); 50 private removals remain (Q-15).
+- Push blocked by renga-guard diff --check on upstream's own whitespace (Q-16).

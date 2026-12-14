@@ -110,3 +110,15 @@ The Renku scan (#148) found that Renga has none of upstream Haiku's 471 commits 
 Options: A) security fixes now as one fix/ branch (cherry-pick -x, regression tests), then a full upstream merge (merge commit, never a rebase; conflicts resolved toward Renga's components) as batch 19's first piece, and then a fixed cadence (every batch) / B) cherry-pick only, no merge / C) merge now, before the batch 18 sweep.
 Recommendation: A (security fixes cannot wait; a reviewed merge per batch keeps Renku and upstream imports from conflicting).
 Working answer meanwhile: A (M-7).
+
+## Q-15 (2026-12-14 07:40 UTC): ABI: the upstream merge removes 50 private exported symbols
+The upstream merge (batch/19-upstream-merge, local) removed 61 exported symbols. The 11 a program could link against are restored (socket copy constructors, kept private so new code still cannot copy; ns_name_pton2, ns_name_unpack2, ns_parserr2 aliases; commit 5823084371). The other 50 are private or internal: the private BSocketMessenger (headers/private/net; upstream replaced it by BStreamMessenger) with its template instantiations, private BLooper::ReadRawFromPort/ReadMessageFromPort, private BMenuItem::_DrawControlChar, BPrivate::MessageAdapter::Unflatten overload, BPrivate::Libroot::LocaleBackend constructor.
+Options: A) accept these removals: private and BPrivate symbols are not ABI; renga-abi-check gets a list of accepted removals, each with its reason (a tool change: protected path, and auto mode refused it to this session, so it needs your approval or your edit) / B) restore them all as compatibility code (about 30 functions, BSocketMessenger kept beside BStreamMessenger).
+Recommendation: A (no correct program can call private members; restoring them adds code upstream deliberately removed).
+Working answer meanwhile: A for the PR's content; the ABI gate stays red on these 50 until the tool change is approved.
+
+## Q-16 (2026-12-14 07:40 UTC): renga-guard and upstream's own whitespace
+renga-guard's "git diff --check" fails on the upstream merge: 103 upstream files (catalogs, docs, cppunit headers) carry trailing whitespace. All 103 are identical to haiku-upstream/master. The pre-push hook therefore blocks the push of batch/19-upstream-merge even with RENGA_ARCHITECT_APPROVED=yes; this session will not bypass the hook.
+Options: A) renga-guard skips diff --check for files whose content equals the upstream branch's (haiku-upstream/master); a tool change you approve or make / B) strip the whitespace in those files (Renga diverges from upstream in 103 files and every later merge conflicts there) / C) you push the branch yourself this once.
+Recommendation: A.
+Working answer meanwhile: none possible without you; batch/19-upstream-merge waits locally (sweep passed, see status).
