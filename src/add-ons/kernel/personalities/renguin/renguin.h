@@ -245,7 +245,13 @@ struct renguin_team {
 								// personality()
 	addr_t	stack32_base;		// R13b: its stack area below 4 GiB, or 0
 	addr_t	mmap32_base;		// i386 ASLR: where its mmap() looks first
-								// (a random page offset from 1 GiB), or 0
+								// (a random page offset from 1 GiB), or 0;
+								// R16 PR 4: only when nothing is free
+								// below mmap32_top any more
+	addr_t	mmap32_top;			// R16 PR 4: an i386 team's unhinted
+								// mappings grow down from here (128 MiB
+								// below its top, a random page offset
+								// lower), or 0
 	uint32	persona;			// R13b: personality() (PER_LINUX or
 								// PER_LINUX32), inherited at fork and kept
 								// at exec
@@ -1333,6 +1339,10 @@ int64		renguin_sys_brk(uint64 addr);
 int64		renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot,
 				uint64 flags, int64 fd, int64 offset);
 int64		renguin_sys_munmap(uint64 addr, uint64 length);
+addr_t		renguin_find_free_topdown(team_id team, addr_t top, addr_t floor,
+				size_t size);
+	// R16 PR 4: the highest free range below top (i386 mmap(), the i386
+	// interpreter), or 0
 int64		renguin_sys_mprotect(uint64 addr, uint64 length, uint64 prot);
 int64		renguin_sys_mremap(uint64 oldAddr, uint64 oldSize, uint64 newSize,
 				uint64 flags, uint64 newAddr);

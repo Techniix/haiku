@@ -64,9 +64,13 @@ python3 -I "$unpackDeb" --check "$sysroot"
 
 gccDir=$(ls -d "$sysroot"/usr/lib/gcc/i686-linux-gnu/* | sort | tail -1)
 for program in "$@"; do
+	# R16 PR 4: wine_layout is linked where Wine's i386 wine-preloader is
+	# (0x7d400000), outside the ranges the preloader reserves
+	extra=
+	[ "$program" = wine_layout ] && extra=-Wl,-Ttext-segment=0x7d400000
 	$hostCC -m32 --sysroot="$sysroot" -static -O2 -pthread \
 		-B"$sysroot/usr/lib/i386-linux-gnu" -B"$gccDir" -L"$gccDir" \
-		-L"$sysroot/usr/lib/i386-linux-gnu" -Wl,--build-id=none \
+		-L"$sysroot/usr/lib/i386-linux-gnu" -Wl,--build-id=none $extra \
 		-o "$out/i386.$program" "$sources/$program.c"
 done
 
