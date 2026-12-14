@@ -45,10 +45,12 @@ written. Quasar's review is requested in [docs/partners/QUASAR.md](../partners/Q
 
    Proposal: events on a descriptor; app_server falls back to composition, never to a CPU copy, when the
    driver can.
-2. **Vulkan surface.** There are three candidates:
+2. **Vulkan surface.** There are two candidates:
    - Quasar's RengaWsi (exists, an implicit layer);
-   - RenkuOS's `VK_RENKU_surface` (to be studied under M-9: licence first);
    - a Haiku surface decided with X547 (VideoStreamsWsi's author).
+
+   RenkuOS offers none: the first RenkuOS scan found no `VK_RENKU_surface` and no vendor-neutral GPU interface
+   in RenkuOS `25d5ad3271`, only a radeon GFX8 render node (`docs/design/renku-imports.md`).
 
    Extension names must be registered with Khronos. Proposal: compare the three in this document before
    batch 20, then pick one name, with RengaWsi as the interim path.
@@ -69,7 +71,8 @@ written. Quasar's review is requested in [docs/partners/QUASAR.md](../partners/Q
 ## Sequence (proposal for batch 20)
 
 1. Quasar answers 1-6 in its `RENGA-REQUESTS.md`, and this document records the result.
-2. Study RenkuOS's radeon_hd GPU interface and `VK_RENKU_surface` (M-9), and add the comparison here.
+2. Compare RenkuOS's radeon GFX8 render node (M-9; `docs/design/renku-imports.md`) with this design, and add
+   the comparison here.
 3. Land `GpuPresent` v2 in app_server, tested on virtio-gpu in QEMU and then on the maintainer's RTX 5070
    (Hardware Tested only there).
 4. `/dev/dri` for Renguin, after its security review.
