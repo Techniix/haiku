@@ -69,7 +69,8 @@ static foreign_personality_module_info sRenguinModule = {
 	renguin_open_executable,
 	renguin_socket_node,
 	renguin_ptrace_signal_delivery,
-	renguin_syscall32
+	renguin_syscall32,
+	renguin_thread_exiting
 };
 
 

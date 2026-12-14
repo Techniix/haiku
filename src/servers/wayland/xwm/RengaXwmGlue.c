@@ -611,7 +611,18 @@ renga_xwm_start(int wmFd)
 	// is ready
 	extern struct wlr_seat* renga_xwm_seat(void);
 	xwm_set_seat(sXwayland.xwm, renga_xwm_seat());
+	// fix/xwm-stall: xwm_create()'s round trips may have read the first
+	// clients' events (a MapRequest) into xcb's queue
+	xwm_dispatch_queued(sXwayland.xwm);
 	return true;
+}
+
+
+void
+renga_xwm_dispatch_queued(void)
+{
+	if (sXwayland.xwm != NULL)
+		xwm_dispatch_queued(sXwayland.xwm);
 }
 
 

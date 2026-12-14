@@ -1,0 +1,35 @@
+# Port-visible interfaces (maintainer, M-10, 2026-12-13; docs/claude/partners.md).
+#
+# A branch that changes any of these should also change
+# 3rdparty/ce/PORTING.md and add a dated entry to the affected partner notes
+# (docs/partners/*.md). tools/renga/renga-guard warns when it does not
+# (check 4, a warning only for now; it becomes a failure once it works).
+#
+# Format as in protected-paths: one repository-relative prefix per line; a
+# prefix ending in "/" matches everything below it. "#" starts a comment.
+
+# Public headers
+headers/os/
+headers/posix/
+
+# Accelerant and graphics driver interfaces
+headers/os/add-ons/graphics/
+headers/private/graphics/
+src/add-ons/accelerants/
+
+# app_server protocol and the private interfaces ports use
+headers/private/app/
+headers/private/interface/
+
+# Media Kit
+headers/os/media/
+headers/private/media/
+
+# Renguin (Linux programs) and the libroot additions
+src/add-ons/kernel/personalities/
+src/system/libroot/
+
+# Package names and pins of the images
+build/jam/repositories/
+build/jam/RengaPackages
+3rdparty/ce/build/

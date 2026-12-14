@@ -191,5 +191,7 @@ xcb_void_cookie_t xwm_send_event_with_size(xcb_connection_t *c,
 	uint32_t event_mask, const void *event, uint32_t length);
 
 void xwm_schedule_flush(struct wlr_xwm *xwm);
+// Renga (fix/xwm-stall): handles the events already in xcb's queue
+void xwm_dispatch_queued(struct wlr_xwm *xwm);
 
 #endif

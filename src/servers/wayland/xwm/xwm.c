@@ -2119,9 +2119,30 @@ static int x11_event_handler(int fd, uint32_t mask, void *data) {
 		// but it's the only thing we have
 		xcb_flush(xwm->xcb_conn);
 		wl_event_source_fd_update(xwm->event_source, WL_EVENT_READABLE);
+		// Renga (fix/xwm-stall): while it waited to write, xcb may have
+		// read events into its queue; nothing else would wake us for them
+		count += read_x11_events(xwm);
 	}
 
 	return count;
+}
+
+
+/*!	Renga (fix/xwm-stall): handles the X events already in xcb's queue.
+	Every synchronous reply (xcb_*_reply) reads whatever the server sent
+	before it into xcb's queue, and then the connection's descriptor is no
+	longer readable: an event read while the compositor waited for a reply
+	outside x11_event_handler() (xwm_create(), a Wayland surface's
+	association, the selection code) waited until the next byte on the
+	connection. A client that mapped its window and then only waited for
+	it saw nothing happen (xwayland_draw, about 1 run in 5). The glue calls
+	this after every dispatch of the Wayland event loop and after
+	xwm_create(). xcb_poll_for_event() never blocks.
+*/
+void xwm_dispatch_queued(struct wlr_xwm *xwm) {
+	if (read_x11_events(xwm) > 0) {
+		xwm_schedule_flush(xwm);
+	}
 }
 
 static void handle_compositor_new_surface(struct wl_listener *listener,

@@ -28,6 +28,9 @@
 	                      a client connects; with the cookie from
 	                      <runtime>/Xauthority the setup succeeds (vendor
 	                      "Renga") and Xwayland runs
+	  xwayland_map_after_start (fix/xwm-stall) Xwayland started 10 times for
+	                      a client that maps a window at once: the window
+	                      manager maps it within 3 s every time
 	  xwayland_draw       an X11 client's window and rectangle read back
 	                      (GetImage) in their colours
 	  xwayland_window     (R12b) an X11 window shows as a Renga window with
@@ -2477,6 +2480,107 @@ xwayland_draw_test(const std::string& socketPath, const std::string& cookie)
 }
 
 
+/*!	fix/xwm-stall: Xwayland is started for a client that maps a window at
+	once, 10 times. Each time the window manager must map it (MapRequest)
+	within 3 s. The window manager's first round trips (xwm_create) read X
+	events into xcb's queue; nothing woke it for them until the next byte
+	on its connection, so the MapRequest waited until the client did
+	something else (xwayland_draw failed about 1 run in 5).
+*/
+static void
+xwayland_map_after_start_test(const std::string& socketPath,
+	const std::string& cookie)
+{
+	int mapped = 0, slowest = 0;
+	std::string failures;
+	BMessenger compositor(kCompositorSignature);
+	bool reset = true;
+	for (int round = 0; round < 10; round++) {
+		// past the compositor's limit of 3 starts a minute (harness hook)
+		BMessage resetLimit('RgXr');
+		BMessage resetReply;
+		compositor.SendMessage(&resetLimit, &resetReply, 5000000, 5000000);
+		reset = reset && resetReply.GetBool("reset", false);
+		team_info info;
+		int32 teamCookie = 0;
+		while (get_next_team_info(&teamCookie, &info) == B_OK) {
+			const char* base = strrchr(info.args, '/');
+			base = base != NULL ? base + 1 : info.args;
+			if (strncmp(base, "Xwayland", 8) == 0)
+				kill(info.team, SIGTERM);
+		}
+		for (int i = 0; i < 100 && team_running("Xwayland"); i++)
+			snooze(100000);
+		snooze(500000);
+			// (the compositor hears of the end)
+
+		int fd = -1;
+		std::string setup;
+		int status = x11_setup(socketPath.c_str(), cookie, NULL, &fd, &setup);
+		if (status != 1 || fd < 0) {
+			failures += " setup" + std::to_string(round);
+			continue;
+		}
+		uint32 idBase = le32(setup, 4);
+		size_t vendorLength = setup.size() >= 18 ? ((unsigned char)setup[16]
+			| ((unsigned char)setup[17] << 8)) : 0;
+		size_t formats = setup.size() >= 22 ? (unsigned char)setup[21] : 0;
+		size_t screen = 32 + ((vendorLength + 3) & ~(size_t)3) + 8 * formats;
+		uint32 root = le32(setup, screen);
+		uint32 window = idBase | 1;
+		std::string request;
+		request += (char)1;				// CreateWindow
+		request += (char)0;
+		put16le(request, 9);
+		put32(request, window);
+		put32(request, root);
+		put16le(request, 20);
+		put16le(request, 20);
+		put16le(request, 100);
+		put16le(request, 80);
+		put16le(request, 0);
+		put16le(request, 1);
+		put32(request, 0);
+		put32(request, 0x2);			// BackPixel
+		put32(request, 0x204060);
+		request += (char)8;				// MapWindow
+		request += (char)0;
+		put16le(request, 2);
+		put32(request, window);
+		bigtime_t start = system_time();
+		bool written = write(fd, request.data(), request.size())
+			== (ssize_t)request.size();
+		std::string error;
+		int mapState = -1;
+		while (written && system_time() - start < 3000000) {
+			mapState = x11_map_state(fd, window, error);
+			if (mapState != 0 && mapState != 1)
+				break;
+			snooze(20000);
+		}
+		int took = (int)((system_time() - start) / 1000);
+		if (mapState == 2) {
+			mapped++;
+			if (took > slowest)
+				slowest = took;
+		} else {
+			failures += " round" + std::to_string(round) + "(state "
+				+ std::to_string(mapState) + ")";
+		}
+		close(fd);
+	}
+	report("xwayland_map_after_start", reset && mapped == 10,
+		"Xwayland started 10 times for a client that maps at once (start "
+		"limit reset %s): %d mapped within 3 s (slowest %d ms)%s%s",
+		reset ? "yes" : "NO", mapped, slowest,
+		failures.empty() ? "" : "; not mapped:", failures.c_str());
+	// later checks start Xwayland too
+	BMessage resetLimit('RgXr');
+	BMessage resetReply;
+	compositor.SendMessage(&resetLimit, &resetReply, 5000000, 5000000);
+}
+
+
 //! DISPLAY as SetupEnvironment sets it, sourced in a new shell
 static std::string
 setup_environment_display()
@@ -3386,6 +3490,7 @@ xwayland_test()
 	xwayland_draw_test(socketPath, cookie);
 	xwayland_stress_test(socketPath, cookie);
 	xwayland_window_test(socketPath, cookie);
+	xwayland_map_after_start_test(socketPath, cookie);
 
 	// review of #132 (4): one cookie per compositor start, so a client
 	// that read it just before Xwayland's idle exit still gets in: after

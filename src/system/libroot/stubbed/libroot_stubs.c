@@ -1188,6 +1188,8 @@ void _kern_pidfd_open() {}
 void _kern_pidfd_send_signal() {}
 void _kern_process_vm_readv() {}
 void _kern_process_vm_writev() {}
+void _kern_futex() {}
+void _kern_set_robust_list() {}
 void _kern_poll() {}
 void _kern_port_buffer_size_etc() {}
 void _kern_port_count() {}
@@ -2246,6 +2248,10 @@ void pthread_mutexattr_setprioceiling() {}
 void pthread_mutexattr_setprotocol() {}
 void pthread_mutexattr_setpshared() {}
 void pthread_mutexattr_settype() {}
+void pthread_mutexattr_getrobust() {}
+void pthread_mutexattr_setrobust() {}
+void pthread_mutex_consistent() {}
+void futex() {}
 void pthread_once() {}
 void pthread_rwlock_clockrdlock() {}
 void pthread_rwlock_clockwrlock() {}

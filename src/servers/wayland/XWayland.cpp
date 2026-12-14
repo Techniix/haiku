@@ -296,6 +296,20 @@ take_start()
 }
 
 
+/*!	Renga harness (wayland_test xwayland_map_after_start, fix/xwm-stall):
+	forgets the starts counted, so a test may start Xwayland more often
+	than the crash-loop limit allows. WaylandServer.cpp allows it only on
+	harness images.
+*/
+void
+XWaylandResetStartLimit()
+{
+	sStartCount = 0;
+	sStartNext = 0;
+	sLimitLogged = false;
+}
+
+
 /*!	Starts Xwayland for the connection waiting on the socket. Everything
 	the child needs (arguments, environment) is made before fork(): in a
 	multi-threaded process the child may only make async-signal-safe
