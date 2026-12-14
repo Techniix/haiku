@@ -2,7 +2,7 @@
 # run 20261214-040155 (renga-raw, QEMU): 206 of 379 passed, 72 failed, 101
 # skipped (TCONF). Batch 20 piece 1 (run 20261214-093436): 213 passed, 65
 # failed (connect01 among them), 101 skipped; eight lines removed.
-# renguin_ltp.subset requires at least 229 passes. (connect01, which passed
+# renguin_ltp.subset requires at least 231 passes. (connect01, which passed
 # and failed from run to run, passes since piece 5.)
 #
 # Checked against Linux (batch 20): each listed test, the same static
@@ -31,8 +31,9 @@
 # TCP answered EALREADY in CLOSE_WAIT), sendto01 passes; 226 passed, 51
 # failed, 101 skipped. Piece 6 (run 20261214-143833): recvmsg01 passes;
 # 227 passed, 50 failed, 101 skipped. Piece 7 (run 20261214-154011):
-# prctl01 and prctl02 pass; 229 passed, 48 failed (the lines below), 101
-# skipped. Each line: the test, then
+# prctl01 and prctl02 pass; 229 passed, 48 failed, 101 skipped. Piece 8
+# (run 20261214-163751): rt_sigqueueinfo01 and rt_sigtimedwait01 pass; 231
+# passed, 46 failed (the lines below), 101 skipped. Each line: the test, then
 # LTP's reason (the first TFAIL or TBROK line), as renguin_ltp_test prints
 # them. A fix that makes one pass removes its line and raises the floor.
 [Haiku: no multicast on TCP] accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x279f78, 136) failed: EOPNOTSUPP (95)
@@ -73,9 +74,7 @@ renameat2/renameat201 exit 1: renameat201    1  TFAIL  :  renameat201.c:159: ren
 renameat2/renameat202 exit 1: renameat202    1  TFAIL  :  renameat202.c:128: renameat2() failed unexpectedly: TEST_ERRNO=EINVAL(22): Invalid argument
 [Linux too: musl] rt_sigaction/rt_sigaction01 signal 11: no TFAIL or TBROK line
 [Linux too: musl] rt_sigprocmask/rt_sigprocmask01 signal 11: no TFAIL or TBROK line
-rt_sigqueueinfo/rt_sigqueueinfo01 exit 1: rt_sigqueueinfo01.c:70: TFAIL: rt_sigqueueinfo() failed: ESRCH (3)
 [Linux too: musl] rt_sigsuspend/rt_sigsuspend01 exit 2: tst_test.c:1973: TBROK: Test killed by SIGSEGV!
-rt_sigtimedwait/rt_sigtimedwait01 exit 2: tse_sigwait.c:165: TBROK: kill(999,SIGTERM) failed: ESRCH (3)
 sched_setattr/sched_setattr02 exit 1: sched_setattr02.c:126: TFAIL: sched_setattr() with runtime exceeding deadline expected EINVAL: EPERM (1)
 semctl/semctl01 exit 3: semctl01.c:122: TFAIL: number of sleeping processes is not correct | semctl01.c:146: TBROK: Failed to open FILE '/proc/1058/stat' for reading: ENOENT (2)
 setitimer/setitimer01 exit 3: setitimer01.c:80: TFAIL: ovalue->it_interval.tv_sec (0) != time_sec (9) | setitimer01.c:81: TFAIL: ovalue->it_interval.tv_usec (0) != time_usec (3) | tst_test.c:1969: TBR

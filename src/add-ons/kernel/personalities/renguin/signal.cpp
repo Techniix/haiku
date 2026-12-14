@@ -833,6 +833,26 @@ queue_signal(int32 tgid, int32 tid, uint64 signal, uint64 info)
 	status_t status = tid >= 0
 		? send_signal_to_thread_id(tid, haikuInfo, flags)
 		: send_signal_to_team_id(tgid, haikuInfo, flags);
+	if (status == B_BAD_TEAM_ID && tid < 0) {
+		// batch 20 (LTP rt_sigqueueinfo01): Linux's rt_sigqueueinfo()
+		// finds any task by the number (kill_proc_info()), a thread's
+		// included, and signals its thread group: the team of that thread
+		Thread* thread = Thread::Get(tgid);
+		if (thread != NULL) {
+			BReference<Thread> reference(thread, true);
+			team_id team = thread->team->id;
+			if (team != tgid && renguin_is_linux_team(thread->team)) {
+				// the same checks as for a process number
+				int64 teamCheck = renguin_signal_target_check(team,
+					(int)signal);
+				if (teamCheck != 0)
+					return teamCheck == 1 ? 0 : teamCheck;
+				status = send_signal_to_team_id(team, haikuInfo, flags);
+			}
+		} else if (renguin_is_unwaited_dead_child(tgid)) {
+			return 0;		// a zombie, as kill()
+		}
+	}
 	if (status == B_BAD_TEAM_ID || status == B_BAD_THREAD_ID)
 		return -LX_ESRCH;
 	return renguin_encode(status);

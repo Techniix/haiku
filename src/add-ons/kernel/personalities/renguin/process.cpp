@@ -130,6 +130,30 @@ signal_status(status_t status)
 }
 
 
+/*!	batch 20 (LTP rt_sigtimedwait01): whether \a id is a child of the
+	calling team that has ended and not been waited for: a zombie, to Linux.
+	Linux's kill() reaches a zombie and answers 0 (the signal is dropped);
+	Haiku keeps only the child's job control entry, so sending answers
+	B_BAD_TEAM_ID. Only the caller's own children are found: the entries are
+	kept per parent.
+*/
+bool
+renguin_is_unwaited_dead_child(team_id id)
+{
+	if (id <= 0)
+		return false;
+	Team* team = thread_get_current_thread()->team;
+	TeamLocker teamLocker(team);
+	for (JobControlEntryList::Iterator it
+				= team->dead_children.entries.GetIterator();
+			job_control_entry* entry = it.Next();) {
+		if (entry->thread == id)
+			return true;
+	}
+	return false;
+}
+
+
 // #pragma mark - IDs
 
 
@@ -811,7 +835,14 @@ renguin_sys_kill(int64 pid, int64 signal)
 
 	log_signal_send("kill", pid, signal);
 
-	return signal_status(_user_send_signal((int32)pid, haikuSignal, NULL, 0));
+	int64 result = signal_status(_user_send_signal((int32)pid, haikuSignal,
+		NULL, 0));
+	// batch 20: a zombie child answers 0, as on Linux
+	if (result == -LX_ESRCH && pid > 0
+		&& renguin_is_unwaited_dead_child((team_id)pid)) {
+		return 0;
+	}
+	return result;
 }
 
 

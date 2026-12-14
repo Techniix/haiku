@@ -114,6 +114,9 @@ programs += [ RenguinLinuxProgram libc-mcast : libc-mcast.c : libc
 # prctl(PR_SET_PDEATHSIG) (batch 20, found by LTP prctl01).
 programs += [ RenguinLinuxProgram libc-pdeathsig : libc-pdeathsig.c : libc
 	: -static ] ;
+# kill()/rt_sigqueueinfo() targets: zombies, thread numbers (batch 20).
+programs += [ RenguinLinuxProgram libc-sigtarget : libc-sigtarget.c : libc
+	: -static -pthread ] ;
 programs += [ RenguinLinuxProgram libc-vdso : libc-vdso.c : libc
 	: -static ] ;
 programs += [ RenguinLinuxProgram libc-evdev : libc-evdev.c : libc

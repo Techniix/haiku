@@ -992,6 +992,8 @@ status_t	renguin_pidns_thread_created(team_id team, thread_id thread);
 	// level is full
 bool		renguin_pidns_children_own();
 int64		renguin_signal_target_check(team_id target, int linuxSignal);
+bool		renguin_is_unwaited_dead_child(team_id id);
+	// batch 20: a zombie child of the caller (kill() answers 0 for it)
 	// R4 review: 0 send, 1 drop quietly (pid 1), or a negative errno
 	// (a confined team signalling a native one: EPERM)
 int64		renguin_pidns_fork_check(struct renguin_pidns* newNS,
