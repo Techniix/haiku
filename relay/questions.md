@@ -96,3 +96,11 @@ R16 brings i386 Wine (Debian 13's wine64 + wine32:i386, the path Proton needs fi
 Options: A) not in the renga-* images: an optional layer installed from the Renguin Manager (one click, with its size shown), tested in the harness through its extra-package path; B) in the renga-* images by default.
 Recommendation: A (lean by design; most users never run Windows programs; the image stays small and the download is opt-in).
 Working answer meanwhile: A (M-7).
+
+## Q-13 (2026-12-14 03:20 UTC): partner requests that wait for a decision (found by M-10's request tables, #147)
+Twelve partner requests were never scheduled. Working answers below take effect at once (M-7); say which to change.
+1. Quasar R-7 VRR, R-10 DPMS on idle, R-11 gamma/LUTs, R-12 overlay planes, R-15 brightness/HDR/10-bit: the interface fields already exist (MultiHead.h v2, GpuPresent.h). Recommendation: batch 20 with the GPU stack (docs/design/gpu-stack.md), after R-1, each with a Screen/Displays switch.
+2. Quasar R-8 Resizable BAR: batch 20 (a small PCI bus manager change, protected path). R-9 driver shutdown hook: batch 20; suspend/resume stays with F-37 (not scheduled). R-13 GPU monitoring interface: batch 20, shown in ActivityMonitor.
+3. OBS O-14 (VideoAccelEncoder details: bitstream format, dts/B-frames, rate control, colour, surface release, roster locking) and O-15 (H.264 in the software reference encoder, openh264, BSD-2): batch 19, add-only, with F-31 phase 5.
+4. Chromium (native port) camera capture: a Media Kit back end (V4L2 is for Linux programs only, R11). Device enumeration: Haiku's own APIs, documented in PORTING.md; no native libudev (libudev stays inside Renguin's roots).
+If no answer by: the batch 19 brief, the session does the working answers above.
