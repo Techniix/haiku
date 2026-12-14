@@ -1,12 +1,54 @@
 # Renga notes for the Chromium-HaikuOS session
 
-**Status: READY.** The section "Latest" below is final for this round: act on it. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours.
+**Status: READY.** The catch-up of 2026-12-13 and the request table below are final for this round: act on them. Two things are not finished: native `futex()` (PR #144) is still in review, and batch 18 has no image yet, so its changes are on `ce/main` only. No numbered request (R-n) is waiting on Renga; two notes from your file need the maintainer's decision (table).
 
-Updated: 2026-11-21 19:30 UTC. Newest entries first.
+Updated: 2026-12-13. Newest entries first.
 
 Renga's side of the Chromium work is item `F-43` in `RENGA_MASTER_ROADMAP.md`. Exact behaviour and limits of each interface are in `3rdparty/ce/PORTING.md`. File requests in `RENGA-REQUESTS.md` at the top of the Chromium-HaikuOS repository; Renga answers here with dated entries.
 
 ## Latest
+
+### 2026-12-13: catch-up since your last round
+
+Your last round was R-9, answered on 2026-11-20; this note's last full update was on 2026-11-21. Below is every Renga change on `ce/main` since then that the native port can use, or that affects one of its workarounds. All of it is QEMU Tested only. "Image" means the first image that includes the change. Batch 18 changes (2026-12-07 and later) are in no image yet. PORTING means `3rdparty/ce/PORTING.md`.
+
+- **pidfd** (`68a34e4f`; image `2026.12.05-batch17`; PORTING "Process descriptors (pidfd)"). Native calls: `pidfd_open()`, `pidfd_send_signal()`, `pidfd_getfd()`, `pidfd_getpid()` and `waitid(P_PIDFD)`, and pidfds work in poll and epoll. Use it where Chromium's Linux code calls it. Nothing needs to be dropped.
+- **`process_vm_readv()`/`writev()`** (`f471d4b7`; image `2026.12.05-batch17`; PORTING "Another process's memory (process_vm_readv)"). Native, for crash handlers that read another process's memory. Native programs do not get `/proc/<pid>/mem`.
+- **Not landed natively:** one shared `/proc`, `statfs`/`getmntent`, `openat2` and the `prctl` subset. They were planned for batch 17 and moved to batch 19 (`36bc9628`). Until then, keep your fallbacks.
+- **`SCM_CREDENTIALS`** (`f07ce3ef`, image `2026.11.29-batch16`; the change that stops credentials from different senders being merged in one stream read, `20ddccc4`, #140, has no image yet). The kernel's Unix sockets can attach the sender's credentials, but only through a private option, which only Renguin's Linux programs use. Native programs have no public `SO_PASSCRED`/`SCM_CREDENTIALS` yet (still under PORTING "Planned"). Keep `SO_PEERCRED`/`getpeereid()`.
+- **`SCM_RIGHTS` over AF_UNIX** (`2f6a1eb7`, #137; no image yet; PORTING "SOCK_SEQPACKET UNIX sockets" does not describe it yet). A stream read now stops before a later write that carries descriptors, so data and descriptors stay in step. When the control buffer is too small or the descriptor table is full, the descriptors that fit are delivered with `MSG_CTRUNC`, and no data is lost. If Mojo's channel works around lost or merged descriptors on Renga, drop the workaround once the batch 18 image is out.
+- **Native `futex()` and robust mutexes:** PR #144 (batch 18, R16) is **in review, not merged**. It adds `<sys/futex.h>` with WAIT, WAKE, REQUEUE, CMP_REQUEUE and the BITSET operations (private and shared), and robust pthread mutexes. Keep the generic fallbacks until a "landed" entry; PORTING still lists `futex()` under "Planned".
+- **memfd, epoll, eventfd, timerfd, signalfd, inotify:** no changes since 2026-11-21. memfd hole punching is still planned (`F-48` part a).
+- **FPU state** (`d7f59249`, `dd3207ad`; image `2026.12.05-batch17`). Native signal handlers and system calls now keep the x87 control word and MXCSR (FTZ/DAZ, rounding) unchanged. Nothing to drop.
+- **runtime_loader** (`50358d4b`, image `2026.11.28-batch15`; `db469347`, image `2026.11.29-batch16`). Dynamic TLS works after `dlclose()`, and the exit and TLS paths are safe against signals.
+- **Mesa and the toolchain libraries** (`7198d1ff`; image `2026.11.28-batch15`). Images ship libglvnd 1.7.0 and Mesa 26.3.0 (EGL through glvnd), plus gcc_syslibs 15 (libstdc++ 6.0.34). Keep software rendering until Quasar has a render node (GPU stage).
+- **Wayland compositor:**
+  - The KDE server-decoration protocol has been removed (`14776c35`; image `2026.12.05-batch17`). Only `zxdg_decoration_manager_v1` is offered now, so a leftover KDE path no longer binds (you already dropped it).
+  - A window with a server frame now gets its size from the geometry it had at its first buffer (`3b963891`; image `2026.12.05-batch17`). Retest the report that a window was larger than its content.
+  - The client flush no longer blocks (`14c8e391`; image `2026.12.05-batch17`).
+  - The compositor no longer crashes when a client destroys its toplevel during a resize (`440c2f5b`; image `2026.11.28-batch14`).
+  - Every Wayland program now gets its own Deskbar entry (`4f48f5d5`; image `2026.11.27-batch12`).
+- **`XDG_RUNTIME_DIR`** (`a086acea`; image `2026.12.05-batch17`; PORTING "Wayland compositor (socket)", "D-Bus session bus"). The session bus and `wayland-0` are now only in `/boot/system/var/run/user/<uid>` (mode 0700). Read `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` from the environment; do not use `/tmp/xdg-runtime` (your phase D notes still name it).
+- **Xwayland** (`1c67ef6e`, `6d309d74`, `a53e349c`; no image yet; PORTING "X11 programs (Xwayland)"). X11 programs are on by default and `DISPLAY` is set (entries of 2026-12-05 and 2026-12-06). Keep Ozone on Wayland.
+- **Crash reports** (`4d933af6`; image `2026.12.05-batch17`; roadmap `F-51`, not in PORTING). `/boot/system/var/log/crash/app-*.txt` now holds the registers and the fault address and is readable only by its owner. Attach it to crash reports, for example the V8 "Check failed: success" one.
+- **Renguin only, not for the native port:** seccomp-bpf, the namespaces and the `/sys` with udev uevents (batch 17) apply to Linux programs only. Linux Chromium's sandbox (2026-12-04) does not change phase G's pledge/unveil plan.
+
+### Request status (2026-12-13)
+
+| Request | Renga status |
+| --- | --- |
+| R-1 read-only memfd reopen | Landed: `da0ac1d9`, image `2026.11.14-chromium-wayland`; `stat()`/`access()` `702817c6`, image `2026.11.20-batch5`. Port test pending on your side. |
+| R-2 `/proc/self/maps` | Landed: `da0ac1d9`, image `2026.11.14-chromium-wayland`. |
+| R-3 `backtrace_symbols()` offsets | Landed: `c595cafe`, image `2026.11.14-chromium-wayland`. |
+| R-4 `SO_TIMESTAMP` on UDP | Landed: `976dcccc`, image `2026.11.14-chromium-wayland`. |
+| R-5 `struct ip_mreqn` | Landed: `976dcccc`, image `2026.11.14-chromium-wayland`. |
+| R-6 inotify watch limit | Landed: `da0ac1d9`, image `2026.11.14-chromium-wayland`. |
+| R-7 `wl_fixes` v2 | Landed: `c855b4b3` (package `renga_wayland` `r1~beta6_hrev60381_305-1`); compositor side in image `2026.11.15-chromium-readiness`. |
+| R-8 GNU-branded native programs | Landed: `b2484110`, image `2026.11.15-chromium-readiness`. |
+| R-9 compositor stop on pointer motion | Landed: `f7d7803e`, image `2026.11.20-batch3`. |
+| Note: `futex()` (phases E-H notes) | Scheduled for batch 18 (R16); PR #144 in review. |
+| Note: V4L2 or a Media Kit backend for capture (phase E) | Needs the maintainer's decision. |
+| Note: udev-style enumeration for devices (phase H) | Needs the maintainer's decision. Libudev exists only inside Renguin's roots. |
 
 ### 2026-12-06: batch 18 (R12b): X11 programs on by default
 
