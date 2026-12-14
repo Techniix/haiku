@@ -687,11 +687,12 @@ map_segment(team_id teamID, int fd, const renguin_phdr* phdr, addr_t bias,
 	way round). An i386 ET_DYN image goes at the first free range from
 	\a i386Base up; R16 PR 4: an i386 interpreter at the highest free range
 	below \a i386Base (top-down, as Linux maps it), and only where there
-	is none, at the first free range from kI386MmapBase up.
+	is none, at the first free range from \a i386Fallback up (the team's
+	randomized mmap32_base, so the fallback keeps ASLR).
 */
 static status_t
 load_elf_image(Team* team, int fd, bool isInterpreter, bool want32,
-	addr_t i386Base, linux_image_info* info)
+	addr_t i386Base, addr_t i386Fallback, linux_image_info* info)
 {
 	memset(info, 0, sizeof(*info));
 
@@ -782,7 +783,7 @@ load_elf_image(Team* team, int fd, bool isInterpreter, bool want32,
 			// new team yet: the range stays free)
 			addr_t slot = renguin_find_free_topdown(team->id, i386Base,
 				kI386MmapBase, high - low);
-			base = (void*)(slot != 0 ? slot : kI386MmapBase);
+			base = (void*)(slot != 0 ? slot : i386Fallback);
 			spec = slot != 0 ? B_EXACT_ADDRESS : B_BASE_ADDRESS;
 		}
 		status = vm_reserve_address_range(team->id, &base, spec, high - low,
@@ -1387,7 +1388,7 @@ renguin_load(foreign_exec_args* args)
 	// R16 PR 4: top-down below this (the interpreter first)
 	data->mmap32_top = kI386MmapTop - i386_random_offset();
 	status_t status = load_elf_image(team, args->fd, false, false,
-		kI386ProgramBase + i386_random_offset(), &executable);
+		kI386ProgramBase + i386_random_offset(), 0, &executable);
 	if (status != B_OK)
 		return status;
 
@@ -1418,7 +1419,7 @@ renguin_load(foreign_exec_args* args)
 
 		linux_image_info interpreter;
 		status = load_elf_image(team, fd, true, executable.is32,
-			data->mmap32_top, &interpreter);
+			data->mmap32_top, data->mmap32_base, &interpreter);
 		if (status != B_OK) {
 			ERROR("loading interpreter %s failed: %s\n", hostPath,
 				strerror(status));
