@@ -1875,7 +1875,9 @@ and native programs linked against a socket-transport libwayland-client.
     `lib:` provides, for recipes.
 - The switch: Screen preferences, "Show Wayland programs" (or `Screen
   --wayland on|off`); setting `~/config/settings/Renga/wayland`.
-- Not yet: `linux-dmabuf` and `linux-drm-syncobj` (GPU stage); a Deskbar
+- Not yet: GPU-backed buffers (`linux-dmabuf` v4 and `linux-drm-syncobj`
+  are offered since 2026-11-20, see above; drivers come with the GPU
+  stage); a Deskbar
   entry per Wayland program (the windows belong to the compositor, a
   background application; toplevel icons are kept for it); per-screen
   scale factors (Haiku has one).

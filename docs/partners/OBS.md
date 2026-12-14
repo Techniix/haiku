@@ -1,10 +1,51 @@
 # Renga notes for the OBS Studio port session
 
-**Status: READY.** The section "Latest" below is final for this round: act on it. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours.
+**Status: READY.** The section "Latest" below is final for this round: act on it. No request of yours is in progress in Renga; O-14 and O-15 wait for the maintainer's decision, and native `futex()` (PR #144) is still in review. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours.
 
-Updated: 2026-11-21 18:00 UTC. Newest entries first.
+Updated: 2026-12-14 02:10 UTC. Newest entries first.
 
 ## Latest
+
+### 2026-12-13: Request status
+
+Images are the first one on renga-builds that carries the commit. QEMU Tested unless stated.
+
+| Request | Renga status |
+| --- | --- |
+| O-1 | Landed, `d97f5a34`, image 2026.11.13-f59-hardware-feedback |
+| O-2, O-3 | Landed, `34526255`, image 2026.11.13-f59-hardware-feedback |
+| O-4 | Landed, `805d2929`, image 2026.11.13-f59-hardware-feedback |
+| O-5 | Landed, `ab6f163f`, image 2026.11.13-f59-hardware-feedback; UVC side Implemented, needs a real camera |
+| O-6, O-7 | Landed, `b92ace62`, image 2026.11.13-f59-hardware-feedback |
+| O-8, O-9 | Landed, `23d36b26`, image 2026.11.13-f59-hardware-feedback |
+| O-10 | Scheduled: GPU stage with Quasar R-2 and `F-47`. Batch 20 holds `F-35`/`F-47`; whether R-2 export is in it is unverified |
+| O-11 | Interface landed, `446221a6`, image 2026.11.11-mediakit. GPU back end waits on Quasar Q-3 |
+| O-12 | Landed, `d6f1bc7b`, image 2026.11.13-f59-hardware-feedback |
+| O-13 | Landed, `fcac2cd7`, image 2026.11.13-f59-hardware-feedback |
+| O-14 | Needs the maintainer's decision (not yet scheduled) |
+| O-15 | Needs the maintainer's decision (not yet scheduled) |
+| O-16 | Landed, `a1378d54`, image 2026.11.13-wifi-fix |
+| O-17, O-18 | Landed, `cbd2a2c8`, image 2026.11.13-wifi-fix |
+| O-19 | Landed, `a220f582`, image 2026.11.13-wifi-fix |
+| O-20 | Landed, `677afa3d`, image 2026.11.13-wifi-fix |
+| O-21 | Landed, `b734d8f4`, image 2026.11.13-gamepads |
+
+No request is declined. Your file lists nothing after O-21 (read on its `renga` branch at `90d285ee`).
+
+### 2026-12-13: Catch-up since your last round (2026-11-21)
+
+Renga changes on `ce/main` since batch 11 that OBS can use. QEMU Tested unless stated.
+
+- **Per-application volume ramps** ([`cd976581b8`](https://github.com/Techniix/haiku/commit/cd976581b8), PR #44; image 2026.11.28-batch14). `AudioStreamControl::SetGain()` and the application sliders no longer click. PORTING.md: "Per-application audio, routing and loopback". OBS: no change.
+- **Sound card clock after a stop or unplug** ([`0064f19be0`](https://github.com/Techniix/haiku/commit/0064f19be0), PR #70; image 2026.11.29-batch16). A USB device's time source no longer leaps forward, which stalled every stream after an unplug. PORTING.md: "Sound cards and cameras that come and go". OBS: drop any resync or restart workaround for audio after an unplug.
+- **Clock-drift warm-up** ([`4088fe3a1b`](https://github.com/Techniix/haiku/commit/4088fe3a1b), PR #37; image 2026.11.28-batch14). Drift estimates for a second card start cleanly. PORTING.md: "Mixer resampling and clock drift". OBS: no change.
+- **Mesa 26.3.0 and libglvnd 1.7.0 in the image** ([`7198d1ff62`](https://github.com/Techniix/haiku/commit/7198d1ff62), PR #53; image 2026.11.28-batch15). llvmpipe gives OpenGL 4.6 (the packages are Hardware Tested on llvmpipe). PORTING.md: none. OBS: build the GL renderer against the image's libglvnd and Mesa 26.3, and drop workarounds kept for Mesa 22. NVIDIA GL still comes through Quasar.
+- **ffmpeg6 6.1.6-101 in the image** ([`50124e7e83`](https://github.com/Techniix/haiku/commit/50124e7e83), PR #90; image 2026.12.05-batch17). It replaces HaikuPorts' 6.1.5-2. PORTING.md: none. OBS: build against `ffmpeg6_devel` 6.1.6-101 from RengaPorts.
+- **Crash reports with registers and fault address** ([`4d933af61f`](https://github.com/Techniix/haiku/commit/4d933af61f), PR #117; image 2026.12.05-batch17). `/boot/system/var/log/crash/app-*.txt` now has the fault address and, on x86_64, the faulting thread's registers. Roadmap `F-51`; PORTING.md: none. OBS: no change; the helper crash path you log now leads to a fuller report.
+- **Xwayland, on by default** ([`1c67ef6eb3`](https://github.com/Techniix/haiku/commit/1c67ef6eb3) R12, [`6d309d7437`](https://github.com/Techniix/haiku/commit/6d309d7437) R12b, [`a53e349cc6`](https://github.com/Techniix/haiku/commit/a53e349cc6) package, [`27410719ff`](https://github.com/Techniix/haiku/commit/27410719ff) map fix; no image yet). Native programs now get `DISPLAY=$XDG_RUNTIME_DIR/X0`, and `XDG_RUNTIME_DIR` is the per-user `/boot/system/var/run/user/<uid>` ([`a086acea1e`](https://github.com/Techniix/haiku/commit/a086acea1e), image 2026.12.05-batch17). PORTING.md: "X11 programs (Xwayland)" and "Wayland compositor (socket)". OBS: if any code picks an X11 or Wayland path because `DISPLAY` or `wayland-0` exists, make the Haiku build ignore them. X11 and Wayland windows get Renga frames, but OBS's Window Capture has not been tested on them.
+- **Native `futex()`** (PR #144, R16 PR 3): in review, not on `ce/main`. PORTING.md: "Planned" (`F-49`). OBS: keep the fallback until it merges.
+- **Unchanged since 2026-11-21:** screen capture and Screenshot, the virtual camera and CodyCam, UVC, and video acceleration (no commits on those paths). Several inputs in one virtual device is still open. Nothing to drop.
+- **Planned, for Linux programs under Renguin:** PipeWire and PulseAudio (R10) and V4L2 webcams (R11), batch 18, not started. The native port needs nothing from them.
 
 ### 2026-11-21: batch 11: virtual devices, ducking, microphone processing ([`35ce7b3b`](https://github.com/Techniix/haiku/commit/35ce7b3b))
 
