@@ -203,6 +203,9 @@ programs += [ RenguinLinuxProgram libc-mqueue : libc-mqueue.c
 # and sched_setattr
 programs += [ RenguinLinuxProgram libc-calls19 : libc-calls19.c
 	: libc : -static ] ;
+# batch 19 (R19 PR 4): splice, tee and vmsplice
+programs += [ RenguinLinuxProgram libc-splice : libc-splice.c
+	: libc : -static ] ;
 # batch 17 (PR C): Renguin's scratch space is the kernel's only: racing
 # threads cannot change a checked path or name before the kernel reads it
 # (docs/design/renguin-security-model.md section 6.4).

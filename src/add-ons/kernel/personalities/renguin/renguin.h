@@ -1363,6 +1363,13 @@ int64		renguin_sys_sched_getattr(int64 pid, uint64 attr, uint64 size,
 				uint64 flags);
 int64		renguin_sys_sched_setattr(int64 pid, uint64 attr, uint64 flags);
 
+// R19 (fsops.cpp): splice, tee, vmsplice
+int64		renguin_sys_splice(int inFD, uint64 inOffset, int outFD,
+				uint64 outOffset, uint64 length, uint32 flags);
+int64		renguin_sys_tee(int inFD, int outFD, uint64 length, uint32 flags);
+int64		renguin_sys_vmsplice(int fd, uint64 iov, uint64 count,
+				uint32 flags);
+
 // mqueue.cpp (R19)
 int64		renguin_sys_mq_open(uint64 name, uint64 flags, uint64 mode,
 				uint64 attr);

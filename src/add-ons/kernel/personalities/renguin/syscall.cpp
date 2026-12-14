@@ -327,6 +327,9 @@ enum {
 	LINUX_timer_delete		= 226,
 	// R19: calls refused on purpose or answered without effect (see the
 	// dispatch below and COVERAGE.md)
+	LINUX_splice				= 275,
+	LINUX_tee					= 276,
+	LINUX_vmsplice				= 278,
 	LINUX_getdents				= 78,
 	LINUX_restart_syscall		= 219,
 	LINUX_sched_setattr			= 314,
@@ -2668,6 +2671,17 @@ syscall_entry(struct iframe* frame, bool i386)
 		case LINUX_pkey_mprotect:
 			result = (int32)a4 == -1 ? renguin_sys_mprotect(a1, a2, a3)
 				: -LX_EINVAL;
+			break;
+		// R19: splice(), tee() and vmsplice() by copying (fsops.cpp)
+		case LINUX_splice:
+			result = renguin_sys_splice((int)a1, a2, (int)a3, a4, a5,
+				(uint32)a6);
+			break;
+		case LINUX_tee:
+			result = renguin_sys_tee((int)a1, (int)a2, a3, (uint32)a4);
+			break;
+		case LINUX_vmsplice:
+			result = renguin_sys_vmsplice((int)a1, a2, a3, (uint32)a4);
 			break;
 		// R19: the old getdents() with struct linux_dirent (file.cpp)
 		case LINUX_getdents:
