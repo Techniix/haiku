@@ -104,3 +104,9 @@ Twelve partner requests were never scheduled. Working answers below take effect 
 3. OBS O-14 (VideoAccelEncoder details: bitstream format, dts/B-frames, rate control, colour, surface release, roster locking) and O-15 (H.264 in the software reference encoder, openh264, BSD-2): batch 19, add-only, with F-31 phase 5.
 4. Chromium (native port) camera capture: a Media Kit back end (V4L2 is for Linux programs only, R11). Device enumeration: Haiku's own APIs, documented in PORTING.md; no native libudev (libudev stays inside Renguin's roots).
 If no answer by: the batch 19 brief, the session does the working answers above.
+
+## Q-14 (2026-12-14 04:30 UTC): syncing with upstream Haiku
+The Renku scan (#148) found that Renga has none of upstream Haiku's 471 commits since its 2026-11-08 base; several are security fixes (kernel signal frames, GS base, set-id debugging, TCP/IP sizing, app_server ownership and size checks), and many Renku findings were fixed upstream in December.
+Options: A) security fixes now as one fix/ branch (cherry-pick -x, regression tests), then a full upstream merge (merge commit, never a rebase; conflicts resolved toward Renga's components) as batch 19's first piece, and then a fixed cadence (every batch) / B) cherry-pick only, no merge / C) merge now, before the batch 18 sweep.
+Recommendation: A (security fixes cannot wait; a reviewed merge per batch keeps Renku and upstream imports from conflicting).
+Working answer meanwhile: A (M-7).
