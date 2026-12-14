@@ -137,10 +137,12 @@
 #define LX_MSG_DONTWAIT		0x40
 #define LX_MSG_EOR			0x80
 #define LX_MSG_WAITALL		0x100
+#define LX_MSG_ERRQUEUE		0x2000
 #define LX_MSG_NOSIGNAL		0x4000
 #define LX_MSG_MORE			0x8000
 #define LX_MSG_WAITFORONE	0x10000
 #define LX_MSG_CMSG_CLOEXEC	0x40000000
+#define LX_MSG_CMSG_COMPAT	0x80000000
 
 // Levels and options.
 #define LX_SOL_SOCKET		1
@@ -3547,6 +3549,16 @@ do_recvmsg(int fd, uint64 userLinuxMessage, linux_msghdr& message,
 	if (message.msg_iovlen > IOV_MAX)
 		return -LX_EMSGSIZE;
 
+	// batch 20 (LTP recvmsg01): MSG_CMSG_COMPAT is the kernel's own flag
+	// (EINVAL from a program, as __sys_recvmsg() says; flags -1 carry it).
+	// MSG_ERRQUEUE reads the socket's error queue, which Renguin never
+	// fills: EAGAIN, Linux's answer for an empty queue. The flag used to be
+	// dropped, so the call consumed ordinary data instead.
+	if ((flags & LX_MSG_CMSG_COMPAT) != 0)
+		return -LX_EINVAL;
+	if ((flags & LX_MSG_ERRQUEUE) != 0 && !isNetlink)
+		return -LX_EAGAIN;
+
 	// Scratch space continues below the caller's: recvfrom() keeps its
 	// iovec and message there.
 	renguin_scratch localScratch;
@@ -3589,6 +3601,16 @@ do_recvmsg(int fd, uint64 userLinuxMessage, linux_msghdr& message,
 		received >= 0 && renguin_copy_in(&haiku, userMessage, sizeof(haiku))
 			== B_OK ? (int)haiku.msg_controllen : -1, controlRoom);
 	if (received < 0) {
+		// batch 20 (LTP recvmsg01): MSG_OOB without urgent data is EINVAL
+		// on Linux's TCP (tcp_recv_urg()); Haiku's TCP has no out-of-band
+		// receive and answers EOPNOTSUPP
+		if ((flags & LX_MSG_OOB) != 0
+			&& renguin_encode(received) == -LX_EOPNOTSUPP
+			&& socket_type_of(fd) == SOCK_STREAM) {
+			int family = socket_family(fd);
+			if (family == AF_INET || family == AF_INET6)
+				return -LX_EINVAL;
+		}
 		// SO_RCVTIMEO: Linux reports EAGAIN when the timeout passes.
 		int64 result = received == B_TIMED_OUT ? -LX_EAGAIN
 			: renguin_encode(received);
@@ -4218,6 +4240,39 @@ renguin_sys_setsockopt(int fd, int64 level, int64 option, uint64 value,
 
 	if (!level_fits_socket(fd, level))
 		return -LX_ENOPROTOOPT;
+
+	if (level == IPPROTO_IP && (option == 42 || option == 45)) {
+		// batch 20 (found by LTP accept02): MCAST_JOIN_GROUP and
+		// MCAST_LEAVE_GROUP (RFC 3678), struct group_req: the interface
+		// index, then a sockaddr_storage at offset 8 (136 bytes on both
+		// systems), whose address is Linux's format and is converted. Haiku
+		// takes them on datagram and raw sockets only (B_NOT_SUPPORTED on
+		// TCP, where Linux records the membership without use).
+		const uint32 kLinuxGroupRequestSize = 136;
+		if (length < kLinuxGroupRequestSize)
+			return -LX_EINVAL;
+		group_req request;
+		memset(&request, 0, sizeof(request));
+		if (renguin_copy_in(&request.gr_interface, value,
+				sizeof(request.gr_interface)) != B_OK) {
+			return -LX_EFAULT;
+		}
+		socklen_t groupLength;
+		int64 result = address_from_linux_plain(value + 8, 128,
+			&request.gr_group, &groupLength, false);
+		if (result != 0)
+			return result;
+		renguin_scratch scratch;
+		renguin_scratch_init(&scratch);
+		uint64 userRequest = renguin_scratch_put(&scratch, &request,
+			sizeof(request));
+		if (userRequest == 0)
+			return -LX_EFAULT;
+		return renguin_encode(_user_setsockopt(fd, IPPROTO_IP,
+			option == 42 ? MCAST_JOIN_GROUP : MCAST_LEAVE_GROUP,
+			(const void*)(addr_t)userRequest, sizeof(request)));
+	}
+
 	// Linux faults on a NULL value of an option's size (EFAULT); Haiku
 	// answers B_BAD_VALUE
 	if (value == 0 && length >= sizeof(int32) && socket_type_of(fd) != 0)

@@ -2,7 +2,7 @@
 # run 20261214-040155 (renga-raw, QEMU): 206 of 379 passed, 72 failed, 101
 # skipped (TCONF). Batch 20 piece 1 (run 20261214-093436): 213 passed, 65
 # failed (connect01 among them), 101 skipped; eight lines removed.
-# renguin_ltp.subset requires at least 226 passes. (connect01, which passed
+# renguin_ltp.subset requires at least 227 passes. (connect01, which passed
 # and failed from run to run, passes since piece 5.)
 #
 # Checked against Linux (batch 20): each listed test, the same static
@@ -15,6 +15,10 @@
 #    jump to stack garbage); musl's readlinkat() turns a 0 buffer size into
 #    a 1-byte buffer, so readlinkat02's EINVAL case cannot happen.
 #  [Linux: ... not conclusive]  the host run was skipped or needs root.
+#  [Haiku: no multicast on TCP]  accept02 checks a Linux CVE through a
+#    multicast group joined on a TCP socket; Linux allows that, Haiku's
+#    IPv4 refuses it (EOPNOTSUPP). MCAST_JOIN_GROUP itself works on UDP
+#    since piece 6 (renguin.libc-mcast).
 # Removed after the check: execve01_child, a helper of execve01, not a test
 # (also taken out of ltp.list), and execveat01/02, which pass since batch 20
 # piece 2: the harness starts tests in the LTP directory, where LTP finds
@@ -25,10 +29,11 @@
 # (run 20261214-123437): six socket tests pass; 224 passed, 53 failed, 101
 # skipped. Piece 5 (run 20261214-135158): connect01's cause fixed (Haiku's
 # TCP answered EALREADY in CLOSE_WAIT), sendto01 passes; 226 passed, 51
-# failed (the lines below), 101 skipped. Each line: the test, then
+# failed, 101 skipped. Piece 6 (run 20261214-143833): recvmsg01 passes;
+# 227 passed, 50 failed (the lines below), 101 skipped. Each line: the test, then
 # LTP's reason (the first TFAIL or TBROK line), as renguin_ltp_test prints
 # them. A fix that makes one pass removes its line and raises the floor.
-accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x2c0f78, 136) failed: ENOPROTOOPT (92)
+[Haiku: no multicast on TCP] accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x279f78, 136) failed: EOPNOTSUPP (95)
 brk/brk01 exit 33: brk01.c:59: TFAIL: brk() failed to set address have 0x453000 expected 0x455fff
 brk/brk02 exit 33: brk02.c:58: TFAIL: Cannot expand brk() by page size: ENOENT (2)
 chdir/chdir02 exit 1: chdir02.c:23: TFAIL: chdir('/' * 1024) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1025) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1026) faile
@@ -64,7 +69,6 @@ prctl/prctl01 exit 1: prctl01.c:33: TFAIL: prctl(PR_GET_PDEATHSIG) failed: EINVA
 prctl/prctl02 exit 1: prctl02.c:155: TFAIL: prctl() succeeded unexpectedly
 readlinkat/readlinkat01 exit 2: readlinkat01.c:72: TBROK: open(readlink_symlink,2228224,0000) failed: ELOOP (40)
 [Linux too: musl] readlinkat/readlinkat02 exit 1: readlinkat02.c:54: TFAIL: readlinkat(4, symlink_file, NULL, 0) succeeded
-recvmsg/recvmsg01 exit 1: recvmsg01.c:242: TFAIL: invalid socket length: expected EINVAL: EOPNOTSUPP (95) | recvmsg01.c:242: TFAIL: invalid MSG_OOB flag set: expected EINVAL: EOPNOTSUPP (95) | recvmsg
 renameat2/renameat201 exit 1: renameat201    1  TFAIL  :  renameat201.c:159: renameat2() got unexpected return value: expected: 17 - EEXIST: TEST_ERRNO=EINVAL(22): Invalid argument | renameat201    2
 renameat2/renameat202 exit 1: renameat202    1  TFAIL  :  renameat202.c:128: renameat2() failed unexpectedly: TEST_ERRNO=EINVAL(22): Invalid argument
 [Linux too: musl] rt_sigaction/rt_sigaction01 signal 11: no TFAIL or TBROK line

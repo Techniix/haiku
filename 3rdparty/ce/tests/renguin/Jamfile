@@ -108,6 +108,9 @@ programs += [ RenguinLinuxProgram libc-unix : libc-unix.c : libc
 # SO_PASSCRED and SCM_CREDENTIALS (batch 16: Chromium's zygote).
 programs += [ RenguinLinuxProgram libc-passcred : libc-passcred.c : libc
 	: -static ] ;
+# MCAST_JOIN_GROUP/MCAST_LEAVE_GROUP (batch 20, found by LTP accept02).
+programs += [ RenguinLinuxProgram libc-mcast : libc-mcast.c : libc
+	: -static ] ;
 programs += [ RenguinLinuxProgram libc-vdso : libc-vdso.c : libc
 	: -static ] ;
 programs += [ RenguinLinuxProgram libc-evdev : libc-evdev.c : libc
