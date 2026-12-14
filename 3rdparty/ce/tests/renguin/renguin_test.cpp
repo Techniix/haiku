@@ -1570,6 +1570,9 @@ run_wine_checks()
 	std::string output = run_with_heartbeat(env + "rm -rf $WINEPREFIX; "
 		"cd /tmp && timeout 600 $W64 wineboot --init "
 		"> /tmp/rg-wine-boot.log 2>&1; echo \"rc $?\"; "
+		// Wine writes system.reg when its wineserver exits (about 3 s
+		// after the last client): wait for that before looking
+		"timeout 60 $WS -w; "
 		"[ -d $WINEPREFIX/drive_c/windows/syswow64 ] && echo syswow64; "
 		"[ -f $WINEPREFIX/system.reg ] && echo registry");
 	bool prefix = output.find("rc 0") != std::string::npos
@@ -1579,6 +1582,28 @@ run_wine_checks()
 		(system_time() - started) / 1000000.0, prefix ? "" : "; log: ",
 		prefix ? "" : one_line(run("tail -c 600 /tmp/rg-wine-boot.log"))
 			.c_str());
+	if (output.find("rc 0") == std::string::npos) {
+		// diagnosis when wineboot itself fails (2026-12-13: zlib1.dll not
+		// found, so user32.dll did not load): the loader's errors and
+		// unresolved imports, one CE-INFO line each. A second wineboot on
+		// the same prefix; its trace goes through grep, not to /boot
+		std::string trace = run(env + "timeout 60 $WS -k > /dev/null 2>&1; "
+			"cd /tmp && WINEDEBUG=err+module,warn+module,+loaddll "
+			"timeout 300 $W64 wineboot --init 2>&1 | "
+			"grep -i -E 'err:|warn:module|not found|unimplemented' | "
+			"head -40 | cut -c1-240; timeout 60 $WS -w");
+		size_t start = 0;
+		while (start < trace.size()) {
+			size_t end = trace.find('\n', start);
+			if (end == std::string::npos)
+				end = trace.size();
+			if (end > start)
+				printf("CE-INFO renguin wine trace: %s\n",
+					trace.substr(start, end - start).c_str());
+			start = end + 1;
+		}
+		fflush(stdout);
+	}
 
 	// wine.cmd
 	started = system_time();
@@ -1588,8 +1613,12 @@ run_wine_checks()
 		"WINEDEBUG=+loaddll timeout 300 $W64 "
 		"'C:\\windows\\syswow64\\cmd.exe' /c echo %PROCESSOR_ARCHITECTURE% "
 		"2> /tmp/rg-wine-cmd32.err | tr -d '\\r'; "
-		"if grep -q -i 'syswow64.kernel32.dll' /tmp/rg-wine-cmd32.err; then "
-		"if grep -q -i 'wow64.dll' /tmp/rg-wine-cmd32.err; then echo wow64; "
+		// +loaddll prints Windows paths with doubled backslashes
+		// (L"C:\\windows\\syswow64\\kernel32.dll")
+		"if grep -q -i 'syswow64[\\\\]*kernel32\\.dll' "
+		"/tmp/rg-wine-cmd32.err; then "
+		"if grep -q -i '[\\\\]wow64\\.dll' /tmp/rg-wine-cmd32.err; then "
+		"echo wow64; "
 		"else echo classic; fi; else echo no-loaddll; fi");
 	while (!output.empty() && output.back() == '\n')
 		output.pop_back();

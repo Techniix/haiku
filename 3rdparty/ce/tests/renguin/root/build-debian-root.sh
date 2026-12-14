@@ -215,6 +215,34 @@ case " $layers " in
 				echo "build-debian-root.sh: cannot strip $file" >&2
 				exit 1
 			}
+		done
+		# What libwine's postinst (amd64 and i386) would have made: Debian
+		# builds Wine against libz-mingw-w64's PE zlib1.dll, and the
+		# postinst copies it into each multiarch Wine's i386-windows and
+		# x86_64-windows directories with the "Wine builtin DLL" marker at
+		# offset 64 (bytes 65-96 replaced), so Wine's loader takes it as
+		# a builtin. Without it user32.dll and shell32.dll do not load
+		# (zlib1.dll not found) and wineboot aborts.
+		for multiarch in x86_64-linux-gnu i386-linux-gnu; do
+			[ -d "$root/usr/lib/$multiarch/wine" ] || continue
+			for mingw_arch in i686 x86_64; do
+				wine_arch=$mingw_arch
+				[ "$mingw_arch" = i686 ] && wine_arch=i386
+				in="$root/usr/$mingw_arch-w64-mingw32/lib/zlib1.dll"
+				outdir="$root/usr/lib/$multiarch/wine/$wine_arch-windows"
+				[ -f "$in" ] || {
+					echo "build-debian-root.sh: no $in (libz-mingw-w64)" >&2
+					exit 1
+				}
+				mkdir -p "$outdir"
+				{
+					head -c 64 "$in"
+					printf 'Wine builtin DLL'
+					head -c 16 /dev/zero
+					tail -c +97 "$in"
+				} > "$outdir/zlib1.dll"
+				chmod 644 "$outdir/zlib1.dll"
+			done
 		done ;;
 esac
 case " $layers " in

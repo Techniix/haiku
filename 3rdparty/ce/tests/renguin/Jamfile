@@ -335,7 +335,9 @@ if $(HAIKU_RENGA_IMAGE) {
 		debianRoot
 			= <renguin-linux>renguin-debian-gl-debug-wine-multiarch-root.tar.gz ;
 	}
-} else if $(RENGUIN_WINE) = 1 {
+} else if $(RENGUIN_WINE) = 1 && $(HAIKU_BUILD_PROFILE) {
+	# only when building an image: ce-test.py's compile step runs jam
+	# without the @profile, so HAIKU_RENGA_IMAGE is not set there
 	Exit "RENGUIN_WINE=1 (ce-test.py --wine) needs a renga-* profile" ;
 }
 MakeLocate $(debianRoot) : $(outputDir) ;

@@ -1868,9 +1868,12 @@ CREATE_DIRECTORY_FOR = (INSTALLER_SOURCE_MIGRATION_MARKER,)
 CHROMIUM_IMAGE_SIZE = 1600
 # MB; the Wine layers of the Debian root (--wine) are 789 MiB extracted
 # (310 MiB to download) on top of a renga-* image (1400 MB): measured
-# 2026-12-08, R16 PR 4
-WINE_IMAGE_SIZE = 2400
-WINE_EXTRA_SIZE = 1000
+# 2026-12-08, R16 PR 4. The prefix renguin_test makes needs about 500 MiB
+# more: Wine 10 copies its PE DLLs into system32 (249 MiB) and syswow64
+# (232 MiB); with 1000 MB extra /boot had 499 MiB free and the Wine checks
+# ran out of space (2026-12-13).
+WINE_IMAGE_SIZE = 3000
+WINE_EXTRA_SIZE = 1600
 # MB; --mesa-upgrade downloads mesa 26.3.0, libglvnd and LLVM 21's
 # libraries (about 200 MB of packages) on top of a renga-* image (1400 MB)
 MESA_UPGRADE_IMAGE_SIZE = 2000
