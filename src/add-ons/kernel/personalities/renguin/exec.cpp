@@ -1527,6 +1527,8 @@ renguin_execve_common(const char* kernelPath, uint64 userPath,
 		strlcpy(root, data->root, B_PATH_NAME_LENGTH);
 		creds.valid = true;
 		creds.persona = data->persona;
+		creds.oom_score_adj = data->oom_score_adj;
+		creds.oom_score_adj_min = data->oom_score_adj_min;
 		creds.bounding = data->cap_bounding;
 		creds.inheritable = data->cap_inheritable;
 		creds.permitted = permitted;

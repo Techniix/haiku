@@ -162,8 +162,11 @@ Others: `330 pkey_alloc` ENOSPC and `331 pkey_free` EINVAL (no protection keys);
 `219 restart_syscall` EINTR (Renguin restarts interrupted calls in the kernel, so there is never
 a restart block to continue)
 
-Next (R19): the LTP subset (`renguin.ltp`) as the measure; candidates to move from "refused" to
-"implemented" when a program needs them: `io_uring` (only with F-52), `userfaultfd` (CRIU,
+The measure (R19): `renguin_ltp.subset` runs a pinned subset of LTP's system call tests (379
+programs, the first two of each implemented call; 3rdparty/ce/README.md): 205 pass, 72 fail and
+101 are skipped (TCONF) as of 2026-12-14; the failures and LTP's reasons are in
+`3rdparty/ce/tests/renguin/root/ltp-known-failures.txt`, the next work list. Candidates to move from
+"refused" to "implemented" when a program needs them: `io_uring` (only with F-52), `userfaultfd` (CRIU,
 some JITs), `kcmp` (systemd, CRIU), `tee` (pipe peeking in Haiku's FIFOs).
 
 ## Beyond system calls

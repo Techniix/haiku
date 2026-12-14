@@ -232,6 +232,8 @@ struct renguin_exec_creds {
 	bool	nosuid;				// R3a: the program is on a nosuid mount
 	uint32	mount_flags;		// RENGUIN_MNT_* of the program's mount
 								// (/proc/self/exe, security review of R3a)
+	int32	oom_score_adj;		// R19: kept across exec, with
+	int32	oom_score_adj_min;	// its lower bound for unprivileged writes
 };
 
 #define RENGUIN_ALL_CAPABILITIES	((1ULL << 41) - 1)	// CAP_LAST_CAP 40
@@ -323,6 +325,14 @@ struct renguin_team {
 	uint32	umask;				// file creation mask. Haiku's kernel does not
 								// apply one (libroot does, in userland), so
 								// Renguin applies it for Linux programs
+	int32	oom_score_adj;		// R19: /proc/<pid>/oom_score_adj (-1000 to
+								// 1000), kept across fork() and exec as on
+								// Linux; Haiku has no OOM killer that reads
+								// it. Under the team's lock (procfs.cpp).
+	int32	oom_score_adj_min;	// R19: the lowest value a team without
+								// CAP_SYS_RESOURCE may set (Linux's
+								// signal->oom_score_adj_min): 0, or what a
+								// privileged write set; kept as the above
 	char	exe_path[B_PATH_NAME_LENGTH];
 		// host path of the executable (for /proc/self/exe)
 	addr_t	arg_start, arg_end;	// argument strings on the initial stack,
