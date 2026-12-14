@@ -1007,6 +1007,10 @@ renguin_sys_chdir(uint64 path)
 int64
 renguin_sys_fchdir(int fd)
 {
+	// batch 20 (LTP fchdir02): a negative descriptor is EBADF; Haiku's
+	// _user_setcwd() takes it for "no descriptor" and answers B_BAD_VALUE
+	if (fd < 0)
+		return -LX_EBADF;
 	status_t status;
 	if (renguin_ns_active()) {
 		// the descriptor's mount goes with it (security review of R3a); the

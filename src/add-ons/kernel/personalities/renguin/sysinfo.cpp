@@ -439,6 +439,7 @@ renguin_sys_getrusage(int64 who, uint64 buffer)
 
 
 #define LX_PRIO_PROCESS		0
+#define LX_PRIO_PGRP		1
 #define LX_PRIO_USER		2
 
 #define LX_SCHED_OTHER		0
@@ -446,6 +447,7 @@ renguin_sys_getrusage(int64 who, uint64 buffer)
 #define LX_SCHED_RR			2
 #define LX_SCHED_BATCH		3
 #define LX_SCHED_IDLE		5
+#define LX_SCHED_DEADLINE	6
 
 
 static bool
@@ -506,6 +508,29 @@ nice_target(int64 who)
 }
 
 
+/*!	Batch 20 (LTP getpriority02): whether a PRIO_PGRP or PRIO_USER target
+	exists. 0 is the caller's own; a negative ID names nothing (ESRCH, as on
+	Linux); a group must exist. A user ID is not looked up further: the
+	values are accepted and not applied (above), and any non-negative ID
+	stays accepted as before.
+*/
+static bool
+group_target_exists(int64 which, int64 who)
+{
+	if ((int32)who == 0)
+		return true;
+	if ((int32)who < 0)
+		return false;
+	if (which != LX_PRIO_PGRP)
+		return true;
+	ProcessGroup* group = ProcessGroup::Get((pid_t)who);
+	if (group == NULL)
+		return false;
+	group->ReleaseReference();
+	return true;
+}
+
+
 /*!	getpriority(): the raw call returns 20 - nice (the C library converts).
 */
 int64
@@ -514,7 +539,7 @@ renguin_sys_getpriority(int64 which, int64 who)
 	if (which < LX_PRIO_PROCESS || which > LX_PRIO_USER)
 		return -LX_EINVAL;
 	if (which != LX_PRIO_PROCESS)
-		return 20;
+		return group_target_exists(which, who) ? 20 : -LX_ESRCH;
 	thread_id target = nice_target(who);
 	if (target < 0)
 		return target_exists(who) ? 20 : -LX_ESRCH;
@@ -539,7 +564,7 @@ renguin_sys_setpriority(int64 which, int64 who, int64 nice)
 	if (which < LX_PRIO_PROCESS || which > LX_PRIO_USER)
 		return -LX_EINVAL;
 	if (which != LX_PRIO_PROCESS)
-		return target_exists(who) || which == LX_PRIO_USER ? 0 : -LX_ESRCH;
+		return group_target_exists(which, who) ? 0 : -LX_ESRCH;
 	thread_id target = nice_target(who);
 	if (target < 0)
 		return target_exists(who) ? 0 : -LX_ESRCH;
@@ -634,6 +659,9 @@ renguin_sys_sched_get_priority(uint64 policy, bool maximum)
 		case LX_SCHED_OTHER:
 		case LX_SCHED_BATCH:
 		case LX_SCHED_IDLE:
+		case LX_SCHED_DEADLINE:
+			// no static priority: 0 for
+			// both as on Linux (batch 20, LTP sched_get_priority_max01)
 			return 0;
 		default:
 			return -LX_EINVAL;
@@ -656,7 +684,6 @@ struct linux_sched_attr {
 	uint32	sched_util_max;
 };
 #define LX_SCHED_ATTR_SIZE_VER0		48
-#define LX_SCHED_DEADLINE			6
 #define LX_SCHED_FLAG_RESET_ON_FORK	0x01
 #define LX_SCHED_FLAG_RECLAIM		0x02
 #define LX_SCHED_FLAG_DL_OVERRUN	0x04

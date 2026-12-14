@@ -730,6 +730,22 @@ trace_call(uint64 number, uint64 a1, uint64 a2, uint64 a3, int64 result,
 	meaning: the caller, or a group). kill(), tgkill(), wait*(), waitid()
 	and clone() translate their own (process.cpp, exec.cpp).
 */
+/*!	Batch 20 (LTP): the directory descriptor of a *at() call. Haiku's VFS
+	takes every negative descriptor for the working directory; Linux only
+	AT_FDCWD, and answers EBADF for any other negative one with a relative
+	path (faccessat02, fchmodat02, readlinkat02, symlinkat01). Such a
+	descriptor becomes one that no table holds, so a relative path fails
+	with EBADF on both the plain and the namespace walk, and an absolute
+	path ignores it, as on Linux.
+*/
+static inline int
+lx_dirfd(uint64 argument)
+{
+	const int fd = (int)argument;
+	return fd < 0 && fd != LX_AT_FDCWD ? INT32_MAX : fd;
+}
+
+
 static int64
 translate_pid_arguments(int number, uint64* a1, uint64* a2)
 {
@@ -1768,7 +1784,7 @@ syscall_entry(struct iframe* frame, bool i386)
 			result = renguin_sys_openat(LX_AT_FDCWD, a1, a2, a3);
 			break;
 		case LINUX_openat:
-			result = renguin_sys_openat((int)a1, a2, a3, a4);
+			result = renguin_sys_openat(lx_dirfd(a1), a2, a3, a4);
 			break;
 		case LINUX_close:
 			result = renguin_sys_close((int)a1);
@@ -1784,22 +1800,22 @@ syscall_entry(struct iframe* frame, bool i386)
 			result = renguin_sys_fstat((int)a1, a2);
 			break;
 		case LINUX_newfstatat:
-			result = renguin_sys_newfstatat((int)a1, a2, a3, a4);
+			result = renguin_sys_newfstatat(lx_dirfd(a1), a2, a3, a4);
 			break;
 		case LINUX_readlink:
 			result = renguin_sys_readlinkat(LX_AT_FDCWD, a1, a2, a3);
 			break;
 		case LINUX_readlinkat:
-			result = renguin_sys_readlinkat((int)a1, a2, a3, a4);
+			result = renguin_sys_readlinkat(lx_dirfd(a1), a2, a3, a4);
 			break;
 		case LINUX_access:
 			result = renguin_sys_faccessat(LX_AT_FDCWD, a1, a2, 0);
 			break;
 		case LINUX_faccessat:
-			result = renguin_sys_faccessat((int)a1, a2, a3, 0);
+			result = renguin_sys_faccessat(lx_dirfd(a1), a2, a3, 0);
 			break;
 		case LINUX_faccessat2:
-			result = renguin_sys_faccessat((int)a1, a2, a3, a4);
+			result = renguin_sys_faccessat(lx_dirfd(a1), a2, a3, a4);
 			break;
 		case LINUX_getdents64:
 			result = renguin_sys_getdents64((int)a1, a2, a3);
@@ -1817,7 +1833,7 @@ syscall_entry(struct iframe* frame, bool i386)
 			result = renguin_sys_mkdirat(LX_AT_FDCWD, a1, a2);
 			break;
 		case LINUX_mkdirat:
-			result = renguin_sys_mkdirat((int)a1, a2, a3);
+			result = renguin_sys_mkdirat(lx_dirfd(a1), a2, a3);
 			break;
 		case LINUX_unlink:
 			result = renguin_sys_unlinkat(LX_AT_FDCWD, a1, 0);
@@ -1826,24 +1842,24 @@ syscall_entry(struct iframe* frame, bool i386)
 			result = renguin_sys_unlinkat(LX_AT_FDCWD, a1, LX_AT_REMOVEDIR);
 			break;
 		case LINUX_unlinkat:
-			result = renguin_sys_unlinkat((int)a1, a2, a3);
+			result = renguin_sys_unlinkat(lx_dirfd(a1), a2, a3);
 			break;
 		case LINUX_rename:
 			result = renguin_sys_renameat(LX_AT_FDCWD, a1, LX_AT_FDCWD, a2);
 			break;
 		case LINUX_renameat:
-			result = renguin_sys_renameat((int)a1, a2, (int)a3, a4);
+			result = renguin_sys_renameat(lx_dirfd(a1), a2, lx_dirfd(a3), a4);
 			break;
 		case LINUX_renameat2:
 			// RENAME_NOREPLACE/EXCHANGE/WHITEOUT are not supported yet.
 			result = a5 != 0 ? -LX_EINVAL
-				: renguin_sys_renameat((int)a1, a2, (int)a3, a4);
+				: renguin_sys_renameat(lx_dirfd(a1), a2, lx_dirfd(a3), a4);
 			break;
 		case LINUX_umask:
 			result = renguin_sys_umask(a1);
 			break;
 		case LINUX_statx:
-			result = renguin_sys_statx((int)a1, a2, a3, a4, a5);
+			result = renguin_sys_statx(lx_dirfd(a1), a2, a3, a4, a5);
 			break;
 
 		// --- More file system calls (fsops.cpp) ---
@@ -1860,10 +1876,10 @@ syscall_entry(struct iframe* frame, bool i386)
 			result = renguin_sys_fchmod((int)a1, a2);
 			break;
 		case LINUX_fchmodat:
-			result = renguin_sys_fchmodat((int)a1, a2, a3, 0);
+			result = renguin_sys_fchmodat(lx_dirfd(a1), a2, a3, 0);
 			break;
 		case LINUX_fchmodat2:
-			result = renguin_sys_fchmodat((int)a1, a2, a3, a4);
+			result = renguin_sys_fchmodat(lx_dirfd(a1), a2, a3, a4);
 			break;
 		case LINUX_chown:
 			result = renguin_sys_fchownat(LX_AT_FDCWD, a1, a2, a3, 0);
@@ -1876,16 +1892,16 @@ syscall_entry(struct iframe* frame, bool i386)
 			result = renguin_sys_fchown((int)a1, a2, a3);
 			break;
 		case LINUX_fchownat:
-			result = renguin_sys_fchownat((int)a1, a2, a3, a4, a5);
+			result = renguin_sys_fchownat(lx_dirfd(a1), a2, a3, a4, a5);
 			break;
 		case LINUX_utimensat:
-			result = renguin_sys_utimensat((int)a1, a2, a3, a4);
+			result = renguin_sys_utimensat(lx_dirfd(a1), a2, a3, a4);
 			break;
 		case LINUX_utimes:
 			result = renguin_sys_futimesat(LX_AT_FDCWD, a1, a2);
 			break;
 		case LINUX_futimesat:
-			result = renguin_sys_futimesat((int)a1, a2, a3);
+			result = renguin_sys_futimesat(lx_dirfd(a1), a2, a3);
 			break;
 		case LINUX_utime:
 			result = renguin_sys_utime(a1, a2);
@@ -1894,19 +1910,19 @@ syscall_entry(struct iframe* frame, bool i386)
 			result = renguin_sys_linkat(LX_AT_FDCWD, a1, LX_AT_FDCWD, a2, 0);
 			break;
 		case LINUX_linkat:
-			result = renguin_sys_linkat((int)a1, a2, (int)a3, a4, a5);
+			result = renguin_sys_linkat(lx_dirfd(a1), a2, lx_dirfd(a3), a4, a5);
 			break;
 		case LINUX_symlink:
 			result = renguin_sys_symlinkat(a1, LX_AT_FDCWD, a2);
 			break;
 		case LINUX_symlinkat:
-			result = renguin_sys_symlinkat(a1, (int)a2, a3);
+			result = renguin_sys_symlinkat(a1, lx_dirfd(a2), a3);
 			break;
 		case LINUX_mknod:
 			result = renguin_sys_mknodat(LX_AT_FDCWD, a1, a2, a3);
 			break;
 		case LINUX_mknodat:
-			result = renguin_sys_mknodat((int)a1, a2, a3, a4);
+			result = renguin_sys_mknodat(lx_dirfd(a1), a2, a3, a4);
 			break;
 		case LINUX_creat:
 			result = renguin_sys_openat(LX_AT_FDCWD, a1,
@@ -2000,10 +2016,10 @@ syscall_entry(struct iframe* frame, bool i386)
 			result = renguin_sys_pivot_root(a1, a2);
 			break;
 		case LINUX_openat2:
-			result = renguin_sys_openat2((int)a1, a2, a3, a4);
+			result = renguin_sys_openat2(lx_dirfd(a1), a2, a3, a4);
 			break;
 		case LINUX_name_to_handle_at:
-			result = renguin_sys_name_to_handle_at((int)a1, a2, a3, a4, a5);
+			result = renguin_sys_name_to_handle_at(lx_dirfd(a1), a2, a3, a4, a5);
 			break;
 		case LINUX_open_by_handle_at:
 			result = renguin_sys_open_by_handle_at((int)a1, a2, a3);

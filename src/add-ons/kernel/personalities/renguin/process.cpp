@@ -163,6 +163,10 @@ renguin_sys_getppid()
 int64
 renguin_sys_getpgid(int64 pid)
 {
+	// batch 20 (LTP getpgid02): a negative ID names no process, ESRCH as on
+	// Linux (Haiku's call answers B_BAD_VALUE)
+	if ((int32)pid < 0)
+		return -LX_ESRCH;
 	return signal_status(_user_process_info((pid_t)pid, GROUP_ID));
 }
 
@@ -170,6 +174,8 @@ renguin_sys_getpgid(int64 pid)
 int64
 renguin_sys_getsid(int64 pid)
 {
+	if ((int32)pid < 0)
+		return -LX_ESRCH;
 	return signal_status(_user_process_info((pid_t)pid, SESSION_ID));
 }
 

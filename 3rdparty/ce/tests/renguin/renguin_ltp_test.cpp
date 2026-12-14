@@ -55,9 +55,11 @@ static const char* kRengaImageMarker
 	= "/boot/system/settings/package-repositories/Renga";
 
 // The number of tests of ltp.list that pass, as of the last batch: 205
-// since R19 (runs 20261214-035240 and -040155; root/ltp-known-failures.txt
-// lists the others with LTP's reasons). Raise it when more pass.
-static const int kLtpPassed = 205;
+// since R19 (runs 20261214-035240 and -040155), 213 since batch 20 piece 1
+// (run 20261214-093436, with connect01 failing as it does from run to run;
+// root/ltp-known-failures.txt lists the others with LTP's reasons). Raise
+// it when more pass.
+static const int kLtpPassed = 213;
 static const bigtime_t kTestSeconds = 90;
 static const bigtime_t kBudgetSeconds = 1000;
 
