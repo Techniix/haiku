@@ -542,7 +542,8 @@ void		renguin_thread_exit(status_t status);
 	// the calling thread ends on its way back to userland
 int64		renguin_sys_set_tid_address(uint64 tidptr);
 int64		renguin_sys_set_robust_list(uint64 head, uint64 length);
-void		renguin_exit_group_robust_lists();
+void		renguin_thread_exiting(Thread* thread);
+	// R16 PR 3: the thread_exiting hook; the dying thread's robust list
 int64		renguin_sys_get_robust_list(int64 tid, uint64 head, uint64 length);
 int64		renguin_sys_clone3(uint64 args, uint64 size);
 int64		renguin_sys_sched_getaffinity(int64 pid, uint64 size, uint64 mask);

@@ -17,6 +17,10 @@
 #define PTHREAD_MUTEX_ERRORCHECK	2
 #define PTHREAD_MUTEX_RECURSIVE		3
 
+/* robust mutexes (Renga, R16 PR 3) */
+#define PTHREAD_MUTEX_STALLED		0
+#define PTHREAD_MUTEX_ROBUST		1
+
 #define PTHREAD_PROCESS_PRIVATE		0
 #define PTHREAD_PROCESS_SHARED		1
 
@@ -119,6 +123,11 @@ extern int pthread_mutexattr_setprotocol(pthread_mutexattr_t *mutexAttr,
 extern int pthread_mutexattr_setpshared(pthread_mutexattr_t *mutexAttr,
 	int processShared);
 extern int pthread_mutexattr_settype(pthread_mutexattr_t *mutexAttr, int type);
+extern int pthread_mutexattr_getrobust(const pthread_mutexattr_t *mutexAttr,
+	int *robust);
+extern int pthread_mutexattr_setrobust(pthread_mutexattr_t *mutexAttr,
+	int robust);
+extern int pthread_mutex_consistent(pthread_mutex_t *mutex);
 
 /* barrier functions */
 extern int pthread_barrier_init(pthread_barrier_t *barrier,

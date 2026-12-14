@@ -2052,11 +2052,13 @@ program: `recvmmsg` converts its results back with the `msghdr`s it read before 
 | Landlock (`landlock_*`) | `ENOSYS`, which the targets treat as an older kernel | Chromium and Flatpak run without it |
 | cgroup controllers | None: the cgroup namespace is a view | Resource limits are Haiku's |
 | `SECCOMP_RET_TRACE` before R7 | `ENOSYS` | As Linux without a tracer |
+| `get_robust_list` of another process | Refused: `EPERM` for a thread of another team (`ESRCH` for none); stricter than Linux, which allows any process the caller may ptrace (R16, #141 review) | Only debuggers read another process's list; none of the targets do |
 
 **Existing behaviour to fix (rule 2.1):**
 
 | Feature | State | Effect and reason |
 | --- | --- | --- |
+| Robust lists at `exit_group()` (R16 PR 1 to PR 3) | Fixed in R16 PR 3 | From PR 1 until PR 3, `exit_group()` walked every thread's robust list from the calling thread while the others still ran, so a lock another thread took or gave up in that window was missed (only a program racing its own `exit_group()` could see it), and a team ended by a fatal signal never walked them. Since PR 3 each thread releases its own list as it dies, in the kernel's `thread_exiting` hook (Linux's order); `libc-robust`'s `sigkill` part tests it |
 | `PR_SET_DUMPABLE` | Accepted and ignored; `PR_GET_DUMPABLE` always 1 | Dumpability is a condition of the ptrace check (section 5.1). R7 keeps it. Until then the interim check of `/proc/<pid>/ns/user` treats every Linux team as dumpable (section 4.1) |
 | `personality()` | Fixed in R13b PR 1: `PER_LINUX` reported, `0xffffffff` returns the current value, `PER_LINUX32` kept (uname `i686`), inherited at fork and kept at exec | Refusing other values (flags such as `ADDR_NO_RANDOMIZE` included) with `EINVAL` is a **deviation** (Linux accepts them; row below) |
 
