@@ -196,6 +196,9 @@ programs += [ RenguinLinuxProgram libc-futex-native : libc-futex-native.c
 # adjtimex, clock_adjtime, protection keys and I/O priorities
 programs += [ RenguinLinuxProgram libc-coverage : libc-coverage.c
 	: libc : -static ] ;
+# batch 19 (R19 PR 2): POSIX message queues on Renga's native ones
+programs += [ RenguinLinuxProgram libc-mqueue : libc-mqueue.c
+	: libc : -static ] ;
 # batch 17 (PR C): Renguin's scratch space is the kernel's only: racing
 # threads cannot change a checked path or name before the kernel reads it
 # (docs/design/renguin-security-model.md section 6.4).

@@ -1349,6 +1349,18 @@ int64		renguin_sys_mprotect(uint64 addr, uint64 length, uint64 prot);
 #define LINUX_CLOCK_REALTIME_ID	0
 int64		renguin_sys_adjtimex(int32 clock, uint64 userTimex);
 int64		renguin_sys_ioprio(int32 which, int32 who, int32 ioprio);
+
+// mqueue.cpp (R19)
+int64		renguin_sys_mq_open(uint64 name, uint64 flags, uint64 mode,
+				uint64 attr);
+int64		renguin_sys_mq_unlink(uint64 name);
+int64		renguin_sys_mq_timedsend(uint64 fd, uint64 buffer, uint64 length,
+				uint64 priority, uint64 timeout);
+int64		renguin_sys_mq_timedreceive(uint64 fd, uint64 buffer,
+				uint64 length, uint64 priority, uint64 timeout);
+int64		renguin_sys_mq_notify(uint64 fd, uint64 event);
+int64		renguin_sys_mq_getsetattr(uint64 fd, uint64 newAttr,
+				uint64 oldAttr);
 int64		renguin_sys_mremap(uint64 oldAddr, uint64 oldSize, uint64 newSize,
 				uint64 flags, uint64 newAddr);
 int64		renguin_sys_msync(uint64 addr, uint64 length, uint64 flags);

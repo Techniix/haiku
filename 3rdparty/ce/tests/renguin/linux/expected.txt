@@ -48,6 +48,7 @@ libc-ns||0|pid_unshare\npid_isolation\npid_init\npid_zap\npid_proc\npid_tid\npid
 libc-robust||0|thread\nnotrecoverable\nfork_shared\nwaiter\nsigkill\nexec\nraw\npending\nget\nok
 libc-futex-waitv||0|wake\neagain\ntimeout\nmax\neinval\nefault\nshared\nrestart\nok
 libc-coverage||0|eperm\nenosys\nsyslog\nadjtimex\npkey\nioprio\nok
+libc-mqueue||0|open\norder\nnonblock\ntimeout\nnotify\npoll\nerrors\nfork\nok
 libc-pidfd||0|open\npoll\nwaitid\nsignal\nsiginfo\ngetfd\nclone\nerrors\nzombie\nclone_exit\nok
 libc-scratch||0|link_race\nstat_race\nchroot_race\nkwrite_race\nwindow\narea\nmemory\nok
 libc-ia32||0|compat\nint80_exit fault\nint80_write fault\nint80_mkdir fault\nint80_haiku_exit fault\nint80_32 fault\nint80_persona fault\nint80_32_persona fault\nsysenter_64 fault\nsysenter_32 fault\nsyscall32_exit fault\nsyscall32_write fault\nsyscall32_mkdir fault\nsyscall32_haiku_exit fault\nhandler32\nsigreturn_cs\nno_side_effects\nok

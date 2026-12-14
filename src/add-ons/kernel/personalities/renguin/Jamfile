@@ -99,6 +99,7 @@ if $(TARGET_ARCH) = x86_64 {
 		fds.cpp
 		timers.cpp
 		coverage.cpp
+		mqueue.cpp
 		ipc.cpp
 		vdso.cpp
 		xattr.cpp

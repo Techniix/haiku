@@ -327,6 +327,12 @@ enum {
 	LINUX_timer_delete		= 226,
 	// R19: calls refused on purpose or answered without effect (see the
 	// dispatch below and COVERAGE.md)
+	LINUX_mq_open				= 240,
+	LINUX_mq_unlink				= 241,
+	LINUX_mq_timedsend			= 242,
+	LINUX_mq_timedreceive		= 243,
+	LINUX_mq_notify				= 244,
+	LINUX_mq_getsetattr			= 245,
 	LINUX_syslog				= 103,
 	LINUX_ustat					= 136,
 	LINUX_sysfs					= 139,
@@ -2655,6 +2661,25 @@ syscall_entry(struct iframe* frame, bool i386)
 		case LINUX_pkey_mprotect:
 			result = (int32)a4 == -1 ? renguin_sys_mprotect(a1, a2, a3)
 				: -LX_EINVAL;
+			break;
+		// R19: POSIX message queues on Renga's native ones (mqueue.cpp)
+		case LINUX_mq_open:
+			result = renguin_sys_mq_open(a1, a2, a3, a4);
+			break;
+		case LINUX_mq_unlink:
+			result = renguin_sys_mq_unlink(a1);
+			break;
+		case LINUX_mq_timedsend:
+			result = renguin_sys_mq_timedsend(a1, a2, a3, a4, a5);
+			break;
+		case LINUX_mq_timedreceive:
+			result = renguin_sys_mq_timedreceive(a1, a2, a3, a4, a5);
+			break;
+		case LINUX_mq_notify:
+			result = renguin_sys_mq_notify(a1, a2);
+			break;
+		case LINUX_mq_getsetattr:
+			result = renguin_sys_mq_getsetattr(a1, a2, a3);
 			break;
 		// I/O priorities: Haiku has none; the default (best effort, level
 		// 4) is reported and the classes a user may set are accepted.
