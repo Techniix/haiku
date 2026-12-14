@@ -21,6 +21,17 @@
 	   the pointers went to ACPICA unchecked. The pointer checks are only
 	   tried once the open is refused to other users, again so that the old
 	   code is never handed a kernel pointer.
+	 - The 'ACCA' ioctl's result path (same fix): a call that succeeds
+	   returns an object whose pointers were rebased into the caller's
+	   buffer. A string (\_OS_) must point inside the buffer; a package
+	   (\_S5_, which QEMU's DSDT defines) must have its element array
+	   inside the buffer too, where the old code left it pointing at kernel
+	   memory; a result buffer too small for the string must get a NULL
+	   string pointer and the full length in reslen, where the old code
+	   pointed past the copied bytes. Only pointer values are compared,
+	   never followed outside the buffer, so the old code is safe to run.
+	 - /dev/acpi/call missing is a failure: every harness machine has ACPI,
+	   and a missing device would leave these checks untested.
 
 	Not covered here: the signal frame stack pointer check (cc201c7295; on
 	the old code the test would make the kernel write into its own memory),
@@ -194,13 +205,136 @@ struct acpi_call_desc {
 
 static const char* kAcpiCall = "/dev/acpi/call";
 
+// headers/os/drivers/ACPI.h: union acpi_object_type, the members used here
+enum {
+	kAcpiTypeInteger = 1,
+	kAcpiTypeString = 2,
+	kAcpiTypePackage = 4
+};
+
+union acpi_object {
+	uint32 object_type;
+	struct {
+		uint32 object_type;
+		uint64 integer;
+	} integer;
+	struct {
+		uint32 object_type;
+		uint32 len;
+		char* string;
+	} string;
+	struct {
+		uint32 object_type;
+		uint32 count;
+		acpi_object* objects;
+	} package;
+	struct {
+		uint32 object_type;
+		uint32 cpu_id;
+		uint64 pblk_address;
+		uint32 pblk_length;
+	} processor;
+		// the largest member: it sets the size of each package element
+};
+
+static_assert(sizeof(acpi_object) == 24,
+	"acpi_object must match union acpi_object_type on x86_64");
+
+
+static bool
+inside(const void* pointer, size_t size, const void* buffer,
+	size_t bufferSize)
+{
+	addr_t address = (addr_t)pointer;
+	addr_t start = (addr_t)buffer;
+	return address >= start && address - start <= bufferSize
+		&& size <= bufferSize - (address - start);
+}
+
+
+// Evaluates \a path with no arguments into \a result; returns the ioctl's
+// result (errno on failure) and the call's own status in \a desc.
+static int
+acpi_evaluate(int fd, const char* path, void* result, size_t resultSize,
+	acpi_call_desc& desc)
+{
+	char pathBuffer[1024] = {};
+		// the old code copied a fixed 1024 bytes of path
+	strlcpy(pathBuffer, path, sizeof(pathBuffer));
+	desc = acpi_call_desc();
+	desc.path = pathBuffer;
+	desc.result.length = resultSize;
+	desc.result.pointer = result;
+	desc.reslen = 0;
+	int status = ioctl(fd, 'ACCA', &desc, sizeof(desc));
+	return status < 0 ? errno : 0;
+}
+
+
+static void
+test_acpi_call_results(int fd)
+{
+	// A string, rebased into the buffer.
+	uint64 stringBuffer[32] = {};
+	acpi_call_desc desc;
+	int error = acpi_evaluate(fd, "\\_OS_", stringBuffer,
+		sizeof(stringBuffer), desc);
+	const acpi_object* object = (const acpi_object*)stringBuffer;
+	bool pass = error == 0 && desc.retval == 0
+		&& object->object_type == kAcpiTypeString
+		&& object->string.len > 0
+		&& inside(object->string.string, object->string.len + 1,
+			stringBuffer, desc.result.length)
+		&& strnlen(object->string.string, object->string.len + 1)
+			== object->string.len;
+	report("acpi_call_result_string", pass,
+		"\\_OS_: %s, retval %#" B_PRIx32 ", type %" B_PRIu32 ", \"%.*s\"",
+		error != 0 ? strerror(error) : "ok", desc.retval,
+		object->object_type, pass ? (int)object->string.len : 0,
+		pass ? object->string.string : "");
+
+	// A package: its element array, rebased into the buffer.
+	uint64 packageBuffer[64] = {};
+	error = acpi_evaluate(fd, "\\_S5_", packageBuffer, sizeof(packageBuffer),
+		desc);
+	object = (const acpi_object*)packageBuffer;
+	pass = error == 0 && desc.retval == 0
+		&& object->object_type == kAcpiTypePackage
+		&& object->package.count > 0
+		&& inside(object->package.objects,
+			object->package.count * sizeof(acpi_object), packageBuffer,
+			desc.result.length)
+		&& object->package.objects[0].object_type == kAcpiTypeInteger;
+	report("acpi_call_result_package", pass,
+		"\\_S5_: %s, retval %#" B_PRIx32 ", type %" B_PRIu32 ", %" B_PRIu32
+		" elements at %p (buffer %p)", error != 0 ? strerror(error) : "ok",
+		desc.retval, object->object_type,
+		object->object_type == kAcpiTypePackage ? object->package.count : 0,
+		object->object_type == kAcpiTypePackage
+			? (void*)object->package.objects : NULL, packageBuffer);
+
+	// A buffer that holds the object but not its string: no pointer past
+	// the copied bytes, and the full length reported.
+	acpi_object truncated[2] = {};
+	error = acpi_evaluate(fd, "\\_OS_", truncated, sizeof(acpi_object), desc);
+	pass = error == 0 && desc.retval == 0
+		&& truncated[0].object_type == kAcpiTypeString
+		&& truncated[0].string.string == NULL
+		&& desc.reslen > sizeof(acpi_object);
+	report("acpi_call_result_truncated", pass,
+		"\\_OS_ into %zu bytes: %s, string %p, len %" B_PRIu32 ", reslen %zu",
+		sizeof(acpi_object), error != 0 ? strerror(error) : "ok",
+		truncated[0].string.string, truncated[0].string.len, desc.reslen);
+}
+
 
 static void
 test_acpi_call()
 {
 	int fd = open(kAcpiCall, O_RDWR);
 	if (fd < 0 && errno == ENOENT) {
-		report("acpi_call_nonroot", true, "no %s on this machine", kAcpiCall);
+		report("acpi_call_nonroot", false, "no %s: the ACPI checks did not "
+			"run", kAcpiCall);
 		return;
 	}
 	if (fd < 0) {
@@ -208,6 +342,8 @@ test_acpi_call()
 			kAcpiCall, strerror(errno));
 		return;
 	}
+	// Only valid user pointers: safe on the old code, so it runs first.
+	test_acpi_call_results(fd);
 	close(fd);
 
 	// A user other than root.
