@@ -317,6 +317,11 @@ struct Thread : TeamThreadIteratorEntry<thread_id>, KernelReferenceable {
 		// usually allocated at the safe side of the stack
 	void*			personality_data;
 		// owned by the team's foreign ABI personality, if any
+	addr_t			robust_list;
+	uint32			robust_list_count;
+		// Renga (R16 PR 3): the native robust futex list libroot registered
+		// with _kern_set_robust_list() (futex.cpp); only the thread itself
+		// sets and walks it
 	int				kernel_errno;
 		// kernel "errno" differs from its userspace alter ego
 

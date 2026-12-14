@@ -25,10 +25,15 @@
  *  shared   a shared (not FUTEX2_PRIVATE) futex in MAP_SHARED memory: a
  *           forked child waits with futex_waitv(), the parent wakes it with
  *           FUTEX_WAKE
+ *  restart  (R16 PR 3) a signal whose handler has SA_RESTART interrupts the
+ *           wait: the call is restarted (Linux's ERESTARTSYS) and returns
+ *           the index of the futex woken afterwards; without SA_RESTART it
+ *           is EINTR
  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -324,6 +329,79 @@ part_shared(void)
 	printf("shared\n");
 }
 
+static volatile int sSignals;
+
+static void
+on_signal(int number)
+{
+	(void)number;
+	sSignals++;
+}
+
+static void*
+restart_waiter(void* arg)
+{
+	(void)arg;
+	struct ktimespec timeout = deadline(CLOCK_MONOTONIC, 10000000000LL);
+	sResult = futex_waitv(sWaiters, 2, 0, &timeout, CLOCK_MONOTONIC);
+	sErrno = errno;
+	return NULL;
+}
+
+// one wait, interrupted by a signal with or without SA_RESTART
+static void
+restart_round(int restart)
+{
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_signal;
+	action.sa_flags = restart ? SA_RESTART : 0;
+	sigemptyset(&action.sa_mask);
+	CHECK(sigaction(SIGUSR1, &action, NULL) == 0, "sigaction");
+
+	for (int i = 0; i < 2; i++) {
+		sWords[i] = 30 + i;
+		entry(&sWaiters[i], &sWords[i], 30 + i,
+			FUTEX2_SIZE_U32 | FUTEX2_PRIVATE);
+	}
+	sResult = -2;
+	sSignals = 0;
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, restart_waiter, NULL) == 0,
+		"pthread_create");
+	usleep(200000);
+	CHECK(pthread_kill(thread, SIGUSR1) == 0, "pthread_kill");
+	for (int i = 0; i < 2000 && sSignals == 0; i++)
+		usleep(1000);
+	CHECK(sSignals == 1, "the handler ran");
+	usleep(100000);
+	if (restart) {
+		long woken = 0;
+		for (int i = 0; i < 5000 && woken == 0; i++) {
+			woken = futex_wake(&sWords[1], 1, 1);
+			if (woken == 0)
+				usleep(1000);
+		}
+		CHECK(woken == 1, "restart: the restarted wait is queued");
+	}
+	pthread_join(thread, NULL);
+	errno = sErrno;
+	if (restart)
+		CHECK(sResult == 1, "restart: SA_RESTART restarts futex_waitv()");
+	else {
+		CHECK(sResult == -1 && sErrno == EINTR,
+			"restart: without SA_RESTART it is EINTR");
+	}
+}
+
+static void
+part_restart(void)
+{
+	restart_round(1);
+	restart_round(0);
+	printf("restart\n");
+}
+
 int
 main(void)
 {
@@ -336,6 +414,7 @@ main(void)
 	part_einval();
 	part_efault();
 	part_shared();
+	part_restart();
 	printf("ok\n");
 	return 0;
 }
