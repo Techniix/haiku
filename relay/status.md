@@ -86,3 +86,9 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - A-15/A-16 tool changes: renga-guard skips upstream-identical files; renga-abi-check reads tools/renga/abi-accepted-removals (50 entries, each with its reason). On batch/19-upstream-merge, PR #150 (selftest 7/7; new check fails on the old guard).
 - A-17 written on batch/20-renguin-perf with regression programs hello-unbranded and hello32-unbranded; to be built and tested once the R19 sweep finishes.
 - Next: R19 sweep's renga-raw leg (the other three legs passed: 1886/1886/1883, 0 failed), then the batch 18 image from ce/main, then #150 brought up to date with ce/main.
+
+## K status 2026-12-14: batch 18 image ready to publish; R19 PR open
+
+- Image `2026.12.14-batch18` pushed to renga-builds (branch build/2026.12.14-batch18, from ce/main e50608758f). To publish: Actions -> "Publish build" -> 2026.12.14-batch18. QEMU Tested only.
+- R19: four-way sweep PASS (1886/1886/1883/2590), PR #151 (Architect-Approved: yes).
+- Next: R20 build with A-17 and the benchmarks; then the upstream merge (#150) re-sweep with batch 18 merged in.
