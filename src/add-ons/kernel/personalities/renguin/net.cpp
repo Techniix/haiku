@@ -110,6 +110,7 @@
 #define LX_EADDRNOTAVAIL	99
 #define LX_ENETUNREACH		101
 #define LX_ENOBUFS			105
+#define LX_ENOTCONN			107
 #define LX_ECONNREFUSED		111
 #define LX_ENODEV			19
 
@@ -2373,6 +2374,39 @@ report_mapped(int fd, sockaddr_storage& address, socklen_t& length)
 }
 
 
+/*!	Batch 20 (LTP socket01, socketpair01): Linux's checks of socket() and
+	socketpair() arguments, in its order, before Haiku sees them. A type
+	outside 1..10 is EINVAL (sock_create()). For AF_INET and AF_INET6 a
+	protocol that does not belong to the type is EPROTONOSUPPORT, as
+	inet_create() finds no entry for it; raw sockets have no protocol 0
+	entry either (EPROTONOSUPPORT before any privilege check). Returns 0
+	or a Linux error.
+*/
+static int64
+check_socket_arguments(int64 family, int kind, int64 protocol)
+{
+	if (kind <= 0 || kind > 10)
+		return -LX_EINVAL;
+	if (family != LX_AF_INET && family != LX_AF_INET6)
+		return 0;
+	switch (kind) {
+		case SOCK_STREAM:
+			// TCP, and MPTCP (262)
+			return protocol == 0 || protocol == IPPROTO_TCP
+				|| protocol == 262 ? 0 : -LX_EPROTONOSUPPORT;
+		case SOCK_DGRAM:
+			// UDP, UDP-Lite (136), ping sockets (ICMP, ICMPv6)
+			return protocol == 0 || protocol == IPPROTO_UDP
+				|| protocol == 136
+				|| protocol == (family == LX_AF_INET ? 1 : 58)
+				? 0 : -LX_EPROTONOSUPPORT;
+		case SOCK_RAW:
+			return protocol == 0 ? -LX_EPROTONOSUPPORT : 0;
+	}
+	return 0;
+}
+
+
 int64
 renguin_sys_socket(int64 family, uint64 type, int64 protocol)
 {
@@ -2392,6 +2426,9 @@ renguin_sys_socket(int64 family, uint64 type, int64 protocol)
 			| LX_SOCK_CLOEXEC)) != 0) {
 		return -LX_EINVAL;
 	}
+	int64 check = check_socket_arguments(family, kind, protocol);
+	if (check != 0)
+		return check;
 	if (kind != SOCK_STREAM && kind != SOCK_DGRAM && kind != SOCK_RAW
 		&& kind != SOCK_SEQPACKET) {
 		return -LX_ESOCKTNOSUPPORT;
@@ -2412,10 +2449,21 @@ renguin_sys_socket(int64 family, uint64 type, int64 protocol)
 int64
 renguin_sys_socketpair(int64 family, uint64 type, int64 protocol, uint64 fds)
 {
-	if (family != LX_AF_UNIX)
-		return family == LX_AF_INET || family == LX_AF_INET6
-			? -LX_EOPNOTSUPP : -LX_EAFNOSUPPORT;
 	int kind = type & LX_SOCK_TYPE_MASK;
+	// batch 20 (LTP socketpair01): the arguments are checked as socket()
+	// checks them before AF_INET's missing socketpair() is EOPNOTSUPP
+	if (family != LX_AF_UNIX && family != LX_AF_INET
+		&& family != LX_AF_INET6) {
+		return -LX_EAFNOSUPPORT;
+	}
+	int64 check = check_socket_arguments(family, kind, protocol);
+	if (check != 0)
+		return check;
+	if (family != LX_AF_UNIX)
+		return -LX_EOPNOTSUPP;
+	// Haiku answers B_BAD_VALUE for a NULL array; Linux EFAULT
+	if (fds == 0)
+		return -LX_EFAULT;
 	int haikuType = kind;
 	if ((type & LX_SOCK_NONBLOCK) != 0)
 		haikuType |= SOCK_NONBLOCK;
@@ -2520,6 +2568,9 @@ netns_ports_collect_locked(NetnsDropList& drops)
 			drops.Take(entry);
 	}
 }
+
+
+static int socket_family(int fd);
 
 
 //! The socket type (SO_TYPE) of \a fd, read into kernel memory; 0: none
@@ -2978,6 +3029,18 @@ static int64
 get_name(int fd, uint64 address, uint64 length, name_function function,
 	bool local)
 {
+	// batch 20 (LTP getsockname01): unlike accept(), getsockname() and
+	// getpeername() need both; Linux faults on a NULL one (EFAULT). A bad
+	// descriptor is still EBADF or ENOTSOCK first.
+	if (address == 0 || length == 0) {
+		int32 type = socket_type_of(fd);
+		if (type == 0) {
+			struct stat st;
+			return vfs_read_stat(fd, NULL, false, &st, false) != B_OK
+				? -LX_EBADF : -LX_ENOTSOCK;
+		}
+		return -LX_EFAULT;
+	}
 	NetlinkSocket* netlink = netlink_lookup(fd);
 	if (netlink != NULL) {
 		TRACE("netlink getname(%d)\n", fd);
@@ -3031,6 +3094,28 @@ renguin_sys_shutdown(int fd, int64 how)
 {
 	if (how < 0 || how > 2)
 		return -LX_EINVAL;
+	// batch 20 (LTP shutdown02): an IPv4 or IPv6 socket without a peer
+	// that is not listening is ENOTCONN on Linux (inet_shutdown(), the
+	// TCP_CLOSE state, UDP included); Haiku's call succeeds
+	int family = socket_family(fd);
+	if (family == AF_INET || family == AF_INET6) {
+		renguin_scratch scratch;
+		renguin_scratch_init(&scratch);
+		sockaddr_storage peer;
+		socklen_t peerLength = sizeof(peer);
+		uint64 userPeer = renguin_scratch_alloc(&scratch, sizeof(peer));
+		uint64 userLength = renguin_scratch_put(&scratch, &peerLength,
+			sizeof(peerLength));
+		int32 listening = 0;
+		socklen_t listeningLength = sizeof(listening);
+		if (userPeer != 0 && userLength != 0
+			&& _user_getpeername(fd, (sockaddr*)(addr_t)userPeer,
+				(socklen_t*)(addr_t)userLength) == ENOTCONN
+			&& (socket_getsockopt_kernel(fd, SOL_SOCKET, SO_ACCEPTCONN,
+				&listening, &listeningLength) != B_OK || listening == 0)) {
+			return -LX_ENOTCONN;
+		}
+	}
 	// SHUT_RD/WR/RDWR are 0/1/2 on both systems.
 	return renguin_encode(_user_shutdown_socket(fd, (int)how));
 }
@@ -3956,6 +4041,43 @@ socket_family(int fd)
 }
 
 
+/*!	Batch 20 (LTP getsockopt01, setsockopt01): whether a protocol level
+	fits the socket. Linux hands an option to the socket's own protocol:
+	TCP's level on a stream socket, UDP's on a datagram socket, IPv6's on
+	an AF_INET6 one; any other level falls through to IP's handler, which
+	refuses it (getsockopt() EOPNOTSUPP, setsockopt() ENOPROTOOPT). Only
+	those three levels are checked; the rest is option_to_haiku()'s.
+*/
+static bool
+level_fits_socket(int fd, int64 level)
+{
+	if (level != IPPROTO_TCP && level != IPPROTO_UDP && level != 41)
+		return true;
+	int32 type = socket_type_of(fd);
+	if (type == 0)
+		return true;
+			// not a socket: the call itself answers
+	int family = socket_family(fd);
+	if (family != AF_INET && family != AF_INET6)
+		return true;
+	if (level == IPPROTO_TCP)
+		return type == SOCK_STREAM;
+	if (level == IPPROTO_UDP)
+		return type == SOCK_DGRAM;
+	return family == AF_INET6;
+}
+
+
+//! The protocol levels Renguin knows (option_to_haiku() and above).
+static bool
+known_level(int64 level)
+{
+	return level == LX_SOL_SOCKET || level == IPPROTO_IP
+		|| level == IPPROTO_TCP || level == IPPROTO_UDP || level == 41
+		|| level == 255;
+}
+
+
 int64
 renguin_sys_setsockopt(int fd, int64 level, int64 option, uint64 value,
 	uint64 length)
@@ -4011,6 +4133,13 @@ renguin_sys_setsockopt(int fd, int64 level, int64 option, uint64 value,
 		return renguin_encode(_user_setsockopt(fd, SOL_SOCKET,
 			SO_PASSCRED_PRIVATE, (const void*)(addr_t)value, sizeof(int32)));
 	}
+
+	if (!level_fits_socket(fd, level))
+		return -LX_ENOPROTOOPT;
+	// Linux faults on a NULL value of an option's size (EFAULT); Haiku
+	// answers B_BAD_VALUE
+	if (value == 0 && length >= sizeof(int32) && socket_type_of(fd) != 0)
+		return -LX_EFAULT;
 
 	int haikuLevel, haikuOption;
 	bool accept;
@@ -4105,6 +4234,19 @@ renguin_sys_getsockopt(int fd, int64 level, int64 option, uint64 value,
 			SO_PASSCRED_PRIVATE, (void*)(addr_t)value,
 			(socklen_t*)(addr_t)userLength));
 	}
+
+	// batch 20 (LTP getsockopt01): a level the socket's protocol does not
+	// take, or one Renguin does not know, is EOPNOTSUPP on an IP socket;
+	// a NULL value of any length is EFAULT (Haiku: B_BAD_VALUE)
+	if (!level_fits_socket(fd, level))
+		return -LX_EOPNOTSUPP;
+	if (!known_level(level)) {
+		int family = socket_family(fd);
+		if (family == AF_INET || family == AF_INET6)
+			return -LX_EOPNOTSUPP;
+	}
+	if (value == 0 && length > 0 && socket_type_of(fd) != 0)
+		return -LX_EFAULT;
 
 	int haikuLevel, haikuOption;
 	bool accept;
