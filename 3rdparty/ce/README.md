@@ -1527,6 +1527,13 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   program because the run (about 4 minutes with KVM) would strain
   `renguin_test`'s watchdog; minimum images print one line and check
   nothing.
+- **renguin.bench.\*** (in `renguin_test`; batch 20, R20): `linux/bench.c`
+  times a `getpid` round trip, a futex and an epoll ping-pong between two
+  threads, and fork plus exec of `/bin/true` (medians of 7 batches); each
+  is reported as a multiple of one native system call timed in the same
+  run. `bench.getpid` and `bench.spawn` fail 20 % above their baseline;
+  `bench.futex` and `bench.epoll`, which spread up to 2.9x between runs
+  under nested KVM, fail above twice it (`kBenchBaselines`).
 - **wayland** (`wayland_test`, x86_64): Renga's Wayland compositor
   (roadmap F-43 phase C) seen by a native Wayland client on Renga's
   libwayland over `$XDG_RUNTIME_DIR/wayland-0`: the compositor runs,

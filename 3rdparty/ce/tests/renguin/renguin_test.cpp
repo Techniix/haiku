@@ -212,6 +212,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -222,6 +223,7 @@ extern char** environ;
 
 static const char* kSource = "/boot/system/non-packaged/data/renguin-tests";
 static const char* kWork = "/tmp/renguin-tests";
+
 static const char* kModule
 	= "/boot/system/add-ons/kernel/personalities/renguin";
 
@@ -3689,6 +3691,96 @@ ramfs_negative_size()
 }
 
 
+/*!	batch 20 (R20): Renguin's performance numbers (linux/bench.c: getpid,
+	futex and epoll round trips, fork and exec of a dynamic program), each
+	as a multiple of one native system call (is_computer_on()) timed in the
+	same run, so that a slower or busier host moves both and the ratio
+	stays. A check fails when its ratio is above baseline * tolerance; a
+	baseline of 0 only records the number. Baselines: the highest ratio of
+	four runs in QEMU with KVM (nested, under WSL2 on the development
+	host), minimum-raw, one CPU (runs 20261214-055748, -060036, -060519,
+	-060808). getpid and spawn were steady (1.4 each time; spawn within 12 %) and fail on a 20 %
+	regression (docs/design/renguin-completion.md, R20). futex and epoll
+	wake another thread, which under nested KVM depends on the host's
+	scheduling: their ratios spread 2.9x and 1.9x over the four runs
+	(futex 34.8-99.8, epoll 101-196), so they fail only above twice the
+	worst run; their 20 % gate needs a quieter host or hardware.
+*/
+struct BenchBaseline {
+	const char*	name;			// renguin.bench.<name>, bench.c's line
+	const char*	unit;
+	double		toNs;			// the line's unit in nanoseconds
+	double		baseline;		// the ratio to a native call, or 0
+	double		tolerance;		// fails above baseline * tolerance
+};
+
+static const BenchBaseline kBenchBaselines[] = {
+	{ "getpid_ns",	"ns",	1,		1.4,	1.2 },
+	{ "futex_ns",	"ns",	1,		99.8,	2.0 },
+	{ "epoll_ns",	"ns",	1,		196.0,	2.0 },
+	{ "spawn_us",	"us",	1000,	6984.1,	1.2 },
+	{ NULL, NULL, 0, 0, 0 }
+};
+
+
+//! Nanoseconds of one native system call: the median of seven batches.
+static double
+native_syscall_ns()
+{
+	const int kCalls = 20000;
+	double samples[7];
+	for (int batch = 0; batch < 7; batch++) {
+		bigtime_t start = system_time();
+		for (int i = 0; i < kCalls; i++)
+			is_computer_on();
+		samples[batch] = (system_time() - start) * 1000.0 / kCalls;
+	}
+	std::sort(samples, samples + 7);
+	return samples[3];
+}
+
+
+static void
+run_bench()
+{
+	double nativeNs = native_syscall_ns();
+	std::string output = run(std::string("cd ") + kWork
+		+ " && timeout 300 ./bench 2>&1");
+	printf("CE-INFO renguin: bench: native system call %.0f ns; %s\n",
+		nativeNs, one_line(output).c_str());
+	fflush(stdout);
+	for (int i = 0; kBenchBaselines[i].name != NULL; i++) {
+		const BenchBaseline& bench = kBenchBaselines[i];
+		std::string key = std::string(bench.name) + " ";
+		size_t at = output.find(key);
+		unsigned long long value = 0;
+		bool found = at != std::string::npos
+			&& sscanf(output.c_str() + at + key.size(), "%llu", &value) == 1
+			&& value > 0;
+		std::string name = std::string("bench.")
+			+ std::string(bench.name).substr(0,
+				std::string(bench.name).rfind('_'));
+		if (!found || nativeNs <= 0) {
+			report(name.c_str(), false, "no %s from bench: %s", bench.name,
+				one_line(output).c_str());
+			continue;
+		}
+		double ratio = value * bench.toNs / nativeNs;
+		if (bench.baseline <= 0) {
+			report(name.c_str(), true, "%llu %s, %.1f native system calls "
+				"(%.0f ns); no baseline yet", value, bench.unit, ratio,
+				nativeNs);
+			continue;
+		}
+		double limit = bench.baseline * bench.tolerance;
+		report(name.c_str(), ratio <= limit, "%llu %s, %.1f native system "
+			"calls (%.0f ns); baseline %.1f, limit %.1f", value, bench.unit,
+			ratio, nativeNs, bench.baseline, limit);
+	}
+}
+
+
+
 int
 main(int argc, char** argv)
 {
@@ -3827,6 +3919,9 @@ main(int argc, char** argv)
 	report("seccomp_log_name", escaped && !raw,
 		"the name escaped in %s: %s; raw: %s", kSyslog,
 		escaped ? "yes" : "no", raw ? "yes" : "no");
+
+	// batch 20 (R20): performance, against baselines
+	run_bench();
 
 	// batch 17 (R1c, security model section 8): libseccomp's own live
 	// tests (root/build-libseccomp-tests.sh), run by libseccomp-live as its

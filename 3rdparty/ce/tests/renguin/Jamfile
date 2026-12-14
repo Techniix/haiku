@@ -215,6 +215,9 @@ programs += [ RenguinLinuxProgram libc-futex-native : libc-futex-native.c
 # adjtimex, clock_adjtime, protection keys and I/O priorities
 programs += [ RenguinLinuxProgram libc-coverage : libc-coverage.c
 	: libc : -static ] ;
+# batch 20 (R20): performance numbers (renguin_test bench.*; not in
+# expected.txt: its output is numbers)
+programs += [ RenguinLinuxProgram bench : bench.c : libc : -static -pthread ] ;
 # batch 19 (R19): /proc/<pid>/oom_score_adj keeps what is written
 programs += [ RenguinLinuxProgram libc-oom : libc-oom.c : libc : -static ] ;
 # batch 19 (R19): setpgid() returns 0, as on Linux (found by LTP)
