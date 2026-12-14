@@ -12,6 +12,22 @@ projects that build on Renga and ask it for interfaces. They write requests; Ren
 Port-visible interfaces, their exact semantics and limits are in
 [3rdparty/ce/PORTING.md](../../3rdparty/ce/PORTING.md); notes link there instead of repeating it.
 
+## Coordination rule (maintainer, M-10, 2026-12-13)
+
+- A partner session first checks `PORTING.md`, the roadmap's feature register and its own note before
+  building anything.
+- A missing or wrong Renga interface (kernel, app_server, accelerant, libroot, Media Kit, Renguin,
+  packaging) is never worked around. The partner files a request (marked BLOCKER when it blocks) and may
+  attach a patch; Renga's architect lands it, or answers within the current batch with a date.
+- A temporary workaround needs the maintainer's agreement, names the request number and is removed when
+  Renga lands the fix.
+- In reverse, Renga does not re-implement what a partner owns. Quasar owns the NVIDIA kernel driver, NVK
+  and its WSI; Renga owns the vendor-neutral interfaces, app_server, the compositor, Mesa packaging and
+  Renguin.
+- A Renga PR that changes a port-visible interface (`headers/os`, the paths `PORTING.md` lists, the
+  accelerant or app_server protocol, package names or pins) also changes `PORTING.md` and adds a dated
+  entry to the affected partner notes; `renga-guard` warns when it does not.
+
 ## Reading requests
 
 - Fetch only the partner's `RENGA-REQUESTS.md` (for example with `gh api` or a shallow clone of that one
@@ -29,5 +45,8 @@ Port-visible interfaces, their exact semantics and limits are in
 - Entries are dated headings, newest first, under "Latest": `### <YYYY-MM-DD>: <subject>`.
 - Each entry is short (a line or two per point): what landed or was decided, the commit hash, the image
   that carries it, and what the partner should do next. Detail belongs in commit messages and PORTING.md.
+- Each note keeps a **Request status** table: every request with its Renga status (landed with commit and
+  image / scheduled in batch N / needs the maintainer's decision / declined with the reason). Every PR that
+  changes a request's status updates its row.
 - Results are labelled QEMU Tested or Hardware Tested, never mixed.
 - Notes-only commits (`docs/partners/`) do not change the gate tree key, so they never force a re-run.

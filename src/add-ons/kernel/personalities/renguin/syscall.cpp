@@ -2453,8 +2453,9 @@ syscall_entry(struct iframe* frame, bool i386)
 					a1 & 0xff);
 			}
 			renguin_ptrace_exit_event((int)(a1 & 0xff));
-			// R16 PR 1: every thread's robust futexes, as Linux's exits do
-			renguin_exit_group_robust_lists();
+			// R16 PR 3: every thread releases its own robust futexes as it
+			// dies (renguin_thread_exiting(), the kernel's thread-exit
+			// hook), this one included
 			_user_exit_team((status_t)(a1 & 0xff));
 			frame->ax = 0;
 			return;
@@ -2553,6 +2554,9 @@ syscall_entry(struct iframe* frame, bool i386)
 			case LINUX_recvfrom:
 			case LINUX_sendmsg:
 			case LINUX_recvmsg:
+			case LINUX_futex_waitv:
+				// (futex_waitv: R16 PR 3, #143 review; its timeout is
+				// absolute, so the restarted call keeps it)
 				renguin_set_restart(RENGUIN_RESTART_SYS, NULL);
 				break;
 		}

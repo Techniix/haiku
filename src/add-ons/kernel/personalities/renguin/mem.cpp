@@ -18,6 +18,15 @@
  * no brk syscall of its own (libroot emulates brk() in userland). Compare
  * FreeBSD's linux_brk() in sys/compat/linux/linux_misc.c, which wraps the
  * native obreak.
+ *
+ * R16 PR 4: an i386 team's unhinted mappings grow top-down below its stack,
+ * as Linux's default layout places them (arch_get_unmapped_area_topdown(),
+ * mmap_base() 128 MiB below the stack top with 8 random bits for compat
+ * tasks); FreeBSD's vm_map_find() with its "find space" search from the top
+ * is the model for the walk (BSD-2-Clause; no code taken). Wine's
+ * wine-preloader and ntdll need 0x00110000-0x68000000 and
+ * 0x7f000000-0x82000000 free, where the bottom-up search from 1 GiB put
+ * them (i386.wine_layout).
  */
 
 
@@ -33,6 +42,8 @@
 #include <thread.h>
 #include <util/AutoLock.h>
 #include <vm/vm.h>
+#include <vm/VMAddressSpace.h>
+#include <vm/VMArea.h>
 
 #include <syscalls.h>
 #include <vm_defs.h>
@@ -41,6 +52,10 @@
 
 
 static const char* const kMmapAreaName = "linux mmap";
+// R16 PR 4: an i386 team's top-down search ends here; below it, the
+// bottom-up search from its mmap32_base takes over (Linux falls back to
+// the bottom-up search too)
+static const addr_t kI386MmapFloor = 0x00110000;
 
 
 static uint32
@@ -62,6 +77,48 @@ is_user_range(addr_t address, size_t size)
 {
 	return size > 0 && address + size > address && IS_USER_ADDRESS(address)
 		&& IS_USER_ADDRESS(address + size - 1);
+}
+
+
+/*!	R16 PR 4: the highest free range of \a size bytes below \a top and at
+	or above \a floor in \a team's address space, or 0 if there is none
+	(Linux's unmapped_area_topdown()). Walks down from \a top through the
+	areas, by the closest one starting below each candidate's end; the
+	kernel-only window (usermem.cpp) counts as taken. The range was free
+	when it was looked at: the caller maps at it exactly
+	(B_EXACT_ADDRESS without unmapping) and looks again if another thread
+	took it in between.
+*/
+addr_t
+renguin_find_free_topdown(team_id team, addr_t top, addr_t floor, size_t size)
+{
+	if (size == 0 || top <= floor || top - floor < size)
+		return 0;
+	VMAddressSpace* addressSpace = VMAddressSpace::Get(team);
+	if (addressSpace == NULL)
+		return 0;
+	addressSpace->ReadLock();
+	addr_t end = ROUNDDOWN(top, B_PAGE_SIZE);
+	addr_t result = 0;
+	while (end >= floor + size) {
+		const addr_t start = end - size;
+		// the area with the highest base below the candidate's end
+		VMArea* area = addressSpace->FindClosestArea(end - 1, true);
+		if (area != NULL && area->Base() + area->Size() > start) {
+			end = area->Base();
+			continue;
+		}
+		if (renguin_in_scratch_window(start, size)) {
+			end = ROUNDDOWN(thread_get_current_thread()->team
+				->kernel_only_base, B_PAGE_SIZE);
+			continue;
+		}
+		result = start;
+		break;
+	}
+	addressSpace->ReadUnlock();
+	addressSpace->Put();
+	return result;
 }
 
 
@@ -207,12 +264,14 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 		return -LX_ENOMEM;
 	}
 	// where a mapping without a usable hint goes: anywhere for a 64-bit
-	// program, the lowest free range from 1 GiB up for an i386 one (checked
-	// against the top below)
-	// (i386 ASLR: from the team's random mmap32_base)
+	// program; for an i386 one (R16 PR 4) the highest free range below
+	// the team's mmap32_top (top-down, as Linux), and only when nothing
+	// is free there any more, the lowest free range from its mmap32_base
+	// (1 GiB, i386 ASLR) up (checked against the top below)
 	void* const anyAddress = ia32 ? (void*)(teamData->mmap32_base != 0
 		? teamData->mmap32_base : (addr_t)0x40000000) : NULL;
 	const uint32 anySpec = ia32 ? B_BASE_ADDRESS : B_RANDOMIZED_ANY_ADDRESS;
+	const addr_t topDown = ia32 ? teamData->mmap32_top : 0;
 	bool fixed = (flags & LX_MAP_FIXED) != 0;
 	bool noReplace = !fixed && (flags & LX_MAP_FIXED_NOREPLACE) != 0;
 	uint32 addressSpec;
@@ -232,13 +291,23 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 	} else if (addr != 0 && is_user_range(ROUNDDOWN((addr_t)addr, B_PAGE_SIZE),
 			size)) {
 		// A hint. Linux treats it loosely; B_BASE_ADDRESS means "at or
-		// above", and we retry anywhere if that fails.
+		// above", and we retry anywhere if that fails. R16 PR 4: an i386
+		// program's hint is taken only where the range is free, as on
+		// Linux; otherwise the mapping goes where an unhinted one would
+		// (Wine's reservations would otherwise pull it in above the hint).
 		address = (void*)ROUNDDOWN((addr_t)addr, B_PAGE_SIZE);
-		addressSpec = B_BASE_ADDRESS;
+		addressSpec = ia32 && topDown != 0 ? B_EXACT_ADDRESS : B_BASE_ADDRESS;
+		if (ia32 && topDown != 0
+			&& ((addr_t)address + size > RENGUIN_I386_TOP
+				|| renguin_in_scratch_window((addr_t)address, size))) {
+			address = NULL;
+			addressSpec = B_ANY_ADDRESS;
+		}
 	} else {
-		address = anyAddress;
-		addressSpec = anySpec;
+		address = NULL;
+		addressSpec = B_ANY_ADDRESS;
 	}
+	// (B_ANY_ADDRESS here: no usable hint, placed below)
 
 	uint32 protection = protection_to_haiku(prot);
 	// Linux overcommits: programs reserve large ranges (ld.so, thread stacks,
@@ -252,30 +321,56 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 	team_id team = thread_get_current_thread()->team->id;
 	area_id area;
 
-	if (anonymous) {
-		if (shared)
-			protection |= B_SHARED_AREA;
-		uint32 areaFlags = fixed ? CREATE_AREA_UNMAP_ADDRESS_RANGE : 0;
-
-		virtual_address_restrictions virtualRestrictions = {};
-		virtualRestrictions.address = address;
-		virtualRestrictions.address_specification = addressSpec;
-		physical_address_restrictions physicalRestrictions = {};
-		area = vm_create_anonymous_area(team, kMmapAreaName, size, B_NO_LOCK,
-			protection, areaFlags, 0, &virtualRestrictions,
-			&physicalRestrictions, false, &address);
-		if (area < 0 && addressSpec == B_BASE_ADDRESS
-			&& virtualRestrictions.address != anyAddress) {
-			virtualRestrictions.address = anyAddress;
-			virtualRestrictions.address_specification = anySpec;
-			area = vm_create_anonymous_area(team, kMmapAreaName, size,
+	// map(): the mapping at \a at by \a spec, its address in \a address
+	int kernelFD = -1;
+	auto map = [&](void* at, uint32 spec) -> area_id {
+		address = at;
+		if (anonymous) {
+			uint32 areaFlags = fixed ? CREATE_AREA_UNMAP_ADDRESS_RANGE : 0;
+			virtual_address_restrictions virtualRestrictions = {};
+			virtualRestrictions.address = at;
+			virtualRestrictions.address_specification = spec;
+			physical_address_restrictions physicalRestrictions = {};
+			return vm_create_anonymous_area(team, kMmapAreaName, size,
 				B_NO_LOCK, protection, areaFlags, 0, &virtualRestrictions,
 				&physicalRestrictions, false, &address);
 		}
+		uint32 mapping = shared ? REGION_NO_PRIVATE_MAP : REGION_PRIVATE_MAP;
+		// R3b: a noexec file's mapping may not become executable later
+		// either, by mprotect() (EACCES, Linux's VM_MAYEXEC); the area is
+		// created so (security review: not changed after it is published,
+		// when another thread's mprotect() could come first)
+		area_id (*mapFile)(team_id, const char*, void**, uint32, addr_t,
+			uint32, uint32, bool, int, off_t)
+			= noexec ? vm_map_file_deny_execute : vm_map_file;
+		return mapFile(team, kMmapAreaName, &address, spec, size, protection,
+			mapping, false, kernelFD, offset);
+	};
+	// anywhere(): where a mapping without a usable hint goes
+	auto anywhere = [&]() -> area_id {
+		area_id result = B_NO_MEMORY;
+		// R16 PR 4: top-down for an i386 program; another thread may take
+		// the range between the look and the mapping (B_EXACT_ADDRESS
+		// fails then, it never replaces): look again, a few times
+		for (int attempt = 0; topDown != 0 && attempt < 4; attempt++) {
+			addr_t slot = renguin_find_free_topdown(team, topDown,
+				kI386MmapFloor, size);
+			if (slot == 0)
+				break;
+			result = map((void*)slot, B_EXACT_ADDRESS);
+			if (result >= 0)
+				return result;
+		}
+		return map(anyAddress, anySpec);
+	};
+
+	if (anonymous) {
+		if (shared)
+			protection |= B_SHARED_AREA;
 	} else {
 		// vm_map_file() works on kernel FDs (it is the kernel's own entry
 		// point), so give the kernel its own reference to the open file.
-		int kernelFD = dup_foreign_fd(team, (int)fd, true);
+		kernelFD = dup_foreign_fd(team, (int)fd, true);
 		if (kernelFD < 0)
 			return -LX_EBADF;
 		// PR #108 review, third round: noexec of the description that is
@@ -298,25 +393,19 @@ renguin_sys_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags,
 				return renguin_encode(status);
 			}
 		}
-
-		uint32 mapping = shared ? REGION_NO_PRIVATE_MAP : REGION_PRIVATE_MAP;
-		// R3b: a noexec file's mapping may not become executable later
-		// either, by mprotect() (EACCES, Linux's VM_MAYEXEC); the area is
-		// created so (security review: not changed after it is published,
-		// when another thread's mprotect() could come first)
-		area_id (*map)(team_id, const char*, void**, uint32, addr_t, uint32,
-			uint32, bool, int, off_t)
-			= noexec ? vm_map_file_deny_execute : vm_map_file;
-		area = map(team, kMmapAreaName, &address, addressSpec, size,
-			protection, mapping, false, kernelFD, offset);
-		if (area < 0 && addressSpec == B_BASE_ADDRESS
-			&& address != anyAddress) {
-			address = anyAddress;
-			area = map(team, kMmapAreaName, &address, anySpec, size,
-				protection, mapping, false, kernelFD, offset);
-		}
-		_kern_close(kernelFD);
 	}
+
+	if (addressSpec == B_ANY_ADDRESS)
+		area = anywhere();
+	else {
+		void* const wanted = address;
+		area = map(wanted, addressSpec);
+		// a hint that cannot be had: anywhere
+		if (area < 0 && !fixed && !noReplace)
+			area = anywhere();
+	}
+	if (kernelFD >= 0)
+		_kern_close(kernelFD);
 
 	if (area < 0) {
 		if (noReplace)

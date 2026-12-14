@@ -1,10 +1,68 @@
 # Renga notes for the Quasar NVIDIA driver session
 
-**Status: READY.** The section "Latest" below is final for this round: act on it. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours.
+**Status: READY.** The section "Latest" below is final for this round: act on it. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours. Mesa 26.3.0-102 and libglvnd 1.7.0-101 are built and in the renga-* images (`2026.12.05-batch17`), so R-20's last step is now on Quasar's side. Quasar's `renga` branch has had no commit since 2026-11-20 (`f12509c`). Start with the catch-up entry and the request status table.
 
-Updated: 2026-11-27 18:40 UTC. Newest entries first.
+Updated: 2026-12-14 10:30 UTC. Newest entries first.
+
+## Request status
+
+Renga's side of every request in Quasar's `docs/RENGA-REQUESTS.md` (branch `renga`, `f12509c`). "In batch 17" means the image `2026.12.05-batch17` (Renga `4ff4f4dd32`) carries the change.
+
+| ID | Request | Renga status |
+| --- | --- | --- |
+| R-1 | Accelerant extension (buffer import, flips, vblank events) | Partly landed: fd passing and `GpuPresent.h` `744fa9b4` (in batch 17). The app_server side (overlay bitmaps, flip queue, events) is scheduled for the GPU stage (`F-47`); no batch fixed. |
+| R-1 amendment | Flips wait on a GPU semaphore | Landed: `f6b8442e`, image `2026.11.13-devel-vulkan`; plain-memory comment `2ca4e1f9`; comments and `B_GPU_PRESENT_PLACEMENT` `6af51a3a` (all in batch 17). |
+| R-2 | Scanout and window buffer export for capture | Scheduled: GPU stage (`F-47`), with R-1; no batch fixed. |
+| R-3 | `futex()` | In review: native `futex()` and robust mutexes, PR #144 (batch 18, R16 PR 3), open, in security review. Not landed. |
+| R-4 | Game mode notifications for drivers | Scheduled with game mode (`F-50`); no batch number yet. |
+| R-5 | Long-term pinning of user pages | Accepted in principle: GPU stage (`F-47` checklist); no batch fixed. |
+| R-6 | Several displays and hot-plug | Superseded by `MultiHead.h` (R-19). Hot-plug (`event_fd()`) is not read by app_server yet. |
+| R-7 | Variable refresh rate | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. Interface only: `B_OUTPUT_CONFIG_ALLOW_VRR` and `*_millihz` in `MultiHead.h` v2 (`a55e2329`), VRR flags in `GpuPresent.h`; app_server does not use them. |
+| R-8 | Resizable BAR in the PCI bus manager | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. |
+| R-9 | Shutdown and suspend/resume for drivers | Decided (A-13, 2026-12-14): the shutdown hook in batch 20, with the GPU stack. Suspend is `F-37`, Not Started. |
+| R-10 | Display power (DPMS) | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. Per-output DPMS is in `MultiHead.h`; app_server does not drive it on idle. |
+| R-11 | Gamma and colour LUTs | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. `gamma_size` is in `MultiHead.h` v2; no app_server use. |
+| R-12 | Overlay planes in app_server | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. the interface is R-1's (`B_GPU_PRESENT_PLACEMENT`/`_SCALING`). |
+| R-13 | GPU monitoring interface | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. |
+| R-14 | Hardware video decode in the Media Kit | Partly landed: Renga's ffmpeg6 6.1.6-101 with `--enable-vulkan` pinned in the image (`50124e7e83`, PR #90, in batch 17). An NVDEC/NVK back end for `VideoAcceleration.h` is Quasar's. |
+| R-15 | Brightness (DDC/CI), HDR, 10-bit | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. `max_bpc` is in `MultiHead.h` v2. |
+| R-16 | Native Vulkan window surface (`GpuSurface`) | Accepted as the GPU stage's design (`F-47`); not built; no batch fixed. |
+| R-17 | `eventfd()` in libroot, `user_fd_kernel_ioctl()` linkage, headers in the image | Landed: `0b53eaf9`, image `2026.11.13-devel-vulkan`. |
+| R-18 | Timeline sync objects | Landed: module `1424ffb4`, compositor `11591601` (first image `2026.11.20-batch4`; in batch 17). `main_device` stays 0 until Quasar's render node exists. |
+| R-19 | `MultiHead.h` changes | Landed: version 2 `a55e2329`, copy reset `f99374e1` (in batch 17). |
+| R-20 | One system Mesa 26.3 with Zink | Landed: RengaPorts `3621a65`, `46b04c8`; image pins `7198d1ff62` (PR #53, `2026.11.28-batch15`) and `d1ebd2e0` (`2026.12.05-batch17`). Quasar's step: drop its Zink, libglvnd and `libEGL_mesa`. |
+
+Q-1 to Q-4 need nothing from Renga.
 
 ## Latest
+
+### 2026-12-13: review request: the joint GPU design (`docs/design/gpu-stack.md`)
+
+- **Please review** [docs/design/gpu-stack.md](../design/gpu-stack.md), a draft dated 2026-12-13 (relay M-10). It is required before any batch 20 GPU code. It covers who owns what, what exists, and six decisions to make together:
+  1. the `GpuPresent` presentation path and its events;
+  2. the Vulkan surface: RengaWsi, RenkuOS `VK_RENKU_surface`, or a Khronos-registered Haiku surface;
+  3. `/dev/dri` render nodes for Linux programs;
+  4. syncobj timelines;
+  5. per-head flips;
+  6. Vulkan Video for the Media Kit.
+- **Answer** in your `RENGA-REQUESTS.md`, one line per decision. Renga records the result in the document.
+
+### 2026-12-13: Catch-up since your last round
+
+Covers `ce/main` from the 2026-11-27 round (R-20 Zink fix) to `c5368a04de`. QEMU Tested only; nothing ran on the RTX 5070.
+
+- **Mesa in the image** (`d1ebd2e0`, image `2026.12.05-batch17`; earlier `7198d1ff62`, `2026.11.28-batch15`; PORTING: none, see the Mesa item under roadmap `F-35`): mesa 26.3.0-102, mesa_eglvnd, mesa_lavapipe and libglvnd 1.7.0-101, vendor Techniix, are pinned in the renga-* images with `vulkan_loader` 1.4.367.
+  - **Drop** Zink, libglvnd and `libEGL_mesa` from Quasar's package and require `mesa` >= 26.3.0, as your answer of 2026-11-20 planned.
+  - **Ship NVK as an add-on package beside Renga's Mesa, never as a replacement.** The M-4 package guard (PR #91 `b87926e66e`, daemon side PR #93 `a519a35df4`, in batch 17) refuses a foreign package that takes a Renga package's name, `replaces` or conflicts with it, or provides the same `lib:`/`cmd:` names in the same or an earlier-searched location (`docs/design/renga-package-boundary.md`). Use NVK's own library and ICD file names.
+- **Native `futex()` and robust mutexes (R-3):** PR #144, open and in security review, so not landed. When it lands: `futex()` in `<sys/futex.h>` (WAIT, WAKE, REQUEUE, CMP_REQUEUE, WAIT/WAKE_BITSET, each with PRIVATE) and a kernel futex core. Until then keep your fallback (PORTING "Planned"). Renguin's robust futex lists (PR #141 `a82cef74aa`) and `futex_waitv()` (PR #143 `ae0ff65e62`) for Linux programs have landed; they are not in an image yet.
+- **syncobj, `linux-dmabuf` v4, `wp_linux_drm_syncobj_v1`** (`1424ffb4`, `11591601`; PORTING "GPU sync objects and sync_file" and "Wayland compositor (socket)"): unchanged since 2026-11-20. Buffers are still memfds and `main_device` is 0; both wait for your render node and buffer import. Tell us the node's path and `dev_t` when it exists.
+- **`MultiHead.h` v2** (`a55e2329`; PORTING: none, see the header): unchanged. app_server calls `set_configuration()` (`TEST_ONLY` first), then `get_output_mode()` and `get_frame_buffer_config()` per output, and copies changed areas into each buffer. It draws the cursor in software, does not read `event_fd()` and has no per-output hardware cursor yet.
+- **Xwayland** (PR #132 `5b2459b46e`; window manager and on by default, PR #134 `813fb5b42c`; package pinned, PR #142 `eec8024742` with RengaPorts #9 `f9af158`; stall fix PR #145 `c5368a04de`; PORTING "X11 programs (Xwayland)"): Xwayland 24.1.15 without GLX, glamor or DRI3, so X11 programs draw in software. Not in an image yet.
+- **GPU for Linux programs: not done yet.** Chromium under Renguin keeps `--disable-gpu`, and Steam/Proton and Flatpak (PR #108 `f0640f1b9f`, PR #116 `7d1fe70beb`, in batch 17) render with llvmpipe and lavapipe. Batch 20's GPU item gives them a DRM render node (`/dev/dri/renderD*`) through Renguin and Vulkan through Quasar (`F-35`, `F-47`; A-6, A-8). Before batch 20, Renga and Quasar write `docs/design/gpu-stack.md` together (M-10).
+- **Crash reports:** an application crash report now has the registers and the fault address (`4d933af61f`, PR #117 `26a2bfda67`, in batch 17). With a crash report on screen and no key pressed, the kernel debugger restarts warm after `kdl_unattended_restart` seconds (default 60, 0 off, switch in System logs), so the report survives for System logs (`a6cb58f597`, PR #26 `f01346bbc3`, image `2026.11.28-batch14`; PORTING "Drivers in non-packaged", harness README `crashlog`). Every USB keyboard now works in the debugger.
+- **VMCache vtable** (`98da1fb49d`, PR #22 `8921f7eec3`, image `2026.11.28-batch14`): the kernel-private `VMCache` class gained a virtual method. Quasar calls only exported `vm_*` functions, so no rebuild is needed. PR #144 also changes the kernel-private `Thread` structure, and the same holds.
+- **RenkuOS study (M-9):** the first RenkuOS scan (`docs/design/renku-imports.md`) found no vendor-neutral GPU interface in RenkuOS (`25d5ad3271`), only a radeon GFX8 render node; batch 20 compares that with `GpuPresent.h`, `MultiHead.h` and the syncobj module. Nothing changes for Quasar unless a proposal appears in this note first.
+- **New rule (M-10):** check PORTING.md and this note before building anything. Never work around a missing Renga interface: file a request (BLOCKER if it blocks), and Renga answers within the current batch.
 
 ### 2026-11-27: mesa 26.3.0-101: the R-20 Zink selection, fixed
 

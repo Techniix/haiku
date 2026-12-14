@@ -24,6 +24,8 @@ Maintainer: Techniix. This file is loaded in every session; keep it short. Load 
 - Docs are professional and never mention personal matters. Roadmap and partner-note entries are short (a line or two); commit messages carry the detail.
 - Usage is limited: prefer fewer, larger helper briefs; keep check-ins short.
 - Reuse before writing (maintainer, 2026-11-29, M-6): adapt existing open-source code (FreeBSD incl. Linuxulator, OpenBSD/NetBSD, illumos, musl, epoll-shim, libinotify-kqueue, Linux, Haiku ports) before writing any API, subsystem, driver or tool from scratch; state in the design note or PR what was reused (repository, commit, path) and why, or why nothing fit. Kernel and system libraries stay MIT-compatible: MIT/BSD/ISC preferred, CDDL file by file, GPL only in separate modules where already allowed, never in the MIT core or headers. Keep original headers, add a notice, list each import in `docs/THIRD-PARTY-IMPORTS.md`; if the licence is unclear, ask in `relay/questions.md` first.
+- Look before designing (M-10): before designing anything, search `3rdparty/ce/PORTING.md`, the roadmap's feature register, `docs/design/` and `docs/THIRD-PARTY-IMPORTS.md` for an existing implementation, and say in the brief what was found. Partners check the same first and file a request instead of working around a missing Renga interface (`docs/claude/partners.md`).
+- RenkuOS (M-9): a source under M-6 by the nine rules in the roadmap's section 1.2; ledger `docs/design/renku-imports.md`, rescanned first in every batch.
 
 Under the hybrid workflow (decisions log, 2026-11-21; `docs/HYBRID-WORKFLOW.md`), work is pushed to its own
 branch and reaches `ce/main` through a pull request after the gates and an architect review, merged with a
@@ -128,5 +130,9 @@ Each has `--help`. Partial runs exit 2 when the selection passed: a partial run 
 | Port-visible interfaces | `3rdparty/ce/PORTING.md` |
 | Harness usage and suites | `3rdparty/ce/README.md` |
 | Third-party imports and their licences (M-6) | `docs/THIRD-PARTY-IMPORTS.md` |
+| Partner notes and their request status tables | `docs/partners/*.md` (rules in `docs/claude/partners.md`) |
+| RenkuOS import ledger (M-9) | `docs/design/renku-imports.md` |
+| GPU stack design, joint with Quasar (M-10) | `docs/design/gpu-stack.md` |
+| Relay rules and decisions | Mirrored in the roadmap's section 1.2 and decisions log: the relay is transport, not the record |
 | Upstream build instructions | `ReadMe.Compiling.md` |
 | Superseded work orders, earlier batches, cloud-era procedure | `docs/history/` |
