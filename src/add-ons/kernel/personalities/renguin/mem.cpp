@@ -52,6 +52,7 @@
 
 
 static const char* const kMmapAreaName = "linux mmap";
+static const char* const kHeapAreaName = "linux heap";
 // R16 PR 4: an i386 team's top-down search ends here; below it, the
 // bottom-up search from its mmap32_base takes over (Linux falls back to
 // the bottom-up search too)
@@ -122,6 +123,26 @@ renguin_find_free_topdown(team_id team, addr_t top, addr_t floor, size_t size)
 }
 
 
+/*!	batch 20: the heap area whose last page is the one below \a top, or
+	-1: none (\a top is \a start, the page is unmapped, or another mapping
+	holds it). Only an area brk() made counts: another one is never grown.
+*/
+static area_id
+heap_area_at_top(addr_t top, addr_t start)
+{
+	if (top <= start)
+		return -1;
+	area_id area = _user_area_for((void*)(top - 1));
+	area_info info;
+	if (area < 0 || get_area_info(area, &info) != B_OK
+		|| (addr_t)info.address + info.size != top
+		|| strcmp(info.name, kHeapAreaName) != 0) {
+		return -1;
+	}
+	return area;
+}
+
+
 int64
 renguin_sys_brk(uint64 addr)
 {
@@ -149,20 +170,25 @@ renguin_sys_brk(uint64 addr)
 
 	team_id team = thread_get_current_thread()->team->id;
 
-	// After fork() the child's heap area has a new ID; find it by address.
+	// batch 20 (LTP brk01): as in Linux, the break is an address and the
+	// heap is whatever brk() mapped below it, not one area. A program may
+	// map over part of it (musl's malloc puts a PROT_NONE page there with
+	// MAP_FIXED), which cuts Haiku's heap area. Growth maps the pages from
+	// the old end up (do_brk_flags()); shrinking unmaps the pages above the
+	// new end, whatever is mapped there (do_vmi_munmap()). brk_area is
+	// only the heap area that ends at brk_mapped_end, grown in place when
+	// it can be; -1 when the top page is not one.
+
+	// After fork() the child's areas have new IDs: find the one at the top
+	// of the break. Another thread of the parent may have moved the break
+	// while fork() was copying the areas: trust the area we got.
 	if (data->brk_area == RENGUIN_BRK_AREA_LOOKUP) {
-		data->brk_area = _user_area_for((void*)data->brk_start);
+		data->brk_area = heap_area_at_top(data->brk_mapped_end,
+			data->brk_start);
 		area_info info;
-		if (data->brk_area < 0
-			|| get_area_info(data->brk_area, &info) != B_OK
-			|| (addr_t)info.address != data->brk_start) {
-			data->brk_area = -1;
-			data->brk_mapped_end = data->brk_start;
-			data->brk_current = data->brk_start;
-		} else {
-			// Another thread of the parent may have moved the break while
-			// fork() was copying the areas: trust the area we got.
-			data->brk_mapped_end = data->brk_start + info.size;
+		if (data->brk_area >= 0
+			&& get_area_info(data->brk_area, &info) == B_OK) {
+			data->brk_mapped_end = (addr_t)info.address + info.size;
 			if (data->brk_current > data->brk_mapped_end)
 				data->brk_current = data->brk_mapped_end;
 		}
@@ -177,34 +203,42 @@ renguin_sys_brk(uint64 addr)
 		return data->brk_current;
 	}
 
-	if (newMappedEnd == data->brk_mapped_end) {
-		// Nothing to map or unmap.
-	} else if (newMappedEnd == data->brk_start) {
-		// Shrunk to nothing: drop the area.
-		if (data->brk_area >= 0) {
-			vm_delete_area(team, data->brk_area, true);
-			data->brk_area = -1;
+	if (newMappedEnd < data->brk_mapped_end) {
+		// Shrink: the pages above the new end go, whichever areas hold
+		// them; the heap area at the top is looked up again.
+		if (_user_unmap_memory((void*)newMappedEnd,
+				data->brk_mapped_end - newMappedEnd) != B_OK) {
+			return data->brk_current;
 		}
-	} else if (data->brk_area < 0) {
-		// First growth: create the heap area right after the executable.
-		void* address = (void*)data->brk_start;
-		virtual_address_restrictions virtualRestrictions = {};
-		virtualRestrictions.address = address;
-		virtualRestrictions.address_specification = B_EXACT_ADDRESS;
-		physical_address_restrictions physicalRestrictions = {};
-		area_id area = vm_create_anonymous_area(team, "linux heap",
-			newMappedEnd - data->brk_start, B_NO_LOCK,
-			B_READ_AREA | B_WRITE_AREA | B_OVERCOMMITTING_AREA, 0, 0,
-			&virtualRestrictions, &physicalRestrictions, false, &address);
-		if (area < 0)
-			return data->brk_current;
-		data->brk_area = area;
-	} else {
-		// Grow or shrink in place. This fails if another mapping is in the
-		// way; Linux returns the old break then, and libc falls back to mmap.
-		if (_user_resize_area(data->brk_area, newMappedEnd - data->brk_start)
-				!= B_OK) {
-			return data->brk_current;
+		data->brk_area = heap_area_at_top(newMappedEnd, data->brk_start);
+	} else if (newMappedEnd > data->brk_mapped_end) {
+		// Grow in place when the heap area is at the top; otherwise (first
+		// growth, or the top page is another mapping now) a new heap area
+		// right above. This fails if another mapping is in the way; Linux
+		// returns the old break then, and libc falls back to mmap.
+		bool grown = false;
+		if (data->brk_area >= 0) {
+			area_info info;
+			if (get_area_info(data->brk_area, &info) == B_OK
+				&& (addr_t)info.address + info.size == data->brk_mapped_end
+				&& _user_resize_area(data->brk_area,
+					newMappedEnd - (addr_t)info.address) == B_OK) {
+				grown = true;
+			}
+		}
+		if (!grown) {
+			void* address = (void*)data->brk_mapped_end;
+			virtual_address_restrictions virtualRestrictions = {};
+			virtualRestrictions.address = address;
+			virtualRestrictions.address_specification = B_EXACT_ADDRESS;
+			physical_address_restrictions physicalRestrictions = {};
+			area_id area = vm_create_anonymous_area(team, kHeapAreaName,
+				newMappedEnd - data->brk_mapped_end, B_NO_LOCK,
+				B_READ_AREA | B_WRITE_AREA | B_OVERCOMMITTING_AREA, 0, 0,
+				&virtualRestrictions, &physicalRestrictions, false, &address);
+			if (area < 0)
+				return data->brk_current;
+			data->brk_area = area;
 		}
 	}
 

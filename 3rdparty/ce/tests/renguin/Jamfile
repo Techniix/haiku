@@ -117,6 +117,9 @@ programs += [ RenguinLinuxProgram libc-pdeathsig : libc-pdeathsig.c : libc
 # kill()/rt_sigqueueinfo() targets: zombies, thread numbers (batch 20).
 programs += [ RenguinLinuxProgram libc-sigtarget : libc-sigtarget.c : libc
 	: -static -pthread ] ;
+# The raw brk system call, also after fork() (batch 20, LTP brk01).
+programs += [ RenguinLinuxProgram libc-brk : libc-brk.c : libc
+	: -static ] ;
 programs += [ RenguinLinuxProgram libc-vdso : libc-vdso.c : libc
 	: -static ] ;
 programs += [ RenguinLinuxProgram libc-evdev : libc-evdev.c : libc

@@ -2,7 +2,7 @@
 # run 20261214-040155 (renga-raw, QEMU): 206 of 379 passed, 72 failed, 101
 # skipped (TCONF). Batch 20 piece 1 (run 20261214-093436): 213 passed, 65
 # failed (connect01 among them), 101 skipped; eight lines removed.
-# renguin_ltp.subset requires at least 231 passes. (connect01, which passed
+# renguin_ltp.subset requires at least 233 passes. (connect01, which passed
 # and failed from run to run, passes since piece 5.)
 #
 # Checked against Linux (batch 20): each listed test, the same static
@@ -33,12 +33,11 @@
 # 227 passed, 50 failed, 101 skipped. Piece 7 (run 20261214-154011):
 # prctl01 and prctl02 pass; 229 passed, 48 failed, 101 skipped. Piece 8
 # (run 20261214-163751): rt_sigqueueinfo01 and rt_sigtimedwait01 pass; 231
-# passed, 46 failed (the lines below), 101 skipped. Each line: the test, then
+# passed, 46 failed, 101 skipped. Piece 9 (run 20261214-175005): brk01 and
+# brk02 pass; 233 passed, 44 failed (the lines below), 101 skipped. Each line: the test, then
 # LTP's reason (the first TFAIL or TBROK line), as renguin_ltp_test prints
 # them. A fix that makes one pass removes its line and raises the floor.
 [Haiku: no multicast on TCP] accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x279f78, 136) failed: EOPNOTSUPP (95)
-brk/brk01 exit 33: brk01.c:59: TFAIL: brk() failed to set address have 0x453000 expected 0x455fff
-brk/brk02 exit 33: brk02.c:58: TFAIL: Cannot expand brk() by page size: ENOENT (2)
 chdir/chdir02 exit 1: chdir02.c:23: TFAIL: chdir('/' * 1024) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1025) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1026) faile
 clock_nanosleep/clock_nanosleep01 exit 1: clock_nanosleep01.c:212: TFAIL: returned -1, expected -1, expected errno: EOPNOTSUPP (95): EINVAL (22) | clock_nanosleep01.c:212: TFAIL: returned -1, expected
 clone/clone02 exit 1: clone02     1  TFAIL  :  clone02.c:140: clone() failed: TEST_ERRNO=ENOSYS(38): Function not implemented

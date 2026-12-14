@@ -61,10 +61,10 @@ static const char* kRengaImageMarker
 // list), 218 since piece 3 (run 20261214-113251), 224 since piece 4 (run
 // 20261214-123437), 226 since piece 5 (run 20261214-135158, connect01's
 // cause fixed), 227 since piece 6 (run 20261214-143833), 229 since piece 7
-// (run 20261214-154011), 231 since piece 8 (run 20261214-163751;
-// root/ltp-known-failures.txt lists the others with LTP's reasons). Raise it
-// when more pass.
-static const int kLtpPassed = 231;
+// (run 20261214-154011), 231 since piece 8 (run 20261214-163751), 233 since
+// piece 9 (run 20261214-175005; root/ltp-known-failures.txt lists the others
+// with LTP's reasons). Raise it when more pass.
+static const int kLtpPassed = 233;
 static const bigtime_t kTestSeconds = 90;
 static const bigtime_t kBudgetSeconds = 1000;
 
