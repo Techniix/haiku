@@ -633,6 +633,13 @@ UdpDomainSupport::_DemuxUnicast(net_buffer*& buffer)
 		return B_NAME_NOT_FOUND;
 	}
 
+	// Renga: a buffer looped back from a local sendmsg() still carries the
+	// sender's control messages (IP_TOS, IP_TTL) as ancillary data. A clone
+	// leaves them behind; queueing the buffer itself would hand them to the
+	// receiver, whose recvmsg() then fails (UDP has no container hook).
+	if (gBufferModule->get_ancillary_data(buffer) != NULL)
+		return endpoint->StoreData(buffer);
+
 	if (endpoint->Enqueue(buffer) == B_OK)
 		buffer = NULL;
 

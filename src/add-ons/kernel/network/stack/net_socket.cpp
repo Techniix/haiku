@@ -840,7 +840,10 @@ socket_connected(net_socket* _socket)
 	net_socket_private* socket = (net_socket_private*)_socket;
 
 	TRACE("socket_connected(%p)\n", socket);
-	ASSERT(!socket->is_connected);
+	// Renga: a datagram socket (no parent) may connect() again to change its
+	// peer, and udp.cpp marks it connected each time; only a child socket
+	// must not be moved to its parent's connected queue twice.
+	ASSERT(socket->parent == NULL || !socket->is_connected);
 
 	if (socket->parent == NULL) {
 		socket->is_connected = true;
@@ -1456,7 +1459,10 @@ socket_send(net_socket* socket, msghdr* header, const void* data, size_t length,
 	else if (address == NULL)
 		return B_BAD_VALUE;
 
-	if (socket->peer.ss_len != 0) {
+	// Renga: connect() with AF_UNSPEC dissolves a datagram socket's
+	// association and leaves an AF_UNSPEC peer behind (udp.cpp); as in
+	// socket_getpeername(), that socket is unconnected again.
+	if (socket->peer.ss_len != 0 && socket->peer.ss_family != AF_UNSPEC) {
 		if (address != NULL)
 			return EISCONN;
 
