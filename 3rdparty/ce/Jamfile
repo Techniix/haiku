@@ -54,6 +54,13 @@ if $(CE_HARNESS) {
 	# lkpi_pcitest, and a policy choosing it for the second edu device the
 	# harness attaches (driver_choice suite). Harness images only.
 	AddDriversToHaikuImage misc : <driver>edu_native ;
+	# A second copy in the user's non-packaged add-ons, which Haiku's order
+	# prefers; the policy names the system non-packaged one (copies are a
+	# policy value, design section 3.4).
+	AddFilesToHaikuImage home config non-packaged add-ons kernel drivers bin
+		: <driver-user-copy>edu_native ;
+	AddSymlinkToHaikuImage home config non-packaged add-ons kernel drivers
+		dev misc : ../../bin/edu_native ;
 	local driverPolicy = <ce-harness-driver_choice>driver_policy ;
 	SEARCH on $(driverPolicy) = [ FDirName $(guestDir) driver_choice ] ;
 	AddFilesToHaikuImage home config settings kernel drivers

@@ -32,10 +32,16 @@
 
 int32 api_version = B_CUR_DRIVER_API_VERSION;
 
+/* The copy in the user's add-ons (edu_native_user/) has its own version,
+ * so the driver_choice test can tell which copy runs. */
+#ifndef EDU_NATIVE_VERSION
+#	define EDU_NATIVE_VERSION	"1.0-test"
+#endif
+
 driver_choice_info driver_choice = {
 	DRIVER_CHOICE_INFO_VERSION,
 	"native",
-	"1.0-test",
+	EDU_NATIVE_VERSION,
 	true		// alternative: claims nothing unless chosen
 };
 

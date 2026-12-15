@@ -89,6 +89,12 @@ status_t	driver_policy_check_module(const char* module, uint8 domain,
 				uint16 subsystemID, bool hasSubsystem, bool record,
 				bool chosenModulePresent);
 
+/*!	Which copy of legacy driver \a driver runs (a driver_policy_copy;
+	the system's when the policy names none, or in "Default drivers" safe
+	mode). Used by add_driver() and the driver events (design 3.4).
+*/
+int32		driver_policy_copy_for(const char* driver);
+
 /*!	Whether the policy chooses a new-style module for the PCI device (the
 	device manager then looks again with that module absent if no
 	candidate was allowed).

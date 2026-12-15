@@ -23,3 +23,5 @@ KernelAddon <driver>edu_native :
 KernelAddon <driver>test :
 	test.c
 	;
+
+SubInclude HAIKU_TOP src add-ons kernel drivers misc edu_native_user ;

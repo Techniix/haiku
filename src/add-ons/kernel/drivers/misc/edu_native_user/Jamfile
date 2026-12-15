@@ -1,0 +1,13 @@
+SubDir HAIKU_TOP src add-ons kernel drivers misc edu_native_user ;
+
+# Driver choice test (harness images only): a second copy of edu_native,
+# installed in the user's non-packaged add-ons, where Haiku's order would
+# prefer it. The image's policy names the system non-packaged copy
+# ("driver edu_native { copy non-packaged }"), so this one must not run.
+
+UsePrivateKernelHeaders ;
+UsePrivateHeaders drivers shared ;
+
+KernelAddon <driver-user-copy>edu_native :
+	edu_native_user_copy.c
+	;

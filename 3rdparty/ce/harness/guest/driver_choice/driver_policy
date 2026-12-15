@@ -5,6 +5,12 @@
 # 1d test new-style drivers: one disabled, one with a chosen module that is
 # not installed (nvme_disk, the default, runs it).
 version 1
+
+# The copy of edu_native in /boot/system/non-packaged runs, not the one in
+# the user's non-packaged add-ons that Haiku's order would prefer.
+driver edu_native {
+	copy non-packaged
+}
 device pci 1234 11e8 at 0000:00:1e.0 {
 	state  chosen
 	driver edu_native

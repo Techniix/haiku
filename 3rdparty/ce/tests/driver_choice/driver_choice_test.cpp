@@ -329,11 +329,35 @@ test_new_style()
 }
 
 
+/*!	Copies are a policy value (design section 3.4): the image has edu_native
+	in /boot/system/non-packaged (1.0-test) and in the user's non-packaged
+	add-ons (1.0-test-user-copy), which Haiku's order would prefer; the
+	policy names the non-packaged copy.
+*/
+static void
+test_copies()
+{
+	driver_policy_binding bindings[64];
+	int32 count = get_bindings(bindings, 64);
+	const driver_policy_binding* running = find_binding(bindings, count,
+		"edu_native", kChosenLocation, true);
+	report("copy_policy_named_runs", running != NULL
+		&& strcmp(running->driver_version, "1.0-test") == 0,
+		"edu_native runs as %s (want 1.0-test, the non-packaged copy)",
+		running != NULL ? running->driver_version : "(nothing)");
+	report("syslog_copy_swapped", syslog_contains(
+			"driver_policy: edu_native: using the non-packaged copy, not "
+			"\"/boot/home/config/non-packaged/add-ons/kernel/drivers/"),
+		"the user's copy gave way to the policy's copy");
+}
+
+
 int
 main()
 {
 	test_binding();
 	test_new_style();
+	test_copies();
 	test_reload();
 	printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");
 	return sFailures == 0 ? 0 : 1;

@@ -377,6 +377,16 @@ driver_policy_check_module(const char* module, uint8 domain, uint8 bus,
 }
 
 
+int32
+driver_policy_copy_for(const char* driver)
+{
+	MutexLocker locker(sLock);
+	if (sPolicy == NULL || sDefaultDrivers)
+		return DRIVER_POLICY_COPY_SYSTEM;
+	return driver_policy_copy_of(sPolicy, driver);
+}
+
+
 bool
 driver_policy_pci_chosen_is_module(uint8 domain, uint8 bus,
 	uint8 deviceNumber, uint8 function, uint16 vendorID, uint16 deviceID,
