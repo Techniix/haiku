@@ -166,3 +166,33 @@ The maintainer wants driver choice to be intuitive and easy, also versatile, and
 
 ## M-14 (2026-12-15 01:05 UTC): no approval step for driver choice; progress never waits
 Amends M-13: do not wait for the maintainer's approval. Write docs/design/driver-choice.md, have it independently reviewed, then build it straight away. Post a short summary with screenshots of the GUI on the relay as a status line (not a question); the maintainer asks for changes in the cloud session if he wants any. Standing rule (with M-7): design steps never pause for his approval. Only decisions that cannot be undone, hardware tests and allow-rule changes still go to him, and even those carry a working answer so other work continues.
+
+## M-15 (2026-12-15 20:20 UTC): driver-page fixes; retire the Lumina name; desktop from efficient DEs; Control Panel audit and Legacy settings
+Maintainer instructions, standing under M-14 (design, independent review, build; no approval step). Screenshots and status on the relay afterwards.
+
+1. Driver choice fixes before #155 merges (or as a follow-up PR straight after):
+   a. Devices and drivers page shows real device names (vendor and model from the PCI/USB ID database, e.g. "MediaTek MT7922 Wi-Fi"), with the class ("Storage controller") as a secondary detail; same names in lkpictl, Renga Doctor and the boot-menu items.
+   b. The "Why" column must be readable: no cut-off text. Wrap or widen it, show the full reason on hover and in the device's sheet, and add a details line under the list for the selected device.
+   c. Check both at 100%, 150% and 200% scale.
+
+2. Retire "Lumina" as a product name inside Renga (F-25 and everything that mentions it: roadmap, docs, settings labels, code identifiers where cheap to rename, F-41/F-65 references). Keep the philosophy: the default is Haiku (classic look stays the default), native first, profiles are data, everything reversible with an emergency path, every feature switchable. Credit the Lumina Desktop project (lumina-desktop/lumina) and Techniix/Lumina_HaikuOS as design inspiration in THIRD-PARTY-IMPORTS.md / credits; Lumina_HaikuOS's own portable core keeps its provenance. Leave the Lumina_HaikuOS repository as it is.
+
+3. New name: the maintainer picks from a shortlist. Working name until then: "Hokku" (see item 7). Use a single constant/define and one docs term so the rename is a one-line change once he chooses.
+
+4. Take from efficient desktop environments, under M-6 and M-9 rules (compare first, never replace what Renga already does better, no regressions, provenance with THIRD-PARTY-IMPORTS.md):
+   - Licence: app_server, Deskbar and Control Panel are MIT; import code only from MIT/BSD/ISC/zlib-compatible sources (e.g. wlroots and Sway (MIT), Hyprland (BSD-3), dwm (MIT), bspwm (BSD-2)). GPL/LGPL/MPL projects (KWin, Xfwm, Openbox, Mutter, COSMIC, niri, river, picom, labwc) are design references only: study behaviour and algorithms, write Renga's own code, copy nothing.
+   - Look for: tiling trees and dwindle/master layouts, snap-zone geometry, damage tracking and frame pacing, spring/bezier animation curves, window rules, overview/exposé layout, multi-monitor and HiDPI handling, low-idle-CPU panels (event-driven, no polling).
+   - Record what was compared and taken in a ledger docs/design/desktop-imports.md, like renku-imports.md.
+   - Performance gate: F-61 responsiveness suite plus idle CPU and memory compared with stock Haiku on every desktop PR; no regression allowed.
+
+5. Control Panel audit, part of this desktop phase, triple reviewed (three independent reviews, each with a different focus: (1) where every setting lives and whether anything is missing or duplicated; (2) usability and wording for a new user; (3) looks and scaling/accessibility):
+   a. Inventory every preference app, preflet, settings file and hidden setting in the image (Haiku's and Renga's), and every Control Panel page.
+   b. Decide, by audit and review (the maintainer leaves this to us), which settings move into the Control Panel and where. One place per setting; search finds all of them.
+   c. Legacy settings: the old preference apps move to a "Legacy settings" area (a collapsed group at the end of the Control Panel, and /boot/system/preferences stays for compatibility) so there is no confusion where settings live. Keep the apps installed and working for Haiku compatibility (scripts, docs, other programs that launch them by signature); where a page fully replaces one, the app opens the matching Control Panel page by default with a "Open legacy app" choice. Nothing is deleted. Deskbar's Preferences menu points to the Control Panel.
+   d. Feature completeness: every Renga feature with a setting has its page (per the GUI rule); list gaps and fill them.
+   e. Look and scaling: the Control Panel must look good and scale on any hardware and monitor: layout-managed (no fixed pixel sizes), font-size and HiDPI aware (test at 100/125/150/200% and small fonts/large fonts), window sizes that fit 1024x600 up to 4K, sidebar collapses on narrow windows, dark and light themes, keyboard navigation, consistent icons (Renga HVIF style). Screenshots at each scale on the relay.
+   f. Deliver: docs/design/control-panel-audit.md (inventory, decisions, review findings and answers), then build in pieces with tests.
+
+6. Order: item 1 first (small); items 2-5 form the desktop phase, scheduled by the architect alongside batch 20/21 without pausing other lanes.
+
+7. Name shortlist for the maintainer (from renga, the linked-verse form haiku came from): Hokku (the opening verse; the desktop is the first thing you see), Tsukeai (the linking of verses; fits snapping, tiling and stacked windows), Kasen (the 36-verse renga form; the whole arrangement), Waki (the second verse, answering the first), Kigo (the season word; themes and profiles). Recommendation: Hokku. His pick will come as A-18.
