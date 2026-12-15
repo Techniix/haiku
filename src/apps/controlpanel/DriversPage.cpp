@@ -780,8 +780,6 @@ public:
 				break;
 			case B_NODE_MONITOR:
 				_Fill();
-				if (fHistoryCheck->Value() == B_CONTROL_ON)
-					_FillHistory();
 				break;
 			case kMsgChange:
 			{
@@ -793,11 +791,7 @@ public:
 				break;
 			}
 			case kMsgHistory:
-				if (fHistoryCheck->Value() == B_CONTROL_ON) {
-					_FillHistory();
-					fHistoryScroll->Show();
-				} else
-					fHistoryScroll->Hide();
+				_SyncHistory();
 				break;
 			case kMsgResetAll:
 				_ResetAll();
@@ -820,6 +814,10 @@ public:
 					light_name(row.light));
 				reply.AddString("row", line);
 			}
+			// the history box as shown: hidden or not, and its text
+			reply.AddBool("history_shown",
+				!fHistoryScroll->IsHidden(fHistoryScroll));
+			reply.AddString("history", fHistory->Text());
 		} else if (message->what == kMsgDriverAction
 			&& strcmp(message->GetString("action", ""), "sheet") == 0) {
 			// opens "Change driver..." for the device (screenshots)
@@ -905,8 +903,25 @@ private:
 			" need attention"), shown, fRows.size(), chosen, problems);
 		fSummary->SetText(summary);
 		fChange->SetEnabled(false);
-		if (fHistoryCheck->Value() == B_CONTROL_ON)
+		_SyncHistory();
+	}
+
+	/*!	Shows and fills the history box when its checkbox is on, hides it
+		otherwise. Called on the checkbox's message and on every refill, so
+		the box follows the checkbox even when its value was set without a
+		message (scripting, a restored state).
+	*/
+	void _SyncHistory()
+	{
+		bool show = fHistoryCheck->Value() == B_CONTROL_ON;
+		if (show)
 			_FillHistory();
+		if (show == fHistoryScroll->IsHidden(fHistoryScroll)) {
+			if (show)
+				fHistoryScroll->Show();
+			else
+				fHistoryScroll->Hide();
+		}
 	}
 
 	void _FillHistory()

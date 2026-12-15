@@ -146,6 +146,20 @@ rows(BMessenger& app, BString* slotRow)
 }
 
 
+//! The page's history box: whether it is shown, and its text.
+static bool
+history(BMessenger& app, BString* text)
+{
+	BMessage request(kMsgDriverRows);
+	BMessage reply;
+	*text = "";
+	if (app.SendMessage(&request, &reply, 5000000, 5000000) != B_OK)
+		return false;
+	*text = reply.GetString("history", "");
+	return reply.GetBool("history_shown", false);
+}
+
+
 static status_t
 action(BMessenger& app, const char* what, const char* driver, BString* text)
 {
@@ -393,6 +407,15 @@ main()
 			&& row.FindFirst("\tedu_native\t") < 0,
 		"status %s (%s); slot 1e: \"%s\"", strerror(status), text.String(),
 		row.String());
+	BString historyText;
+	bool historyShown = history(messenger, &historyText);
+	BString firstLine = historyText;
+	if (firstLine.FindFirst('\n') >= 0)
+		firstLine.Truncate(firstLine.FindFirst('\n'));
+	report("history_box", historyShown
+			&& historyText.FindFirst(kSlot) >= 0,
+		"shown %s; newest line: \"%s\"", historyShown ? "yes" : "no",
+		firstLine.String());
 	screenshot("driver_choice_disabled");
 
 	status = action(messenger, "use", "edu_native", &text);
