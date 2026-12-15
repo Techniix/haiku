@@ -347,12 +347,14 @@ because it is not a security boundary.
 The marker (`driver_policy.switching`, in the preloaded directory) is not a policy state: it is how an
 interrupted switch is found. Recovery cannot wait for userland, because a new driver that panics at attach
 would panic on every boot:
-- **In the kernel:** `driver_policy` reads the marker at load. If its deadline has passed, it applies
-  `driver_policy.previous` instead of the policy for this boot. The deadline of an "at next restart"
-  switch covers one boot. `driver_policy_settle` later makes the restore permanent, removes the marker
-  and records it.
-- **In the boot loader:** after two failed boots in a row (`loader_state`'s boot counting), the loader
-  sets the safe-mode option "Default drivers" for the next start on its own, and the menu says so.
+- **The boot loader** hands the kernel its count of starts since the last one that reached the desktop
+  (`loader_state`'s boot counting, the preloaded settings file `driver_policy_boot`, `failed_starts`).
+- **In the kernel:** `driver_policy` reads the marker at load. For a live switch, if the deadline has
+  passed, it applies `driver_policy.previous` instead of the policy for this boot. For an "at next
+  restart" switch (`at_boot true`) it does so when the start after the switch did not reach the desktop
+  (`failed_starts` 1 or more). After two failed starts in a row it runs the default drivers, as the
+  safe-mode option "Default drivers" does (the state reports it). `driver_policy_settle` then makes a
+  restore permanent, removes the marker and records it. Not yet: the boot menu saying so.
 
 **A device opened mid-switch:** if the device is opened between the "not open" check and the reprobe, the
 new child waits behind an obsolete one. The revert does not reprobe on top of such a pair. It reports

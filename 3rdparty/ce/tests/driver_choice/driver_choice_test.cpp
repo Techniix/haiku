@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -527,11 +528,11 @@ test_switching()
 
 	std::string enabled(good);
 	static const char* kDisabled
-		= "device pci 1b36 0010 at 0000:00:1c.0 {\n\tstate  disabled\n";
+		= "device pci 1b36 0010 at 0000:00:1c.0 {\n\tstate disabled\n";
 	at = enabled.find(kDisabled);
 	if (at != std::string::npos) {
 		enabled.replace(at, strlen(kDisabled),
-			"device pci 1b36 0010 at 0000:00:1c.0 {\n\tstate  chosen\n"
+			"device pci 1b36 0010 at 0000:00:1c.0 {\n\tstate chosen\n"
 			"\tdriver drivers/disk/nvme_disk/driver_v1\n");
 	}
 	written = at != std::string::npos
@@ -668,15 +669,119 @@ test_command()
 }
 
 
+static bool
+file_exists(const char* path)
+{
+	struct stat st;
+	return stat(path, &st) == 0;
+}
+
+
+/*!	driver_policy_settle ("drivers settle", design 4.5 and 5). At boot its
+	launch job already removed slot 1d's entry: the chosen module is not
+	installed (the wait is in main()). Then two starts are simulated by
+	running it again with a marker in place: a switch "at next restart" that
+	the new driver did not take (the previous policy comes back), and one
+	it did (the marker goes).
+*/
+static void
+test_settle(const std::string& atBoot)
+{
+	std::string policyText;
+	run_command("drivers policy", &policyText);
+	report("settle_fallback_at_boot",
+		history_contains("fallback 0000:00:1d.0: "
+			"drivers/disk/renga_not_installed/driver_v1 -> "
+			"drivers/disk/nvme_disk/driver_v1")
+		&& policyText.find("0000:00:1d.0") == std::string::npos,
+		"slot 1d's entry %s; the history %s it",
+		policyText.find("0000:00:1d.0") == std::string::npos
+			? "is gone" : "is still there",
+		atBoot.empty() ? "does not show" : "shows");
+
+	report("kernel_failed_starts", syslog_contains(
+			" unconfirmed start(s) before this one"),
+		"the boot loader passed its count of unconfirmed starts");
+	driver_policy_state_info state;
+	report("state_failed_starts", get_state(&state)
+		&& state.failed_starts == 0 && !state.default_drivers,
+		"failed_starts %d (a fresh image: 0)", (int)state.failed_starts);
+
+	// add-only ABI: a caller built before failed_starts passes the older
+	// struct and gets its part; the bytes after it stay untouched
+	driver_policy_state_info older;
+	memset(&older, 0x5a, sizeof(older));
+	status_t olderStatus = _kern_generic_syscall(DRIVER_POLICY_SYSCALLS,
+		DRIVER_POLICY_GET_STATE, &older,
+		offsetof(driver_policy_state_info, failed_starts));
+	report("state_older_size", olderStatus == B_OK
+		&& older.policy_present == state.policy_present
+		&& older.failed_starts == (int32)0x5a5a5a5a,
+		"GET_STATE with the pre-failed_starts size: %s, tail %s",
+		strerror(olderStatus), older.failed_starts == (int32)0x5a5a5a5a
+			? "untouched" : "OVERWRITTEN");
+
+	char path[B_PATH_NAME_LENGTH];
+	find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, path, sizeof(path));
+	std::string base = std::string(path) + "/kernel/drivers/"
+		DRIVER_POLICY_FILE_NAME;
+	std::string marker = base + ".switching";
+
+	// a switch at the next restart that the new driver does not take:
+	// lkpi_pcitest cannot reserve slot 1e while edu_native holds it
+	std::string output;
+	int exitCode = run_command("drivers use 0000:00:1e.0 lkpi_pcitest "
+		"--at-boot 2>&1", &output);
+	bool markerWritten = file_exists(marker.c_str());
+	std::string settled;
+	run_command("drivers settle 2>&1", &settled);
+	std::string after;
+	run_command("drivers policy", &after);
+	report("settle_at_boot_failed", exitCode == 0 && markerWritten
+		&& !file_exists(marker.c_str())
+		&& after.find("0000:00:1e.0: chosen edu_native") != std::string::npos
+		&& history_contains("settle 0000:00:1e.0: edu_native -> lkpi_pcitest:"
+			" the new driver did not take the device"),
+		"use --at-boot exit %d, marker %s; settle: %s", exitCode,
+		markerWritten ? "written" : "NOT written", settled.c_str());
+
+	// a switch at the next restart that worked: edu_native holds 1e
+	FILE* file = fopen(marker.c_str(), "w");
+	if (file != NULL) {
+		fputs("device \"0000:00:1e.0\"\nold \"lkpi_pcitest\"\n"
+			"new \"edu_native\"\ndeadline 0\nat_boot true\n", file);
+		fclose(file);
+	}
+	settled.clear();
+	run_command("drivers settle 2>&1", &settled);
+	report("settle_at_boot_ok", !file_exists(marker.c_str())
+		&& history_contains("settle 0000:00:1e.0: lkpi_pcitest -> edu_native:"
+			" ok (at restart)"),
+		"settle: %s", settled.c_str());
+}
+
+
 int
 main()
 {
+	// the boot's "drivers settle" job rewrites the policy (slot 1d's
+	// entry goes, design 5): wait for it before reading anything
+	std::string atBootHistory;
+	for (int i = 0; i < 120; i++) {
+		if (history_contains("fallback 0000:00:1d.0")) {
+			atBootHistory = "yes";
+			break;
+		}
+		snooze(500000);
+	}
+
 	test_binding();
 	test_new_style();
 	test_copies();
 	test_mechanisms();
 	test_switching();
 	test_command();
+	test_settle(atBootHistory);
 	test_reload();
 	printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");
 	return sFailures == 0 ? 0 : 1;

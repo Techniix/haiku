@@ -70,7 +70,9 @@ typedef struct {
 	int32		policy_present;
 	int32		using_previous;		// an interrupted switch was undone
 	int32		native_only;		// safe mode options
-	int32		default_drivers;
+	int32		default_drivers;	// (also after two unconfirmed starts)
+	int32		failed_starts;		// the boot loader's count of starts
+									// that did not reach the desktop
 } driver_policy_state_info;
 
 

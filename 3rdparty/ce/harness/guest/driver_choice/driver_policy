@@ -12,19 +12,19 @@ driver edu_native {
 	copy non-packaged
 }
 device pci 1234 11e8 at 0000:00:1e.0 {
-	state  chosen
+	state chosen
 	driver edu_native
-	since  "2026-12-15T00:00:00Z"
+	since "2026-12-15T00:00:00Z"
 	reason "harness: driver choice test"
 }
 device pci 1b36 0010 at 0000:00:1c.0 {
-	state  disabled
-	since  "2026-12-15T00:00:00Z"
+	state disabled
+	since "2026-12-15T00:00:00Z"
 	reason "harness: driver choice test, new-style drivers"
 }
 device pci 1b36 0010 at 0000:00:1d.0 {
-	state  chosen
+	state chosen
 	driver drivers/disk/renga_not_installed/driver_v1
-	since  "2026-12-15T00:00:00Z"
+	since "2026-12-15T00:00:00Z"
 	reason "harness: driver choice test, chosen module missing"
 }

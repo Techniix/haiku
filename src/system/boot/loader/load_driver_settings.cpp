@@ -126,6 +126,39 @@ add_stage2_driver_settings(stage2_args* args)
 }
 
 
+/*!	Renga: hands the kernel a settings file named \a name with \a settings
+	as its contents, as if it had been preloaded (load_driver_settings() in
+	the kernel finds it by name).
+*/
+status_t
+add_preloaded_driver_settings(const char* name, const char* settings)
+{
+	if (settings == NULL || settings[0] == '\0')
+		return B_OK;
+
+	size_t length = strlen(settings);
+	char* buffer = (char*)kernel_args_malloc(length + 1);
+	if (buffer == NULL)
+		return B_NO_MEMORY;
+
+	driver_settings_file* file = (driver_settings_file*)kernel_args_malloc(
+		sizeof(driver_settings_file));
+	if (file == NULL) {
+		kernel_args_free(buffer);
+		return B_NO_MEMORY;
+	}
+
+	strlcpy(file->name, name, sizeof(file->name));
+	memcpy(buffer, settings, length + 1);
+	file->buffer = buffer;
+	file->size = length;
+
+	file->next = gKernelArgs.driver_settings;
+	gKernelArgs.driver_settings = file;
+	return B_OK;
+}
+
+
 status_t
 add_safe_mode_settings(const char* settings)
 {

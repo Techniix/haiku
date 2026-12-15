@@ -495,18 +495,24 @@ verify(const char* location, const char* driver, int32 timeout)
 }
 
 
+/*!	The marker of an unfinished switch (design 4.5). A live switch: the
+	kernel applies driver_policy.previous at boot once the deadline has
+	passed. A switch at the next restart ("at_boot"): it does so when the
+	start after the switch did not reach the desktop; driver_policy_settle
+	(drivers settle) verifies the switch and removes the marker.
+*/
 static status_t
 write_marker(const char* location, const char* oldDriver,
-	const char* newDriver, int32 timeout)
+	const char* newDriver, int32 timeout, bool atBoot)
 {
-	char text[512];
+	char text[640];
 	snprintf(text, sizeof(text),
-		"# An unfinished driver switch: if it is still here after the "
-		"deadline,\n# the kernel applies driver_policy.previous "
-		"(docs/design/driver-choice.md 4.5).\n"
-		"device %s\nold %s\nnew %s\ndeadline %lu\n", quoted(location).c_str(),
-		quoted(oldDriver).c_str(), quoted(newDriver).c_str(),
-		(unsigned long)(real_time_clock() + timeout + 60));
+		"# An unfinished driver switch (docs/design/driver-choice.md 4.5).\n"
+		"device %s\nold %s\nnew %s\ndeadline %lu\nat_boot %s\n",
+		quoted(location).c_str(), quoted(oldDriver).c_str(),
+		quoted(newDriver).c_str(),
+		atBoot ? 0UL : (unsigned long)(real_time_clock() + timeout + 60),
+		atBoot ? "true" : "false");
 	return write_file(MarkerPath(), text);
 }
 
@@ -533,8 +539,8 @@ switch_device(const char* location, const char* what, Policy& policy,
 	}
 
 	bool live = !atBoot;
-	if (live)
-		write_marker(location, oldDriver, driver != NULL ? driver : "", timeout);
+	write_marker(location, oldDriver, driver != NULL ? driver : "", timeout,
+		atBoot);
 	status = policy.Save();
 	if (status != B_OK) {
 		unlink(MarkerPath().c_str());
@@ -551,6 +557,7 @@ switch_device(const char* location, const char* what, Policy& policy,
 	}
 
 	if (!live) {
+		// the marker stays: drivers settle verifies at the next start
 		result.message = "takes effect at the next restart";
 		AddHistory(location, oldDriver, driver, what, "at next restart");
 		return B_OK;
@@ -716,6 +723,116 @@ SetCopy(const char* driver, const char* copy, SwitchResult& result)
 	AddHistory(driver, NULL, NULL, (std::string("copy ") + copy).c_str(),
 		status == B_OK ? "at next restart" : strerror(status));
 	return status;
+}
+
+
+/*!	driver_policy_settle (design 4.5, 5): run once per start, after the
+	devices are up. Finishes a pending switch, makes an undone one
+	permanent, and repairs entries whose chosen driver is not there.
+*/
+status_t
+Settle(std::string& summary)
+{
+	summary.clear();
+	driver_policy_state_info state;
+	memset(&state, 0, sizeof(state));
+	status_t status = GetState(state);
+	if (status != B_OK)
+		return status;
+
+	std::string previous;
+	bool havePrevious = read_file(PreviousPath(), previous);
+
+	// a pending or interrupted switch
+	std::string markerText;
+	if (read_file(MarkerPath(), markerText)) {
+		void* handle = parse_driver_settings_string(markerText.c_str());
+		std::string location, oldDriver, newDriver;
+		bool atBoot = false;
+		if (handle != NULL) {
+			const char* value;
+			if ((value = get_driver_parameter(handle, "device", NULL, NULL))
+					!= NULL)
+				location = value;
+			if ((value = get_driver_parameter(handle, "old", NULL, NULL))
+					!= NULL)
+				oldDriver = value;
+			if ((value = get_driver_parameter(handle, "new", NULL, NULL))
+					!= NULL)
+				newDriver = value;
+			atBoot = get_driver_boolean_parameter(handle, "at_boot", false,
+				true);
+			unload_driver_settings(handle);
+		}
+
+		bool done = false;
+		const char* why = NULL;
+		if (state.using_previous) {
+			why = atBoot ? "undone at boot: the start after the switch did "
+					"not reach the desktop"
+				: "undone at boot: the switch did not finish";
+		} else if (!atBoot) {
+			why = "interrupted (restarted during the switch): previous policy "
+				"restored";
+		} else if (newDriver.empty()) {
+			// a device disabled at the restart: nothing may run it
+			done = !find_binding(location.c_str(), NULL, NULL);
+			if (!done)
+				why = "the device still has a driver: previous policy restored";
+		} else {
+			done = verify(location.c_str(), newDriver.c_str(), 20);
+			if (!done) {
+				Reprobe(newDriver.c_str(), location.c_str());
+				done = verify(location.c_str(), newDriver.c_str(), 10);
+			}
+			if (!done) {
+				why = "the new driver did not take the device at the restart: "
+					"previous policy restored, restart to apply it";
+			}
+		}
+
+		if (!done && havePrevious) {
+			write_file(PolicyPath(), previous);
+			Reload();
+		}
+		unlink(MarkerPath().c_str());
+		AddHistory(location.c_str(), oldDriver.c_str(), newDriver.c_str(),
+			"settle", done ? "ok (at restart)" : why);
+		summary += std::string("switch at ") + location + ": "
+			+ (done ? "ok" : why) + "\n";
+	}
+
+	// in safe mode the bindings do not show what the policy does
+	if (state.default_drivers || state.native_only || !state.policy_valid)
+		return B_OK;
+
+	// entries whose chosen driver is not installed (the kernel ran the
+	// default, reason "chosen missing"): removed, so the page shows the
+	// truth (design 5)
+	Policy policy;
+	if (policy.Load() != B_OK)
+		return B_OK;
+	std::vector<driver_policy_binding> bindings;
+	GetBindings(bindings);
+	bool changed = false;
+	for (const driver_policy_binding& binding : bindings) {
+		if (binding.reason != DRIVER_POLICY_REASON_CHOSEN_MISSING)
+			continue;
+		DeviceEntry* entry = policy.FindDevice(binding.device.location);
+		if (entry == NULL || entry->state != "chosen")
+			continue;
+		std::string missing = entry->driver;
+		policy.RemoveDevice(binding.device.location);
+		changed = true;
+		AddHistory(binding.device.location, missing.c_str(), binding.driver,
+			"fallback", "the chosen driver is not installed: the default "
+				"runs, entry removed");
+		summary += std::string("fallback at ") + binding.device.location
+			+ ": " + missing + " is not installed\n";
+	}
+	if (changed && policy.Save() == B_OK)
+		Reload();
+	return B_OK;
 }
 
 

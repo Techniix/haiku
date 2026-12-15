@@ -35,6 +35,8 @@ usage(FILE* out)
 		"  copy <driver> system|non-packaged|user\n"
 		"                               which copy of a driver runs\n"
 		"  history                      the last changes\n"
+		"  settle                       finish switches at boot (run by the"
+			" system)\n"
 		"A location is a PCI address, e.g. 0000:03:00.0 (see \"drivers"
 			" list\").\n");
 }
@@ -69,7 +71,8 @@ list_bindings()
 				: "does not validate, ignored",
 			state.using_previous ? "; an unfinished switch was undone at boot"
 				: "",
-			state.default_drivers ? "; safe mode: default drivers" : "",
+			state.default_drivers ? "; default drivers (safe mode, or after "
+				"unconfirmed starts)" : "",
 			state.native_only ? "; safe mode: native drivers only" : "");
 	}
 	return 0;
@@ -145,6 +148,12 @@ main(int argc, char** argv)
 		return list_policy();
 	if (strcmp(command, "history") == 0)
 		return show_history();
+	if (strcmp(command, "settle") == 0) {
+		std::string summary;
+		status_t status = Settle(summary);
+		fputs(summary.c_str(), stdout);
+		return status == B_OK ? 0 : 1;
+	}
 	if (strcmp(command, "help") == 0 || strcmp(command, "--help") == 0) {
 		usage(stdout);
 		return 0;

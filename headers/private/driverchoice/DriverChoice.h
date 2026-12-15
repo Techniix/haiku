@@ -125,6 +125,13 @@ status_t		ResetDevice(const char* location, SwitchResult& result);
 status_t		SetCopy(const char* driver, const char* copy,
 					SwitchResult& result);
 
+/*!	driver_policy_settle: once per start (drivers settle, a launch_daemon
+	job). Verifies a switch made "at next restart", makes a switch the
+	kernel undid at boot permanent, and removes entries whose chosen driver
+	is not installed. \a summary gets one line per action.
+*/
+status_t		Settle(std::string& summary);
+
 
 }	// namespace DriverChoice
 

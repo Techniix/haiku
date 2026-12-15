@@ -35,6 +35,7 @@
 
 #include <driver_choice.h>
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,6 +97,7 @@ static const driver_settings* sDefaults = NULL;
 static bool sDefaultsLoaded = false;
 static const char* kDefaultsPath = "/boot/system/data/drivers/defaults";
 
+static uint32 sFailedStarts = 0;
 static binding_record sBindings[kMaxBindings];
 static refusal_record sRefusals[kMaxRefusals];
 static int32 sRefusalCount = 0;
@@ -130,20 +132,46 @@ set_policy_locked(void* handle)
 static void*
 load_boot_policy()
 {
+	// the boot loader's count of starts that did not reach the desktop
+	void* bootInfo = load_driver_settings("driver_policy_boot");
+	if (bootInfo != NULL) {
+		const char* failed = get_driver_parameter(bootInfo, "failed_starts",
+			"0", "0");
+		sFailedStarts = strtoul(failed, NULL, 10);
+		unload_driver_settings(bootInfo);
+		dprintf("driver_policy: boot: %" B_PRIu32 " unconfirmed start(s) "
+			"before this one\n", sFailedStarts);
+	}
+
 	void* marker = load_driver_settings(DRIVER_POLICY_FILE_NAME ".switching");
 	if (marker != NULL) {
 		const char* deadlineText = get_driver_parameter(marker, "deadline",
 			NULL, NULL);
 		unsigned long deadline = deadlineText != NULL
 			? strtoul(deadlineText, NULL, 10) : 0;
+		bool atBoot = get_driver_boolean_parameter(marker, "at_boot", false,
+			true);
 		unsigned long now = real_time_clock();
 		unload_driver_settings(marker);
-		if (deadline == 0 || now > deadline) {
+
+		// A live switch that did not finish: its deadline has passed. A
+		// switch "at next restart": the start after it did not reach the
+		// desktop (the new driver may stop every start), so this one runs
+		// the previous policy (driver_policy_settle makes that permanent).
+		bool undo = atBoot ? sFailedStarts >= 1
+			: deadline == 0 || now > deadline;
+		if (undo) {
 			void* previous = load_driver_settings(
 				DRIVER_POLICY_FILE_NAME ".previous");
-			dprintf("driver_policy: a driver switch did not finish (deadline "
-				"%lu, now %lu): the previous policy applies%s\n", deadline,
-				now, previous == NULL ? " (none: defaults)" : "");
+			if (atBoot) {
+				dprintf("driver_policy: the start after a driver switch did "
+					"not finish: the previous policy applies%s\n",
+					previous == NULL ? " (none: defaults)" : "");
+			} else {
+				dprintf("driver_policy: a driver switch did not finish "
+					"(deadline %lu, now %lu): the previous policy applies%s\n",
+					deadline, now, previous == NULL ? " (none: defaults)" : "");
+			}
 			sUsingPrevious = true;
 			return previous;
 		}
@@ -186,6 +214,13 @@ driver_policy_init(void)
 	MutexLocker locker(sLock);
 	set_policy_locked(load_boot_policy());
 	sDefaultDrivers = get_safemode_boolean(B_SAFEMODE_DEFAULT_DRIVERS, false);
+	if (!sDefaultDrivers && sPolicyPresent && sFailedStarts >= 2) {
+		// design 4.5: two starts in a row did not reach the desktop; the
+		// chosen drivers may be why, so this start runs the defaults
+		sDefaultDrivers = true;
+		dprintf("driver_policy: %" B_PRIu32 " unconfirmed starts: the "
+			"default drivers run this start\n", sFailedStarts);
+	}
 	sNativeOnly = get_safemode_boolean(B_SAFEMODE_NATIVE_DRIVERS_ONLY, false);
 	dprintf("driver_policy: %s%s%s%s\n",
 		!sPolicyPresent ? "no policy file, defaults"
@@ -537,9 +572,15 @@ driver_policy_control(const char* /*subsystem*/, uint32 function,
 				state.using_previous = sUsingPrevious;
 				state.native_only = sNativeOnly;
 				state.default_drivers = sDefaultDrivers;
+				state.failed_starts = sFailedStarts;
 			}
-			if (bufferSize != sizeof(state) || !IS_USER_ADDRESS(buffer)
-				|| user_memcpy(buffer, &state, sizeof(state)) != B_OK)
+			// add-only: callers built before failed_starts pass the older,
+			// smaller struct and get its part
+			if (bufferSize > sizeof(state))
+				bufferSize = sizeof(state);
+			if (bufferSize < offsetof(driver_policy_state_info, failed_starts)
+				|| !IS_USER_ADDRESS(buffer)
+				|| user_memcpy(buffer, &state, bufferSize) != B_OK)
 				return B_BAD_ADDRESS;
 			return B_OK;
 		}
