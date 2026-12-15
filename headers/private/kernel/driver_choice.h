@@ -32,7 +32,8 @@ enum {
 	DRIVER_POLICY_GET_STATE			// (driver_policy_state_info*)
 };
 
-#define DRIVER_POLICY_NAME_LENGTH	32
+#define DRIVER_POLICY_NAME_LENGTH	64
+	// new-style module names reach about 50 characters
 
 /*!	A device a driver runs, as the policy decided it. */
 typedef struct {
@@ -75,6 +76,37 @@ status_t	driver_policy_check_pci(const char* driver, uint8 domain,
 				uint16 subsystemID);
 void		driver_policy_released_pci(const char* driver, uint8 domain,
 				uint8 bus, uint8 device, uint8 function);
+
+/*!	Decision point 2 (device_node::_FindBestDriver()): may the new-style
+	driver \a module run the PCI device? Its declaration is read from the
+	module's image. \a record: it is bound now (log and keep the binding);
+	otherwise only refusals are logged. \a chosenModulePresent: whether a
+	chosen new-style module is among the device's candidates.
+*/
+status_t	driver_policy_check_module(const char* module, uint8 domain,
+				uint8 bus, uint8 device, uint8 function, uint16 vendorID,
+				uint16 deviceID, uint16 subsystemVendorID,
+				uint16 subsystemID, bool hasSubsystem, bool record,
+				bool chosenModulePresent);
+
+/*!	Whether the policy chooses a new-style module for the PCI device (the
+	device manager then looks again with that module absent if no
+	candidate was allowed).
+*/
+bool		driver_policy_pci_chosen_is_module(uint8 domain, uint8 bus,
+				uint8 device, uint8 function, uint16 vendorID,
+				uint16 deviceID, uint16 subsystemVendorID,
+				uint16 subsystemID, bool hasSubsystem);
+
+/*!	Subsystem IDs of a PCI device node (header type 0 only; add-only
+	attributes, set by the PCI bus manager).
+*/
+#define DRIVER_CHOICE_PCI_SUBVENDOR_ATTR	"pci/subsystem vendor"	// uint16
+#define DRIVER_CHOICE_PCI_SUBSYSTEM_ATTR	"pci/subsystem id"		// uint16
+
+// module.cpp
+status_t	module_get_image_symbol(const char* name, const char* symbol,
+				void** _value);
 
 // legacy_drivers.cpp
 const driver_choice_info* legacy_driver_choice_info(const char* name);

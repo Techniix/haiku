@@ -3969,6 +3969,20 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 				"logical_block_size=%d,physical_block_size=%d"
 				% (name, nsid, block_size, block_size),
 		]
+	# Two more NVMe controllers for new-style drivers (driver_choice suite):
+	# the image's policy disables slot 1c and chooses a module that is not
+	# installed for slot 1d, which nvme_disk (the default) then runs. Slot
+	# 1d has a small blank namespace: nvme_disk does not attach without one.
+	policy_ns = os.path.join(results_dir, "nvme_policy.img")
+	with open(policy_ns, "wb") as scratch:
+		scratch.truncate(4 * 1024 * 1024)
+	qemu += [
+		"-device", "nvme,serial=rengapol1c,addr=0x1c",
+		"-device", "nvme,id=nvmepol1d,serial=rengapol1d,addr=0x1d",
+		"-drive", "file=%s,if=none,id=nvmepol,format=raw,snapshot=off"
+			% policy_ns,
+		"-device", "nvme-ns,drive=nvmepol,bus=nvmepol1d,nsid=1",
+	]
 	if os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.W_OK):
 		qemu += ["-enable-kvm", "-cpu", "host"]
 	elif args.cpu:

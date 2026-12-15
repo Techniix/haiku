@@ -44,6 +44,7 @@
 
 #include <FindDirectory.h>
 #include <KernelExport.h>
+#include <module.h>
 #include <driver_settings.h>
 
 #include <boot_device.h>
@@ -209,9 +210,18 @@ defaults_locked()
 }
 
 
+/*!	Whether the chosen driver is installed. A legacy driver: its binary
+	exists. A new-style module (its name has a '/'): the caller's answer in
+	\a cookie (a bool*, NULL: true); the device manager first decides with
+	the chosen module assumed present, and again with it absent when no
+	candidate was allowed (design, "installed" for new-style drivers). No
+	module is loaded here: this runs under sLock.
+*/
 static int
-chosen_installed(const char* chosen, void* /*cookie*/)
+chosen_installed(const char* chosen, void* cookie)
 {
+	if (strchr(chosen, '/') != NULL)
+		return cookie == NULL || *(bool*)cookie ? 1 : 0;
 	return legacy_driver_installed(chosen) ? 1 : 0;
 }
 
@@ -275,10 +285,14 @@ record_binding_locked(const char* driver, const char* kind,
 }
 
 
-status_t
-driver_policy_check_pci(const char* driver, uint8 domain, uint8 bus,
-	uint8 deviceNumber, uint8 function, uint16 vendorID, uint16 deviceID,
-	uint16 subsystemVendorID, uint16 subsystemID)
+/*!	The decision for \a driver (with its declaration \a info, NULL: none) on
+	the PCI device at the given location. Logs and records it.
+*/
+static status_t
+check_pci(const char* driver, const driver_choice_info* info, uint8 domain,
+	uint8 bus, uint8 deviceNumber, uint8 function, uint16 vendorID,
+	uint16 deviceID, uint16 subsystemVendorID, uint16 subsystemID,
+	bool hasSubsystem, bool record, bool chosenModulePresent)
 {
 	if (driver == NULL)
 		return B_OK;
@@ -290,12 +304,11 @@ driver_policy_check_pci(const char* driver, uint8 domain, uint8 bus,
 	device.product = deviceID;
 	device.subvendor = subsystemVendorID;
 	device.subdevice = subsystemID;
-	device.has_subsystem = 1;
+	device.has_subsystem = hasSubsystem ? 1 : 0;
 	device.interface = -1;
 	format_pci_location(device.location, sizeof(device.location), domain,
 		bus, deviceNumber, function);
 
-	const driver_choice_info* info = legacy_driver_choice_info(driver);
 	const char* kind = info != NULL && info->kind != NULL ? info->kind
 		: "native";
 	const char* version = info != NULL && info->driver_version != NULL
@@ -308,7 +321,8 @@ driver_policy_check_pci(const char* driver, uint8 domain, uint8 bus,
 		&device);
 	driver_policy_reason reason;
 	int allowed = driver_policy_allows(sPolicy, driver, alternative, native,
-		&device, chosen_installed, NULL, defaultDriver, sNativeOnly,
+		&device, chosen_installed, &chosenModulePresent, defaultDriver,
+		sNativeOnly,
 		sDefaultDrivers, &reason);
 
 	if (!allowed) {
@@ -319,6 +333,8 @@ driver_policy_check_pci(const char* driver, uint8 domain, uint8 bus,
 		}
 		return B_NOT_ALLOWED;
 	}
+	if (!record)
+		return B_OK;
 
 	record_binding_locked(driver, kind, version, device, reason);
 	dprintf("driver_policy: pci %s [%04x:%04x]: %s (%s %s), %s%s\n",
@@ -326,6 +342,65 @@ driver_policy_check_pci(const char* driver, uint8 domain, uint8 bus,
 		driver_policy_reason_name(reason),
 		sDefaultDrivers ? " (safe mode: default drivers)" : "");
 	return B_OK;
+}
+
+
+status_t
+driver_policy_check_pci(const char* driver, uint8 domain, uint8 bus,
+	uint8 deviceNumber, uint8 function, uint16 vendorID, uint16 deviceID,
+	uint16 subsystemVendorID, uint16 subsystemID)
+{
+	if (driver == NULL)
+		return B_OK;
+	return check_pci(driver, legacy_driver_choice_info(driver), domain, bus,
+		deviceNumber, function, vendorID, deviceID, subsystemVendorID,
+		subsystemID, true, true, true);
+}
+
+
+status_t
+driver_policy_check_module(const char* module, uint8 domain, uint8 bus,
+	uint8 deviceNumber, uint8 function, uint16 vendorID, uint16 deviceID,
+	uint16 subsystemVendorID, uint16 subsystemID, bool hasSubsystem,
+	bool record, bool chosenModulePresent)
+{
+	if (module == NULL)
+		return B_OK;
+	driver_choice_info* info = NULL;
+	if (module_get_image_symbol(module, DRIVER_CHOICE_SYMBOL, (void**)&info)
+			!= B_OK
+		|| info->version < DRIVER_CHOICE_INFO_VERSION)
+		info = NULL;
+	return check_pci(module, info, domain, bus, deviceNumber, function,
+		vendorID, deviceID, subsystemVendorID, subsystemID, hasSubsystem,
+		record, chosenModulePresent);
+}
+
+
+bool
+driver_policy_pci_chosen_is_module(uint8 domain, uint8 bus,
+	uint8 deviceNumber, uint8 function, uint16 vendorID, uint16 deviceID,
+	uint16 subsystemVendorID, uint16 subsystemID, bool hasSubsystem)
+{
+	driver_policy_device device;
+	memset(&device, 0, sizeof(device));
+	device.bus = DRIVER_POLICY_BUS_PCI;
+	device.vendor = vendorID;
+	device.product = deviceID;
+	device.subvendor = subsystemVendorID;
+	device.subdevice = subsystemID;
+	device.has_subsystem = hasSubsystem ? 1 : 0;
+	device.interface = -1;
+	format_pci_location(device.location, sizeof(device.location), domain,
+		bus, deviceNumber, function);
+
+	MutexLocker locker(sLock);
+	if (sPolicy == NULL || sDefaultDrivers)
+		return false;
+	driver_policy_entry entry;
+	driver_policy_lookup(sPolicy, &device, &entry);
+	return entry.state == DRIVER_POLICY_CHOSEN && entry.driver != NULL
+		&& strchr(entry.driver, '/') != NULL;
 }
 
 

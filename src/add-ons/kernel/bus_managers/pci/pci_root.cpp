@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include <AutoDeleterDrivers.h>
+#include <driver_choice.h>
 
 #include "pci_private.h"
 #include "pci.h"
@@ -63,8 +64,19 @@ pci_root_traverse(device_node* node, PCIBus* bus)
 			{B_DEVICE_INTERFACE, B_UINT16_TYPE, {.ui16 = info.class_api}},
 
 			{B_DEVICE_FLAGS, B_UINT32_TYPE, {.ui32 = B_FIND_CHILD_ON_DEMAND}},
+
+			// Renga, driver choice: policy rules may name subsystem IDs
+			// (header type 0 only; cut off below otherwise)
+			{DRIVER_CHOICE_PCI_SUBVENDOR_ATTR, B_UINT16_TYPE,
+				{.ui16 = info.u.h0.subsystem_vendor_id}},
+			{DRIVER_CHOICE_PCI_SUBSYSTEM_ATTR, B_UINT16_TYPE,
+				{.ui16 = info.u.h0.subsystem_id}},
 			{}
 		};
+		if ((info.header_type & PCI_header_type_mask)
+				!= PCI_header_type_generic) {
+			attrs[B_COUNT_OF(attrs) - 3] = attrs[B_COUNT_OF(attrs) - 1];
+		}
 
 		gDeviceManager->register_node(node, PCI_DEVICE_MODULE_NAME, attrs, NULL, NULL);
 

@@ -458,7 +458,7 @@ The page follows the Control Panel's layout and large-font rules and gets the `l
 | Pair | Device | Kinds | Covers |
 | --- | --- | --- | --- |
 | `lkpi_pcitest` (default) and `edu_native` (new test driver, alternative) | `edu` 1234:11e8 | legacy, both reserve | decision point 1, switching a legacy driver, failure modes |
-| `edu_dm` (new test module, new-style, alternative) | `edu` | new-style | decision point 2, replacement at re-probe, the "open, so at next restart" path |
+| `nvme_disk` (new-style, real) on two extra QEMU NVMe controllers at slots 1c and 1d | `nvme` 1b36:0010 | new-style | decision point 2: a disabled device; a chosen module that is not installed (the second look runs the default). Replaced the planned `edu_dm`: `edu`'s class (0xff) is never probed for new-style drivers. Replacement at re-probe and the "open, so at next restart" path move to piece 2 |
 | `rtl81xx` and `rtl8139` (FreeBSD `re` and `rl`) | QEMU `rtl8139` NIC (8139C+) | real network drivers | `net` verification, net_server close and settings carry-over, including a static IP address. Piece 1 first confirms which of the two attaches today; `rl` declines the C+ at probe time, so the pair may need `rl`'s probe to accept it when chosen |
 | two USB test drivers | QEMU `usb-*` device, hot-plugged with `device_add` and `device_del` | USB | decision point 3, hot-plug, interface rules |
 
@@ -484,7 +484,8 @@ The page follows the Control Panel's layout and large-font rules and gets the `l
 - **Copies:** copy choice with a non-packaged `edu_native`, so a non-packaged copy does not win without an
   entry.
 - **Build checks:** two defaults for one ID without a `defaults` line fail the build.
-- **Mechanisms:** one mechanism per device: `edu_dm` and `lkpi_pcitest` never both hold `edu`.
+- **Mechanisms:** one mechanism per device: a legacy reservation and a new-style node never both hold a
+  device (piece 1c; the test pair is still to be found, since `edu` cannot carry a new-style driver).
 - **Kernel recovery:** a driver that panics at attach after an "at next restart" switch; the next boot
   applies `driver_policy.previous`. Two failed boots set "Default drivers".
 - **Parser:** a userland test of the header-only parser (precedence, locations, interfaces, malformed
@@ -519,7 +520,7 @@ New-style and USB drivers need only steps 1 and 3.
    - the generic syscall and the safe-mode options;
    - `driver_choice_info` and the glue changes;
    - the `get_priority()` fix from Renku #985;
-   - the test drivers `edu_native` and `edu_dm`.
+   - the test driver `edu_native`, and `nvme_disk` on two extra NVMe controllers.
 
    Tests: parser, binding, copies and safe mode. A default-profile boot run.
 2. **Switching and recovery:** `libdriverchoice`, the `drivers` command, live and at-restart switching,

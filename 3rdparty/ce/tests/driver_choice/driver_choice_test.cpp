@@ -278,10 +278,62 @@ test_reload()
 }
 
 
+/*!	Decision point 2, new-style drivers (device_node::_FindBestDriver()),
+	with the real nvme_disk on three QEMU NVMe controllers: the harness's
+	(default), one at slot 1c the policy disables, and one at slot 1d whose
+	chosen module is not installed (the default runs after a second look).
+*/
+static void
+test_new_style()
+{
+	static const char* kModule = "drivers/disk/nvme_disk/driver_v1";
+	driver_policy_binding bindings[64];
+	int32 count = get_bindings(bindings, 64);
+
+	const driver_policy_binding* disabled = find_binding(bindings, count,
+		kModule, "0000:00:1c.0", true);
+	report("module_disabled_not_bound", disabled == NULL,
+		"nvme_disk %s 0000:00:1c.0", disabled == NULL ? "does not run"
+			: "runs");
+	report("syslog_module_disabled", syslog_contains(
+			"driver_policy: pci 0000:00:1c.0 [1b36:0010]: "
+			"drivers/disk/nvme_disk/driver_v1 not allowed: device disabled"),
+		"the refusal of the disabled device is logged");
+
+	const driver_policy_binding* missing = find_binding(bindings, count,
+		kModule, "0000:00:1d.0", true);
+	report("module_chosen_missing_default", missing != NULL
+		&& missing->reason == DRIVER_POLICY_REASON_CHOSEN_MISSING,
+		"nvme_disk at 0000:00:1d.0: %s", missing != NULL
+			? driver_policy_reason_name(
+				(driver_policy_reason)missing->reason) : "(not bound)");
+	report("syslog_module_chosen_missing", syslog_contains(
+			"driver_policy: pci 0000:00:1d.0 [1b36:0010]: "
+			"drivers/disk/nvme_disk/driver_v1 (native system), default "
+			"(the chosen driver is not installed)"),
+		"the fallback to the default is logged");
+
+	// the harness's own controller: neither 1c nor 1d
+	int32 others = 0;
+	for (int32 i = 0; i < count; i++) {
+		if (strcmp(bindings[i].driver, kModule) == 0
+			&& strcmp(bindings[i].device.location, "0000:00:1c.0") != 0
+			&& strcmp(bindings[i].device.location, "0000:00:1d.0") != 0
+			&& bindings[i].reason == DRIVER_POLICY_REASON_DEFAULT
+			&& strcmp(bindings[i].kind, "native") == 0)
+			others++;
+	}
+	report("module_default_bound", others == 1,
+		"%" B_PRId32 " other NVMe controller(s) run nvme_disk as default",
+		others);
+}
+
+
 int
 main()
 {
 	test_binding();
+	test_new_style();
 	test_reload();
 	printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");
 	return sFailures == 0 ? 0 : 1;
