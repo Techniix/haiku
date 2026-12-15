@@ -13,7 +13,7 @@ Application driver_policy_test :
 UsePrivateHeaders kernel ;
 Application driver_choice_test :
 	driver_choice_test.cpp
-	: be
+	: be [ TargetLibstdc++ ]
 ;
 
 if $(CE_HARNESS) {

@@ -543,6 +543,23 @@ driver_policy_control(const char* /*subsystem*/, uint32 function,
 				return B_BAD_ADDRESS;
 			return B_OK;
 		}
+		case DRIVER_POLICY_UNBIND:
+		case DRIVER_POLICY_REPROBE:
+		{
+			driver_policy_driver_request request;
+			if (bufferSize != sizeof(request) || !IS_USER_ADDRESS(buffer)
+				|| user_memcpy(&request, buffer, sizeof(request)) != B_OK)
+				return B_BAD_ADDRESS;
+			request.driver[sizeof(request.driver) - 1] = '\0';
+			if (request.driver[0] == '\0')
+				return B_BAD_VALUE;
+			if (strchr(request.driver, '/') != NULL)
+				return B_NOT_SUPPORTED;
+				// new-style modules: with the device manager's re-probe
+			return function == DRIVER_POLICY_UNBIND
+				? legacy_driver_unbind(request.driver)
+				: legacy_driver_reprobe(request.driver);
+		}
 	}
 	return B_BAD_HANDLER;
 }

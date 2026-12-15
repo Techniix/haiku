@@ -29,7 +29,13 @@
 enum {
 	DRIVER_POLICY_GET_BINDINGS = 1,	// (driver_policy_binding_list*)
 	DRIVER_POLICY_RELOAD,			// (NULL): read the policy file again
-	DRIVER_POLICY_GET_STATE			// (driver_policy_state_info*)
+	DRIVER_POLICY_GET_STATE,		// (driver_policy_state_info*)
+	DRIVER_POLICY_UNBIND,			// (driver_policy_driver_request*):
+									// stop a driver (B_BUSY while one of its
+									// devices is open)
+	DRIVER_POLICY_REPROBE			// (driver_policy_driver_request*): load
+									// a driver again, so that it takes the
+									// devices the policy now gives it
 };
 
 #define DRIVER_POLICY_NAME_LENGTH	64
@@ -48,6 +54,13 @@ typedef struct {
 	uint32					count;		// in: entries room; out: total
 	driver_policy_binding*	bindings;
 } driver_policy_binding_list;
+
+/*!	UNBIND and REPROBE (design 4.4, 4.5). Legacy drivers only so far; a
+	new-style module name gives B_NOT_SUPPORTED.
+*/
+typedef struct {
+	char					driver[DRIVER_POLICY_NAME_LENGTH];
+} driver_policy_driver_request;
 
 typedef struct {
 	int32		policy_valid;		// 0: the file did not validate
@@ -117,6 +130,8 @@ status_t	module_get_image_symbol(const char* name, const char* symbol,
 // legacy_drivers.cpp
 const driver_choice_info* legacy_driver_choice_info(const char* name);
 bool		legacy_driver_installed(const char* name);
+status_t	legacy_driver_unbind(const char* name);
+status_t	legacy_driver_reprobe(const char* name);
 
 #ifdef __cplusplus
 }

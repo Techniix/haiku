@@ -34,6 +34,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <string>
+
 #include <FindDirectory.h>
 #include <OS.h>
 
@@ -96,6 +98,21 @@ syslog_contains(const char* text)
 		fclose(file);
 		if (found)
 			return true;
+	}
+	return false;
+}
+
+
+/*!	For lines a step of this test causes: the syslog daemon writes them a
+	moment later.
+*/
+static bool
+syslog_wait(const char* text)
+{
+	for (int i = 0; i < 50; i++) {
+		if (syslog_contains(text))
+			return true;
+		snooze(100000);
 	}
 	return false;
 }
@@ -372,11 +389,134 @@ test_mechanisms()
 		close(fd);
 	report("legacy_refused_new_style_device", status == B_NOT_ALLOWED,
 		"edu_native reserving 00:1d.0 (nvme_disk's): %s", strerror(status));
-	report("syslog_other_mechanism", syslog_contains(
+	report("syslog_other_mechanism", syslog_wait(
 			"driver_policy: pci 0000:00:1d.0 [1b36:0010]: edu_native not "
 			"allowed: a driver of the other kind (legacy or new-style) runs "
 			"it"),
 		"the refusal names the other kind of driver");
+}
+
+
+static status_t
+driver_request(uint32 op, const char* driver)
+{
+	driver_policy_driver_request request;
+	memset(&request, 0, sizeof(request));
+	strlcpy(request.driver, driver, sizeof(request.driver));
+	return _kern_generic_syscall(DRIVER_POLICY_SYSCALLS, op, &request,
+		sizeof(request));
+}
+
+
+static bool
+write_file(const char* path, const char* data, size_t length)
+{
+	int fd = open(path, O_WRONLY | O_TRUNC);
+	if (fd < 0)
+		return false;
+	bool ok = write(fd, data, length) == (ssize_t)length;
+	close(fd);
+	return ok;
+}
+
+
+static bool
+read_device(const char* path, char* text, size_t size)
+{
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return false;
+	ssize_t length = read(fd, text, size - 1);
+	close(fd);
+	text[length > 0 ? length : 0] = '\0';
+	return length > 0;
+}
+
+
+/*!	A live switch with the kernel's steps (design 4.5; the library and the
+	drivers command put them together in piece 2): slot 1e from edu_native
+	to lkpi_pcitest and back. RELOAD a new policy, UNBIND the old driver
+	(refused while its device is open), REPROBE the new one.
+*/
+static void
+test_switching()
+{
+	char path[B_PATH_NAME_LENGTH];
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, path,
+			sizeof(path)) != B_OK) {
+		report("switch_unbind_busy", false, "no settings directory");
+		return;
+	}
+	strlcat(path, "/kernel/drivers/" DRIVER_POLICY_FILE_NAME, sizeof(path));
+	char good[4096];
+	ssize_t goodLength = -1;
+	int fd = open(path, O_RDONLY);
+	if (fd >= 0) {
+		goodLength = read(fd, good, sizeof(good) - 1);
+		close(fd);
+	}
+	if (goodLength <= 0) {
+		report("switch_unbind_busy", false, "cannot read the policy");
+		return;
+	}
+	good[goodLength] = '\0';
+
+	// an open device keeps its driver
+	fd = open("/dev/misc/edu_native/0", O_RDONLY);
+	status_t status = driver_request(DRIVER_POLICY_UNBIND, "edu_native");
+	if (fd >= 0)
+		close(fd);
+	report("switch_unbind_busy", fd >= 0 && status == B_BUSY,
+		"unbind edu_native with its device open: %s", strerror(status));
+
+	// the policy now chooses lkpi_pcitest for slot 1e
+	std::string switched(good);
+	size_t at = switched.find("\tdriver edu_native\n");
+	if (at != std::string::npos)
+		switched.replace(at, strlen("\tdriver edu_native\n"),
+			"\tdriver lkpi_pcitest\n");
+	bool written = at != std::string::npos
+		&& write_file(path, switched.c_str(), switched.size());
+	status_t reloaded = _kern_generic_syscall(DRIVER_POLICY_SYSCALLS,
+		DRIVER_POLICY_RELOAD, NULL, 0);
+	status_t unbound = driver_request(DRIVER_POLICY_UNBIND, "edu_native");
+	struct stat st;
+	bool gone = stat("/dev/misc/edu_native/0", &st) != 0;
+	report("switch_old_unbound", written && reloaded == B_OK
+		&& unbound == B_OK && gone,
+		"policy %s, reload %s, unbind %s, /dev/misc/edu_native/0 %s",
+		written ? "written" : "NOT written", strerror(reloaded),
+		strerror(unbound), gone ? "gone" : "still there");
+	report("syslog_switch_released", syslog_wait(
+			"driver_policy: pci 0000:00:1e.0: edu_native released"),
+		"edu_native released slot 1e");
+
+	status_t reprobed = driver_request(DRIVER_POLICY_REPROBE,
+		"lkpi_pcitest");
+	report("switch_new_attached", syslog_wait(
+			"driver_policy: pci 0000:00:1e.0 [1234:11e8]: lkpi_pcitest "
+			"(linuxkpi 0.1-test), chosen"),
+		"reprobe lkpi_pcitest: %s; it runs slot 1e as chosen",
+		strerror(reprobed));
+
+	// back: the original policy, edu_native again
+	write_file(path, good, goodLength);
+	reloaded = _kern_generic_syscall(DRIVER_POLICY_SYSCALLS,
+		DRIVER_POLICY_RELOAD, NULL, 0);
+	unbound = driver_request(DRIVER_POLICY_UNBIND, "lkpi_pcitest");
+	reprobed = driver_request(DRIVER_POLICY_REPROBE, "edu_native");
+	char text[32] = "";
+	bool back = read_device("/dev/misc/edu_native/0", text, sizeof(text));
+	report("switch_back", reloaded == B_OK && unbound == B_OK
+		&& reprobed == B_OK && back && strcmp(text, "00:1e.0\n") == 0,
+		"reload %s, unbind %s, reprobe %s, edu_native reads \"%.7s\"",
+		strerror(reloaded), strerror(unbound), strerror(reprobed), text);
+
+	status = driver_request(DRIVER_POLICY_UNBIND,
+		"drivers/disk/nvme_disk/driver_v1");
+	report("unbind_new_style_not_yet", status == B_NOT_SUPPORTED,
+		"new-style unbind: %s (comes with the re-probe work)",
+		strerror(status));
 }
 
 
@@ -387,6 +527,7 @@ main()
 	test_new_style();
 	test_copies();
 	test_mechanisms();
+	test_switching();
 	test_reload();
 	printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");
 	return sFailures == 0 ? 0 : 1;

@@ -807,7 +807,14 @@ add_driver(const char* path, image_id image)
 		// (ie. common supersedes system).
 		//dprintf("new driver has priority %ld, old %ld\n", priority, driver->priority);
 		if (priority >= driver->priority) {
-			driver->binary_updated = true;
+			// Renga: only a file that changed is an update. Every directory
+			// rescan comes here; marking the driver updated each time made
+			// the next open of one of its devices reload it.
+			if (image >= 0 || stat.st_dev != driver->device
+				|| stat.st_ino != driver->node
+				|| stat.st_mtim.tv_sec != driver->last_modified.tv_sec
+				|| stat.st_mtim.tv_nsec != driver->last_modified.tv_nsec)
+				driver->binary_updated = true;
 			return B_OK;
 		}
 
@@ -890,6 +897,8 @@ reload_driver(legacy_driver* driver)
 
 		change_driver_watcher(driver->device, driver->node, true);
 	}
+	if (::stat(driver->path, &stat) == 0)
+		driver->last_modified = stat.st_mtim;
 
 	status_t status = load_driver(driver);
 	if (status != B_OK)
@@ -1506,7 +1515,14 @@ LegacyDevice::UninitDevice()
 	if (fDriver != NULL) {
 		if (--fDriver->devices_used == 0 && fDriver->devices.IsEmpty())
 			unload_driver(fDriver);
-		fDriver = NULL;
+		// Renga: keep the driver while the device is published, so that
+		// its next open is counted in devices_used again. Upstream cleared
+		// it at every last close: from then on the device's opens were not
+		// counted, and the driver could be unloaded or reloaded (a binary
+		// update, driver choice's UNBIND) with the device open. Driver
+		// records are never freed.
+		if (fRemovedFromParent)
+			fDriver = NULL;
 	}
 }
 
@@ -1801,4 +1817,51 @@ legacy_driver_installed(const char* name)
 			return true;
 	}
 	return false;
+}
+
+
+/*!	Driver choice, UNBIND: stops the legacy driver \a name, which releases
+	its devices (its uninit hooks unreserve them). Refused with B_BUSY while
+	one of its devices is open. The driver stays known: REPROBE loads it
+	again.
+*/
+status_t
+legacy_driver_unbind(const char* name)
+{
+	RecursiveLocker locker(sLock);
+	legacy_driver* driver = sDriverHash->Lookup(name);
+	if (driver == NULL)
+		return B_ENTRY_NOT_FOUND;
+	if (driver->devices_used != 0)
+		return B_BUSY;
+
+	unpublish_driver(driver);
+	status_t status = unload_driver(driver);
+	dprintf("driver_policy: %s unbound%s\n", name,
+		status == B_NO_INIT ? " (it was not loaded)" : "");
+	return status == B_NO_INIT ? B_OK : status;
+}
+
+
+/*!	Driver choice, REPROBE: loads the legacy driver \a name again, so that
+	its init hooks reserve the devices the policy now allows it. A driver
+	that is loaded is unloaded first (B_BUSY while one of its devices is
+	open): a loaded driver does not reserve again on its own.
+*/
+status_t
+legacy_driver_reprobe(const char* name)
+{
+	RecursiveLocker locker(sLock);
+	legacy_driver* driver = sDriverHash->Lookup(name);
+	if (driver == NULL)
+		return B_ENTRY_NOT_FOUND;
+	if (driver->image >= 0) {
+		if (driver->devices_used != 0)
+			return B_BUSY;
+		unpublish_driver(driver);
+		unload_driver(driver);
+	}
+	status_t status = load_driver(driver);
+	dprintf("driver_policy: %s reprobed: %s\n", name, strerror(status));
+	return status;
 }
