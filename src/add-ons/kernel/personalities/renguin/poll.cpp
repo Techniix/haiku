@@ -39,6 +39,7 @@
 
 #include <poll.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 
 #include <kernel.h>
 #include <syscalls.h>
@@ -243,6 +244,18 @@ do_poll(uint64 fds, uint64 count, bigtime_t deadline, bool haveMask,
 		for (uint64 i = 0; i < count; i++) {
 			linuxFDs[i].revents = linuxFDs[i].fd < 0 ? 0
 				: revents_from_haiku(haikuFDs[i].revents, linuxFDs[i].events);
+			// batch 20 (LTP ppoll01): a regular file or directory has no
+			// poll operation on Linux, and answers DEFAULT_POLLMASK (in
+			// and out, never priority data); Haiku's VFS reports POLLPRI
+			// for it too
+			if ((linuxFDs[i].revents & LX_POLLPRI) != 0) {
+				struct stat st;
+				if (vfs_read_stat(linuxFDs[i].fd, NULL, false, &st, false)
+						== B_OK
+					&& (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) {
+					linuxFDs[i].revents &= ~LX_POLLPRI;
+				}
+			}
 			if (linuxFDs[i].revents != 0)
 				ready++;
 		}

@@ -57,6 +57,7 @@ libc-oom||0|set\nfork\nexec\nerrors\nother\nok
 libc-pgid||0|self\nchild\nerrors\nok
 libc-mqueue||0|open\norder\nnonblock\ntimeout\nnotify\npoll\nerrors\nfork\nok
 libc-calls19||0|getdents\nrestart\nexecveat\nsched\nok
+libc-calls20||0|fallocate\nfsync\nnanosleep\npoll\ndeadline\nprocfd\nmsgctl\nok
 libc-splice||0|to_pipe\nfrom_pipe\nerrors\nvmsplice\ntee\nok
 libc-pidfd||0|open\npoll\nwaitid\nsignal\nsiginfo\ngetfd\nclone\nerrors\nzombie\nclone_exit\nok
 libc-scratch||0|link_race\nstat_race\nchroot_race\nkwrite_race\nwindow\narea\nmemory\nok

@@ -1643,6 +1643,17 @@ renguin_sys_pidfd_send_signal(int fd, int64 signal, uint64 info,
 	team_id team;
 	bool exited;
 	int64 result = pidfd_team(fd, &team, &exited, NULL);
+	if (result == -LX_EBADF) {
+		// batch 20: a /proc/<pid> directory FD names its process too; one
+		// whose process has ended is ESRCH, as on Linux
+		status_t status = renguin_proc_dir_fd_team(fd, &team);
+		if (status == B_BAD_TEAM_ID)
+			return -LX_ESRCH;
+		if (status == B_OK) {
+			exited = false;
+			result = 0;
+		}
+	}
 	if (result != 0)
 		return result;
 	int haikuSignal = 0;

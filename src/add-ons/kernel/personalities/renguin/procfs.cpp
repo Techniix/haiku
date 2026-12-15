@@ -3538,6 +3538,27 @@ renguin_proc_is_dir_fd(int fd)
 }
 
 
+/*!	batch 20 (LTP pidfd_send_signal01): the team of a /proc/<pid> directory
+	descriptor, which Linux's pidfd_send_signal() takes as well as a pidfd
+	(pidfd_to_pid()'s tgid_pidfd_to_pid()). B_BAD_VALUE: \a fd is not one;
+	B_BAD_TEAM_ID: the team has ended.
+*/
+status_t
+renguin_proc_dir_fd_team(int fd, team_id* _team)
+{
+	char procPath[kMaxProcPath];
+	if (!proc_dir_for_fd(fd, procPath, sizeof(procPath)))
+		return B_BAD_VALUE;
+	proc_node node;
+	if (!lookup(procPath, true, &node))
+		return B_BAD_TEAM_ID;
+	if (node.type != PROC_DIR || node.kind != KIND_PID_DIR)
+		return B_BAD_VALUE;
+	*_team = node.pid;
+	return B_OK;
+}
+
+
 bool
 renguin_proc_is_file_fd(int fd)
 {

@@ -993,6 +993,8 @@ status_t	renguin_pidns_thread_created(team_id team, thread_id thread);
 bool		renguin_pidns_children_own();
 int64		renguin_signal_target_check(team_id target, int linuxSignal);
 bool		renguin_is_unwaited_dead_child(team_id id);
+status_t	renguin_proc_dir_fd_team(int fd, team_id* _team);
+	// batch 20: the team of a /proc/<pid> directory FD (procfs.cpp)
 	// batch 20: a zombie child of the caller (kill() answers 0 for it)
 	// R4 review: 0 send, 1 drop quietly (pid 1), or a negative errno
 	// (a confined team signalling a native one: EPERM)

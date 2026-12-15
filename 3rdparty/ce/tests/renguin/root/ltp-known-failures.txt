@@ -2,7 +2,7 @@
 # run 20261214-040155 (renga-raw, QEMU): 206 of 379 passed, 72 failed, 101
 # skipped (TCONF). Batch 20 piece 1 (run 20261214-093436): 213 passed, 65
 # failed (connect01 among them), 101 skipped; eight lines removed.
-# renguin_ltp.subset requires at least 235 passes. (connect01, which passed
+# renguin_ltp.subset requires at least 243 passes. (connect01, which passed
 # and failed from run to run, passes since piece 5.)
 #
 # Checked against Linux (batch 20): each listed test, the same static
@@ -19,6 +19,13 @@
 #    multicast group joined on a TCP socket; Linux allows that, Haiku's
 #    IPv4 refuses it (EOPNOTSUPP). MCAST_JOIN_GROUP itself works on UDP
 #    since piece 6 (renguin.libc-mcast).
+#  [Haiku: 1023-byte paths]  chdir02 changes to paths of 1024 to 1026
+#    slashes; Haiku's paths are limited to B_PATH_NAME_LENGTH (1024 with
+#    the NUL), so these are ENAMETOOLONG. Not changed: the limit is
+#    Haiku's VFS-wide.
+#  [Haiku: no msg_cbytes]  msgsnd01 reads msg_cbytes (bytes in the queue),
+#    which Haiku's struct msqid_ds does not have; adding it changes a
+#    public structure's layout (add-only ABI), so Renguin reports 0.
 # Removed after the check: execve01_child, a helper of execve01, not a test
 # (also taken out of ltp.list), and execveat01/02, which pass since batch 20
 # piece 2: the harness starts tests in the LTP directory, where LTP finds
@@ -36,12 +43,15 @@
 # passed, 46 failed, 101 skipped. Piece 9 (run 20261214-175005): brk01 and
 # brk02 pass; 233 passed, 44 failed, 101 skipped. Piece 10 (run
 # 20261214-184157): getitimer01 and setitimer01 pass (Haiku's team CPU time
-# timers); 235 passed, 42 failed (the lines below), 101 skipped. Each line: the test, then
+# timers); 235 passed, 42 failed, 101 skipped. Piece 11 (run 20261214-194824):
+# eight errno and field fixes (fallocate02, fdatasync02, clock_nanosleep01,
+# ppoll01, sched_setattr02, pidfd_send_signal01/02, msgctl01: Haiku's
+# message queues lost their mode and owner); 243 passed, 34 failed (the
+# lines below), 101 skipped. Each line: the test, then
 # LTP's reason (the first TFAIL or TBROK line), as renguin_ltp_test prints
 # them. A fix that makes one pass removes its line and raises the floor.
 [Haiku: no multicast on TCP] accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x279f78, 136) failed: EOPNOTSUPP (95)
-chdir/chdir02 exit 1: chdir02.c:23: TFAIL: chdir('/' * 1024) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1025) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1026) faile
-clock_nanosleep/clock_nanosleep01 exit 1: clock_nanosleep01.c:212: TFAIL: returned -1, expected -1, expected errno: EOPNOTSUPP (95): EINVAL (22) | clock_nanosleep01.c:212: TFAIL: returned -1, expected
+[Haiku: 1023-byte paths] chdir/chdir02 exit 1: chdir02.c:23: TFAIL: chdir('/' * 1024) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1025) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1026) faile
 clone/clone02 exit 1: clone02     1  TFAIL  :  clone02.c:140: clone() failed: TEST_ERRNO=ENOSYS(38): Function not implemented
 [Linux: TCONF, not conclusive] clone3/clone301 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
 close_range/close_range02 exit 2: close_range02.c:84: TBROK: clone failed: ENOSYS (38)
@@ -49,8 +59,6 @@ connect/connect02 exit 2: tst_taint.c:43: TBROK: Failed to open FILE '/proc/sys/
 [Linux: needs root, not conclusive] copy_file_range/copy_file_range01 exit 6: tst_device.c:450: TBROK: Failed to acquire device
 eventfd/eventfd01 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
 eventfd/eventfd02 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
-fallocate/fallocate02 exit 1: fallocate02.c:80: TFAIL: fallocate(4, 0, 1024) succeeded
-fdatasync/fdatasync02 exit 1: fdatasync02    2  TFAIL  :  fdatasync02.c:135: Unexpected results for file descriptor to a special file ; returned 0 (expected -1), errno 0 (expected 22)
 [Linux: TCONF, not conclusive] fsetxattr/fsetxattr02 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
 fstat/fstat02 exit 1: fstat02.c:33: TFAIL: stat_buf.st_nlink (1) != NLINK (2)
 fstat/fstat02_64 exit 1: fstat02.c:33: TFAIL: stat_buf.st_nlink (1) != NLINK (2)
@@ -63,11 +71,7 @@ mincore/mincore01 exit 6: mincore01    1  TBROK  :  ../../../../include/old/tso_
 mprotect/mprotect01 exit 2: mprotect01    3  TBROK  :  mprotect01.c:150: mmap failed | mprotect01    4  TBROK  :  mprotect01.c:150: Remaining cases broken
 mq_notify/mq_notify01 exit 1: mq_notify01.c:142: TFAIL: mq_notify failed unexpectedly, expected SUCCESS: EINVAL (22)
 mremap/mremap01 exit 1: mremap01.c:98: TFAIL: mremap failed: ENOMEM (12)
-msgctl/msgctl01 exit 1: msgctl01.c:115: TFAIL: msg_perm.mode = 00, expected 1b0
-msgsnd/msgsnd01 exit 1: msgsnd01.c:46: TFAIL: queue bytes or number of queues mismatched
-pidfd_send_signal/pidfd_send_signal01 exit 1: pidfd_send_signal01.c:59: TFAIL: pidfd_send_signal() failed: EBADF (9)
-pidfd_send_signal/pidfd_send_signal02 exit 1: pidfd_send_signal02.c:55: TFAIL: pidfd_send_signal() did not fail with EINVAL but: EBADF (9) | pidfd_send_signal02.c:55: TFAIL: pidfd_send_signal() did no
-ppoll/ppoll01 exit 1: ppoll01.c:279: TFAIL: revents=0x0007, expected=0x0005 | ppoll01.c:279: TFAIL: revents=0x0007, expected=0x0005
+[Haiku: no msg_cbytes] msgsnd/msgsnd01 exit 1: msgsnd01.c:46: TFAIL: queue bytes or number of queues mismatched
 readlinkat/readlinkat01 exit 2: readlinkat01.c:72: TBROK: open(readlink_symlink,2228224,0000) failed: ELOOP (40)
 [Linux too: musl] readlinkat/readlinkat02 exit 1: readlinkat02.c:54: TFAIL: readlinkat(4, symlink_file, NULL, 0) succeeded
 renameat2/renameat201 exit 1: renameat201    1  TFAIL  :  renameat201.c:159: renameat2() got unexpected return value: expected: 17 - EEXIST: TEST_ERRNO=EINVAL(22): Invalid argument | renameat201    2
@@ -75,7 +79,6 @@ renameat2/renameat202 exit 1: renameat202    1  TFAIL  :  renameat202.c:128: ren
 [Linux too: musl] rt_sigaction/rt_sigaction01 signal 11: no TFAIL or TBROK line
 [Linux too: musl] rt_sigprocmask/rt_sigprocmask01 signal 11: no TFAIL or TBROK line
 [Linux too: musl] rt_sigsuspend/rt_sigsuspend01 exit 2: tst_test.c:1973: TBROK: Test killed by SIGSEGV!
-sched_setattr/sched_setattr02 exit 1: sched_setattr02.c:126: TFAIL: sched_setattr() with runtime exceeding deadline expected EINVAL: EPERM (1)
 semctl/semctl01 exit 3: semctl01.c:122: TFAIL: number of sleeping processes is not correct | semctl01.c:146: TBROK: Failed to open FILE '/proc/1058/stat' for reading: ENOENT (2)
 shmctl/shmctl01 exit 2: shmctl01.c:233: TBROK: shmctl(1, 14, 0x7fc204dc69e0) failed: EINVAL (22)
 shmget/shmget03 exit 2: shmget03.c:37: TBROK: fopen(/proc/sysvipc/shm,r) failed: ENOENT (2)

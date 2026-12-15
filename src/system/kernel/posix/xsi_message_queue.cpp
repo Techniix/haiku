@@ -95,10 +95,14 @@ public:
 		fWaitingToReceive.Init(this, "XsiMessageQueue");
 		fWaitingToSend.Init(this, "XsiMessageQueue");
 
+		// Initialize all fields to zero, then the key and permissions.
+		// Renga (batch 20, LTP msgctl01): the memset() came after these
+		// and cleared them: every queue had mode 0 and uid, gid, cuid and
+		// cgid 0 (root's), so IPC_STAT reported them and the permission
+		// checks used them.
+		memset((void *)&fMessageQueue, 0, sizeof(struct msqid_ds));
 		SetIpcKey((key_t)-1);
 		SetPermissions(flags);
-		// Initialize all fields to zero
-		memset((void *)&fMessageQueue, 0, sizeof(struct msqid_ds));
 		fMessageQueue.msg_ctime = (time_t)real_time_clock();
 		fMessageQueue.msg_qbytes = MAX_BYTES_PER_QUEUE;
 	}

@@ -385,7 +385,10 @@ interrupted_sleep(uint64 remain, bigtime_t until)
 	if (remain != 0) {
 		bigtime_t left = until - system_time();
 		linux_timespec ts = to_timespec(left > 0 ? left : 0);
-		renguin_copy_out(remain, &ts, sizeof(ts));
+		// batch 20 (LTP clock_nanosleep01): Linux's nanosleep_copyout()
+		// answers EFAULT when the remaining time cannot be written
+		if (renguin_copy_out(remain, &ts, sizeof(ts)) != B_OK)
+			return -LX_EFAULT;
 	}
 	return -LX_EINTR;
 }
@@ -433,6 +436,10 @@ renguin_sys_clock_nanosleep(uint64 clockId, uint64 flags, uint64 request,
 		case LX_CLOCK_BOOTTIME:
 			until = absolute ? micros : system_time() + micros;
 			break;
+		case LX_CLOCK_THREAD_CPUTIME_ID:
+			// batch 20 (LTP clock_nanosleep01): Linux cannot sleep on the
+			// calling thread's own CPU clock (posix_cpu_nsleep(): ENOTSUP)
+			return -LX_EOPNOTSUPP;
 		default:
 			return -LX_EINVAL;
 	}

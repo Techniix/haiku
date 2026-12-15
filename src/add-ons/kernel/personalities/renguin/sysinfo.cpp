@@ -775,7 +775,25 @@ renguin_sys_sched_setattr(int64 pid, uint64 userAttr, uint64 flags)
 					return -LX_EINVAL;
 				return -LX_EPERM;
 			case LX_SCHED_DEADLINE:
+			{
+				// batch 20 (LTP sched_setattr02): the parameters are
+				// checked before the permission (__checkparam_dl(), in
+				// __sched_setscheduler() ahead of the capability check):
+				// a deadline, a runtime of at least 1024 ns and not above
+				// the deadline, a deadline not above a given period, the
+				// top bit clear
+				const uint64 kTopBit = (uint64)1 << 63;
+				uint64 period = attr.sched_period != 0
+					? attr.sched_period : attr.sched_deadline;
+				if (attr.sched_deadline == 0 || attr.sched_runtime < 1024
+					|| ((attr.sched_deadline | attr.sched_period) & kTopBit)
+						!= 0
+					|| attr.sched_runtime > attr.sched_deadline
+					|| attr.sched_deadline > period) {
+					return -LX_EINVAL;
+				}
 				return -LX_EPERM;
+			}
 			default:
 				return -LX_EINVAL;
 		}

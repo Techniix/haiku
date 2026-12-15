@@ -223,6 +223,9 @@ programs += [ RenguinLinuxProgram libc-mqueue : libc-mqueue.c
 # and sched_setattr
 programs += [ RenguinLinuxProgram libc-calls19 : libc-calls19.c
 	: libc : -static ] ;
+# batch 20, LTP follow-up piece 11: errno answers and IPC fields.
+programs += [ RenguinLinuxProgram libc-calls20 : libc-calls20.c
+	: libc : -static ] ;
 # batch 19 (R19 PR 4): splice, tee and vmsplice
 programs += [ RenguinLinuxProgram libc-splice : libc-splice.c
 	: libc : -static ] ;

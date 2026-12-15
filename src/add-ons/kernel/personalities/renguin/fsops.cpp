@@ -1224,6 +1224,13 @@ renguin_sys_fallocate(int fd, uint64 mode, int64 offset, int64 length)
 		return -LX_EINVAL;
 	if (mode != 0 && mode != LX_FALLOC_FL_KEEP_SIZE)
 		return -LX_EOPNOTSUPP;		// PUNCH_HOLE, ZERO_RANGE, ...
+	// batch 20 (LTP fallocate02): a descriptor not open for writing is
+	// EBADF (vfs_fallocate()'s FMODE_WRITE check); KEEP_SIZE answered 0
+	int openMode = _user_fcntl(fd, F_GETFL, 0);
+	if (openMode < 0)
+		return renguin_encode(openMode);
+	if ((openMode & O_ACCMODE) == O_RDONLY)
+		return -LX_EBADF;
 
 	struct stat st;
 	status_t status = vfs_read_stat(fd, NULL, false, &st, false);

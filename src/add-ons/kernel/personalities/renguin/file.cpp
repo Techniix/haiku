@@ -1261,7 +1261,22 @@ renguin_sys_renameat(int olddirfd, uint64 oldpath, int newdirfd,
 int64
 renguin_sys_fsync(int fd)
 {
-	return renguin_encode(_user_fsync(fd, false));
+	// batch 20 (LTP fdatasync02): Linux's vfs_fsync_range() answers EINVAL
+	// for a file without an fsync operation: character devices, pipes and
+	// sockets. Haiku synced nothing there and answered 0. Its errors come
+	// first, as Linux's fdget() does: an O_PATH descriptor is EBADF
+	// (libc-mountns2 "opath").
+	// A socket has no fsync operation in Haiku (B_FILE_ERROR): EINVAL too.
+	status_t status = _user_fsync(fd, false);
+	struct stat st;
+	bool special = vfs_read_stat(fd, NULL, false, &st, false) == B_OK
+		&& (S_ISCHR(st.st_mode) || S_ISFIFO(st.st_mode)
+			|| S_ISSOCK(st.st_mode));
+	if (status == B_FILE_ERROR && special && S_ISSOCK(st.st_mode))
+		return -LX_EINVAL;
+	if (status != B_OK)
+		return renguin_encode(status);
+	return special ? -LX_EINVAL : 0;
 }
 
 
