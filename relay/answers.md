@@ -202,3 +202,22 @@ Maintainer's pick from the M-15 shortlist: **Kasen** (the 36-verse renga form). 
 
 ## M-16 (2026-12-15 20:35 UTC): Quasar moves to a local session for the batch 20 GPU item
 When the batch 20 GPU work for Linux programs (DRM render node plus Vulkan through Quasar, F-35/F-47) is about to start, post a status line on the relay saying "Quasar local session needed", with the Quasar branch and any Renga requests it will depend on. The maintainer will then start a second local tmux session for Quasar (own clone, keep-alive, and a watcher that wakes it when docs/partners/QUASAR.md or docs/design/gpu-stack.md change on ce/main). Until then Quasar stays in its cloud session. During the GPU item, read Quasar's docs/RENGA-REQUESTS.md after every merged piece, not only at batch start, and treat a request that blocks the GPU item as top priority. Later option, not scheduled: automated tests on the real RTX 5070 (Linux host with GPU passthrough, or a session on bare-metal Renga).
+
+## M-17 (2026-12-15 20:45 UTC): draft a batch 21-24 plan; roadmap gaps to schedule
+Maintainer request. Under M-14 (no approval step): write the plan into the roadmap's batch plan section and post a short summary on the relay status (the maintainer sees it through the cloud session and may reorder). Nothing in batches 19-20 is delayed by this.
+
+1. Suggested order (the architect may adjust with reasons, recorded in the decisions log):
+   - Batch 21, desktop: Kasen phase 1 (M-15, A-18: snapping/tiling, title bars, overview, find window, profiles; imports from MIT/BSD desktops), the triple-reviewed Control Panel audit with the Legacy settings area, and F-38 multi-monitor and HiDPI (the Control Panel's scaling depends on it). F-61 responsiveness suite as the gate for every desktop PR.
+   - Batch 22, drivers and connectivity: F-26 LinuxKPI redesign (shared module, driver database), FreeBSD imports iwlwifi, rtw88, rtw89 (M-12), mwx(4) from RenkuOS as a driver-choice alternative for MT7921/7922 (M-9, M-13), the Wi-Fi data-path asymmetry (19 vs 110 Mb/s) and the MT7922 hardware checklist, F-36 USB, and a Bluetooth plan (see 2).
+   - Batch 23, Renguin completion: audio (pipewire-pulse compatible server on the Media Kit), D-Bus session bus and portals (F-43 phase D), the Renguin Manager, the remaining COVERAGE.md calls, F-52.
+   - Batch 24, platform: F-37 power management and suspend/resume (Quasar R-9 suspend part), F-30 NTP, F-48, F-50 game mode, and the F-67 Test Station plus a real-hardware test campaign (see 2).
+   - After: F-33 compositor (after the batch 20 GPU stack), F-40 themes, F-55 colour emoji, F-62 BFS search, F-64 automation, F-65 widgets, F-54 printing, F-53 Secure Boot, F-56 profiling, F-44 bundled apps, F-46 BeOS/32-bit compatibility, F-68 release readiness.
+
+2. Gaps found in the roadmap (add entries, then schedule):
+   - Accessibility has no feature entry (capability table says "Nothing"): screen reader, magnifier, high contrast, sticky/slow keys, larger pointer, on-screen keyboard, all in the Control Panel. Propose a new F-number; the native parts fit batch 21 with the Control Panel audit.
+   - Bluetooth has no feature entry (capability table: no RFCOMM, HID host, A2DP or BLE): a plan covering the native stack versus LinuxKPI btusb/btmtk (the MT7922 is a Wi-Fi + Bluetooth combo), Bluetooth pads (F-42) and audio (F-31).
+   - Disk encryption: none on the roadmap (installer option, unlock at boot, encrypted home); add an entry, schedule after F-23/F-24.
+   - System updates for Renga itself: how an installed Renga moves to the next image or package set (update channel, restore point before update, rollback); add an entry or state where F-45/Depot covers it.
+   - Real-hardware coverage: every feature is QEMU Tested only. Add a hardware test campaign to F-67 with a checklist per batch image for the maintainer's PC (MT7922, RTX 5070, USB pads, 8BitDo keyboard receiver, mouse polling rates, dual boot with Windows), run when he tests an image.
+   - Translations of new Renga strings (F-17 remaining): schedule a catalog pass.
+   - Stale statuses to correct: F-49 futex (done by R16, still "Designed"), F-25 (retired name, M-15), F-60 (now covered partly by the Control Panel audit), F-52 (check against batches 17-19).
