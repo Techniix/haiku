@@ -221,3 +221,10 @@ Maintainer request. Under M-14 (no approval step): write the plan into the roadm
    - Real-hardware coverage: every feature is QEMU Tested only. Add a hardware test campaign to F-67 with a checklist per batch image for the maintainer's PC (MT7922, RTX 5070, USB pads, 8BitDo keyboard receiver, mouse polling rates, dual boot with Windows), run when he tests an image.
    - Translations of new Renga strings (F-17 remaining): schedule a catalog pass.
    - Stale statuses to correct: F-49 futex (done by R16, still "Designed"), F-25 (retired name, M-15), F-60 (now covered partly by the Control Panel audit), F-52 (check against batches 17-19).
+
+## M-18 (2026-12-15 20:55 UTC): amendments to M-17
+1. Accessibility: not now. Record it in the roadmap as a known gap, not scheduled (maintainer, 2026-12-15).
+2. Bluetooth: through LinuxKPI (btusb plus the vendor parts, btmtk first for the maintainer's MT7922 combo card; btintel, btrtl, btbcm next), in batch 22 with the Wi-Fi work, under driver choice (M-13) next to Haiku's native stack. Uses: HID (mice, keyboards, gamepads per F-42), audio (A2DP/HFP into the Media Kit, F-31), a Control Panel Bluetooth page. FreeBSD's LinuxKPI status decides what can be imported; compare first.
+3. Disk encryption: not now. Record it as a known gap, not scheduled.
+4. System updates: work already exists (A-7: updates by installing a new image; restore points, boot counting and automatic recovery from batch 5; Renga Depot "Update all"). The batch 24 item starts with an audit of all of it end to end (fresh install, update to the next image, keeping settings and installed packages, restore point before the update, rollback from the boot menu, failed update recovery), triple reviewed (correctness and data safety; ease of use; failure and recovery paths), then fixes the gaps with tests. Record the findings in a design doc.
+5. Graphical boot menu (F-22 remaining: the graphical, animated menu with icons; remember-last, boot next device, GPT on BIOS): not finished, only the text menu with other systems is done. Schedule it in batch 24 with the platform items.
