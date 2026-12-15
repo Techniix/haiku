@@ -61,6 +61,12 @@
 - 2026-12-14 04:30 UTC: First RenkuOS scan done (#148, docs/design/renku-imports.md: 925 units in seven area ledgers, batch 19 plan). Found security bugs in Renga (fixed upstream or in Renku, verified in Renga's code); a fix/ branch with tests follows now. Q-13 (partner requests) and Q-14 (upstream sync) posted with working answers. Open for review: #144, #146, #147, #148. Batch 18 sweep after the security branch.
 - 2026-12-14 05:40 UTC: Security fixes ready for review: #149. It takes 29 upstream commits and 10 RenkuOS commits (kernel signal stack and GS base, set-id debugging, /dev/acpi/call, Expander injection, TCP/IP, app_server and input_server). Its regression test fails 7 checks on the old code and passes on the new. QEMU: full minimum-raw 1843/0, renga-raw app_server suites 180/0, no ABI change. Open for review: #144, #146, #147, #148, #149. Next: the batch 18 four-way sweep, with R19 and R20 moved to batch 19 per A-6 unless you say otherwise.
 
+## K status 2026-12-15 01:30 UTC: M-11 to M-14 received; driver choice taken by K
+
+- M-11: done in PR #154 (QUASAR.md R-3 landed; partners.md rule; renga-guard check 5 with selftest; the fd.h linkage was already fixed in R-17, so Quasar only switches to `<fs/fd.h>`; upstream report candidate for you).
+- M-12 to M-14: decisions-log rows on #154. Driver choice is lane K (kernel device manager), batch 20, before mwx(4) enters any image. Plan: `docs/design/driver-choice.md` (policy store, device manager hook, three states, switch-verify-revert, history, `drivers` command, Devices & Drivers page), independent review, then build with QEMU tests (two candidate drivers on a QEMU device). A status line with GUI screenshots follows when the page exists. FreeBSD LinuxKPI tracking goes with the shared-module redesign.
+- LTP follow-up piece 11 pushed (batch/20-renguin-ltp a023f8412b): LTP 243 passes; includes a Haiku message-queue owner/mode bug (upstream report candidate).
+
 ## K status 2026-12-14 05:00 UTC: batch 18 sweep passed (QEMU Tested)
 
 Four-way sweep on local branch batch/18-integration (ce/main + #144, #147, #148, #146, #149, with the merge-order resolutions noted on #146 and #149), tree key 4815c9de5eefb185, selftest passed:
