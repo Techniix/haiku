@@ -17,6 +17,8 @@
 	                                   back to green
 	  driver_choice_ui.screenshots     the page and the "Change driver"
 	                                   sheet are saved by the harness
+	  driver_choice_ui.ifconfig_driver ifconfig names fbsd_wlantest's
+	                                   driver line (design section 6)
 
 	The test drives the page through the window's test messages
 	(DriversPage.h), which run the same code as the buttons.
@@ -30,10 +32,14 @@
 #include <String.h>
 
 #include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+#include <string>
 
 
 #define SUITE "driver_choice_ui"
@@ -141,11 +147,68 @@ action(BMessenger& app, const char* what, const char* driver, BString* text)
 }
 
 
+static int
+run_command(const char* command, std::string* output = NULL)
+{
+	FILE* pipe = popen(command, "r");
+	if (pipe == NULL)
+		return -1;
+	char buffer[512];
+	while (fgets(buffer, sizeof(buffer), pipe) != NULL) {
+		if (output != NULL)
+			*output += buffer;
+	}
+	int status = pclose(pipe);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+
+/*!	ifconfig's "Driver:" line, with the harness's fbsd_wlantest (slot 07.0),
+	which attaches once wlan_reload_test (an earlier phase) enabled it. If
+	it is not a configured interface now it is added for the check and
+	deleted again.
+*/
+static void
+test_ifconfig()
+{
+	static const char* kInterface = "/dev/net/fbsd_wlantest/0";
+	struct stat st;
+	if (stat(kInterface, &st) != 0) {
+		report("ifconfig_driver", false, "no %s (wlan_reload_test enables "
+			"it; was it selected?)", kInterface);
+		return;
+	}
+	std::string output;
+	int status = run_command("ifconfig /dev/net/fbsd_wlantest/0 2>&1",
+		&output);
+	bool added = false;
+	if (status != 0 || output.find("Interface not found") != std::string::npos) {
+		added = run_command("ifconfig /dev/net/fbsd_wlantest/0 up 2>&1") == 0;
+		output = "";
+		status = run_command("ifconfig /dev/net/fbsd_wlantest/0 2>&1",
+			&output);
+	}
+	if (added)
+		run_command("ifconfig --delete /dev/net/fbsd_wlantest/0 2>&1");
+
+	const char* want = "\tDriver: fbsd_wlantest (native system), default, "
+		"PCI 0000:00:07.0\n";
+	size_t line = output.find("\tDriver:");
+	std::string got = line == std::string::npos ? std::string("(none)")
+		: output.substr(line + 1, output.find('\n', line) - line - 1);
+	report("ifconfig_driver", status == 0
+			&& output.find(want) != std::string::npos,
+		"list exit %d%s; %s", status, added ? " (added for the check)" : "",
+		got.c_str());
+}
+
+
 int
 main()
 {
 	BApplication app("application/x-vnd.Renga-driver-choice-ui-test");
 	printf("CE-SUITE %s START\n", SUITE);
+	test_ifconfig();
 	if (access(kApp, X_OK) != 0) {
 		printf("CE-INFO no %s on this image, nothing to test\n", kApp);
 		printf("CE-SUITE %s DONE failures=0\n", SUITE);

@@ -1483,6 +1483,22 @@ add_safe_mode_menu()
 	item->SetHelpText("Prevents all user installed add-ons from being loaded. "
 		"Only the add-ons in the system directory will be used.");
 
+	// Renga, driver choice (docs/design/driver-choice.md 5): the kernel's
+	// driver_policy reads these options
+	safeMenu->AddItem(item = new(nothrow) MenuItem("Default drivers"));
+	item->SetData(B_SAFEMODE_DEFAULT_DRIVERS);
+	item->SetType(MENU_ITEM_MARKABLE);
+	item->SetShortcut('d');
+	item->SetHelpText("Ignores the drivers chosen in Devices and drivers: "
+		"every device gets its default driver for this start. Shortcut: d.");
+
+	safeMenu->AddItem(item = new(nothrow) MenuItem("Native drivers only"));
+	item->SetData(B_SAFEMODE_NATIVE_DRIVERS_ONLY);
+	item->SetType(MENU_ITEM_MARKABLE);
+	item->SetShortcut('n');
+	item->SetHelpText("Runs no Linux (LinuxKPI) or ported driver for this "
+		"start; devices without a native driver have none. Shortcut: n.");
+
 	safeMenu->AddItem(item = new(nothrow) MenuItem("Disable IDE DMA"));
 	item->SetData(B_SAFEMODE_DISABLE_IDE_DMA);
 	item->SetType(MENU_ITEM_MARKABLE);
@@ -1702,6 +1718,8 @@ apply_safe_mode_options(Menu* menu)
 			continue;
 		}
 
+		dprintf("boot menu: safe mode option %s\n",
+			(const char*)item->Data());
 		char buffer[256];
 		if (snprintf(buffer, sizeof(buffer), "%s true\n",
 				(const char*)item->Data()) >= (int)sizeof(buffer)
@@ -1957,6 +1975,22 @@ add_recovery_items(Menu* menu, BootVolume& volume, Menu* safeModeMenu)
 		// a line of text, skipped by the cursor
 	menu->AddItem(item);
 
+	// Renga, driver choice (docs/design/driver-choice.md 4.5): after two
+	// unconfirmed starts the kernel runs the default drivers instead of
+	// the ones chosen in Devices and drivers, if there are any
+	int policy = open_from(volume.RootDirectory(),
+		"home/config/settings/kernel/drivers/driver_policy", O_RDONLY);
+	if (policy >= 0) {
+		close(policy);
+		item = new(std::nothrow) MenuItem("The drivers chosen in Devices and "
+			"drivers are not used for this start.");
+		if (item != NULL) {
+			item->SetEnabled(false);
+			menu->AddItem(item);
+			dprintf("boot menu: recovery: chosen drivers not used\n");
+		}
+	}
+
 	PackageVolumeState* lastGood = loader_state_last_good(volume);
 	if (lastGood != NULL) {
 		snprintf(text, sizeof(text), "Start the last working system (%s)",
@@ -2030,6 +2064,7 @@ user_menu(BootVolume& _bootVolume, PathBlocklist& _pathBlocklist,
 	// Add safe mode
 	menu->AddItem(item = new(std::nothrow) MenuItem("Select safe mode options",
 		safeModeMenu));
+	item->SetShortcut('s');
 
 	// add debug menu
 	menu->AddItem(item = new(std::nothrow) MenuItem("Select debug options",

@@ -426,8 +426,9 @@ policy file, the last 50 history lines and `drivers list`.
     debugger) are not crashes. Not yet: the notification and "Try again" (piece 3).
 - **An interrupted switch:** restored at boot from the marker (section 4.5).
 - **Safe mode:** "Default drivers" (ignore the policy file) and "Native drivers only" (allow only
-  `kind native`). Each is a `/safemode/` option read by `driver_policy`. The boot menu places them as
-  `docs/design/graphical-boot-menu.md` plans.
+  `kind native`). Each is a `/safemode/` option read by `driver_policy`. Both are in the boot menu's
+  safe mode options (shortcut `s`, then `d` or `n`). After two failed starts the recovery menu says
+  when the chosen drivers are not used.
 - **Firmware:** firmware belongs to its driver's package, and the manifest names its directory.
   `drivers show` reports missing firmware.
 
@@ -457,7 +458,8 @@ The existing `DriversPage` keeps its place and list. Changes:
   - location rules for identical devices;
   - "Reset all drivers".
 - **Elsewhere:**
-  - Network preferences shows "Driver: mt7921e (LinuxKPI 0.5)" with a link to the page.
+  - Network preferences shows "Driver: mt7921e (LinuxKPI 0.5)" with a link to the page. `ifconfig`
+    prints the same line per interface ("Driver: <driver> (<kind> <version>), <why>, PCI <location>").
   - LinuxKPI Manager links its devices to the page.
 
 The page follows the Control Panel's layout and large-font rules and gets the `largefont` gate.

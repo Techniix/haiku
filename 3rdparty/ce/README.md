@@ -99,6 +99,15 @@ check wants the configured start, one line per second and the timeout, after
 about the configured time. Every other run checks that no boot menu appears.
 Works with either firmware.
 
+`--boot-menu-script driver_safe_mode` (with `--boot-menu-timeout`) presses
+keys at the menu instead: `s` (safe mode options), `d` ("Default drivers"),
+Escape, `b`. `boot.menu` then wants the loader's "boot menu: safe mode option
+driver_default_drivers" line, and `driver_choice_test` runs only its
+`safe_mode_*` checks:
+
+    3rdparty/ce/harness/ce-test.py --only driver_choice_test --profile renga-raw \
+        --boot-menu-timeout 3 --boot-menu-script driver_safe_mode
+
 Every run attaches two absolute pointing devices next to QEMU's PS/2 mouse
 for the `pointer` suite: a USB tablet (`usb-tablet`, on a `qemu-xhci`
 controller unless `--usb-controller ehci|uhci|ohci` picks another) and a

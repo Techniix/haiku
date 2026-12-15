@@ -1258,6 +1258,18 @@ def check_boot_menu(args, results_dir, report):
 		pass
 
 	seconds = args.boot_menu_timeout
+	if seconds and args.boot_menu_script:
+		# the script stops the countdown; its option must reach the kernel
+		want = {"driver_safe_mode":
+			"boot menu: safe mode option driver_default_drivers"}[
+				args.boot_menu_script]
+		report.setdefault("host_checks", []).append({"name": "boot.menu",
+			"pass": any(text == want for t, text in lines),
+			"detail": "%s: %s" % (args.boot_menu_script,
+				"\"%s\" logged" % want if any(text == want
+					for t, text in lines) else "no \"%s\"; last line: %s"
+					% (want, lines[-1][1] if lines else "none"))})
+		return
 	if not seconds:
 		report.setdefault("host_checks", []).append({"name": "boot.menu",
 			"pass": len(lines) == 0,
@@ -1597,6 +1609,8 @@ class BootMenuDriver(threading.Thread):
 				self._run_old_state()
 			elif self.firmware == "restore_pick":
 				self._run_restore_pick()
+			elif self.firmware == "driver_safe_mode":
+				self._run_driver_safe_mode()
 			else:
 				self._run_bios()
 		finally:
@@ -1632,6 +1646,18 @@ class BootMenuDriver(threading.Thread):
 				+ ("ret", "b"):
 			self._press(key)
 			time.sleep(0.5)
+
+	def _run_driver_safe_mode(self):
+		"""--boot-menu-script driver_safe_mode (driver choice, design
+		section 5): at the countdown open "Select safe mode options" (s),
+		mark "Default drivers" (d), back to the main menu (Escape),
+		continue booting (b)."""
+		if self._wait_for(r'boot menu: "Continue booting" in \d+ s', 0,
+				timeout=120)[0] is None:
+			return
+		for key in ("s", "d", "esc", "b"):
+			self._press(key)
+			time.sleep(0.3)
 
 	def _run_old_state(self):
 		"""--installer-upgrade, phase C: choose the newest older package
@@ -2297,6 +2323,15 @@ def check_restore_point_boots(args, results_dir, report):
 		"detail": "offered: %s; countdown chose it: %s" % (
 			offered.group(1) if offered else "no",
 			"yes" if chosen else "no")})
+	# driver choice (design 4.5): harness images ship a driver policy; the
+	# menu says it is not used, and the kernel runs the default drivers
+	notice = "boot menu: recovery: chosen drivers not used" in recovery
+	defaults = re.search(r"driver_policy: \d+ unconfirmed starts: the default "
+		r"drivers run this start", recovery) is not None
+	checks.append({"name": "restore_points.recovery_default_drivers",
+		"pass": notice and defaults,
+		"detail": "menu notice: %s; kernel default drivers: %s" % (
+			"yes" if notice else "no", "yes" if defaults else "no")})
 	started = re.search(r'boot state: start \d+ of "(state_[^"]*)" recorded',
 		recovery)
 	checks.append({"name": "restore_points.recovery_started",
@@ -4038,6 +4073,8 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 		feeder, progress)
 	reader.kdl_usb_keyboard = kdl_usb_keyboards_wanted(args)
 	menuDriver = None
+	if menu_script is None and not tag:
+		menu_script = args.boot_menu_script
 	if menu_script is not None or (args.other_systems and not tag):
 		menuDriver = BootMenuDriver(menu_script or args.firmware,
 			monitor_path)
@@ -6141,6 +6178,11 @@ def main():
 		metavar="SECONDS",
 		help="boot a copy of the image with boot_menu_timeout SECONDS in its "
 			"kernel settings and check the boot loader's countdown")
+	parser.add_argument("--boot-menu-script", choices=["driver_safe_mode"],
+		help="with --boot-menu-timeout: play this script at the boot "
+			"loader's menu instead of letting the countdown run out "
+			"(driver_safe_mode: mark \"Default drivers\" in the safe mode "
+			"options)")
 	parser.add_argument("--other-systems", action="store_true",
 		help="attach a disk with other systems' loaders and boot records, "
 			"a slow USB drive with a removable medium's EFI loader, an empty "
@@ -6314,6 +6356,9 @@ def main():
 		parser.error(str(error))
 	if mesa_upgrade_selection_error(args) is not None:
 		parser.error(mesa_upgrade_selection_error(args))
+	if args.boot_menu_script and not args.boot_menu_timeout:
+		parser.error("--boot-menu-script needs --boot-menu-timeout (the "
+			"menu must be shown)")
 	if args.two_installs and (args.media == "cdrom"
 			or args.firmware != "uefi"):
 		parser.error("--two-installs tests the EFI boot loader's choice "
@@ -6391,6 +6436,7 @@ def main():
 		"package_integrity": args.package_integrity,
 		"loader_writes": args.loader_writes,
 		"boot_menu_timeout": args.boot_menu_timeout,
+		"boot_menu_script": args.boot_menu_script,
 		"pointer_devices": args.pointer_devices,
 		"usb_controller": args.usb_controller,
 		"compile_only": args.compile_only,

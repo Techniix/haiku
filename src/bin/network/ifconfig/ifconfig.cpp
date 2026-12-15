@@ -32,6 +32,12 @@ extern "C" {
 #	include <net80211/ieee80211_ioctl.h>
 }
 
+#include <string>
+#include <vector>
+
+#include <DriverChoice.h>
+#include <driver_policy.h>
+
 #include "MediaTypes.h"
 
 
@@ -489,6 +495,44 @@ list_interface_addresses(BNetworkInterface& interface, uint32 flags)
 }
 
 
+/*!	Renga, driver choice (docs/design/driver-choice.md section 6): the
+	driver that runs the interface's device, from the kernel's bindings. The
+	interface "/dev/net/<driver>/<n>" names its driver; nothing is printed
+	for an interface that is not a driver's device or a driver without a
+	PCI binding.
+*/
+static void
+list_interface_driver(const char* name)
+{
+	static const char kPrefix[] = "/dev/net/";
+	if (strncmp(name, kPrefix, sizeof(kPrefix) - 1) != 0)
+		return;
+	std::string driver(name + sizeof(kPrefix) - 1);
+	driver = driver.substr(0, driver.find('/'));
+
+	std::vector<driver_policy_binding> bindings;
+	if (DriverChoice::GetBindings(bindings) != B_OK)
+		return;
+	std::string locations;
+	const driver_policy_binding* first = NULL;
+	for (const driver_policy_binding& binding : bindings) {
+		if (driver != binding.driver)
+			continue;
+		if (first == NULL)
+			first = &binding;
+		else
+			locations += ", ";
+		locations += binding.device.location;
+	}
+	if (first == NULL)
+		return;
+	printf("\tDriver: %s (%s%s%s), %s, PCI %s\n", first->driver, first->kind,
+		first->driver_version[0] != '\0' ? " " : "", first->driver_version,
+		driver_policy_reason_name((driver_policy_reason)first->reason),
+		locations.c_str());
+}
+
+
 bool
 list_interface(const char* name)
 {
@@ -530,6 +574,8 @@ list_interface(const char* name)
 		printf("Hardware type: %s, Address: %s\n", type, address.String());
 	} else
 		printf("No link level: %s\n", strerror(status));
+
+	list_interface_driver(name);
 
 	int media = interface.Media();
 	if ((media & IFM_ACTIVE) != 0) {

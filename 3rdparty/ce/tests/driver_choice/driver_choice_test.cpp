@@ -20,6 +20,10 @@
 	  each decision has its syslog line;
 	- a policy file that does not validate is refused as a whole on reload,
 	  and the good one is taken back.
+
+	A run with --boot-menu-timeout 3 --boot-menu-script driver_safe_mode
+	marks "Default drivers" in the boot menu's safe mode options: then only
+	the safe_mode_* checks run (test_safe_mode_default()).
 */
 
 
@@ -981,9 +985,70 @@ test_lkpictl()
 }
 
 
+/*!	"Default drivers" from the boot menu (design section 5): the policy is
+	present but not used, slot 1e gets the default driver, and the user's
+	choice survives the start (the settle job leaves it alone).
+*/
+static void
+test_safe_mode_default(const driver_policy_state_info& state)
+{
+	report("safe_mode_state", state.default_drivers && state.policy_present
+		&& !state.native_only, "default_drivers %d, policy present %d",
+		(int)state.default_drivers, (int)state.policy_present);
+
+	scan("/dev/net");
+	scan("/dev/misc");
+	char line[160];
+	snprintf(line, sizeof(line), "driver_policy: pci %s [1234:11e8]: "
+		"lkpi_pcitest (", kChosenLocation);
+	bool defaultRan = false;
+	for (int i = 0; i < 20 && !defaultRan; i++) {
+		defaultRan = syslog_contains(line)
+			&& syslog_contains("(safe mode: default drivers)");
+		if (!defaultRan)
+			snooze(500000);
+	}
+	report("safe_mode_default_driver", defaultRan,
+		"syslog: \"%s...\" with \"(safe mode: default drivers)\"", line);
+	struct stat st;
+	report("safe_mode_chosen_not_run",
+		!bound_at(kChosenLocation, "edu_native")
+			&& stat("/dev/misc/edu_native/0", &st) != 0,
+		"edu_native does not run %s", kChosenLocation);
+
+	// the boot's settle job has run (or would have by now): the choice is
+	// still in the policy file
+	snooze(5000000);
+	std::string policy;
+	char path[B_PATH_NAME_LENGTH];
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, path,
+			sizeof(path)) == B_OK) {
+		strlcat(path, "/kernel/drivers/driver_policy", sizeof(path));
+		FILE* file = fopen(path, "r");
+		if (file != NULL) {
+			char text[256];
+			while (fgets(text, sizeof(text), file) != NULL)
+				policy += text;
+			fclose(file);
+		}
+	}
+	report("safe_mode_choice_kept",
+		policy.find(std::string(kChosenLocation)) != std::string::npos
+			&& policy.find("edu_native") != std::string::npos,
+		"the policy still chooses edu_native for %s", kChosenLocation);
+}
+
+
 int
 main()
 {
+	driver_policy_state_info bootState;
+	if (get_state(&bootState) && bootState.default_drivers) {
+		test_safe_mode_default(bootState);
+		printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");
+		return sFailures == 0 ? 0 : 1;
+	}
+
 	// the boot's "drivers settle" job rewrites the policy (slot 1d's
 	// entry goes, design 5): wait for it before reading anything
 	std::string atBootHistory;

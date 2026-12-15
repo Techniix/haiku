@@ -190,6 +190,7 @@ src/bin/desklink/                     media deskbar
 src/bin/linux/                        renguin renguinmanager
 src/bin/lkpictl/                      linuxkpi wifi
 src/bin/network/                      posix_compat
+src/bin/network/ifconfig/             driver_choice
 src/bin/pkgman/                       package_priority
 src/bin/                              @full
 src/data/                             @full
