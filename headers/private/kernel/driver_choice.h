@@ -55,11 +55,14 @@ typedef struct {
 	driver_policy_binding*	bindings;
 } driver_policy_binding_list;
 
-/*!	UNBIND and REPROBE (design 4.4, 4.5). Legacy drivers only so far; a
-	new-style module name gives B_NOT_SUPPORTED.
+/*!	UNBIND and REPROBE (design 4.4, 4.5). A legacy driver is stopped and
+	loaded as a whole (\c location is ignored). A new-style module (its
+	name has a '/') is unbound from, and the device re-probed at, the PCI
+	\c location ("0000:00:1d.0").
 */
 typedef struct {
 	char					driver[DRIVER_POLICY_NAME_LENGTH];
+	char					location[DRIVER_POLICY_MAX_LOCATION];
 } driver_policy_driver_request;
 
 typedef struct {
@@ -132,6 +135,11 @@ const driver_choice_info* legacy_driver_choice_info(const char* name);
 bool		legacy_driver_installed(const char* name);
 status_t	legacy_driver_unbind(const char* name);
 status_t	legacy_driver_reprobe(const char* name);
+
+// device_manager.cpp
+status_t	device_manager_policy_unbind(const char* module,
+				const char* location);
+status_t	device_manager_policy_reprobe(const char* location);
 
 #ifdef __cplusplus
 }

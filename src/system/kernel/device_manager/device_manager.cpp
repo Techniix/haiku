@@ -184,6 +184,12 @@ private:
 			status_t		_PolicyCheck(const char* module, bool record,
 								bool chosenModulePresent);
 			bool			_PolicyChosenIsModule();
+			bool			_PolicyInUse();
+public:
+			device_node*	PolicyFindPCI(const char* location);
+			status_t		PolicyUnbind(const char* module);
+			status_t		PolicyReprobe();
+private:
 			bool			_PolicyPCIIdentity(uint8* location,
 								uint16* ids, bool& hasSubsystem);
 			status_t		_RegisterPath(const char* path);
@@ -2063,6 +2069,81 @@ device_node::_PolicyCheck(const char* module, bool record,
 }
 
 
+/*!	Renga, driver choice: whether this node or one below it is in use
+	(its driver initialized: a device open, or a child's driver running).
+*/
+bool
+device_node::_PolicyInUse()
+{
+	if (IsInitialized())
+		return true;
+	NodeList::Iterator iterator = fChildren.GetIterator();
+	while (device_node* child = iterator.Next()) {
+		if (child->_PolicyInUse())
+			return true;
+	}
+	return false;
+}
+
+
+//! The PCI device node at \a location in this subtree (no reference).
+device_node*
+device_node::PolicyFindPCI(const char* location)
+{
+	uint8 where[4];
+	uint16 ids[4];
+	bool hasSubsystem;
+	if (_PolicyPCIIdentity(where, ids, hasSubsystem)) {
+		char here[DRIVER_POLICY_MAX_LOCATION];
+		snprintf(here, sizeof(here), "%04x:%02x:%02x.%x", where[0], where[1],
+			where[2], where[3]);
+		if (strcmp(here, location) == 0)
+			return this;
+	}
+	NodeList::Iterator iterator = fChildren.GetIterator();
+	while (device_node* child = iterator.Next()) {
+		if (device_node* found = child->PolicyFindPCI(location))
+			return found;
+	}
+	return NULL;
+}
+
+
+/*!	Renga, driver choice, UNBIND for a new-style driver: removes its node
+	(and what it published) from this PCI device, as on device removal.
+	B_BUSY while it is in use. Called with sLock held.
+*/
+status_t
+device_node::PolicyUnbind(const char* module)
+{
+	device_node* child = FindChild(module);
+	if (child == NULL)
+		return B_ENTRY_NOT_FOUND;
+	if (child->_PolicyInUse())
+		return B_BUSY;
+	child->DeviceRemoved();
+		// releases the node's own reference; it goes away with the last
+		// one, and its binding with it (~device_node)
+	return B_OK;
+}
+
+
+/*!	Renga, driver choice, REPROBE for a new-style driver: looks for this
+	PCI device's driver again, under the current policy. Called with sLock
+	held.
+*/
+status_t
+device_node::PolicyReprobe()
+{
+	status_t status = InitDriver();
+	if (status < B_OK)
+		return status;
+	status = _Probe();
+	UninitDriver();
+	return status;
+}
+
+
 bool
 device_node::_PolicyChosenIsModule()
 {
@@ -2684,4 +2765,39 @@ recursive_lock*
 device_manager_get_lock()
 {
 	return &sLock;
+}
+
+
+//	#pragma mark - Renga, driver choice
+
+
+status_t
+device_manager_policy_unbind(const char* module, const char* location)
+{
+	RecursiveLocker _(sLock);
+	if (sRootNode == NULL)
+		return B_NO_INIT;
+	device_node* node = sRootNode->PolicyFindPCI(location);
+	if (node == NULL)
+		return B_ENTRY_NOT_FOUND;
+	status_t status = node->PolicyUnbind(module);
+	dprintf("driver_policy: pci %s: %s unbound: %s\n", location, module,
+		strerror(status));
+	return status;
+}
+
+
+status_t
+device_manager_policy_reprobe(const char* location)
+{
+	RecursiveLocker _(sLock);
+	if (sRootNode == NULL)
+		return B_NO_INIT;
+	device_node* node = sRootNode->PolicyFindPCI(location);
+	if (node == NULL)
+		return B_ENTRY_NOT_FOUND;
+	status_t status = node->PolicyReprobe();
+	dprintf("driver_policy: pci %s reprobed: %s\n", location,
+		strerror(status));
+	return status;
 }

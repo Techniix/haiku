@@ -398,11 +398,12 @@ test_mechanisms()
 
 
 static status_t
-driver_request(uint32 op, const char* driver)
+driver_request(uint32 op, const char* driver, const char* location = "")
 {
 	driver_policy_driver_request request;
 	memset(&request, 0, sizeof(request));
 	strlcpy(request.driver, driver, sizeof(request.driver));
+	strlcpy(request.location, location, sizeof(request.location));
 	return _kern_generic_syscall(DRIVER_POLICY_SYSCALLS, op, &request,
 		sizeof(request));
 }
@@ -512,11 +513,50 @@ test_switching()
 		"reload %s, unbind %s, reprobe %s, edu_native reads \"%.7s\"",
 		strerror(reloaded), strerror(unbound), strerror(reprobed), text);
 
-	status = driver_request(DRIVER_POLICY_UNBIND,
-		"drivers/disk/nvme_disk/driver_v1");
-	report("unbind_new_style_not_yet", status == B_NOT_SUPPORTED,
-		"new-style unbind: %s (comes with the re-probe work)",
-		strerror(status));
+	// new-style. A disk is held open by the disk device manager, so
+	// nvme_disk cannot be unbound live (design 4.5: "at next restart"):
+	// slot 1d gives B_BUSY. Slot 1c, disabled at boot, is enabled live: the
+	// policy chooses nvme_disk for it and REPROBE binds it. It stays bound
+	// after the policy is restored, until the next restart.
+	static const char* kModule = "drivers/disk/nvme_disk/driver_v1";
+	unbound = driver_request(DRIVER_POLICY_UNBIND, kModule, "0000:00:1d.0");
+	report("module_unbind_busy", unbound == B_BUSY,
+		"unbind nvme_disk from slot 1d (a disk, held open): %s",
+		strerror(unbound));
+
+	std::string enabled(good);
+	static const char* kDisabled
+		= "device pci 1b36 0010 at 0000:00:1c.0 {\n\tstate  disabled\n";
+	at = enabled.find(kDisabled);
+	if (at != std::string::npos) {
+		enabled.replace(at, strlen(kDisabled),
+			"device pci 1b36 0010 at 0000:00:1c.0 {\n\tstate  chosen\n"
+			"\tdriver drivers/disk/nvme_disk/driver_v1\n");
+	}
+	written = at != std::string::npos
+		&& write_file(path, enabled.c_str(), enabled.size());
+	reloaded = _kern_generic_syscall(DRIVER_POLICY_SYSCALLS,
+		DRIVER_POLICY_RELOAD, NULL, 0);
+	reprobed = driver_request(DRIVER_POLICY_REPROBE, kModule, "0000:00:1c.0");
+	driver_policy_binding bindings[64];
+	int32 count = get_bindings(bindings, 64);
+	const driver_policy_binding* enabledBinding = find_binding(bindings,
+		count, kModule, "0000:00:1c.0", true);
+	report("module_reprobe_binds", written && reloaded == B_OK
+		&& reprobed == B_OK && enabledBinding != NULL
+		&& enabledBinding->reason == DRIVER_POLICY_REASON_CHOSEN,
+		"policy %s, reload %s, reprobe %s; nvme_disk at slot 1c: %s",
+		written ? "written" : "NOT written", strerror(reloaded),
+		strerror(reprobed), enabledBinding != NULL
+			? driver_policy_reason_name(
+				(driver_policy_reason)enabledBinding->reason)
+			: "(not bound)");
+
+	write_file(path, good, goodLength);
+	reloaded = _kern_generic_syscall(DRIVER_POLICY_SYSCALLS,
+		DRIVER_POLICY_RELOAD, NULL, 0);
+	report("module_policy_restored", reloaded == B_OK, "reload %s",
+		strerror(reloaded));
 }
 
 

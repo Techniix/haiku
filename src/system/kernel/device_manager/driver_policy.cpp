@@ -551,11 +551,17 @@ driver_policy_control(const char* /*subsystem*/, uint32 function,
 				|| user_memcpy(&request, buffer, sizeof(request)) != B_OK)
 				return B_BAD_ADDRESS;
 			request.driver[sizeof(request.driver) - 1] = '\0';
+			request.location[sizeof(request.location) - 1] = '\0';
 			if (request.driver[0] == '\0')
 				return B_BAD_VALUE;
-			if (strchr(request.driver, '/') != NULL)
-				return B_NOT_SUPPORTED;
-				// new-style modules: with the device manager's re-probe
+			if (strchr(request.driver, '/') != NULL) {
+				if (request.location[0] == '\0')
+					return B_BAD_VALUE;
+				return function == DRIVER_POLICY_UNBIND
+					? device_manager_policy_unbind(request.driver,
+						request.location)
+					: device_manager_policy_reprobe(request.location);
+			}
 			return function == DRIVER_POLICY_UNBIND
 				? legacy_driver_unbind(request.driver)
 				: legacy_driver_reprobe(request.driver);
