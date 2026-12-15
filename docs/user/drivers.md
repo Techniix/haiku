@@ -24,6 +24,11 @@ The list shows the devices with a driver, a choice or a problem. Select
 In Terminal, `drivers list` shows the same, and `ifconfig` names the driver
 of each network interface (`Driver: ...`).
 
+USB devices appear in `drivers list` with their port, for example
+`usb 3.5` (the controller, then the ports from it). The page does not list
+USB devices yet, and choosing a driver for a USB device is not offered in
+the page or the `drivers` command yet.
+
 ## Choose another driver
 
 1. Select the device and click **Change driver...** (or double-click it).

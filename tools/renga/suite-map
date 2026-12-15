@@ -43,7 +43,9 @@ configure                             @full
 src/servers/app/                      @full appserver largefont
 src/add-ons/kernel/drivers/           @full
 src/add-ons/kernel/drivers/input/     @full pointer gamepad kdl crashlog
+src/add-ons/kernel/drivers/misc/usb_ccidtest driver_choice
 src/add-ons/kernel/bus_managers/      @full
+src/add-ons/kernel/bus_managers/usb/  @full kdl crashlog usb_audio uvc driver_choice
 src/add-ons/kernel/busses/            @full
 src/add-ons/kernel/busses/usb/        @full kdl crashlog usb_audio uvc
 src/add-ons/kernel/generic/           @full syncobj

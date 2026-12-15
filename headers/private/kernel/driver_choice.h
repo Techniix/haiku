@@ -107,6 +107,41 @@ status_t	driver_policy_check_module(const char* module, uint8 domain,
 				uint16 subsystemID, bool hasSubsystem, bool record,
 				bool chosenModulePresent);
 
+/*!	Decision point 3 (the USB stack's device_added offers, design 4.2): may
+	USB driver \a driver (the name given to register_driver()) run the
+	device? \a device has bus DRIVER_POLICY_BUS_USB, the vendor and product
+	IDs, the interface the driver matched through (-1: the device as a
+	whole) and the port path ("1.2.4": the bus, then the hub ports from the
+	root). \a record: the driver is offered the device now (log and keep
+	the binding); otherwise only refusals are logged. B_OK or
+	B_NOT_ALLOWED.
+*/
+status_t	driver_policy_check_usb(const char* driver,
+				const driver_policy_device* device, bool record);
+/*!	The USB driver \a driver no longer runs the device at the port path
+	\a location (it was removed, or the driver let it go).
+*/
+void		driver_policy_released_usb(const char* driver,
+				const char* location);
+
+/*!	Fills \a device for the USB device \a usbID (an usb_device), with
+	\a interface; B_OK, or an error if there is no such device.
+*/
+typedef status_t (*driver_policy_usb_describer)(uint32 usbID, int interface,
+	driver_policy_device* device);
+/*!	Set by the USB bus manager while it is loaded (NULL when it unloads):
+	how driver_policy_check_usb_id() learns a device's IDs and port path.
+*/
+void		driver_policy_set_usb_describer(
+				driver_policy_usb_describer describer);
+/*!	Decision point 4 (FreeBSD compatibility's USB walk,
+	_fbsd_init_hardware_uhub()): driver_policy_check_usb() for the USB
+	device \a usbID, which is described through the USB bus manager. B_OK
+	when it cannot be described (no policy decision is possible).
+*/
+status_t	driver_policy_check_usb_id(const char* driver, uint32 usbID,
+				int interface);
+
 /*!	Which copy of legacy driver \a driver runs (a driver_policy_copy;
 	the system's when the policy names none, or in "Default drivers" safe
 	mode). Used by add_driver() and the driver events (design 3.4).

@@ -342,9 +342,86 @@ record_binding_locked(const char* driver, const char* kind,
 }
 
 
-/*!	The decision for \a driver (with its declaration \a info, NULL: none) on
-	the PCI device at the given location. Logs and records it.
+/*!	How a device appears in the log: "pci 0000:00:1e.0 [1234:11e8]" or
+	"usb 1.2 [08e6:4433] interface 0".
 */
+static void
+format_device(char* buffer, size_t size, const driver_policy_device& device)
+{
+	if (device.bus == DRIVER_POLICY_BUS_USB) {
+		if (device.interface >= 0) {
+			snprintf(buffer, size, "usb %s [%04x:%04x] interface %d",
+				device.location, device.vendor, device.product,
+				device.interface);
+		} else {
+			snprintf(buffer, size, "usb %s [%04x:%04x]", device.location,
+				device.vendor, device.product);
+		}
+	} else {
+		snprintf(buffer, size, "pci %s [%04x:%04x]", device.location,
+			device.vendor, device.product);
+	}
+}
+
+
+/*!	The decision for \a driver (with its declaration \a info, NULL: none) on
+	\a device. Logs and records it.
+*/
+static status_t
+check_device(const char* driver, const driver_choice_info* info,
+	const driver_policy_device& device, bool record,
+	bool chosenModulePresent)
+{
+	if (driver == NULL)
+		return B_OK;
+
+	const char* kind = info != NULL && info->kind != NULL ? info->kind
+		: "native";
+	const char* version = info != NULL && info->driver_version != NULL
+		? info->driver_version : "system";
+	bool alternative = info != NULL && info->alternative;
+	bool native = strcmp(kind, "native") == 0;
+
+	char name[96];
+	format_device(name, sizeof(name), device);
+
+	MutexLocker locker(sLock);
+	driver_policy_reason reason;
+	int allowed;
+	if (device.bus == DRIVER_POLICY_BUS_PCI
+		&& other_mechanism_holder_locked(driver, device.location) != NULL) {
+		// design 4.1, one driver per device across both mechanisms: a
+		// reservation fails while a new-style driver holds the device, and
+		// a new-style driver is not registered while a reservation does
+		reason = DRIVER_POLICY_REASON_OTHER_MECHANISM;
+		allowed = 0;
+	} else {
+		const char* defaultDriver = driver_policy_default_for(
+			defaults_locked(), &device);
+		allowed = driver_policy_allows(sPolicy, driver, alternative, native,
+			&device, chosen_installed, &chosenModulePresent, defaultDriver,
+			sNativeOnly, sDefaultDrivers, &reason);
+	}
+
+	if (!allowed) {
+		if (!refused_before_locked(driver, device.location)) {
+			dprintf("driver_policy: %s: %s not allowed: %s\n", name, driver,
+				driver_policy_reason_name(reason));
+		}
+		return B_NOT_ALLOWED;
+	}
+	if (!record)
+		return B_OK;
+
+	record_binding_locked(driver, kind, version, device, reason);
+	dprintf("driver_policy: %s: %s (%s %s), %s%s\n", name, driver, kind,
+		version, driver_policy_reason_name(reason),
+		sDefaultDrivers ? " (safe mode: default drivers)" : "");
+	return B_OK;
+}
+
+
+/*!	check_device() for the PCI device at the given location. */
 static status_t
 check_pci(const char* driver, const driver_choice_info* info, uint8 domain,
 	uint8 bus, uint8 deviceNumber, uint8 function, uint16 vendorID,
@@ -365,48 +442,7 @@ check_pci(const char* driver, const driver_choice_info* info, uint8 domain,
 	device.interface = -1;
 	format_pci_location(device.location, sizeof(device.location), domain,
 		bus, deviceNumber, function);
-
-	const char* kind = info != NULL && info->kind != NULL ? info->kind
-		: "native";
-	const char* version = info != NULL && info->driver_version != NULL
-		? info->driver_version : "system";
-	bool alternative = info != NULL && info->alternative;
-	bool native = strcmp(kind, "native") == 0;
-
-	MutexLocker locker(sLock);
-	driver_policy_reason reason;
-	int allowed;
-	if (other_mechanism_holder_locked(driver, device.location) != NULL) {
-		// design 4.1, one driver per device across both mechanisms: a
-		// reservation fails while a new-style driver holds the device, and
-		// a new-style driver is not registered while a reservation does
-		reason = DRIVER_POLICY_REASON_OTHER_MECHANISM;
-		allowed = 0;
-	} else {
-		const char* defaultDriver = driver_policy_default_for(
-			defaults_locked(), &device);
-		allowed = driver_policy_allows(sPolicy, driver, alternative, native,
-			&device, chosen_installed, &chosenModulePresent, defaultDriver,
-			sNativeOnly, sDefaultDrivers, &reason);
-	}
-
-	if (!allowed) {
-		if (!refused_before_locked(driver, device.location)) {
-			dprintf("driver_policy: pci %s [%04x:%04x]: %s not allowed: %s\n",
-				device.location, vendorID, deviceID, driver,
-				driver_policy_reason_name(reason));
-		}
-		return B_NOT_ALLOWED;
-	}
-	if (!record)
-		return B_OK;
-
-	record_binding_locked(driver, kind, version, device, reason);
-	dprintf("driver_policy: pci %s [%04x:%04x]: %s (%s %s), %s%s\n",
-		device.location, vendorID, deviceID, driver, kind, version,
-		driver_policy_reason_name(reason),
-		sDefaultDrivers ? " (safe mode: default drivers)" : "");
-	return B_OK;
+	return check_device(driver, info, device, record, chosenModulePresent);
 }
 
 
@@ -499,6 +535,77 @@ driver_policy_released_pci(const char* driver, uint8 domain, uint8 bus,
 			return;
 		}
 	}
+}
+
+
+// #pragma mark - USB (decision points 3 and 4)
+
+
+static driver_policy_usb_describer sUSBDescriber = NULL;
+static rw_lock sUSBDescriberLock = RW_LOCK_INITIALIZER("driver policy usb");
+
+
+status_t
+driver_policy_check_usb(const char* driver,
+	const driver_policy_device* device, bool record)
+{
+	if (driver == NULL || device == NULL
+		|| device->bus != DRIVER_POLICY_BUS_USB)
+		return B_OK;
+	return check_device(driver, legacy_driver_choice_info(driver), *device,
+		record, true);
+}
+
+
+void
+driver_policy_released_usb(const char* driver, const char* location)
+{
+	if (driver == NULL || location == NULL)
+		return;
+
+	MutexLocker locker(sLock);
+	for (int32 i = 0; i < kMaxBindings; i++) {
+		binding_record& record = sBindings[i];
+		if (record.used
+			&& record.binding.device.bus == DRIVER_POLICY_BUS_USB
+			&& strcmp(record.binding.driver, driver) == 0
+			&& strcmp(record.binding.device.location, location) == 0) {
+			record.used = false;
+			dprintf("driver_policy: usb %s: %s released\n", location,
+				driver);
+			return;
+		}
+	}
+}
+
+
+void
+driver_policy_set_usb_describer(driver_policy_usb_describer describer)
+{
+	WriteLocker locker(sUSBDescriberLock);
+	sUSBDescriber = describer;
+}
+
+
+status_t
+driver_policy_check_usb_id(const char* driver, uint32 usbID, int interface)
+{
+	if (driver == NULL)
+		return B_OK;
+
+	driver_policy_device device;
+	memset(&device, 0, sizeof(device));
+	{
+		// the reader lock keeps the bus manager (and so the describer)
+		// loaded while it runs
+		ReadLocker locker(sUSBDescriberLock);
+		if (sUSBDescriber == NULL
+			|| sUSBDescriber(usbID, interface, &device) != B_OK)
+			return B_OK;
+	}
+	device.bus = DRIVER_POLICY_BUS_USB;
+	return check_device(driver, legacy_driver_choice_info(driver), device,
+		true, true);
 }
 
 

@@ -20,6 +20,16 @@ KernelAddon <driver>edu_native :
 	edu_native.c
 	;
 
+# Driver choice test drivers for QEMU's usb-ccid device (harness images
+# only): a default and an alternative (usb_ccidtest.c).
+KernelAddon <driver>usb_ccidtest :
+	usb_ccidtest.c
+	;
+
+KernelAddon <driver>usb_ccidtest_alt :
+	usb_ccidtest_alt.c
+	;
+
 KernelAddon <driver>test :
 	test.c
 	;

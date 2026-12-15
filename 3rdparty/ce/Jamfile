@@ -54,6 +54,11 @@ if $(CE_HARNESS) {
 	# lkpi_pcitest, and a policy choosing it for the second edu device the
 	# harness attaches (driver_choice suite). Harness images only.
 	AddDriversToHaikuImage misc : <driver>edu_native ;
+	# The USB pair (decision point 3): usb_ccidtest (default, by IDs) and
+	# usb_ccidtest_alt (alternative, by interface class) for QEMU's usb-ccid
+	# reader, which the driver_choice suite plugs in and out.
+	AddDriversToHaikuImage misc : <driver>usb_ccidtest
+		<driver>usb_ccidtest_alt ;
 	# A second copy in the user's non-packaged add-ons, which Haiku's order
 	# prefers; the policy names the system non-packaged one (copies are a
 	# policy value, design section 3.4).

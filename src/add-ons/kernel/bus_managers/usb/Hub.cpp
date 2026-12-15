@@ -453,7 +453,8 @@ Hub::GetDescriptor(uint8 descriptorType, uint8 index, uint16 languageID,
 status_t
 Hub::ReportDevice(usb_support_descriptor *supportDescriptors,
 	uint32 supportDescriptorCount, const usb_notify_hooks *hooks,
-	usb_driver_cookie **cookies, bool added, bool recursive)
+	usb_driver_cookie **cookies, bool added, bool recursive,
+	const char *driverName)
 {
 	status_t result = B_UNSUPPORTED;
 
@@ -461,7 +462,8 @@ Hub::ReportDevice(usb_support_descriptor *supportDescriptors,
 		// Report hub before children when adding devices
 		TRACE("reporting hub before children\n");
 		result = Device::ReportDevice(supportDescriptors,
-			supportDescriptorCount, hooks, cookies, added, recursive);
+			supportDescriptorCount, hooks, cookies, added, recursive,
+			driverName);
 	}
 
 	for (int32 i = 0; recursive && i < fPortCount; i++) {
@@ -469,7 +471,8 @@ Hub::ReportDevice(usb_support_descriptor *supportDescriptors,
 			continue;
 
 		if (fChildren[i]->ReportDevice(supportDescriptors,
-				supportDescriptorCount, hooks, cookies, added, true) == B_OK)
+				supportDescriptorCount, hooks, cookies, added, true,
+				driverName) == B_OK)
 			result = B_OK;
 	}
 
@@ -477,7 +480,7 @@ Hub::ReportDevice(usb_support_descriptor *supportDescriptors,
 		// Report hub after children when removing devices
 		TRACE("reporting hub after children\n");
 		if (Device::ReportDevice(supportDescriptors, supportDescriptorCount,
-				hooks, cookies, added, recursive) == B_OK)
+				hooks, cookies, added, recursive, driverName) == B_OK)
 			result = B_OK;
 	}
 

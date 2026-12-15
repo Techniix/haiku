@@ -353,7 +353,7 @@ Stack::NotifyDeviceChange(Device *device, rescan_item **rescanList, bool added)
 	while (element) {
 		status_t result = device->ReportDevice(element->support_descriptors,
 			element->support_descriptor_count, &element->notify_hooks,
-			&element->cookies, added, false);
+			&element->cookies, added, false, element->driver_name);
 
 		if (result >= B_OK) {
 			const char *driverName = element->driver_name;
@@ -491,7 +491,7 @@ Stack::InstallNotify(const char *driverName, const usb_notify_hooks *hooks)
 					// Report device will recurse down the whole tree
 					rootHub->ReportDevice(element->support_descriptors,
 						element->support_descriptor_count, hooks,
-						&element->cookies, true, true);
+						&element->cookies, true, true, element->driver_name);
 				}
 			}
 
@@ -525,7 +525,8 @@ Stack::UninstallNotify(const char *driverName)
 				if (rootHub)
 					rootHub->ReportDevice(element->support_descriptors,
 						element->support_descriptor_count,
-						&element->notify_hooks, &element->cookies, false, true);
+						&element->notify_hooks, &element->cookies, false, true,
+						element->driver_name);
 			}
 
 			element->notify_hooks.device_added = NULL;

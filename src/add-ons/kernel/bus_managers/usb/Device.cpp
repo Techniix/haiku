@@ -10,6 +10,8 @@
 
 #include "usb_private.h"
 
+#include <driver_choice.h>
+
 #include <StackOrHeapArray.h>
 
 
@@ -32,6 +34,7 @@ Device::Device(Object* parent, int8 hubAddress, uint8 hubPort,
 	fNode(NULL)
 {
 	TRACE("creating device\n");
+	fPortPath[0] = '\0';
 
 	if (depth > USB_MAX_DEPTH) {
 		TRACE_ERROR("usb device depth too high\n");
@@ -745,12 +748,19 @@ Device::DeviceDescriptor() const
 status_t
 Device::ReportDevice(usb_support_descriptor* supportDescriptors,
 	uint32 supportDescriptorCount, const usb_notify_hooks* hooks,
-	usb_driver_cookie** cookies, bool added, bool recursive)
+	usb_driver_cookie** cookies, bool added, bool recursive,
+	const char* driverName)
 {
 	TRACE("reporting device\n");
 	bool supported = false;
-	if (supportDescriptorCount == 0 || supportDescriptors == NULL)
+	bool catchAll = false;
+	int matchedInterface = -1;
+		// driver choice: the interface the driver matched through, -1 for
+		// the device as a whole
+	if (supportDescriptorCount == 0 || supportDescriptors == NULL) {
 		supported = true;
+		catchAll = true;
+	}
 
 	for (uint32 i = 0; !supported && i < supportDescriptorCount; i++) {
 		if ((supportDescriptors[i].vendor != 0
@@ -791,6 +801,7 @@ Device::ReportDevice(usb_support_descriptor* supportDescriptors,
 							|| descriptor->interface_protocol
 								== supportDescriptors[i].dev_protocol)) {
 						supported = true;
+						matchedInterface = descriptor->interface_number;
 					}
 				}
 			}
@@ -799,6 +810,27 @@ Device::ReportDevice(usb_support_descriptor* supportDescriptors,
 
 	if (!supported)
 		return B_UNSUPPORTED;
+
+	// Driver choice, decision point 3 (docs/design/driver-choice.md 4.2): a
+	// driver the policy does not allow is not offered the device, and is
+	// not loaded for it. Drivers that take every device (no support
+	// descriptors, such as usb_raw) do not run it and are left alone.
+	bool policyApplies = driverName != NULL && !catchAll;
+	driver_policy_device policyDevice;
+	if (policyApplies) {
+		memset(&policyDevice, 0, sizeof(policyDevice));
+		policyDevice.bus = DRIVER_POLICY_BUS_USB;
+		policyDevice.vendor = fDeviceDescriptor.vendor_id;
+		policyDevice.product = fDeviceDescriptor.product_id;
+		policyDevice.interface = matchedInterface;
+		GetPortPath(policyDevice.location, sizeof(policyDevice.location));
+	}
+	bool hooked = added ? hooks->device_added != NULL
+		: hooks->device_removed != NULL;
+	if (added && policyApplies
+		&& driver_policy_check_usb(driverName, &policyDevice, hooked)
+			!= B_OK)
+		return B_NOT_ALLOWED;
 
 	if ((added && hooks->device_added == NULL)
 		|| (!added && hooks->device_removed == NULL)) {
@@ -810,12 +842,16 @@ Device::ReportDevice(usb_support_descriptor* supportDescriptors,
 	usb_id id = USBID();
 	if (added) {
 		usb_driver_cookie* cookie = new(std::nothrow) usb_driver_cookie;
-		if (hooks->device_added(id, &cookie->cookie) >= B_OK) {
+		if (cookie != NULL
+			&& hooks->device_added(id, &cookie->cookie) >= B_OK) {
 			cookie->device = id;
 			cookie->link = *cookies;
 			*cookies = cookie;
-		} else
+		} else {
 			delete cookie;
+			if (policyApplies)
+				driver_policy_released_usb(driverName, policyDevice.location);
+		}
 	} else {
 		usb_driver_cookie** pointer = cookies;
 		usb_driver_cookie* cookie = *cookies;
@@ -835,9 +871,56 @@ Device::ReportDevice(usb_support_descriptor* supportDescriptors,
 		hooks->device_removed(cookie->cookie);
 		*pointer = cookie->link;
 		delete cookie;
+		if (policyApplies)
+			driver_policy_released_usb(driverName, policyDevice.location);
 	}
 
 	return B_OK;
+}
+
+
+void
+Device::GetPortPath(char* buffer, size_t size)
+{
+	if (fPortPath[0] != '\0') {
+		strlcpy(buffer, fPortPath, size);
+		return;
+	}
+
+	uint8 ports[16];
+	int32 count = 0;
+	bool resolved = true;
+	Object* child = this;
+	Object* parent = Parent();
+	while (parent != NULL && (parent->Type() & USB_OBJECT_HUB) != 0) {
+		Hub* hub = (Hub*)parent;
+		uint8 port = 0;
+		for (int32 i = 0; i < USB_MAX_PORT_COUNT; i++) {
+			if (hub->ChildAt(i) == child) {
+				port = i + 1;
+				break;
+			}
+		}
+		if (port == 0 || count >= (int32)B_COUNT_OF(ports)) {
+			// not in its hub (yet, or any more): not kept
+			resolved = false;
+			break;
+		}
+		ports[count++] = port;
+		child = hub;
+		parent = hub->Parent();
+	}
+
+	char path[sizeof(fPortPath)];
+	int32 bus = GetStack()->IndexOfBusManager(GetBusManager());
+	size_t length = snprintf(path, sizeof(path), "%" B_PRId32, bus + 1);
+	for (int32 i = count - 1; i >= 0 && length < sizeof(path); i--) {
+		length += snprintf(path + length, sizeof(path) - length, ".%u",
+			ports[i]);
+	}
+	if (resolved)
+		strlcpy(fPortPath, path, sizeof(fPortPath));
+	strlcpy(buffer, path, size);
 }
 
 

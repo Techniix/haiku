@@ -80,7 +80,15 @@ built on Haiku's driver_settings format. No code is imported. The parser is new 
 | USB | `usb <vendor> <product> [interface <n>]` | `at <port path>` (hub ports from the root, e.g. `1.2.4`, computed by walking the `Hub` parents) |
 
 - **USB interfaces:** a USB rule may name an interface, so a composite device (audio plus HID) keeps
-  one driver per interface.
+  one driver per interface. The USB stack passes the interface a driver matched through (its
+  support descriptor's class matched that interface); a driver that matched the device as a whole
+  (by its IDs or device class) has no interface, and only rules without an interface apply to it.
+- **USB port paths:** the first number is the bus (the host controller's place in the USB stack,
+  from 1), then the hub ports from the root hub, each from 1. A device keeps the path it had when
+  it was added, so its removal is reported under the same path. The path is that of the physical
+  port: the same device in another port is another location.
+- **Drivers that take every USB device** (registered without support descriptors, such as
+  `usb_raw`, which libusb uses) do not run the device and are outside the policy.
 - **Matching order:** the most specific rule wins. First a rule with location and subsystem or
   interface, then with location only, then IDs only.
 
@@ -266,9 +274,13 @@ Today `register_node()`'s duplicate check compares only identical attributes, so
    driver can replace it at a re-probe. If nothing wins (the device is Disabled), `previous` is
    unregistered. This applies only to nodes with PCI IDs.
 3. **USB: `Stack::NotifyDeviceChange()` and `InstallNotify()`:** a driver the policy does not allow is
-   not offered the device or interface.
-4. **`freebsd_network`'s `_fbsd_init_hardware_uhub()`:** the same check, through the exported
-   `driver_policy_allows()`.
+   not offered the device or interface. The check is in `Device::ReportDevice()`, which both call:
+   a refused driver gets `B_NOT_ALLOWED`, so the stack does not rescan (load) it for that device.
+   Removal releases the binding.
+4. **`freebsd_network`'s `_fbsd_init_hardware_uhub()`:** the same check, through the kernel's
+   `driver_policy_check_usb_id()`. The USB bus manager registers a describer with the kernel while it
+   is loaded (`driver_policy_set_usb_describer()`), which gives a USB id's IDs and port path; the USB
+   module's public interface is unchanged.
 5. **`add_driver()`:** the copy rule from section 3.4.
 
 ### 4.3 What stays outside
@@ -475,7 +487,7 @@ The page follows the Control Panel's layout and large-font rules and gets the `l
 | `lkpi_pcitest` (default) and `edu_native` (new test driver, alternative) | `edu` 1234:11e8 | legacy, both reserve | decision point 1, switching a legacy driver, failure modes |
 | `nvme_disk` (new-style, real) on two extra QEMU NVMe controllers at slots 1c and 1d | `nvme` 1b36:0010 | new-style | decision point 2: a disabled device; a chosen module that is not installed (the second look runs the default). Replaced the planned `edu_dm`: `edu`'s class (0xff) is never probed for new-style drivers. Replacement at re-probe and the "open, so at next restart" path move to piece 2 |
 | `rtl81xx` and `rtl8139` (FreeBSD `re` and `rl`) | QEMU `rtl8139` NIC (8139C+) | real network drivers | `net` verification, net_server close and settings carry-over, including a static IP address. Piece 1 first confirms which of the two attaches today; `rl` declines the C+ at probe time, so the pair may need `rl`'s probe to accept it when chosen |
-| two USB test drivers | QEMU `usb-*` device, hot-plugged with `device_add` and `device_del` | USB | decision point 3, hot-plug, interface rules |
+| `usb_ccidtest` (default, by IDs) and `usb_ccidtest_alt` (alternative, by interface class 0x0b) | QEMU `usb-ccid` reader (08e6:4433), hot-plugged into port 1 of its own xHCI controller (slot 1b) with `device_add` and `device_del` (`CE-HOST usb_ccid add|remove`) | USB | decision point 3, hot-plug, port paths, interface rules. Decision point 4 has no QEMU pair: no FreeBSD USB driver matches a QEMU device |
 
 ### 7.2 Cases
 
@@ -546,6 +558,9 @@ New-style and USB drivers need only steps 1 and 3.
    `ifconfig`, Renga Doctor, `build.txt`, the user page, PORTING.md and manifests. Tests:
    `driver_choice_ui` and `largefont`. Screenshots go to the relay as a status line (M-14).
 4. **USB:** decision points 3 and 4, interface rules, port paths, and the hot-plug test.
+   Done: `driver_policy_check_usb()` and `driver_policy_check_usb_id()` in the kernel, the check in
+   `Device::ReportDevice()`, the describer, the FreeBSD walk, `drivers list` rows `usb <path>`.
+   USB devices are not on the Devices and drivers page yet (it lists PCI devices).
 
 mwx(4) is imported after pieces 1-3, as an optional package with `alternative = true`.
 

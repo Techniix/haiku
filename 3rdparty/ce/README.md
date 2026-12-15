@@ -605,6 +605,17 @@ and SDL's buffering, well under half a second. The default is 700/1300 Hz
 at amplitude 12000. `results.json` lists every tone written and how far QEMU
 read (`boot.capture_feed`).
 
+## USB driver choice reader
+
+Every run also attaches a second xhci controller (`ccidusb`, PCI slot 1b)
+with no devices on it. The driver_choice suite plugs QEMU's `usb-ccid`
+smartcard reader (08e6:4433) into its port 1 with `CE-HOST usb_ccid add` and
+pulls it out with `CE-HOST usb_ccid remove`. The fixed port keeps the
+reader's port path the same across plugs (QEMU hands out free ports
+round-robin), so a policy rule `at <port path>` matches it every time. Two
+harness-only test drivers want it: `usb_ccidtest` (default, by IDs) and
+`usb_ccidtest_alt` (alternative, by interface class).
+
 ## USB audio
 
 Every run attaches an xhci controller (`audiousb`) with no devices on it,

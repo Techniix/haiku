@@ -2028,7 +2028,12 @@ in up to four steps:
    `pci->reserve_device()` for a device before touching it and gives up
    the device when that fails (`B_NOT_ALLOWED`: another driver is chosen,
    the device is switched off, or it is not this driver's to take).
-   New-style (device manager) drivers need nothing here.
+   New-style (device manager) drivers need nothing here. USB drivers
+   need nothing either: the USB stack asks before it offers a device
+   (`device_added`), with the interface the driver matched through and
+   the port path (`usb 08e6 4433 [interface <n>] at 3.5` in the policy).
+   A USB driver registered without support descriptors takes every
+   device and is outside driver choice.
 3. **Ship a manifest** whose `name` is the binary's name: LinuxKPI
    drivers in `data/system/data/linuxkpi/drivers/`, others in
    `data/system/data/drivers/`. Besides `device` lines (what it supports)

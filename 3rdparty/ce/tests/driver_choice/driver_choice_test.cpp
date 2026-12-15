@@ -1039,6 +1039,235 @@ test_safe_mode_default(const driver_policy_state_info& state)
 }
 
 
+// #pragma mark - USB (piece 4)
+
+
+static void
+host(const char* request)
+{
+	printf("CE-HOST %s\n", request);
+	fflush(stdout);
+}
+
+
+//! Whether /dev/misc/<driver>/0 opens, within \a seconds.
+static bool
+usb_device_wait(const char* driver, bool present, int seconds)
+{
+	char path[64];
+	snprintf(path, sizeof(path), "/dev/misc/%s/0", driver);
+	for (int i = 0; ; i++) {
+		scan("/dev/misc");
+		int fd = open(path, O_RDONLY);
+		if (fd >= 0)
+			close(fd);
+		if ((fd >= 0) == present)
+			return true;
+		if (i >= seconds * 5)
+			return false;
+		snooze(200000);
+	}
+}
+
+
+//! The USB binding of \a driver, if any (its port path in \a location).
+static bool
+usb_bound(const char* driver, std::string* location = NULL,
+	int32* reason = NULL)
+{
+	driver_policy_binding bindings[64];
+	int32 count = get_bindings(bindings, 64);
+	for (int32 i = 0; i < count; i++) {
+		if (bindings[i].device.bus != DRIVER_POLICY_BUS_USB
+			|| strcmp(bindings[i].driver, driver) != 0)
+			continue;
+		if (location != NULL)
+			*location = bindings[i].device.location;
+		if (reason != NULL)
+			*reason = bindings[i].reason;
+		return true;
+	}
+	return false;
+}
+
+
+/*!	Pulls the reader out and waits until neither test driver runs it any
+	more (published device and binding gone).
+*/
+static bool
+usb_unplug()
+{
+	host("usb_ccid remove");
+	for (int i = 0; i < 100; i++) {
+		if (!usb_bound("usb_ccidtest") && !usb_bound("usb_ccidtest_alt")
+			&& usb_device_wait("usb_ccidtest", false, 0)
+			&& usb_device_wait("usb_ccidtest_alt", false, 0))
+			return true;
+		snooze(200000);
+	}
+	return false;
+}
+
+
+static bool
+is_port_path(const std::string& path)
+{
+	// "<bus>.<port>[.<port>...]"
+	if (path.empty() || path[0] < '0' || path[0] > '9'
+		|| path.find('.') == std::string::npos)
+		return false;
+	for (size_t i = 0; i < path.size(); i++) {
+		char c = path[i];
+		if (!((c >= '0' && c <= '9') || (c == '.' && i + 1 < path.size()
+				&& path[i + 1] != '.')))
+			return false;
+	}
+	return true;
+}
+
+
+static status_t
+reload_with(const char* path, const std::string& text)
+{
+	int fd = open(path, O_WRONLY | O_TRUNC);
+	if (fd < 0)
+		return errno;
+	write(fd, text.c_str(), text.size());
+	close(fd);
+	return _kern_generic_syscall(DRIVER_POLICY_SYSCALLS, DRIVER_POLICY_RELOAD,
+		NULL, 0);
+}
+
+
+/*!	Decision point 3 (the USB stack's offers), port paths, interface rules
+	and hot-plug, with QEMU's usb-ccid reader (08e6:4433, interface 0 of
+	class 0x0b), which the harness plugs into its xHCI controller on
+	request. usb_ccidtest (default) matches the device by its IDs,
+	usb_ccidtest_alt (alternative) by the interface class.
+*/
+static void
+test_usb()
+{
+	// Default: the default driver runs it, the alternative is not offered
+	host("usb_ccid add");
+	bool appeared = usb_device_wait("usb_ccidtest", true, 20);
+	std::string location;
+	int32 reason = -1;
+	bool bound = usb_bound("usb_ccidtest", &location, &reason);
+	report("usb_default_binds", appeared && bound
+		&& reason == DRIVER_POLICY_REASON_DEFAULT,
+		"/dev/misc/usb_ccidtest/0 %s; binding %s, reason %d",
+		appeared ? "published" : "MISSING", bound ? location.c_str() : "none",
+		(int)reason);
+	report("usb_port_path", is_port_path(location),
+		"\"%s\"", location.c_str());
+	std::string line = "usb " + location
+		+ " [08e6:4433] interface 0: usb_ccidtest_alt not allowed: "
+		"alternative, not chosen";
+	bool altAbsent = !usb_device_wait("usb_ccidtest_alt", true, 1)
+		&& !usb_bound("usb_ccidtest_alt");
+	report("usb_alternative_refused", altAbsent
+		&& syslog_wait(line.c_str()), "%s; \"%s\" %s",
+		altAbsent ? "not bound" : "BOUND", line.c_str(),
+		syslog_contains(line.c_str()) ? "logged" : "NOT logged");
+	line = "usb " + location + " [08e6:4433]: usb_ccidtest (native 1.0-test), "
+		"default";
+	report("usb_attach_line", syslog_wait(line.c_str()), "\"%s\"",
+		line.c_str());
+	std::string table;
+	int exitCode = run_command("drivers list 2>&1", &table);
+	size_t row = table.find("usb " + location + " ");
+	std::string rowText = row == std::string::npos ? ""
+		: table.substr(row, table.find('\n', row) - row);
+	report("usb_list", exitCode == 0
+		&& rowText.find("usb_ccidtest") != std::string::npos
+		&& rowText.find("08e6:4433") != std::string::npos,
+		"exit %d, row \"%s\"", exitCode, rowText.c_str());
+
+	// Unplugged: the driver lets it go and the binding is released
+	bool gone = usb_unplug();
+	line = "usb " + location + ": usb_ccidtest released";
+	report("usb_unplug_released", gone && !usb_bound("usb_ccidtest")
+		&& syslog_wait(line.c_str()), "device %s, binding %s, \"%s\" %s",
+		gone ? "gone" : "STILL THERE",
+		usb_bound("usb_ccidtest") ? "KEPT" : "released", line.c_str(),
+		syslog_contains(line.c_str()) ? "logged" : "NOT logged");
+
+	char path[B_PATH_NAME_LENGTH];
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, path,
+			sizeof(path)) != B_OK) {
+		report("usb_chosen", false, "no settings directory");
+		return;
+	}
+	strlcat(path, "/kernel/drivers/" DRIVER_POLICY_FILE_NAME, sizeof(path));
+	std::string good;
+	{
+		FILE* file = fopen(path, "r");
+		char buffer[1024];
+		size_t length;
+		while (file != NULL
+			&& (length = fread(buffer, 1, sizeof(buffer), file)) > 0)
+			good.append(buffer, length);
+		if (file != NULL)
+			fclose(file);
+	}
+
+	// Chosen at that port: the alternative runs it, the default is refused
+	std::string chosen = good + "device usb 08e6 4433 at " + location
+		+ " {\n\tstate chosen\n\tdriver usb_ccidtest_alt\n"
+		"\tsince \"2026-12-15T00:00:00Z\"\n"
+		"\treason \"harness: driver choice test, USB\"\n}\n";
+	status_t status = reload_with(path, chosen);
+	host("usb_ccid add");
+	appeared = usb_device_wait("usb_ccidtest_alt", true, 20);
+	std::string altLocation;
+	reason = -1;
+	bound = usb_bound("usb_ccidtest_alt", &altLocation, &reason);
+	report("usb_chosen", status == B_OK && appeared && bound
+		&& reason == DRIVER_POLICY_REASON_CHOSEN && altLocation == location,
+		"reload %s; /dev/misc/usb_ccidtest_alt/0 %s; binding %s, reason %d",
+		strerror(status), appeared ? "published" : "MISSING",
+		bound ? altLocation.c_str() : "none", (int)reason);
+	line = "usb " + location + " [08e6:4433]: usb_ccidtest not allowed: "
+		"another driver is chosen";
+	bool defaultAbsent = !usb_device_wait("usb_ccidtest", true, 1)
+		&& !usb_bound("usb_ccidtest");
+	report("usb_default_refused", defaultAbsent
+		&& syslog_wait(line.c_str()), "%s; \"%s\" %s",
+		defaultAbsent ? "not bound" : "BOUND", line.c_str(),
+		syslog_contains(line.c_str()) ? "logged" : "NOT logged");
+	usb_unplug();
+
+	// An interface rule: interface 0 disabled. The alternative, which is
+	// offered interface 0, is refused; the default, which takes the device
+	// as a whole, is not concerned by an interface rule.
+	std::string disabled = good + "device usb 08e6 4433 interface 0 {\n"
+		"\tstate disabled\n\tsince \"2026-12-15T00:00:00Z\"\n"
+		"\treason \"harness: driver choice test, USB interface\"\n}\n";
+	status = reload_with(path, disabled);
+	host("usb_ccid add");
+	appeared = usb_device_wait("usb_ccidtest", true, 20);
+	std::string ruleLocation;
+	bool defaultBound = usb_bound("usb_ccidtest", &ruleLocation);
+	line = "usb " + location + " [08e6:4433] interface 0: usb_ccidtest_alt "
+		"not allowed: device disabled";
+	bool refusedLogged = syslog_wait(line.c_str());
+	bool altBound = usb_device_wait("usb_ccidtest_alt", true, 1)
+		|| usb_bound("usb_ccidtest_alt");
+	report("usb_interface_rule", status == B_OK && appeared && defaultBound
+		&& ruleLocation == location && !altBound && refusedLogged,
+		"reload %s; usb_ccidtest %s at %s, usb_ccidtest_alt %s; \"%s\" %s",
+		strerror(status), appeared ? "runs it" : "MISSING",
+		ruleLocation.c_str(), altBound ? "BOUND" : "not bound", line.c_str(),
+		refusedLogged ? "logged" : "NOT logged");
+	usb_unplug();
+
+	status = reload_with(path, good);
+	report("usb_policy_restored", status == B_OK, "reload %s",
+		strerror(status));
+}
+
+
 int
 main()
 {
@@ -1069,6 +1298,7 @@ main()
 	test_settle(atBootHistory);
 	test_strikes();
 	test_lkpictl();
+	test_usb();
 	test_reload();
 	printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");
 	return sFailures == 0 ? 0 : 1;

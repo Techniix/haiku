@@ -62,8 +62,13 @@ list_bindings()
 		char id[16];
 		snprintf(id, sizeof(id), "%04x:%04x", binding.device.vendor,
 			binding.device.product);
-		printf("%-14s %-9s %-34s %-9s %-12s %s\n", binding.device.location,
-			id, binding.driver, binding.kind, binding.driver_version,
+		// a USB device's location is its port path: say so
+		char location[DRIVER_POLICY_MAX_LOCATION + 8];
+		snprintf(location, sizeof(location), "%s%s",
+			binding.device.bus == DRIVER_POLICY_BUS_USB ? "usb " : "",
+			binding.device.location);
+		printf("%-14s %-9s %-34s %-9s %-12s %s\n", location, id,
+			binding.driver, binding.kind, binding.driver_version,
 			driver_policy_reason_name((driver_policy_reason)binding.reason));
 	}
 

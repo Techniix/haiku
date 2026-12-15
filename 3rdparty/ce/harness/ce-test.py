@@ -280,6 +280,7 @@ COMPILE_TARGETS = ["kernel_x86_64", "libroot.so", "libgnu.so",
 	"usb_audio", "usb", "<usb>xhci", "usb_audio_test",
 	"lkpi_pcitest", "linuxkpi_test", "fbsd_wlantest", "wlan_reload_test",
 	"driver_override_test", "driver_policy_test", "driver_choice_test", "driver_choice_ui_test", "<driver>edu_native", "<driver-user-copy>edu_native", "drivers",
+	"<driver>usb_ccidtest", "<driver>usb_ccidtest_alt",
 	"mt7921e", "lkpictl",
 	"LinuxKPIManager", "linuxkpi_ui_test", "hda", "hda_eld_test",
 	"usb_webcam.media_addon", "uvc_test", "CodyCam",
@@ -573,6 +574,12 @@ POINTER_REL_MAX = 200
 # four times.
 USB_AUDIO_DEVICES = 10
 USB_AUDIO_CONTROLLER = "audiousb"
+# The driver_choice suite's USB device ("CE-HOST usb_ccid add|remove"):
+# QEMU's usb-ccid reader, always on port 1 of its own xHCI controller at a
+# fixed slot, so that its port path stays the same across plugs (QEMU hands
+# out a bus's free ports round-robin).
+USB_CCID_ID = "ceccid"
+USB_CCID_CONTROLLER = "ccidusb"
 
 # Sources whose TRACE() output --verbose turns on (via -sCE_TRACE=1).
 TRACE_SOURCES = [
@@ -3133,6 +3140,7 @@ class SerialReader(threading.Thread):
 		self.kdl_usb_keyboard = False	# KDL_USB_KEYBOARD attached
 		self.kdl_unattended = False		# the next entry restarts by itself
 		self.usb_audio_plugged = []		# their indices, still plugged in
+		self.usb_ccid_plugged = False	# the usb-ccid reader (usb_ccid)
 		self.done = threading.Event()
 		self.kdl = threading.Event()
 		self.finished = threading.Event()
@@ -3266,6 +3274,9 @@ class SerialReader(threading.Thread):
 		      plug a QEMU usb-audio device into the audio xhci controller
 		      (it records into usb-<n>.wav, n counting the adds) or pull
 		      the one plugged in last out (USB_AUDIO_DEVICES)
+		  CE-HOST usb_ccid add|remove
+		      plug QEMU's usb-ccid smartcard reader into port 1 of its own
+		      xhci controller or pull it out (driver_choice suite, USB)
 		  CE-HOST kdl_reboot
 		      the guest is about to enter the kernel debugger on purpose:
 		      answer the next entry with "reboot" instead of stopping the
@@ -3319,6 +3330,8 @@ class SerialReader(threading.Thread):
 					request["error"] = "no QMP socket"
 			elif accepted and words[0] == "usb_audio":
 				request["error"] = self._usb_audio(words[1])
+			elif accepted and words[0] == "usb_ccid":
+				request["error"] = self._usb_ccid(words[1])
 			elif accepted and words[0] == "kdl_reboot":
 				self.kdl_expected += 1
 			elif accepted and words[0] == "kdl_unattended":
@@ -3379,6 +3392,27 @@ class SerialReader(threading.Thread):
 			command = "device_del ceua%d" % index
 		if not monitor_command(self.monitor_path, command):
 			return "monitor command failed"
+		return None
+
+	def _usb_ccid(self, action):
+		"""Plugs QEMU's usb-ccid smartcard reader into port 1 of its
+		controller (USB_CCID_CONTROLLER) or pulls it out, through the monitor: the driver_choice
+		suite's USB device (two test drivers, docs/design/driver-choice.md).
+		Returns None or what went wrong."""
+		if self.monitor_path is None:
+			return "no monitor"
+		if action == "add":
+			if self.usb_ccid_plugged:
+				return "the usb-ccid reader is plugged in already"
+			command = "device_add usb-ccid,id=%s,bus=%s.0,port=1" \
+				% (USB_CCID_ID, USB_CCID_CONTROLLER)
+		else:
+			if not self.usb_ccid_plugged:
+				return "no usb-ccid reader plugged in"
+			command = "device_del %s" % USB_CCID_ID
+		if not monitor_command(self.monitor_path, command):
+			return "monitor command failed"
+		self.usb_ccid_plugged = action == "add"
 		return None
 
 	def _send(self, command, settle=1.0):
@@ -3601,6 +3635,8 @@ def host_request_allowed(words):
 			and int(words[1]) <= 20000 and int(words[2]) <= 20000 \
 			and int(words[3]) <= 32767
 	if len(words) == 2 and words[0] == "usb_audio":
+		return words[1] in ("add", "remove")
+	if len(words) == 2 and words[0] == "usb_ccid":
 		return words[1] in ("add", "remove")
 	if words == ["kdl_reboot"] or words == ["kdl_unattended"]:
 		return True
@@ -3960,6 +3996,9 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 		# chooses edu_native for it, lkpi_pcitest keeps the first one
 		# (driver_choice suite, docs/design/driver-choice.md).
 		"-device", "edu,addr=0x1e",
+		# The driver_choice suite's USB reader plugs into port 1 of this
+		# controller (USB_CCID_CONTROLLER, "CE-HOST usb_ccid").
+		"-device", "qemu-xhci,id=%s,addr=0x1b" % USB_CCID_CONTROLLER,
 		# QEMU's PCI test device: fbsd_wlantest, the net80211 test
 		# driver of harness images, attaches to it (wlan_reload suite)
 		"-device", "pci-testdev",
