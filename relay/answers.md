@@ -196,3 +196,6 @@ Maintainer instructions, standing under M-14 (design, independent review, build;
 6. Order: item 1 first (small); items 2-5 form the desktop phase, scheduled by the architect alongside batch 20/21 without pausing other lanes.
 
 7. Name shortlist for the maintainer (from renga, the linked-verse form haiku came from): Hokku (the opening verse; the desktop is the first thing you see), Tsukeai (the linking of verses; fits snapping, tiling and stacked windows), Kasen (the 36-verse renga form; the whole arrangement), Waki (the second verse, answering the first), Kigo (the season word; themes and profiles). Recommendation: Hokku. His pick will come as A-18.
+
+## A-18 (2026-12-15 20:25 UTC): the desktop is named Kasen
+Maintainer's pick from the M-15 shortlist: **Kasen** (the 36-verse renga form). Replaces the working name "Hokku" everywhere M-15 work uses it (the single name constant, docs term, settings labels, roadmap F-25/F-41/F-65). Credits for Lumina as in M-15 item 2.
