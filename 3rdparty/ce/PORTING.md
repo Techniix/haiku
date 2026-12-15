@@ -1997,6 +1997,52 @@ stale copies when a driver moves into the system package (the in-tree
 the crash report (`driver: <path> (<hook>)`) and in System logs.
 Since: `975c0eff`.
 
+### Drivers that can be chosen (driver choice)
+
+Renga lets the user pick which driver runs a device: the default, or
+another installed driver (Control Panel, "Devices and drivers"; the
+`drivers` command; `docs/user/drivers.md`). The kernel decides when a
+driver reserves a PCI device, from the user's policy file. A driver joins
+in up to four steps:
+
+1. **Declare itself.** Export a `driver_choice_info` named
+   `driver_choice` (`headers/private/kernel/driver_choice_info.h`):
+
+   ```c
+   #include <driver_choice_info.h>
+
+   driver_choice_info driver_choice = {
+       DRIVER_CHOICE_INFO_VERSION,
+       "linuxkpi",     /* "native", "linuxkpi" or "ported" */
+       "0.5",          /* the driver's own version */
+       false           /* true: an alternative, claims nothing unless chosen */
+   };
+   ```
+
+   A driver without it is native, has the system's version and is a
+   default. Declare `alternative = true` for a second driver for hardware
+   that already has a default, so that it stays off until a user chooses
+   it. Glue macros for FreeBSD and OpenBSD drivers are planned; until then
+   declare it directly (as `mt7921e`'s `glue.c` does).
+2. **Reserve the device first.** A legacy PCI driver calls
+   `pci->reserve_device()` for a device before touching it and gives up
+   the device when that fails (`B_NOT_ALLOWED`: another driver is chosen,
+   the device is switched off, or it is not this driver's to take).
+   New-style (device manager) drivers need nothing here.
+3. **Ship a manifest** whose `name` is the binary's name: LinuxKPI
+   drivers in `data/system/data/linuxkpi/drivers/`, others in
+   `data/system/data/drivers/`. Besides `device` lines (what it supports)
+   it may set `kind`, `note` (one line shown when choosing) and
+   `test_status`. Manifests are for people and tools; the kernel never
+   reads them.
+4. **Publish under the class directory** the manifest names (`publish
+   net/<name>`), so a switch can find and re-probe it.
+
+A switch unloads the old driver and probes the new one: release the
+device completely when unloaded. A driver that panics twice within seven
+days while running a device is switched off for that device.
+Since: batch 20 (`batch/20-driver-choice`).
+
 ## Planned (do not work around these yet)
 
 If a port needs one of these, note it rather than writing a Haiku-specific
