@@ -1,7 +1,7 @@
 # Driver choice: one policy decides which driver runs a device
 
-Status: DESIGN, revision 2, 2026-12-15 (relay M-12, M-13, M-14). Revision 2 answers an independent review
-(section 12). Built in batch 20; it exists before mwx(4) or any second driver for an already supported
+Status: DESIGN, revision 3, 2026-12-15 (relay M-12, M-13, M-14). Revisions 2 and 3 answer two rounds of an
+independent review (section 12). Built in batch 20; it exists before mwx(4) or any second driver for an already supported
 device enters an image (M-12 said batch 19; mwx has not been imported, so the order holds).
 Owner: lane K. Register entries: `F-26` (LinuxKPI), `F-28` (Control Panel), `F-51` (crash logs), `F-67`
 (boot menu).
@@ -104,13 +104,17 @@ built on Haiku's driver_settings format. No code is imported. The parser is new 
       const char* driver_version; // "0.5-stage-e", "1.49-renku470"
       bool        alternative;    // claims nothing unless chosen
   } driver_choice_info;
-  // A legacy driver exports `driver_choice_info driver_choice;`.
-  // A new-style module sets it in an optional module-info field.
+  // A legacy driver or a new-style module's image exports `driver_choice_info driver_choice;`.
+  // (No field is added to driver_module_info: old modules would be read past their end.)
   ```
 
   A driver without it is `native`, its version is the system version, and it is a default.
   `freebsd_network`'s glue macros and LinuxKPI's glue fill it in. For mwx, Renku's glue gets
   `alternative = true` (network.md's `HAIKU_DRIVER_ALTERNATIVE`).
+- **How the kernel finds the declaration:**
+  - Legacy drivers: at `pci_reserve_device()`, the kernel looks the caller's name up in devfs's driver
+    table and reads the symbol with `get_image_symbol()`. This is re-entrant under devfs's recursive lock.
+  - New-style drivers: the module's image is read the same way.
 - **Manifests are for people and tools only.** The kernel never reads them. They keep LinuxKPI's
   existing format (`device 14c3 7961 "MT7921"` lines, which `Catalog.cpp` already parses) and gain the
   optional fields `kind`, `note`, `test_status` and `verify`.
@@ -156,18 +160,29 @@ Reset rules:
   Default (M-13 item 5). The removal is logged and notified. Reinstalling the driver does not quietly
   reactivate it.
 
-Writes are atomic: a temporary file, then a rename. The tools keep the previous file as
-`driver_policy.previous`. A file that does not parse is ignored as a whole (Default everywhere), with a
+Writes are atomic: a temporary file in `/boot/system/var/driver_policy/` (outside the preloaded
+directory), then a rename. The tools keep the previous file as `driver_policy.previous`, beside it in the
+preloaded directory, so the kernel can fall back to it (section 4.5). A file that does not parse is ignored as a whole (Default everywhere), with a
 syslog line and a warning on the page; it is never half-applied.
 
 ### 3.4 Copies of one driver are a policy value
 
-A non-packaged or user copy of a driver never wins by its location or its date. `add_driver()` loads
-the system copy unless the policy names `copy non-packaged` or `copy user` for a device that driver runs.
-For a driver with no entry, the system copy is used. If no system copy exists, the copy that is installed
-is used. This ends the hidden "non-packaged mt7921e overrides the packaged one" rule (M-12 1a).
+A non-packaged or user copy of a driver never wins by its location or its date. Devfs keeps one copy
+of a legacy driver per name, chosen before any device is known, so the copy is a **per-driver**
+setting, not a device state:
 
-Developers install a test build with `drivers use <device> mt7921e --copy non-packaged`, or with
+```
+driver mt7921e {
+	copy non-packaged
+}
+```
+
+`add_driver()` and the kernel daemon's add and remove events (`handle_driver_events`, which swap
+copies today by `get_priority()`) load the system copy unless the policy names another copy. If no system
+copy exists, the copy that is installed is used, so a copy installed at run time no longer wins through
+`binary_updated`. This ends the hidden "non-packaged mt7921e overrides the packaged one" rule (M-12 1a).
+
+Developers install a test build with `drivers copy mt7921e non-packaged`, or with
 LinuxKPI Manager's "Use this build". Either way the choice is a visible entry.
 
 `driver_override.h`'s version check stays as a guard: a chosen non-system copy that is older than the
@@ -190,29 +205,55 @@ Every binding has a reason, and the tools show it:
 ### 4.1 The decision
 
 `driver_policy` is a kernel component in `src/system/kernel/device_manager/` (a protected path).
-- **Loading:** the first call reads the preloaded settings with `get_driver_settings()`. This works before
-  any mount, so it takes no file I/O under `sLock`. A reload, after a tool changes the file, uses
-  `unload_driver_settings()` and `load_driver_settings()` outside `sLock`; the old copy is swapped in
-  under a short lock.
-- **The question it answers:**
 
-  ```
-  bool driver_policy_allows(const char* driver, const device_identity& id, policy_reason* reason);
-  ```
+**Loading.**
+- `device_manager_init()` loads the preloaded `driver_policy` once, while only preloaded data is in use
+  (`gKernelStartup`). It keeps the handle for the whole uptime, so the first binds parse memory and never
+  re-open a file under `sLock`.
+- A reload, after a tool changes the file, happens through the generic syscall: the file is loaded
+  outside `sLock`, and the new copy is swapped in under a short lock.
 
-- **Rules, in order:**
-  1. A disabled device: no driver is allowed.
-  2. A chosen device whose chosen driver is installed: only that driver.
-  3. Default: any driver that is not an alternative. Among those, the existing mechanism picks: the score
-     for new-style drivers, the first reservation for legacy drivers. With more than one default for a
-     device, the reason line says so, and the build check (section 3.2) catches it for shipped drivers.
-  4. Default with no installed non-alternative driver, but an installed alternative: the alternatives are
-     allowed, reason `fallback: the default driver is not installed`.
+**The question it answers:**
 
-  Rule 4 means a device is never left without a driver when one is installed (review S6).
-- **"Installed"** is known without a file system: the kernel keeps a table of drivers that it has seen
-  register or load. The table is complete once the boot volume's driver directories have been scanned.
-  Until then, a chosen driver that has not been seen yet holds its device back for at most that long.
+```
+bool driver_policy_allows(const char* driver, const device_identity& id, policy_reason* reason);
+```
+
+**Rules, in order.** The kernel decides only from the policy and the asking driver's own declaration. It
+keeps no table of installed drivers, because legacy drivers load lazily, one class at a time.
+1. **Disabled device:** no driver is allowed.
+2. **Chosen device:** only the chosen driver is allowed, if it is installed.
+   - Legacy drivers: a `stat()` of `bin/<name>` in the driver directories. Legacy loading runs after
+     the mount and outside `sLock`, and the result is cached per boot.
+   - New-style drivers: the chosen module is among the candidates `_FindBestDriver()` already walks.
+
+   A chosen driver that is not installed counts as Default (rule 3).
+3. **Default:** any driver that is not an alternative. Where shipped drivers overlap, the defaults table
+   decides (below).
+
+**What the kernel does not do.**
+- An alternative claims nothing unless it is chosen, even when the default driver is missing.
+- A chosen driver that fails to attach is not replaced in the kernel.
+
+Both cases are repaired in userland (section 5): `driver_policy_settle` finds a device with no driver
+and an installed candidate, then writes the entry or removes it and re-triggers the class. The kernel
+does not guess at load order.
+
+**The defaults table.** Where several shipped non-alternative drivers claim one ID, the result must not
+depend on load order. QEMU's 8139C+ is an example: FreeBSD `re` (rtl81xx) and `rl` (rtl8139) both list
+10ec:8139 and decide by revision at probe time.
+- **At build time:** a check compares the ID tables of the drivers in the image, taken from their device
+  tables, not from manifests. Every ID that more than one default claims must have a line in the
+  in-tree table `data/drivers/defaults`, or the build fails.
+- **At run time:** the table is read at the first legacy decision, which comes after the mount. For a
+  listed ID, only the listed driver is a default. New-style ties at an equal score use the same table;
+  otherwise they keep the score.
+
+**One driver per device, across both mechanisms.**
+- A reservation fails while a new-style driver child holds the PCI node.
+- `_FindBestDriver()` registers nothing while an allowed legacy reservation holds the node.
+
+Today `register_node()`'s duplicate check compares only identical attributes, so it misses these cases.
 
 ### 4.2 The decision points
 
@@ -222,7 +263,8 @@ Every binding has a reason, and the tools show it:
    finds nothing fails to load and is unloaded, as today.
 2. **`_FindBestDriver()`:** a module the policy does not allow is skipped before `supports_device()`.
    If `previous` (the current child) is no longer allowed, `bestSupport` starts at 0, so an allowed
-   driver can replace it at a re-probe. This applies only to nodes with PCI IDs.
+   driver can replace it at a re-probe. If nothing wins (the device is Disabled), `previous` is
+   unregistered. This applies only to nodes with PCI IDs.
 3. **USB: `Stack::NotifyDeviceChange()` and `InstallNotify()`:** a driver the policy does not allow is
    not offered the device or interface.
 4. **`freebsd_network`'s `_fbsd_init_hardware_uhub()`:** the same check, through the exported
@@ -239,7 +281,8 @@ These are outside, and the page says so:
 - **Graphics:** Quasar against the generic framebuffer (M-13 item 8) depends on the GPU stack's
   presentation path. `vesa` and the framebuffer are not PCI drivers, and app_server chooses the
   accelerant. Graphics choice is designed in `docs/design/gpu-stack.md` as a follow-up decision, with
-  this policy as its store and the same page. It is not built in this batch.
+  this policy as its store and the same page. It is not built in this batch, and M-13 item 8 stays "partly" for graphics until `gpu-stack.md`
+has that section.
 - **Boot storage:** the controller of the boot volume follows the policy from the first bind, because
   the policy is preloaded. It cannot be switched live; a switch there always happens at the next
   restart (section 4.5).
@@ -301,9 +344,19 @@ because it is not a security boundary.
    `driver_policy_settle` (a launch_daemon job) verifies the device. On failure it restores the previous
    file and asks for one more restart. The page says so before the switch.
 
-The marker is not a policy state: it is how an interrupted switch is found. If it is present at boot
-with an expired deadline, the previous file is restored before anything else; the loader reads the file
-as it was, so `driver_policy_settle` restores it and reprobes.
+The marker (`driver_policy.switching`, in the preloaded directory) is not a policy state: it is how an
+interrupted switch is found. Recovery cannot wait for userland, because a new driver that panics at attach
+would panic on every boot:
+- **In the kernel:** `driver_policy` reads the marker at load. If its deadline has passed, it applies
+  `driver_policy.previous` instead of the policy for this boot. The deadline of an "at next restart"
+  switch covers one boot. `driver_policy_settle` later makes the restore permanent, removes the marker
+  and records it.
+- **In the boot loader:** after two failed boots in a row (`loader_state`'s boot counting), the loader
+  sets the safe-mode option "Default drivers" for the next start on its own, and the menu says so.
+
+**A device opened mid-switch:** if the device is opened between the "not open" check and the reprobe, the
+new child waits behind an obsolete one. The revert does not reprobe on top of such a pair. It reports
+"Restart to recover", and the marker brings the previous policy back at that restart.
 
 ### 4.6 Commands
 
@@ -315,6 +368,7 @@ drivers show <device>                  candidates (kind, version, test status, n
 drivers use <device> <driver> [--copy non-packaged|user] [--at-boot] [--timeout N]
 drivers disable <device>               drivers enable <device>
 drivers reset <device> | --all
+drivers copy <driver> system|non-packaged|user
 drivers history [<device>]
 ```
 
@@ -322,9 +376,12 @@ A device may be given as an identity, a PCI location, a `/dev` path or an interf
 mt7921e/0`). The `list` bindings map each of these to a device.
 
 Changes to existing tools:
-- `lkpictl enable|disable` and LinuxKPI Manager's "At boot" stop touching `dev/` links. They write
-  Disabled or Default entries for the driver's devices through `libdriverchoice` (M-13 item 1: one
-  source of truth). `lkpictl drivers` gains an ACTIVE FOR column.
+- `lkpictl enable|disable` and LinuxKPI Manager's "At boot" stop touching `dev/` links. They write the
+  policy through `libdriverchoice` (M-13 item 1: one source of truth).
+  - `disable <driver>` means "do not use this driver". For each device it runs, it writes Chosen
+    (the device's other candidate, which the tool names) when there is one. Otherwise it writes
+    Disabled, and the tool says the device will have no driver.
+  - `enable <driver>` removes the entries that `disable` wrote. `lkpictl drivers` gains an ACTIVE FOR column.
 - `ifconfig` prints `driver: <name> (<kind> <version>)` from `list`.
 
 ### 4.7 History
@@ -339,7 +396,11 @@ policy file, the last 50 history lines and `drivers list`.
 
 - **A chosen driver that is removed or no longer loads:** the entry is removed, the device runs its
   default, and a notification and a history line follow (section 3.3).
-- **The default driver is missing:** an installed alternative runs the device (section 4.1, rule 4).
+- **The default driver is missing:** `driver_policy_settle` finds the device without a driver. If the
+  manifests name an installed alternative for it, it writes a Chosen entry, with the reason
+  `fallback: the default driver is not installed`, and re-triggers the class.
+- **A chosen driver fails to attach at boot:** `driver_policy_settle` removes the entry, re-triggers the
+  class so the default binds, and notifies.
 - **A driver that crashes:**
   - At the next boot, crash_collector reads the crash report. It names the driver that was running in
     its init or uninit hook. For a panic elsewhere, the faulting image is used when it is a driver.
@@ -398,7 +459,7 @@ The page follows the Control Panel's layout and large-font rules and gets the `l
 | --- | --- | --- | --- |
 | `lkpi_pcitest` (default) and `edu_native` (new test driver, alternative) | `edu` 1234:11e8 | legacy, both reserve | decision point 1, switching a legacy driver, failure modes |
 | `edu_dm` (new test module, new-style, alternative) | `edu` | new-style | decision point 2, replacement at re-probe, the "open, so at next restart" path |
-| `rtl81xx` and `rtl8139` (FreeBSD `re` and `rl`) | QEMU `rtl8139` NIC (8139C+) | real network drivers | `net` verification, net_server close and settings carry-over. Piece 1 first confirms which of the two attaches today; `rl` declines the C+ at probe time, so the pair may need `rl`'s probe to accept it when chosen |
+| `rtl81xx` and `rtl8139` (FreeBSD `re` and `rl`) | QEMU `rtl8139` NIC (8139C+) | real network drivers | `net` verification, net_server close and settings carry-over, including a static IP address. Piece 1 first confirms which of the two attaches today; `rl` declines the C+ at probe time, so the pair may need `rl`'s probe to accept it when chosen |
 | two USB test drivers | QEMU `usb-*` device, hot-plugged with `device_add` and `device_del` | USB | decision point 3, hot-plug, interface rules |
 
 ### 7.2 Cases
@@ -422,7 +483,10 @@ The page follows the Control Panel's layout and large-font rules and gets the `l
 - **Safe mode:** both options.
 - **Copies:** copy choice with a non-packaged `edu_native`, so a non-packaged copy does not win without an
   entry.
-- **Build checks:** two defaults for one device fail the manifest check.
+- **Build checks:** two defaults for one ID without a `defaults` line fail the build.
+- **Mechanisms:** one mechanism per device: `edu_dm` and `lkpi_pcitest` never both hold `edu`.
+- **Kernel recovery:** a driver that panics at attach after an "at next restart" switch; the next boot
+  applies `driver_policy.previous`. Two failed boots set "Default drivers".
 - **Parser:** a userland test of the header-only parser (precedence, locations, interfaces, malformed
   files).
 - **Page:** `driver_choice_ui` takes screenshots of the list and the sheet, and runs `largefont`.
@@ -473,8 +537,8 @@ mwx(4) is imported after pieces 1-3, as an optional package with `alternative = 
 
 - **The policy file sits in the loader-preloaded settings directory** (machine-wide, like every file
   there), so it applies to the boot controller too.
-- **Copies are a policy value;** non-system copies never win without an entry. This changes the
-  developer workflow: a test build is installed with `--copy non-packaged`.
+- **Copies are a per-driver policy value;** non-system copies never win without an entry. This changes
+  the developer workflow: a test build is selected with `drivers copy <driver> non-packaged`.
 - **Graphics is outside this batch,** designed with the GPU stack. Native drivers that do not reserve
   are "not managed" until a second driver appears for their devices.
 - **Crash strikes count crashes in any driver,** two within seven days.
@@ -514,3 +578,24 @@ An independent review of revision 1 found five blocking problems. Revision 2 ans
 - Refusal logged once.
 - The existing page, the `legacy_driver` attribute and the boot-menu plan are used.
 - The test plan gaps are covered in section 7.
+
+### Round 2 (revision 2 re-checked)
+
+The re-check found two new blocking problems in revision 2 and gaps in three of its answers. Revision 3
+answers them:
+- **N1, the installed-drivers table:** the kernel decides from the policy and the driver's own
+  declaration only. Installed means a `stat()` for legacy drivers and the candidate list for new-style
+  ones. The fallbacks are repaired by `driver_policy_settle` (sections 4.1 and 5).
+- **N2, a boot loop after a bad switch:** the kernel applies `driver_policy.previous` itself, and the
+  loader sets "Default drivers" after two failed boots (section 4.5).
+- **B1:** the policy is loaded once at `device_manager_init()` and its handle kept.
+- **B2:** a Disabled device unregisters `previous`; an obsolete and waiting pair is not reprobed; one
+  mechanism per device.
+- **B4:** copies are per driver and also govern the kernel daemon's events.
+- **B5:** what `lkpictl disable` writes.
+- **S7, two defaults:** the build-checked defaults table.
+- **Smaller points:**
+  - the declaration is an exported symbol, not a new field in `driver_module_info`;
+  - the temporary file lives outside the preloaded directory;
+  - a static-IP test;
+  - graphics stays "partly" for M-13 item 8 until `gpu-stack.md` has its section.
