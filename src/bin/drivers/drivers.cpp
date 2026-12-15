@@ -37,6 +37,10 @@ usage(FILE* out)
 		"  history                      the last changes\n"
 		"  settle                       finish switches at boot (run by the"
 			" system)\n"
+		"  strike <report>              count a kernel crash report against"
+			" the\n"
+		"                               driver it names (run by"
+			" crash_collector)\n"
 		"A location is a PCI address, e.g. 0000:03:00.0 (see \"drivers"
 			" list\").\n");
 }
@@ -148,6 +152,14 @@ main(int argc, char** argv)
 		return list_policy();
 	if (strcmp(command, "history") == 0)
 		return show_history();
+	if (strcmp(command, "strike") == 0 && argc == 3) {
+		std::string summary;
+		status_t status = StrikeFromReport(argv[2], summary);
+		fputs(summary.c_str(), stdout);
+		if (status != B_OK)
+			fprintf(stderr, "drivers: %s: %s\n", argv[2], strerror(status));
+		return status == B_OK ? 0 : 1;
+	}
 	if (strcmp(command, "settle") == 0) {
 		std::string summary;
 		status_t status = Settle(summary);

@@ -34,6 +34,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <string>
@@ -762,10 +763,6 @@ test_settle(const std::string& atBoot)
 }
 
 
-/*!	lkpictl disable/enable write the driver policy through libdriverchoice
-	(design 4.6), no longer the dev/ boot link. edu_native, which runs slot
-	1e, gets a LinuxKPI manifest for the test, so lkpictl knows it.
-*/
 //! A driver (any, if \a driver is NULL) holds the device at \a location.
 static bool
 bound_at(const char* location, const char* driver)
@@ -781,6 +778,112 @@ bound_at(const char* location, const char* driver)
 }
 
 
+static std::string
+write_report(const char* name, const char* reason, long when, long uptime,
+	const char* driverLine, const char* frameImage)
+{
+	std::string path = std::string("/tmp/driver_choice_") + name + ".txt";
+	FILE* file = fopen(path.c_str(), "w");
+	if (file == NULL)
+		return path;
+	fprintf(file, "Renga kernel crash report\n\n"
+		"==== Renga crash report begin ====\nformat: 1\nreason: %s\n"
+		"message: driver choice test\ntime: %ld\n"
+		"uptime_us: %ld, cpu_count: 1, debugger_cpu: 0\n", reason, when,
+		uptime);
+	if (driverLine != NULL)
+		fprintf(file, "driver: %s\n", driverLine);
+	fprintf(file, "--- cpu 0: thread 1 \"test\"\n"
+		" 0 ffffffff80000000 (+  16) ffffffff80000010   <kernel_x86_64> "
+			"panic + 0x10\n"
+		" 1 ffffffff80000020 (+  16) ffffffff80000030   <%s> "
+			"test_function + 0x20\n"
+		"--- loaded kernel images\n==== Renga crash report end ====\n",
+		frameImage);
+	fclose(file);
+	return path;
+}
+
+
+/*!	Crash strikes (design 5): "drivers strike <report>", which
+	crash_collector runs for each kernel report it saves. Made-up reports
+	blame edu_native, which runs slot 1e.
+*/
+static void
+test_strikes()
+{
+	unlink("/boot/system/var/driver_policy/strikes");
+	long now = (long)time(NULL);
+
+	// a debugger entry on purpose is no crash
+	std::string output;
+	std::string user = write_report("user", "user request", now - 300, 1000,
+		"/boot/system/add-ons/kernel/drivers/bin/edu_native (init_driver)",
+		"edu_native");
+	int exitCode = run_command(("drivers strike " + user + " 2>&1").c_str(),
+		&output);
+	report("strike_user_request_ignored", exitCode == 0
+		&& output.find("not a crash") != std::string::npos,
+		"exit %d: %s", exitCode, output.c_str());
+
+	// a panic in edu_native's init hook: strike 1, still running
+	std::string first = write_report("first", "panic", now - 200, 2000,
+		"/boot/system/non-packaged/add-ons/kernel/drivers/bin/edu_native "
+			"(init_driver)", "kernel_x86_64");
+	output.clear();
+	exitCode = run_command(("drivers strike " + first + " 2>&1").c_str(),
+		&output);
+	report("strike_first", exitCode == 0
+		&& output.find("strike 1 for edu_native at 0000:00:1e.0")
+			!= std::string::npos
+		&& bound_at("0000:00:1e.0", "edu_native")
+		&& history_contains("strike 0000:00:1e.0: edu_native -> (none): "
+			"crashed (panic), strike 1"),
+		"exit %d: %s", exitCode, output.c_str());
+
+	// the same report again (crash_collector run twice) counts once
+	output.clear();
+	run_command(("drivers strike " + first + " 2>&1").c_str(), &output);
+	report("strike_counted_once",
+		output.find("already counted") != std::string::npos,
+		"%s", output.c_str());
+
+	// a panic elsewhere whose backtrace runs through edu_native: strike 2,
+	// the device is disabled
+	std::string second = write_report("second", "panic", now - 100, 3000,
+		NULL, "edu_native");
+	output.clear();
+	exitCode = run_command(("drivers strike " + second + " 2>&1").c_str(),
+		&output);
+	std::string policyText;
+	run_command("drivers policy", &policyText);
+	report("strike_second_disables", exitCode == 0
+		&& output.find("strike 2 for edu_native") != std::string::npos
+		&& policyText.find("0000:00:1e.0: disabled") != std::string::npos
+		&& policyText.find("edu_native crashed twice") != std::string::npos
+		&& !bound_at("0000:00:1e.0", NULL),
+		"exit %d: %s; policy %s", exitCode, output.c_str(),
+		policyText.find("edu_native crashed twice") != std::string::npos
+			? "disabled (crashed twice)" : "NOT disabled");
+
+	// back to the image's entry for the tests after this one
+	unlink("/boot/system/var/driver_policy/strikes");
+	unlink(user.c_str());
+	unlink(first.c_str());
+	unlink(second.c_str());
+	output.clear();
+	exitCode = run_command("drivers use 0000:00:1e.0 edu_native 2>&1",
+		&output);
+	report("strike_restore", exitCode == 0
+		&& bound_at("0000:00:1e.0", "edu_native"),
+		"exit %d: %s", exitCode, output.c_str());
+}
+
+
+/*!	lkpictl disable/enable write the driver policy through libdriverchoice
+	(design 4.6), no longer the dev/ boot link. edu_native, which runs slot
+	1e, gets a LinuxKPI manifest for the test, so lkpictl knows it.
+*/
 static void
 test_lkpictl()
 {
@@ -899,6 +1002,7 @@ main()
 	test_switching();
 	test_command();
 	test_settle(atBootHistory);
+	test_strikes();
 	test_lkpictl();
 	test_reload();
 	printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");

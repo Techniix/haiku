@@ -19,6 +19,7 @@
 #include <OS.h>
 #include <driver_settings.h>
 
+#include <crash_report_format.h>
 #include <driver_policy.h>
 
 
@@ -946,6 +947,198 @@ SetCopy(const char* driver, const char* copy, SwitchResult& result)
 		: "cannot write the policy";
 	AddHistory(driver, NULL, NULL, (std::string("copy ") + copy).c_str(),
 		status == B_OK ? "at next restart" : strerror(status));
+	return status;
+}
+
+
+// #pragma mark - crash strikes (design 5)
+
+
+static const char* const kStrikesPath
+	= "/boot/system/var/driver_policy/strikes";
+static const time_t kStrikeWindow = 7 * 24 * 60 * 60;
+static const int kStrikesToDisable = 2;
+
+
+//! A report field ("time: 123" or "..., debugger_cpu: 0, ...").
+static std::string
+report_field(const std::string& text, const char* name)
+{
+	std::string key = std::string(name) + ": ";
+	size_t at = 0;
+	while ((at = text.find(key, at)) != std::string::npos) {
+		if (at == 0 || text[at - 1] == '\n' || text[at - 1] == ' ') {
+			size_t start = at + key.length();
+			size_t end = text.find_first_of(",\n", start);
+			return text.substr(start, end == std::string::npos
+				? std::string::npos : end - start);
+		}
+		at += key.length();
+	}
+	return "";
+}
+
+
+//! The file name (image) \a driver runs from: "nvme_disk" for a module.
+static bool
+driver_matches_image(const char* driver, const std::string& image)
+{
+	if (image.empty())
+		return false;
+	if (!IsModule(driver))
+		return image == driver;
+	// "drivers/disk/nvme_disk/driver_v1": the image is one of the parts
+	std::string name = driver;
+	size_t start = 0;
+	while (start <= name.length()) {
+		size_t end = name.find('/', start);
+		if (name.substr(start, end == std::string::npos
+				? std::string::npos : end - start) == image)
+			return true;
+		if (end == std::string::npos)
+			break;
+		start = end + 1;
+	}
+	return false;
+}
+
+
+/*!	The driver a kernel crash report blames: the legacy driver whose init or
+	uninit hook ran ("driver:" line), else the first frame of the debugger
+	CPU's backtrace whose image is a driver running a device now.
+*/
+static std::string
+blamed_image(const std::string& report,
+	const std::vector<driver_policy_binding>& bindings)
+{
+	size_t at = report.find(std::string("\n") + CRASH_REPORT_DRIVER " ");
+	if (at != std::string::npos) {
+		size_t start = at + 1 + strlen(CRASH_REPORT_DRIVER) + 1;
+		size_t end = report.find_first_of(" \n", start);
+		std::string path = report.substr(start, end - start);
+		size_t slash = path.rfind('/');
+		return slash == std::string::npos ? path : path.substr(slash + 1);
+	}
+
+	std::string cpu = report_field(report, "debugger_cpu");
+	std::string header = std::string(CRASH_REPORT_CPU " ") + cpu + ":";
+	size_t section = cpu.empty() ? report.find(CRASH_REPORT_CPU)
+		: report.find(header);
+	if (section == std::string::npos)
+		return "";
+	size_t sectionEnd = report.find("\n---", section + 1);
+	std::string trace = report.substr(section, sectionEnd == std::string::npos
+		? std::string::npos : sectionEnd - section);
+	size_t open = 0;
+	while ((open = trace.find('<', open)) != std::string::npos) {
+		size_t close = trace.find('>', open);
+		if (close == std::string::npos)
+			break;
+		std::string image = trace.substr(open + 1, close - open - 1);
+		open = close;
+		for (const driver_policy_binding& binding : bindings) {
+			if (driver_matches_image(binding.driver, image))
+				return image;
+		}
+	}
+	return "";
+}
+
+
+status_t
+StrikeFromReport(const char* reportPath, std::string& summary)
+{
+	summary.clear();
+	std::string report;
+	if (!read_file(reportPath, report))
+		return B_ENTRY_NOT_FOUND;
+
+	// the debugger entered on purpose is no crash
+	std::string reason = report_field(report, "reason");
+	if (reason != CRASH_REPORT_REASON_PANIC
+		&& reason != CRASH_REPORT_REASON_DOUBLE_FAULT) {
+		summary = "not a crash (" + reason + ")\n";
+		return B_OK;
+	}
+	time_t crashTime = strtoul(report_field(report, "time").c_str(), NULL, 10);
+	if (crashTime == 0)
+		crashTime = time(NULL);
+	std::string reportId = report_field(report, "time") + "/"
+		+ report_field(report, "uptime_us");
+
+	std::string strikes;
+	read_file(kStrikesPath, strikes);
+	if (strikes.find("report " + reportId + "\n") != std::string::npos) {
+		summary = "already counted\n";
+		return B_OK;
+	}
+
+	std::vector<driver_policy_binding> bindings;
+	GetBindings(bindings);
+	std::string image = blamed_image(report, bindings);
+
+	// keep the last seven days; lines "<time> <location> <driver>" and
+	// "report <id>"
+	time_t now = time(NULL);
+	std::string kept;
+	size_t start = 0;
+	while (start < strikes.length()) {
+		size_t end = strikes.find('\n', start);
+		std::string line = strikes.substr(start, end == std::string::npos
+			? std::string::npos : end - start);
+		start = end == std::string::npos ? strikes.length() : end + 1;
+		if (line.compare(0, 7, "report ") == 0) {
+			time_t when = strtoul(line.c_str() + 7, NULL, 10);
+			if (now - when < kStrikeWindow)
+				kept += line + "\n";
+			continue;
+		}
+		time_t when = strtoul(line.c_str(), NULL, 10);
+		if (when != 0 && now - when < kStrikeWindow)
+			kept += line + "\n";
+	}
+	kept += "report " + reportId + "\n";
+
+	std::vector<std::pair<std::string, std::string> > disable;
+	if (!image.empty()) {
+		for (const driver_policy_binding& binding : bindings) {
+			if (!driver_matches_image(binding.driver, image)
+				|| binding.device.location[0] == '\0')
+				continue;
+			std::string device = binding.device.location;
+			std::string strikeLine = std::to_string((long)crashTime) + " "
+				+ device + " " + binding.driver;
+			kept += strikeLine + "\n";
+			// count this device's strikes for this driver
+			int count = 0;
+			std::string suffix = " " + device + " " + binding.driver + "\n";
+			for (size_t at = 0; (at = kept.find(suffix, at))
+					!= std::string::npos; at += suffix.length()) {
+				count++;
+			}
+			AddHistory(device.c_str(), binding.driver, NULL, "strike",
+				(std::string("crashed (") + reason + "), strike "
+					+ std::to_string(count)).c_str());
+			summary += "strike " + std::to_string(count) + " for "
+				+ binding.driver + " at " + device + "\n";
+			if (count >= kStrikesToDisable)
+				disable.push_back(std::make_pair(device, binding.driver));
+		}
+		if (summary.empty())
+			summary = image + " runs no device now: no strike\n";
+	} else
+		summary = "no driver is named in the report\n";
+
+	mkdir("/boot/system/var/driver_policy", 0755);
+	status_t status = write_file(kStrikesPath, kept);
+
+	for (const auto& item : disable) {
+		std::string why = item.second + " crashed twice";
+		SwitchResult result;
+		disable_device(item.first.c_str(), why.c_str(), result);
+		summary += item.first + ": disabled, " + why + " (" + result.message
+			+ ")\n";
+	}
 	return status;
 }
 

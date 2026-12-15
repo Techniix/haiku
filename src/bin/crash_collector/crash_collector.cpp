@@ -31,6 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <string>
 
@@ -83,6 +84,28 @@ clean(const std::string& text)
 			result += text[i];
 	}
 	return result;
+}
+
+
+/*!	Driver choice (docs/design/driver-choice.md section 5): the driver a
+	report blames gets a crash strike ("drivers strike", libdriverchoice);
+	two within seven days disable it for its device.
+*/
+static void
+count_strike(const char* reportPath)
+{
+	static const char* const kDrivers = "/bin/drivers";
+	if (access(kDrivers, X_OK) != 0)
+		return;
+	pid_t child = fork();
+	if (child == 0) {
+		execl(kDrivers, kDrivers, "strike", reportPath, (char*)NULL);
+		_exit(127);
+	}
+	if (child > 0) {
+		int status;
+		waitpid(child, &status, 0);
+	}
 }
 
 
@@ -193,6 +216,9 @@ collect(const char* previousSyslog, const char* directory)
 
 		printf("crash_collector: saved %s (%s)\n", path,
 			field(block, "reason").c_str());
+		// only for the system's reports, not a test's --directory
+		if (strcmp(directory, CRASH_REPORT_DIRECTORY) == 0)
+			count_strike(path);
 		syslog(LOG_NOTICE, "crash_collector: saved the kernel crash report "
 			"of %s as %s", timeString, path);
 		saved++;

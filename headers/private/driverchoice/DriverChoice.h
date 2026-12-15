@@ -152,6 +152,14 @@ status_t		EnableDriver(const char* driver,
 bool			IsDriverDisabled(const char* driver);
 					// the policy keeps a device from \a driver (DisableDriver)
 
+/*!	Crash strikes (design 5), for each kernel crash report crash_collector
+	saves: the driver the report blames gets a strike for every device it
+	runs; two within seven days disable it for that device ("<driver>
+	crashed twice"). Debugger entries on purpose do not count; a report is
+	counted once.
+*/
+status_t		StrikeFromReport(const char* reportPath, std::string& summary);
+
 /*!	driver_policy_settle: once per start (drivers settle, a launch_daemon
 	job). Verifies a switch made "at next restart", makes a switch the
 	kernel undid at boot permanent, and removes entries whose chosen driver
