@@ -217,6 +217,28 @@ defaults_locked()
 	candidate was allowed (design, "installed" for new-style drivers). No
 	module is loaded here: this runs under sLock.
 */
+/*!	The driver of the other mechanism that holds the device at
+	\a location, if any: new-style modules have a '/' in their names,
+	legacy drivers do not. Conflicts within one mechanism are left to it
+	(the PCI bus manager's reservations; the device manager's replacement
+	of a node's driver at re-probe).
+*/
+static const char*
+other_mechanism_holder_locked(const char* driver, const char* location)
+{
+	bool module = strchr(driver, '/') != NULL;
+	for (int32 i = 0; i < kMaxBindings; i++) {
+		const binding_record& record = sBindings[i];
+		if (!record.used
+			|| strcmp(record.binding.device.location, location) != 0)
+			continue;
+		if ((strchr(record.binding.driver, '/') != NULL) != module)
+			return record.binding.driver;
+	}
+	return NULL;
+}
+
+
 static int
 chosen_installed(const char* chosen, void* cookie)
 {
@@ -317,13 +339,21 @@ check_pci(const char* driver, const driver_choice_info* info, uint8 domain,
 	bool native = strcmp(kind, "native") == 0;
 
 	MutexLocker locker(sLock);
-	const char* defaultDriver = driver_policy_default_for(defaults_locked(),
-		&device);
 	driver_policy_reason reason;
-	int allowed = driver_policy_allows(sPolicy, driver, alternative, native,
-		&device, chosen_installed, &chosenModulePresent, defaultDriver,
-		sNativeOnly,
-		sDefaultDrivers, &reason);
+	int allowed;
+	if (other_mechanism_holder_locked(driver, device.location) != NULL) {
+		// design 4.1, one driver per device across both mechanisms: a
+		// reservation fails while a new-style driver holds the device, and
+		// a new-style driver is not registered while a reservation does
+		reason = DRIVER_POLICY_REASON_OTHER_MECHANISM;
+		allowed = 0;
+	} else {
+		const char* defaultDriver = driver_policy_default_for(
+			defaults_locked(), &device);
+		allowed = driver_policy_allows(sPolicy, driver, alternative, native,
+			&device, chosen_installed, &chosenModulePresent, defaultDriver,
+			sNativeOnly, sDefaultDrivers, &reason);
+	}
 
 	if (!allowed) {
 		if (!refused_before_locked(driver, device.location)) {

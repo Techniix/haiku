@@ -182,9 +182,29 @@ edu_write(void* cookie, off_t position, const void* buffer, size_t* _length)
 }
 
 
+/* Test hook (driver choice, one driver per device): try to reserve the PCI
+ * device at the bus/device/function in arg (uint8[3]) and release it again
+ * at once if that worked. Returns the reservation's status. */
+#define EDU_NATIVE_TRY_RESERVE	0x45445501
+
 static status_t
 edu_control(void* cookie, uint32 op, void* arg, size_t length)
 {
+	if (op == EDU_NATIVE_TRY_RESERVE) {
+		uint8 location[3];
+		if (length < sizeof(location)
+			|| user_memcpy(location, arg, sizeof(location)) != B_OK)
+			return B_BAD_VALUE;
+		status_t status = sPCI->reserve_device(location[0], location[1],
+			location[2], DRIVER_NAME, NULL);
+		dprintf(DRIVER_NAME ": try reserve %02x:%02x.%x: %s\n", location[0],
+			location[1], location[2], strerror(status));
+		if (status == B_OK) {
+			sPCI->unreserve_device(location[0], location[1], location[2],
+				DRIVER_NAME, NULL);
+		}
+		return status;
+	}
 	return B_DEV_INVALID_IOCTL;
 }
 

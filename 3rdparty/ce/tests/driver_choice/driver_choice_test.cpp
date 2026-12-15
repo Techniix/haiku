@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -352,12 +353,40 @@ test_copies()
 }
 
 
+/*!	One driver per device across both mechanisms (design 4.1): a legacy
+	reservation fails while a new-style driver holds the device. edu_native
+	(legacy) tries to reserve the NVMe controller at slot 1d, which nvme_disk
+	(new-style) runs.
+*/
+static void
+test_mechanisms()
+{
+	static const uint32 kTryReserve = 0x45445501;
+	int fd = open("/dev/misc/edu_native/0", O_RDONLY);
+	uint8 location[3] = { 0, 0x1d, 0 };
+	status_t status = fd >= 0
+		? (ioctl(fd, kTryReserve, location, sizeof(location)) == 0
+			? B_OK : errno)
+		: errno;
+	if (fd >= 0)
+		close(fd);
+	report("legacy_refused_new_style_device", status == B_NOT_ALLOWED,
+		"edu_native reserving 00:1d.0 (nvme_disk's): %s", strerror(status));
+	report("syslog_other_mechanism", syslog_contains(
+			"driver_policy: pci 0000:00:1d.0 [1b36:0010]: edu_native not "
+			"allowed: a driver of the other kind (legacy or new-style) runs "
+			"it"),
+		"the refusal names the other kind of driver");
+}
+
+
 int
 main()
 {
 	test_binding();
 	test_new_style();
 	test_copies();
+	test_mechanisms();
 	test_reload();
 	printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");
 	return sFailures == 0 ? 0 : 1;

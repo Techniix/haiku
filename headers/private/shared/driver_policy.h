@@ -79,8 +79,11 @@ typedef enum {
 	DRIVER_POLICY_REASON_ALTERNATIVE,		// refused: alternative, not chosen
 	DRIVER_POLICY_REASON_DISABLED,			// refused: the device is disabled
 	DRIVER_POLICY_REASON_NOT_NATIVE,		// refused: safe mode, native only
-	DRIVER_POLICY_REASON_NOT_DEFAULT_TABLE	// refused: the defaults table
+	DRIVER_POLICY_REASON_NOT_DEFAULT_TABLE,	// refused: the defaults table
 											// names another driver
+	DRIVER_POLICY_REASON_OTHER_MECHANISM	// refused (kernel): a driver of
+											// the other mechanism (legacy or
+											// new-style) runs the device
 } driver_policy_reason;
 
 /*!	A device as the policy names it. For PCI, \c product is the device ID;
@@ -489,6 +492,8 @@ driver_policy_reason_name(driver_policy_reason reason)
 			return "safe mode: native drivers only";
 		case DRIVER_POLICY_REASON_NOT_DEFAULT_TABLE:
 			return "the defaults table names another driver";
+		case DRIVER_POLICY_REASON_OTHER_MECHANISM:
+			return "a driver of the other kind (legacy or new-style) runs it";
 	}
 	return "?";
 }
