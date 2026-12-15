@@ -24,6 +24,11 @@
 # 4. Port-visible interfaces (tools/renga/port-visible-paths, M-10): a
 #    branch that changes them without also changing 3rdparty/ce/PORTING.md
 #    and a partner note (docs/partners/) gets a warning (not a failure yet).
+# 5. Partner status rows (M-11): a row of a "Request status" table in
+#    docs/partners/*.md (as of the checked commit) that still calls a pull
+#    request open, in review or not landed, while <base> or the checked
+#    commit already has its "Merge pull request #n" commit, gets a warning:
+#    the row went stale when the PR merged (docs/claude/partners.md).
 #
 # A process control that stops accidents, not a security boundary.
 # Exit status: 0 when the checks pass, 1 when one fails, 2 on usage errors.
@@ -177,6 +182,32 @@ if [ -f "$ports" ]; then
 			echo "port-visible interfaces: $count changed, PORTING.md and a partner note too"
 		fi
 	fi
+fi
+
+# --- 5. stale partner status rows (warning only, M-11) -----------------------
+merged_prs=$(git log --merges --format=%s "$base" "$head" 2>/dev/null \
+	| sed -n 's/^Merge pull request #\([0-9][0-9]*\) .*/\1/p' | sort -u)
+stale=
+for note in $(git ls-tree --name-only "$head" docs/partners/ 2>/dev/null \
+		| grep '\.md$'); do
+	rows=$(git show "$head:$note" | awk '
+		/^## / { on = ($0 ~ /^## Request status/) ; next }
+		on && /^\|/ && tolower($0) ~ /in review|not landed|open/' )
+	[ -n "$rows" ] || continue
+	for pr in $(printf '%s\n' "$rows" | grep -o 'PR #[0-9]*' | tr -d 'PR #' \
+			| sort -u); do
+		printf '%s\n' "$merged_prs" | grep -qx "$pr" || continue
+		row=$(printf '%s\n' "$rows" | grep "PR #$pr\b" | head -1 | cut -c1-90)
+		stale="$stale
+  $note: PR #$pr has merged: $row"
+	done
+done
+stale=$(printf '%s\n' "$stale" | sed '/^$/d')
+if [ -n "$stale" ]; then
+	echo "partner status: warning, rows that name a merged PR as open (M-11):"
+	printf '%s\n' "$stale" | head -10
+else
+	echo "partner status: ok"
 fi
 
 if [ $failed = 1 ]; then

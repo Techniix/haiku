@@ -43,6 +43,9 @@
 # 7. port-visible: renga-guard warns when a commit changes a port-visible
 #    interface (tools/renga/port-visible-paths) without PORTING.md and a
 #    partner note, and stops warning once both change (M-10).
+# 8. partner-status: renga-guard warns when a partner note's "Request
+#    status" row still calls a merged pull request open, and stops once the
+#    row says it landed (M-11).
 #
 # Creates a temporary detached worktree of HEAD (or of RENGA_SELFTEST_REV,
 # to show a check failing on older scripts) and removes it again.
@@ -278,5 +281,25 @@ out=$(cd "$dir/wt" && tools/renga/renga-guard --committed-only "$base" 2>&1) || 
 case $out in *"port-visible interfaces: 1 changed, PORTING.md and a partner note too"*) ;;
 *) pv_fail="${pv_fail:+$pv_fail; }still a warning with PORTING.md and a partner note" ;; esac
 check port-visible "$([ -z "$pv_fail" ] && echo 0 || echo 1)" "$pv_fail"
+
+# 8. partner-status: a merged stand-in PR #99999, then a row naming it
+ps_fail=
+# (commit-tree: no branch is made in the shared repository)
+ps_side=$(pv_git commit-tree "HEAD^{tree}" -p HEAD -m "selftest: the PR")
+pv_git merge -q --no-ff -m "Merge pull request #99999 from selftest/pr" "$ps_side"
+printf '%s\n' "# Selftest" "" "## Request status" "" "| ID | Request | Renga status |" \
+	"| --- | --- | --- |" "| R-1 | x | In review: PR #99999, open. |" "" "## Latest" \
+	"- In review: PR #99999 (outside the table: ignored)" > "$dir/wt/docs/partners/SELFTEST.md"
+pv_git add -- docs/partners/SELFTEST.md && pv_git commit -q -m "selftest: stale row" -- docs/partners/SELFTEST.md
+out=$(cd "$dir/wt" && tools/renga/renga-guard --committed-only "$base" 2>&1) || true
+case $out in *"partner status: warning"*"docs/partners/SELFTEST.md: PR #99999 has merged"*) ;;
+*) ps_fail="no warning for a row calling merged PR #99999 open" ;; esac
+sed -i 's/In review: PR #99999, open\./Landed: PR #99999./' "$dir/wt/docs/partners/SELFTEST.md"
+pv_git commit -q -m "selftest: row updated" -- docs/partners/SELFTEST.md
+out=$(cd "$dir/wt" && tools/renga/renga-guard --committed-only "$base" 2>&1) || true
+case $out in *"docs/partners/SELFTEST.md"*)
+	ps_fail="${ps_fail:+$ps_fail; }still a warning once the row says landed" ;; esac
+case $out in *"partner status:"*) ;; *) ps_fail="${ps_fail:+$ps_fail; }no partner status line" ;; esac
+check partner-status "$([ -z "$ps_fail" ] && echo 0 || echo 1)" "$ps_fail"
 
 [ $failures = 0 ]

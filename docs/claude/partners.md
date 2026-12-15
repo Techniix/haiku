@@ -48,5 +48,9 @@ Port-visible interfaces, their exact semantics and limits are in
 - Each note keeps a **Request status** table: every request with its Renga status (landed with commit and
   image / scheduled in batch N / needs the maintainer's decision / declined with the reason). Every PR that
   changes a request's status updates its row.
+- A row never says "in review, PR #n" past #n's merge (M-11, 2026-12-14). The PR writes its landed status
+  ("Landed: PR #n, image to come") into the partner note on its own branch before it merges; if it cannot,
+  the merge also updates the row. `renga-guard` check 5 warns about a table row that calls a merged PR
+  open, in review or not landed.
 - Results are labelled QEMU Tested or Hardware Tested, never mixed.
 - Notes-only commits (`docs/partners/`) do not change the gate tree key, so they never force a re-run.
