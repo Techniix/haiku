@@ -199,3 +199,6 @@ Maintainer instructions, standing under M-14 (design, independent review, build;
 
 ## A-18 (2026-12-15 20:25 UTC): the desktop is named Kasen
 Maintainer's pick from the M-15 shortlist: **Kasen** (the 36-verse renga form). Replaces the working name "Hokku" everywhere M-15 work uses it (the single name constant, docs term, settings labels, roadmap F-25/F-41/F-65). Credits for Lumina as in M-15 item 2.
+
+## M-16 (2026-12-15 20:35 UTC): Quasar moves to a local session for the batch 20 GPU item
+When the batch 20 GPU work for Linux programs (DRM render node plus Vulkan through Quasar, F-35/F-47) is about to start, post a status line on the relay saying "Quasar local session needed", with the Quasar branch and any Renga requests it will depend on. The maintainer will then start a second local tmux session for Quasar (own clone, keep-alive, and a watcher that wakes it when docs/partners/QUASAR.md or docs/design/gpu-stack.md change on ce/main). Until then Quasar stays in its cloud session. During the GPU item, read Quasar's docs/RENGA-REQUESTS.md after every merged piece, not only at batch start, and treat a request that blocks the GPU item as top priority. Later option, not scheduled: automated tests on the real RTX 5070 (Linux host with GPU passthrough, or a session on bare-metal Renga).
