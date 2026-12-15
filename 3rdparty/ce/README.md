@@ -850,6 +850,13 @@ than 256 KB of output) or runs longer than 300 s is stopped.
 
 ## Current suites
 
+- **syslog_lines** (every image, `syslog_lines_test`, suite directory
+  `posix_compat`; batch 20, upstream bug 72): kernel output reaches
+  `/var/log/syslog` as whole lines. `whole_lines`: 200 numbered lines of
+  about 200 bytes in one `_kern_debug_output()` burst, each found whole and
+  once (the old sender cut lines at message ends, so syslog greps of
+  boot-time lines were flaky); `part_line_sent`: output without a newline
+  still reaches the syslog after the sender's 5 s timeout.
 - **disk_engine** (every image, `disk_engine_test`, suite directory
   `storage`; F-24 first part): Renga's shared disk-management engine
   through `rengadisk`, on a 64 MiB disk image file in the home folder

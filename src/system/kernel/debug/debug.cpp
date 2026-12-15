@@ -1336,7 +1336,8 @@ syslog_sender(void* data)
 
 	while (true) {
 		// wait for syslog data to become available
-		acquire_sem_etc(sSyslogNotify, 1, B_RELATIVE_TIMEOUT, 5000000);
+		bool timedOut = acquire_sem_etc(sSyslogNotify, 1, B_RELATIVE_TIMEOUT,
+			5000000) == B_TIMED_OUT;
 			// Note: We time out since in some situations output is added to
 			// the syslog buffer without being allowed to notify us (e.g. in
 			// the kernel debugger).
@@ -1357,6 +1358,8 @@ syslog_sender(void* data)
 			if (length > (int32)SYSLOG_MAX_MESSAGE_LENGTH)
 				length = SYSLOG_MAX_MESSAGE_LENGTH;
 
+			int32 limit = length;
+			bool dropped = sSyslogDropped;
 			uint8* message = (uint8*)sSyslogMessage->message;
 			if (sSyslogDropped) {
 				memcpy(message, "<DROP>", 6);
@@ -1368,6 +1371,25 @@ syslog_sender(void* data)
 
 			length = ring_buffer_peek(sSyslogBuffer, sSyslogBufferOffset,
 				message, length);
+
+			// Renga: send whole lines. syslog_daemon starts a new line with
+			// its own header for every message, so a line cut at the end of
+			// one message came out in two pieces. Send up to the last
+			// newline and keep the rest for the next message; a part line
+			// with no newline yet is held until more output arrives or the
+			// wait above times out, and a line longer than a whole message
+			// is still sent as it is.
+			if (!dropped && !timedOut && length > 0
+				&& message[length - 1] != '\n') {
+				int32 end = length;
+				while (end > 0 && message[end - 1] != '\n')
+					end--;
+				if (end > 0)
+					length = end;
+				else if (length < limit)
+					length = 0;
+			}
+
 			sSyslogBufferOffset += length;
 			length += (addr_t)message - (addr_t)sSyslogMessage->message;
 		}
