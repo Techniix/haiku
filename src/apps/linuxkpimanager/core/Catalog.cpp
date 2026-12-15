@@ -229,13 +229,18 @@ DriverCatalog::Load()
 		B_SYSTEM_DATA_DIRECTORY
 	};
 
+	// LinuxKPI's manifests, then other drivers' (driver choice, design
+	// 3.2: data/drivers), each from user to system
+	static const char* const kSubdirs[] = { "linuxkpi/drivers", "drivers" };
+
 	fDrivers.MakeEmpty();
 	fManifestDirs.MakeEmpty();
+	for (size_t k = 0; k < B_COUNT_OF(kSubdirs); k++)
 	for (size_t i = 0; i < B_COUNT_OF(kDirs); i++) {
 		BPath path;
 		if (find_directory(kDirs[i], &path) != B_OK)
 			continue;
-		path.Append("linuxkpi/drivers");
+		path.Append(kSubdirs[k]);
 		fManifestDirs.Add(path.Path());
 
 		BDirectory dir(path.Path());
@@ -287,6 +292,12 @@ DriverCatalog::_LoadManifest(const char* path)
 		driver->driverClass = v;
 	if ((v = param_value(root, "publish")) != NULL)
 		driver->publish = v;
+	if ((v = param_value(root, "kind")) != NULL)
+		driver->kind = v;
+	if ((v = param_value(root, "note")) != NULL)
+		driver->note = v;
+	if ((v = param_value(root, "test_status")) != NULL)
+		driver->testStatus = v;
 	driver->firmwareDir = (v = param_value(root, "firmware_dir"))
 		? v : driver->name.String();
 
@@ -433,6 +444,18 @@ DriverCatalog::FindDriver(const char* name) const
 			return fDrivers.ItemAt(i);
 	}
 	return NULL;
+}
+
+
+void
+DriverCatalog::FindDriversFor(uint16 vendor, uint16 device,
+	BObjectList<Driver, false>& drivers) const
+{
+	drivers.MakeEmpty();
+	for (int32 i = 0; i < fDrivers.CountItems(); i++) {
+		if (fDrivers.ItemAt(i)->Matches(vendor, device) != NULL)
+			drivers.AddItem(fDrivers.ItemAt(i));
+	}
 }
 
 

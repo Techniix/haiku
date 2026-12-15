@@ -116,11 +116,13 @@ src/bin/rengadisk/                    storage
 # --- Applications (every GUI change also runs largefont) ----------------
 src/apps/                             largefont
 src/apps/controlpanel/                controlpanel
+src/apps/controlpanel/DriversPage     driver_choice largefont
 src/apps/deskbar/                     deskbar
 src/apps/drivesetup/                  storage
 src/apps/installer/                   installer
 src/apps/haikudepot/                  package_priority
 src/apps/linuxkpimanager/             linuxkpi
+src/apps/linuxkpimanager/core/        driver_choice
 src/apps/linuxshell/                  renguin renguinmanager
 src/apps/networkstatus/               wifi
 src/apps/rengadoctor/                 rengadoctor
@@ -183,7 +185,7 @@ src/libs/gnu/                         posix_compat
 src/libs/bsd/                         posix_compat
 src/libs/                             @full
 src/bin/bootstate/                    bootstate
-src/bin/crash_collector/              crashlog
+src/bin/crash_collector/              crashlog driver_choice
 src/bin/desklink/                     media deskbar
 src/bin/linux/                        renguin renguinmanager
 src/bin/lkpictl/                      linuxkpi wifi

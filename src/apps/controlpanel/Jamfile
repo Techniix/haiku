@@ -4,7 +4,7 @@ SubDir HAIKU_TOP src apps controlpanel ;
 # from their preferences' sources (Displays from the Screen preferences,
 # Audio from the Audio preferences), which still build those preferences.
 
-UsePrivateHeaders app interface media shared system linuxkpi ;
+UsePrivateHeaders app interface media shared system linuxkpi driverchoice kernel ;
 UsePrivateSystemHeaders ;
 UsePrivateHeaders [ FDirName graphics common ] ;
 
@@ -39,6 +39,7 @@ Application ControlPanel :
 	FlatpakModel.cpp
 	FlatpakView.cpp
 	WindowsPage.cpp
+	DriversPage.cpp
 	: liblinuxkpi_manage.a libdriverchoice.a
 		libcolumnlistview.a be media bnetapi network package localestub
 		[ TargetLibstdc++ ] [ TargetLibsupc++ ]
@@ -50,6 +51,7 @@ DoCatalogs ControlPanel :
 	:
 	ControlPanel.cpp
 	WindowsPage.cpp
+	DriversPage.cpp
 	# review of PR #116: the Renguin page's strings (its catalog entries are
 	# looked up in ControlPanel's catalog when it runs there)
 	RenguinView.cpp

@@ -238,6 +238,9 @@ RENGUIN_MANAGER_SCREENSHOTS = ["renguin_manager"]
 CONTROL_PANEL_SCREENSHOTS = ["control_panel_search",
 	"control_panel_streaming", "control_panel_displays",
 	"control_panel_devices", "control_panel_workspaces"]
+# Driver choice's page and its "Change driver" sheet (driver_choice_ui).
+DRIVER_CHOICE_SCREENSHOTS = ["driver_choice_page", "driver_choice_disabled",
+	"driver_choice_sheet"]
 LINUXKPI_SCREENSHOTS = ["linuxkpi_overview", "linuxkpi_drivers",
 	"linuxkpi_hardware", "linuxkpi_compatibility",
 	"linuxkpi_settings_mt7921e"]
@@ -276,7 +279,7 @@ COMPILE_TARGETS = ["kernel_x86_64", "libroot.so", "libgnu.so",
 	"virtio_input", "<input>tablet", "<input>virtio",
 	"usb_audio", "usb", "<usb>xhci", "usb_audio_test",
 	"lkpi_pcitest", "linuxkpi_test", "fbsd_wlantest", "wlan_reload_test",
-	"driver_override_test", "driver_policy_test", "driver_choice_test", "<driver>edu_native", "<driver-user-copy>edu_native", "drivers",
+	"driver_override_test", "driver_policy_test", "driver_choice_test", "driver_choice_ui_test", "<driver>edu_native", "<driver-user-copy>edu_native", "drivers",
 	"mt7921e", "lkpictl",
 	"LinuxKPIManager", "linuxkpi_ui_test", "hda", "hda_eld_test",
 	"usb_webcam.media_addon", "uvc_test", "CodyCam",
@@ -6923,6 +6926,8 @@ SCREENSHOT_CHECKS = [
 	("control_panel_ui_test", "CONTROL_PANEL_SCREENSHOTS",
 		"control_panel.screenshots"),
 	("linuxkpi_ui_test", "LINUXKPI_SCREENSHOTS", "linuxkpi_ui.screenshots"),
+	("driver_choice_ui_test", "DRIVER_CHOICE_SCREENSHOTS",
+		"driver_choice_ui.screenshots"),
 ]
 SCREENSHOT_CHECKS = [(test, globals()[names], check)
 	for test, names, check in SCREENSHOT_CHECKS]
