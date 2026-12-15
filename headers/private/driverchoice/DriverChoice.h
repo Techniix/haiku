@@ -125,6 +125,33 @@ status_t		ResetDevice(const char* location, SwitchResult& result);
 status_t		SetCopy(const char* driver, const char* copy,
 					SwitchResult& result);
 
+/*!	"Do not use this driver" (lkpictl disable, LinuxKPI Manager's "At
+	boot"; design 4.6), for every device \a driver runs now: the device gets
+	\a alternative as its chosen driver when one is given, else it is
+	disabled and has no driver. The entries say "do not use <driver>", so
+	EnableDriver() finds them. One DeviceResult per device; none when the
+	driver runs no device.
+*/
+struct DeviceResult {
+	std::string		location;
+	std::string		action;
+	status_t		status;
+	SwitchResult	result;
+};
+
+std::vector<driver_policy_binding> DevicesOf(const char* driver);
+					// the devices \a driver runs now (the ACTIVE FOR column)
+status_t		DisableDriver(const char* driver, const char* alternative,
+					std::vector<DeviceResult>& results);
+/*!	Removes the entries DisableDriver() wrote for \a driver. A disabled
+	device is given back to the driver at once; a device chosen for another
+	driver returns at the next restart.
+*/
+status_t		EnableDriver(const char* driver,
+					std::vector<DeviceResult>& results);
+bool			IsDriverDisabled(const char* driver);
+					// the policy keeps a device from \a driver (DisableDriver)
+
 /*!	driver_policy_settle: once per start (drivers settle, a launch_daemon
 	job). Verifies a switch made "at next restart", makes a switch the
 	kernel undid at boot permanent, and removes entries whose chosen driver

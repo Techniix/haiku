@@ -6,11 +6,11 @@ SubDir HAIKU_TOP src bin lkpictl ;
 # Command-line front end of liblinuxkpi_manage (built in
 # src/apps/linuxkpimanager).
 
-UsePrivateHeaders shared system linuxkpi ;
+UsePrivateHeaders shared system linuxkpi driverchoice kernel ;
 UsePrivateSystemHeaders ;
 SubDirHdrs $(HAIKU_TOP) src apps linuxkpimanager core ;
 
 Application lkpictl :
 	lkpictl.cpp
-	: liblinuxkpi_manage.a be bnetapi network [ TargetLibstdc++ ] [ TargetLibsupc++ ]
+	: liblinuxkpi_manage.a libdriverchoice.a be bnetapi network [ TargetLibstdc++ ] [ TargetLibsupc++ ]
 	;

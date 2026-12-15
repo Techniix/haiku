@@ -39,7 +39,7 @@ Application ControlPanel :
 	FlatpakModel.cpp
 	FlatpakView.cpp
 	WindowsPage.cpp
-	: liblinuxkpi_manage.a
+	: liblinuxkpi_manage.a libdriverchoice.a
 		libcolumnlistview.a be media bnetapi network package localestub
 		[ TargetLibstdc++ ] [ TargetLibsupc++ ]
 	: ControlPanel.rdef ControlPanelIcon.rdef

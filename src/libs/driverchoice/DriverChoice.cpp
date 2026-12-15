@@ -453,12 +453,33 @@ find_binding(const char* location, const char* driver,
 }
 
 
-//! The policy key of the device at \a location: from its binding or entry.
+static void
+key_of(const driver_policy_binding& binding, const char* location,
+	std::vector<std::string>& key)
+{
+	char vendor[8], product[8];
+	snprintf(vendor, sizeof(vendor), "%04x", binding.device.vendor);
+	snprintf(product, sizeof(product), "%04x", binding.device.product);
+	key = { binding.device.bus == DRIVER_POLICY_BUS_USB ? "usb" : "pci",
+		vendor, product, "at", location };
+}
+
+
+/*!	The policy key of the device at \a location: from \a known (a binding
+	taken before an earlier switch stopped its driver), its binding now, or
+	its entry.
+*/
 static bool
 device_key(const char* location, Policy& policy,
-	std::vector<std::string>& key, driver_policy_binding* current)
+	std::vector<std::string>& key, driver_policy_binding* current,
+	const driver_policy_binding* known = NULL)
 {
 	key.clear();
+	if (known != NULL) {
+		*current = *known;
+		key_of(*known, location, key);
+		return true;
+	}
 	if (find_binding(location, NULL, current)) {
 		char vendor[8], product[8];
 		snprintf(vendor, sizeof(vendor), "%04x", current->device.vendor);
@@ -614,9 +635,10 @@ switch_device(const char* location, const char* what, Policy& policy,
 }
 
 
-status_t
-UseDriver(const char* location, const char* driver, bool atBoot,
-	int32 timeout, SwitchResult& result)
+static status_t
+use_driver(const char* location, const char* driver, bool atBoot,
+	int32 timeout, const char* reason, SwitchResult& result,
+	const driver_policy_binding* known = NULL)
 {
 	Policy policy;
 	status_t status = policy.Load();
@@ -626,7 +648,7 @@ UseDriver(const char* location, const char* driver, bool atBoot,
 	}
 	std::vector<std::string> key;
 	driver_policy_binding current;
-	if (!device_key(location, policy, key, &current)) {
+	if (!device_key(location, policy, key, &current, known)) {
 		result.message = "no device known at this location";
 		return B_ENTRY_NOT_FOUND;
 	}
@@ -634,19 +656,29 @@ UseDriver(const char* location, const char* driver, bool atBoot,
 		result.live = true;
 		result.reverted = false;
 		result.message = std::string(driver) + " already runs the device";
-		policy.SetDevice(key, "chosen", driver, "drivers use");
+		policy.SetDevice(key, "chosen", driver, reason);
 		policy.Save();
 		Reload();
 		return B_OK;
 	}
-	policy.SetDevice(key, "chosen", driver, "drivers use");
+	policy.SetDevice(key, "chosen", driver, reason);
 	return switch_device(location, "use", policy, current.driver, driver,
 		atBoot, timeout, result);
 }
 
 
 status_t
-DisableDevice(const char* location, SwitchResult& result)
+UseDriver(const char* location, const char* driver, bool atBoot,
+	int32 timeout, SwitchResult& result)
+{
+	return use_driver(location, driver, atBoot, timeout, "drivers use",
+		result);
+}
+
+
+static status_t
+disable_device(const char* location, const char* reason,
+	SwitchResult& result, const driver_policy_binding* known = NULL)
 {
 	Policy policy;
 	status_t status = policy.Load();
@@ -656,21 +688,213 @@ DisableDevice(const char* location, SwitchResult& result)
 	}
 	std::vector<std::string> key;
 	driver_policy_binding current;
-	if (!device_key(location, policy, key, &current)) {
+	if (!device_key(location, policy, key, &current, known)) {
 		result.message = "no device known at this location";
 		return B_ENTRY_NOT_FOUND;
 	}
-	policy.SetDevice(key, "disabled", NULL, "drivers disable");
+	policy.SetDevice(key, "disabled", NULL, reason);
 	status = switch_device(location, "disable", policy, current.driver, NULL,
 		false, 5, result);
 	if (status == B_BUSY) {
 		// in use: at the next restart
 		policy.Load();
-		policy.SetDevice(key, "disabled", NULL, "drivers disable");
+		policy.SetDevice(key, "disabled", NULL, reason);
 		status = switch_device(location, "disable", policy, current.driver,
 			NULL, true, 5, result);
 	}
 	return status;
+}
+
+
+status_t
+DisableDevice(const char* location, SwitchResult& result)
+{
+	return disable_device(location, "drivers disable", result);
+}
+
+
+/*!	The reason DisableDriver() writes into its entries; EnableDriver()
+	removes exactly these.
+*/
+static std::string
+do_not_use_reason(const char* driver)
+{
+	return std::string("do not use ") + driver;
+}
+
+
+/*!	The reason of a DisableDriver() entry: "do not use <driver>", plus
+	"; was <state> <driver>" when it replaced an entry, which EnableDriver()
+	puts back (undo, not Default).
+*/
+static std::string
+do_not_use_reason(const char* driver, const DeviceEntry* replaced)
+{
+	std::string reason = do_not_use_reason(driver);
+	if (replaced != NULL) {
+		reason += "; was " + replaced->state;
+		if (!replaced->driver.empty())
+			reason += " " + replaced->driver;
+	}
+	return reason;
+}
+
+
+//! An entry DisableDriver() wrote for \a driver; \a _was gets what it replaced.
+static bool
+is_do_not_use(const DeviceEntry& entry, const char* driver,
+	std::string* _was = NULL)
+{
+	std::string reason = do_not_use_reason(driver);
+	if (entry.reason == reason) {
+		if (_was != NULL)
+			_was->clear();
+		return true;
+	}
+	reason += "; was ";
+	if (entry.reason.compare(0, reason.size(), reason) != 0)
+		return false;
+	if (_was != NULL)
+		*_was = entry.reason.substr(reason.size());
+	return true;
+}
+
+
+std::vector<driver_policy_binding>
+DevicesOf(const char* driver)
+{
+	std::vector<driver_policy_binding> bindings, result;
+	GetBindings(bindings);
+	for (const driver_policy_binding& binding : bindings) {
+		if (strcmp(binding.driver, driver) == 0
+			&& binding.device.location[0] != '\0')
+			result.push_back(binding);
+	}
+	return result;
+}
+
+
+status_t
+DisableDriver(const char* driver, const char* alternative,
+	std::vector<DeviceResult>& results)
+{
+	results.clear();
+	if (driver == NULL || driver[0] == '\0')
+		return B_BAD_VALUE;
+	Policy current;
+	current.Load();
+	status_t worst = B_OK;
+	for (const driver_policy_binding& binding : DevicesOf(driver)) {
+		const DeviceEntry* replaced
+			= current.FindDevice(binding.device.location);
+		if (replaced != NULL && is_do_not_use(*replaced, driver))
+			replaced = NULL;
+		std::string reason = do_not_use_reason(driver, replaced);
+		DeviceResult entry;
+		entry.location = binding.device.location;
+		status_t status;
+		if (alternative != NULL && alternative[0] != '\0') {
+			entry.action = std::string("chosen ") + alternative;
+			status = use_driver(binding.device.location, alternative, false,
+				10, reason.c_str(), entry.result, &binding);
+			if (status == B_BUSY) {
+				status = use_driver(binding.device.location, alternative, true,
+					10, reason.c_str(), entry.result, &binding);
+			}
+		} else {
+			entry.action = "disabled: the device will have no driver";
+			status = disable_device(binding.device.location, reason.c_str(),
+				entry.result, &binding);
+		}
+		entry.status = status;
+		if (status != B_OK)
+			worst = status;
+		results.push_back(entry);
+	}
+	return worst;
+}
+
+
+bool
+IsDriverDisabled(const char* driver)
+{
+	Policy policy;
+	if (policy.Load() != B_OK)
+		return false;
+	for (const DeviceEntry& entry : policy.Devices()) {
+		if (is_do_not_use(entry, driver))
+			return true;
+	}
+	return false;
+}
+
+
+status_t
+EnableDriver(const char* driver, std::vector<DeviceResult>& results)
+{
+	results.clear();
+	Policy policy;
+	status_t status = policy.Load();
+	if (status != B_OK)
+		return status;
+	std::vector<DeviceEntry> removed;
+	std::vector<std::string> was;
+	for (const DeviceEntry& entry : policy.Devices()) {
+		std::string replaced;
+		if (is_do_not_use(entry, driver, &replaced)) {
+			removed.push_back(entry);
+			was.push_back(replaced);
+		}
+	}
+	if (removed.empty())
+		return B_OK;
+
+	std::string previous;
+	if (read_file(PolicyPath(), previous))
+		write_file(PreviousPath(), previous);
+	for (size_t i = 0; i < removed.size(); i++) {
+		// undo: the entry disable replaced comes back ("chosen <driver>",
+		// "disabled"); without one the device runs its default
+		const std::string& replaced = was[i];
+		if (replaced.empty()) {
+			policy.RemoveDevice(removed[i].device.location);
+			continue;
+		}
+		size_t space = replaced.find(' ');
+		std::string state = replaced.substr(0, space);
+		std::string oldDriver = space == std::string::npos ? ""
+			: replaced.substr(space + 1);
+		policy.SetDevice(removed[i].key, state.c_str(),
+			oldDriver.empty() ? NULL : oldDriver.c_str(), "restored by enable");
+	}
+	status = policy.Save();
+	if (status == B_OK)
+		status = Reload();
+	if (status != B_OK)
+		return status;
+
+	for (const DeviceEntry& entry : removed) {
+		DeviceResult item;
+		item.location = entry.device.location;
+		item.action = was[&entry - &removed[0]].empty()
+			? "entry removed (Default)"
+			: "entry restored (" + was[&entry - &removed[0]] + ")";
+		item.status = B_OK;
+		item.result.reverted = false;
+		item.result.live = false;
+		if (entry.state == "disabled") {
+			// nothing runs the device: give the driver the device now
+			Reprobe(driver, entry.device.location);
+			item.result.live = verify(entry.device.location, driver, 10);
+		}
+		item.result.message = item.result.live ? "done"
+			: "takes effect at the next restart";
+		AddHistory(entry.device.location,
+			entry.state == "disabled" ? "" : entry.driver.c_str(),
+			driver, "enable", item.result.live ? "ok" : "at next restart");
+		results.push_back(item);
+	}
+	return B_OK;
 }
 
 

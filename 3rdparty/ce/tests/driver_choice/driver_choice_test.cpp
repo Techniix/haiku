@@ -38,6 +38,7 @@
 
 #include <string>
 
+#include <Directory.h>
 #include <FindDirectory.h>
 #include <OS.h>
 
@@ -761,6 +762,122 @@ test_settle(const std::string& atBoot)
 }
 
 
+/*!	lkpictl disable/enable write the driver policy through libdriverchoice
+	(design 4.6), no longer the dev/ boot link. edu_native, which runs slot
+	1e, gets a LinuxKPI manifest for the test, so lkpictl knows it.
+*/
+//! A driver (any, if \a driver is NULL) holds the device at \a location.
+static bool
+bound_at(const char* location, const char* driver)
+{
+	driver_policy_binding bindings[64];
+	int32 count = get_bindings(bindings, 64);
+	for (int32 i = 0; i < count; i++) {
+		if (strcmp(bindings[i].device.location, location) == 0
+			&& (driver == NULL || strcmp(bindings[i].driver, driver) == 0))
+			return true;
+	}
+	return false;
+}
+
+
+static void
+test_lkpictl()
+{
+	char path[B_PATH_NAME_LENGTH];
+	find_directory(B_USER_NONPACKAGED_DATA_DIRECTORY, -1, true, path,
+		sizeof(path));
+	std::string dir = std::string(path) + "/linuxkpi/drivers";
+	create_directory(dir.c_str(), 0755);
+	std::string manifest = dir + "/edu_native";
+	FILE* file = fopen(manifest.c_str(), "w");
+	if (file != NULL) {
+		fputs("name edu_native\ndescription \"driver choice test\"\n"
+			"version \"1.0-test\"\nclass misc\npublish misc/edu_native\n"
+			"device 1234 11e8 \"QEMU edu\"\n", file);
+		fclose(file);
+	}
+	find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, path, sizeof(path));
+	std::string linkPath;
+	{
+		char addons[B_PATH_NAME_LENGTH];
+		find_directory(B_USER_NONPACKAGED_ADDONS_DIRECTORY, -1, false, addons,
+			sizeof(addons));
+		linkPath = std::string(addons) + "/kernel/drivers/dev/misc/edu_native";
+	}
+	struct stat st;
+	bool linkBefore = lstat(linkPath.c_str(), &st) == 0;
+
+	// ACTIVE FOR
+	std::string table;
+	int exitCode = run_command("/bin/lkpictl drivers 2>&1", &table);
+	size_t line = table.find("\nedu_native");
+	std::string row = line == std::string::npos ? ""
+		: table.substr(line + 1, table.find('\n', line + 1) - line - 1);
+	report("lkpictl_active_for", exitCode == 0
+		&& table.find("ACTIVE FOR") != std::string::npos
+		&& row.find("0000:00:1e.0") != std::string::npos,
+		"exit %d, row \"%s\"", exitCode, row.c_str());
+
+	// disable with an alternative that cannot take the device: reverted,
+	// the old entry back
+	std::string output;
+	exitCode = run_command("/bin/lkpictl disable edu_native --use lkpi_pcitest"
+		" 2>&1", &output);
+	std::string policyText;
+	run_command("drivers policy", &policyText);
+	report("lkpictl_disable_use_reverted", exitCode != 0
+		&& output.find("reverted") != std::string::npos
+		&& policyText.find("0000:00:1e.0: chosen edu_native")
+			!= std::string::npos
+		&& bound_at("0000:00:1e.0", "edu_native"),
+		"exit %d: %s", exitCode, output.c_str());
+
+	// disable: the device gets no driver, live; the boot link stays
+	output.clear();
+	exitCode = run_command("/bin/lkpictl disable edu_native 2>&1", &output);
+	policyText.clear();
+	run_command("drivers policy", &policyText);
+	bool unbound = !bound_at("0000:00:1e.0", NULL);
+	report("lkpictl_disable_policy", exitCode == 0
+		&& policyText.find("0000:00:1e.0: disabled") != std::string::npos
+		&& unbound && (lstat(linkPath.c_str(), &st) == 0) == linkBefore,
+		"exit %d, %s; policy %s; boot link %s: %s", exitCode,
+		unbound ? "no driver" : "STILL BOUND",
+		policyText.find("0000:00:1e.0: disabled") != std::string::npos
+			? "disabled" : "NOT disabled",
+		(lstat(linkPath.c_str(), &st) == 0) == linkBefore
+			? "untouched" : "CHANGED", output.c_str());
+	table.clear();
+	run_command("/bin/lkpictl drivers 2>&1", &table);
+	line = table.find("\nedu_native");
+	row = line == std::string::npos ? ""
+		: table.substr(line + 1, table.find('\n', line + 1) - line - 1);
+	report("lkpictl_disabled_row", row.find(" no ") != std::string::npos
+		&& row.find("0000:00:1e.0") == std::string::npos,
+		"row \"%s\"", row.c_str());
+
+	// enable undoes disable: the entry disable replaced (the image's
+	// "chosen edu_native") comes back, not Default (which is lkpi_pcitest
+	// here), and edu_native gets the device back at once
+	output.clear();
+	exitCode = run_command("/bin/lkpictl enable edu_native 2>&1", &output);
+	policyText.clear();
+	run_command("drivers policy", &policyText);
+	bool restored = policyText.find("0000:00:1e.0: chosen edu_native")
+		!= std::string::npos;
+	report("lkpictl_enable", exitCode == 0 && restored
+		&& history_contains("enable 0000:00:1e.0")
+		&& bound_at("0000:00:1e.0", "edu_native"),
+		"exit %d, entry %s, edu_native %s: %s", exitCode,
+		restored ? "restored" : "NOT restored",
+		bound_at("0000:00:1e.0", "edu_native") ? "back" : "NOT back",
+		output.c_str());
+
+	unlink(manifest.c_str());
+}
+
+
 int
 main()
 {
@@ -782,6 +899,7 @@ main()
 	test_switching();
 	test_command();
 	test_settle(atBootHistory);
+	test_lkpictl();
 	test_reload();
 	printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");
 	return sFailures == 0 ? 0 : 1;

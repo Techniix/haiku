@@ -381,9 +381,16 @@ Changes to existing tools:
 - `lkpictl enable|disable` and LinuxKPI Manager's "At boot" stop touching `dev/` links. They write the
   policy through `libdriverchoice` (M-13 item 1: one source of truth).
   - `disable <driver>` means "do not use this driver". For each device it runs, it writes Chosen
-    (the device's other candidate, which the tool names) when there is one. Otherwise it writes
-    Disabled, and the tool says the device will have no driver.
-  - `enable <driver>` removes the entries that `disable` wrote. `lkpictl drivers` gains an ACTIVE FOR column.
+    (the device's other candidate, which the tool names: `lkpictl disable <driver> --use <other>`)
+    when there is one. Otherwise it writes Disabled, and the tool says the device will have no driver.
+    Each entry's reason is "do not use <driver>", plus "; was <state> <driver>" when it replaced an
+    entry. The switch is live where the driver can stop.
+  - `enable <driver>` undoes `disable`: it puts back the entry `disable` replaced, or removes the entry
+    when there was none (the device then runs its default). A disabled device gets the driver back at
+    once, one chosen for another driver at the next restart. For a non-packaged driver whose `dev/` link
+    is missing, `enable` also restores the link: that is installation, not a choice.
+    `lkpictl drivers` gains an ACTIVE FOR column. LinuxKPI Manager's button reads "Do not use" and
+    "Use again".
 - `ifconfig` prints `driver: <name> (<kind> <version>)` from `list`.
 
 ### 4.7 History

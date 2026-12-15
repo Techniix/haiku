@@ -691,7 +691,7 @@ private:
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
-	disabled at boot) or a native one. Haiku's device manager does not say
+	switched off) or a native one. Haiku's device manager does not say
 	which native driver bound a device, so those show "Native or none".
 	Switching a Linux driver on or off, its settings and logs are in
 	LinuxKPI Manager.
@@ -769,7 +769,7 @@ private:
 				else if (!driver->interfaces.IsEmpty())
 					state = B_TRANSLATE("Working");
 				else if (!driver->enabledAtBoot)
-					state = B_TRANSLATE("Disabled at boot");
+					state = B_TRANSLATE("Switched off");
 				else
 					state = B_TRANSLATE("Not running");
 			}

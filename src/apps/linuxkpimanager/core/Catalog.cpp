@@ -8,6 +8,8 @@
 
 #include "LinuxKPIManage.h"
 
+#include <DriverChoice.h>
+
 #include <Directory.h>
 #include <Entry.h>
 #include <FindDirectory.h>
@@ -404,6 +406,15 @@ DriverCatalog::_RefreshDriver(Driver* driver)
 		}
 	}
 
+	// driver choice: entries that keep devices from the driver win
+	if (DriverChoice::IsDriverDisabled(driver->name.String()))
+		driver->enabledAtBoot = false;
+	driver->activeFor.MakeEmpty();
+	for (const driver_policy_binding& binding
+			: DriverChoice::DevicesOf(driver->name.String())) {
+		driver->activeFor.Add(binding.device.location);
+	}
+
 	driver->published = false;
 	if (!driver->publish.IsEmpty()) {
 		BString dev("/dev/");
@@ -441,67 +452,104 @@ DriverCatalog::FindDriverFor(uint16 vendor, uint16 device,
 }
 
 
+/*!	Driver choice (docs/design/driver-choice.md 4.6): "do not use this
+	driver" is a policy entry per device, written through libdriverchoice,
+	no longer the dev/<publish> link (one source of truth, relay M-13).
+	\a use false: every device the driver runs now gets \a alternative as
+	its chosen driver, or is disabled when there is none. \a use true:
+	removes those entries again. \a message says what happened per device.
+*/
 status_t
-DriverCatalog::SetEnabledAtBoot(Driver* driver, bool enabled, BString& error)
+DriverCatalog::SetDriverUse(Driver* driver, bool use, const char* alternative,
+	BString& message)
 {
+	message = "";
 	if (driver == NULL || !driver->Installed()) {
-		error = "The driver is not installed.";
-		return B_BAD_VALUE;
-	}
-	if (!driver->nonPackaged) {
-		// A packaged driver's link lives in a read-only package; blocking it
-		// needs the package system's BlockedEntries (docs/MANAGER.md).
-		error = "This driver comes from a package and cannot be switched "
-			"off here.";
-		return B_NOT_ALLOWED;
-	}
-	if (driver->linkPath.IsEmpty()) {
-		error = "The driver manifest does not say where it publishes.";
+		message = "The driver is not installed.";
 		return B_BAD_VALUE;
 	}
 
-	// Only ever touch the link we computed ourselves, inside the add-ons
-	// dev directory, and only if it is a symlink (or absent).
+	if (use && driver->nonPackaged && !driver->linkPath.IsEmpty()) {
+		// installation, not choice: a non-packaged driver without its
+		// dev/<publish> link is never loaded; enabling it restores the link
+		status_t linkStatus = _EnsureBootLink(driver, message);
+		if (linkStatus != B_OK)
+			return linkStatus;
+	}
+
+	std::vector<DriverChoice::DeviceResult> results;
+	status_t status = use
+		? DriverChoice::EnableDriver(driver->name.String(), results)
+		: DriverChoice::DisableDriver(driver->name.String(), alternative,
+			results);
+	if (results.empty()) {
+		if (status != B_OK) {
+			message.SetToFormat("The driver policy could not be changed: %s",
+				strerror(status));
+			return status;
+		}
+		message << (use
+			? "No device is kept from this driver by the driver policy."
+			: "The driver runs no device now; nothing was changed.");
+		_RefreshDriver(driver);
+		return use ? B_OK : B_ENTRY_NOT_FOUND;
+	}
+	for (const DriverChoice::DeviceResult& result : results) {
+		BString line;
+		line.SetToFormat("%s: %s (%s)\n", result.location.c_str(),
+			result.action.c_str(), result.result.message.c_str());
+		message << line;
+	}
+	_RefreshDriver(driver);
+	return status;
+}
+
+
+/*!	Creates the dev/<publish> link of a non-packaged driver if it is
+	missing: dev/net/<name> -> ../../bin/<name>. Touches only that link.
+*/
+status_t
+DriverCatalog::_EnsureBootLink(Driver* driver, BString& message)
+{
 	struct stat st;
-	bool exists = lstat(driver->linkPath.String(), &st) == 0;
-	if (exists && !S_ISLNK(st.st_mode)) {
-		error.SetToFormat("%s is not a link; leaving it alone.",
+	if (lstat(driver->linkPath.String(), &st) == 0) {
+		if (S_ISLNK(st.st_mode))
+			return B_OK;
+		message.SetToFormat("%s is not a link; leaving it alone.\n",
 			driver->linkPath.String());
 		return B_NOT_ALLOWED;
 	}
+	BPath linkPath(driver->linkPath.String());
+	BPath parent;
+	linkPath.GetParent(&parent);
+	create_directory(parent.Path(), 0755);
 
-	if (!enabled) {
-		if (exists && unlink(driver->linkPath.String()) != 0) {
-			error.SetToFormat("Could not remove %s: %s",
-				driver->linkPath.String(), strerror(errno));
-			return errno;
-		}
-	} else if (!exists) {
-		BPath linkPath(driver->linkPath.String());
-		BPath parent;
-		linkPath.GetParent(&parent);
-		create_directory(parent.Path(), 0755);
-
-		// relative target, as the testing guide does it:
-		// dev/net/<name> -> ../../bin/<name>
-		BString target;
-		int32 depth = 1;
-		for (int32 i = 0; i < driver->publish.Length(); i++) {
-			if (driver->publish[i] == '/')
-				depth++;
-		}
-		for (int32 i = 0; i < depth; i++)
-			target << "../";
-		target << "bin/" << driver->name;
-		if (symlink(target.String(), driver->linkPath.String()) != 0) {
-			error.SetToFormat("Could not create %s: %s",
-				driver->linkPath.String(), strerror(errno));
-			return errno;
-		}
+	BString target;
+	int32 depth = 1;
+	for (int32 i = 0; i < driver->publish.Length(); i++) {
+		if (driver->publish[i] == '/')
+			depth++;
+	}
+	for (int32 i = 0; i < depth; i++)
+		target << "../";
+	target << "bin/" << driver->name;
+	if (symlink(target.String(), driver->linkPath.String()) != 0) {
+		status_t error = errno;
+		message.SetToFormat("Could not create %s: %s\n",
+			driver->linkPath.String(), strerror(error));
+		return error;
 	}
 	sync();
-	_RefreshDriver(driver);
+	message.SetToFormat("%s: boot link restored (loads at the next "
+		"restart)\n", driver->linkPath.String());
 	return B_OK;
+}
+
+
+status_t
+DriverCatalog::SetEnabledAtBoot(Driver* driver, bool enabled, BString& error)
+{
+	return SetDriverUse(driver, enabled, NULL, error);
 }
 
 
