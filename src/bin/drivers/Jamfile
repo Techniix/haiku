@@ -1,0 +1,11 @@
+SubDir HAIKU_TOP src bin drivers ;
+
+# See and change which driver runs a device (docs/design/driver-choice.md
+# section 4.6).
+
+UsePrivateHeaders driverchoice kernel shared ;
+
+Application drivers :
+	drivers.cpp
+	: libdriverchoice.a be [ TargetLibstdc++ ] [ TargetLibsupc++ ]
+	;

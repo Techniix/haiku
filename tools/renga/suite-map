@@ -192,3 +192,6 @@ src/bin/pkgman/                       package_priority
 src/bin/                              @full
 src/data/                             @full
 data/                                 @full
+src/libs/driverchoice driver_choice
+src/bin/drivers driver_choice
+headers/private/driverchoice driver_choice

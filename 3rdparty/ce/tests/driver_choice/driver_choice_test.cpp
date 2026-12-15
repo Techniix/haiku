@@ -32,6 +32,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <string>
@@ -560,6 +561,113 @@ test_switching()
 }
 
 
+static int
+run_command(const char* command, std::string* output = NULL)
+{
+	FILE* pipe = popen(command, "r");
+	if (pipe == NULL)
+		return -1;
+	char buffer[512];
+	while (fgets(buffer, sizeof(buffer), pipe) != NULL) {
+		if (output != NULL)
+			*output += buffer;
+	}
+	int status = pclose(pipe);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+
+static bool
+history_contains(const char* text)
+{
+	FILE* file = fopen("/boot/system/var/log/drivers.log", "r");
+	if (file == NULL)
+		return false;
+	char line[512];
+	bool found = false;
+	while (!found && fgets(line, sizeof(line), file) != NULL)
+		found = strstr(line, text) != NULL;
+	fclose(file);
+	return found;
+}
+
+
+/*!	The drivers command and libdriverchoice (design 4.5-4.7): a switch that
+	fails verification and is reverted, disable, a live switch that holds,
+	the history. The original policy is put back at the end.
+*/
+static void
+test_command()
+{
+	std::string good;
+	{
+		char path[B_PATH_NAME_LENGTH];
+		find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, path,
+			sizeof(path));
+		strlcat(path, "/kernel/drivers/" DRIVER_POLICY_FILE_NAME,
+			sizeof(path));
+		FILE* file = fopen(path, "r");
+		char buffer[4096];
+		size_t length = file != NULL
+			? fread(buffer, 1, sizeof(buffer), file) : 0;
+		if (file != NULL)
+			fclose(file);
+		good.assign(buffer, length);
+	}
+
+	// lkpi_pcitest takes the device but publishes nothing, so it is
+	// unloaded at once: verification fails, edu_native comes back
+	std::string output;
+	int exitCode = run_command("drivers use 0000:00:1e.0 lkpi_pcitest "
+		"--timeout 3 2>&1", &output);
+	char text[32] = "";
+	bool back = read_device("/dev/misc/edu_native/0", text, sizeof(text));
+	report("command_use_reverted", exitCode == 2 && back
+		&& strcmp(text, "00:1e.0\n") == 0
+		&& history_contains("use 0000:00:1e.0: edu_native -> lkpi_pcitest: "
+			"reverted"),
+		"exit %d, edu_native %s; %s", exitCode,
+		back ? "back" : "NOT back", output.c_str());
+
+	output.clear();
+	exitCode = run_command("drivers disable 0000:00:1e.0 2>&1", &output);
+	struct stat st;
+	bool gone = stat("/dev/misc/edu_native/0", &st) != 0;
+	std::string policyText;
+	run_command("drivers policy", &policyText);
+	report("command_disable", exitCode == 0 && gone
+		&& policyText.find("at 0000:00:1e.0: disabled") != std::string::npos,
+		"exit %d, device %s; %s", exitCode, gone ? "gone" : "still there",
+		output.c_str());
+
+	output.clear();
+	exitCode = run_command("drivers use 0000:00:1e.0 edu_native 2>&1",
+		&output);
+	back = read_device("/dev/misc/edu_native/0", text, sizeof(text));
+	report("command_use_live", exitCode == 0 && back
+		&& strcmp(text, "00:1e.0\n") == 0
+		&& history_contains("use 0000:00:1e.0: (none) -> edu_native: ok"),
+		"exit %d, edu_native %s; %s", exitCode,
+		back ? "runs slot 1e" : "does NOT run slot 1e", output.c_str());
+
+	std::string listing;
+	exitCode = run_command("drivers list", &listing);
+	report("command_list", exitCode == 0
+		&& listing.find("0000:00:1e.0") != std::string::npos
+		&& listing.find("edu_native") != std::string::npos
+		&& listing.find("policy: in effect") != std::string::npos,
+		"exit %d, %zu bytes", exitCode, listing.size());
+
+	// put the harness policy back (the library rewrote the file)
+	char path[B_PATH_NAME_LENGTH];
+	find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, path, sizeof(path));
+	strlcat(path, "/kernel/drivers/" DRIVER_POLICY_FILE_NAME, sizeof(path));
+	write_file(path, good.data(), good.size());
+	_kern_generic_syscall(DRIVER_POLICY_SYSCALLS, DRIVER_POLICY_RELOAD,
+		NULL, 0);
+}
+
+
 int
 main()
 {
@@ -568,6 +676,7 @@ main()
 	test_copies();
 	test_mechanisms();
 	test_switching();
+	test_command();
 	test_reload();
 	printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");
 	return sFailures == 0 ? 0 : 1;
