@@ -49,6 +49,16 @@ if $(CE_HARNESS) {
 	# kernel debugger (F-51). Harness images only.
 	AddDriversToHaikuImage misc : <driver>kdl ;
 
+	# Driver choice (docs/design/driver-choice.md): edu_native, a native
+	# test driver for QEMU's edu device declared as an alternative to
+	# lkpi_pcitest, and a policy choosing it for the second edu device the
+	# harness attaches (driver_choice suite). Harness images only.
+	AddDriversToHaikuImage misc : <driver>edu_native ;
+	local driverPolicy = <ce-harness-driver_choice>driver_policy ;
+	SEARCH on $(driverPolicy) = [ FDirName $(guestDir) driver_choice ] ;
+	AddFilesToHaikuImage home config settings kernel drivers
+		: $(driverPolicy) ;
+
 	# LinuxKPI_HaikuOS' test driver (written against the Linux API only):
 	# matched against QEMU's edu device, which the harness attaches, it
 	# tests the LinuxKPI core (linuxkpi suite, F-26). On real hardware it

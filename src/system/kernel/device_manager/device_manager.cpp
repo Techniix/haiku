@@ -30,6 +30,8 @@
 #include <util/DoublyLinkedList.h>
 #include <util/Stack.h>
 
+#include <driver_choice.h>
+
 #include "AbstractModuleDevice.h"
 #include "devfs_private.h"
 #include "id_generator.h"
@@ -2554,6 +2556,10 @@ device_manager_init(struct kernel_args* args)
 
 	register_generic_syscall(DEVICE_MANAGER_SYSCALLS, control_device_manager,
 		1, 0);
+
+	// Renga, driver choice: the policy is loaded now, from the settings the
+	// boot loader preloaded, before the first driver binds a device
+	driver_policy_init();
 
 	add_debugger_command("dm_tree", &dump_device_nodes,
 		"dump device node tree");

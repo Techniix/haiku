@@ -1,0 +1,288 @@
+/*
+ * Copyright 2026, Techniix.
+ * Distributed under the terms of the MIT License.
+ */
+
+/*!	Driver choice, piece 1 (docs/design/driver-choice.md): the kernel's
+	decision at pci_reserve_device() with a policy the boot loader preloaded.
+
+	The harness attaches two QEMU edu devices (1234:11e8): the first one at
+	any slot (the LinuxKPI test device), the second at slot 1e. Harness
+	images ship ~/config/settings/kernel/drivers/driver_policy choosing
+	edu_native (a native test driver declared as an alternative) for
+	0000:00:1e.0 only. lkpi_pcitest (LinuxKPI) is the default. So, in one
+	boot:
+	- lkpi_pcitest runs the first edu device (default) and is refused the
+	  second (another driver is chosen);
+	- edu_native runs the second (chosen) and is refused the first
+	  (alternative, not chosen);
+	- both bindings are listed by the generic syscall with their reasons,
+	  each decision has its syslog line;
+	- a policy file that does not validate is refused as a whole on reload,
+	  and the good one is taken back.
+*/
+
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <FindDirectory.h>
+#include <OS.h>
+
+#include <driver_choice.h>
+
+
+// libroot's generic syscall entry (headers/private/system/syscalls.h, which
+// needs the architecture's headers)
+extern "C" status_t _kern_generic_syscall(const char* subsystem,
+	uint32 function, void* buffer, size_t bufferSize);
+
+
+#define SUITE "driver_choice"
+
+static int sFailures = 0;
+static const char* kChosenLocation = "0000:00:1e.0";
+
+
+static void
+report(const char* name, bool pass, const char* format, ...)
+{
+	char detail[512];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(detail, sizeof(detail), format, args);
+	va_end(args);
+	printf("CE-TEST %s.%s %s %s\n", SUITE, name, pass ? "PASS" : "FAIL",
+		detail);
+	if (!pass)
+		sFailures++;
+}
+
+
+//! Lists \a path, which makes devfs load the drivers of that class.
+static void
+scan(const char* path)
+{
+	DIR* dir = opendir(path);
+	if (dir == NULL)
+		return;
+	while (readdir(dir) != NULL)
+		;
+	closedir(dir);
+}
+
+
+static bool
+syslog_contains(const char* text)
+{
+	const char* files[] = { "/boot/system/var/log/syslog.old",
+		"/boot/system/var/log/syslog" };
+	for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+		FILE* file = fopen(files[i], "r");
+		if (file == NULL)
+			continue;
+		char line[1024];
+		bool found = false;
+		while (!found && fgets(line, sizeof(line), file) != NULL)
+			found = strstr(line, text) != NULL;
+		fclose(file);
+		if (found)
+			return true;
+	}
+	return false;
+}
+
+
+static int32
+get_bindings(driver_policy_binding* bindings, uint32 room)
+{
+	driver_policy_binding_list list;
+	list.count = room;
+	list.bindings = bindings;
+	status_t status = _kern_generic_syscall(DRIVER_POLICY_SYSCALLS,
+		DRIVER_POLICY_GET_BINDINGS, &list, sizeof(list));
+	if (status != B_OK)
+		return status;
+	return list.count < room ? list.count : room;
+}
+
+
+static const driver_policy_binding*
+find_binding(const driver_policy_binding* bindings, int32 count,
+	const char* driver, const char* location, bool sameLocation)
+{
+	for (int32 i = 0; i < count; i++) {
+		if (strcmp(bindings[i].driver, driver) != 0)
+			continue;
+		bool here = strcmp(bindings[i].device.location, location) == 0;
+		if (here == sameLocation)
+			return &bindings[i];
+	}
+	return NULL;
+}
+
+
+static bool
+get_state(driver_policy_state_info* state)
+{
+	return _kern_generic_syscall(DRIVER_POLICY_SYSCALLS,
+		DRIVER_POLICY_GET_STATE, state, sizeof(*state)) == B_OK;
+}
+
+
+static void
+test_binding()
+{
+	// the default driver is loaded by net_server's scan of /dev/net; the
+	// alternative by a scan of /dev/misc
+	scan("/dev/net");
+	scan("/dev/misc");
+
+	char text[64] = "";
+	int fd = open("/dev/misc/edu_native/0", O_RDONLY);
+	if (fd >= 0) {
+		ssize_t length = read(fd, text, sizeof(text) - 1);
+		text[length > 0 ? length : 0] = '\0';
+		close(fd);
+	}
+	report("alternative_runs_chosen_device", strcmp(text, "00:1e.0\n") == 0,
+		"/dev/misc/edu_native/0 reads \"%.*s\" (want 00:1e.0)",
+		(int)strcspn(text, "\n"), text);
+	struct stat st;
+	report("alternative_only_chosen_device",
+		stat("/dev/misc/edu_native/1", &st) != 0,
+		"edu_native runs no second device");
+
+	driver_policy_binding bindings[32];
+	int32 count = get_bindings(bindings, 32);
+	report("bindings_listed", count >= 1, "%" B_PRId32 " bindings", count);
+	if (count < 0)
+		count = 0;
+
+	const driver_policy_binding* chosen = find_binding(bindings, count,
+		"edu_native", kChosenLocation, true);
+	report("binding_chosen", chosen != NULL
+		&& chosen->reason == DRIVER_POLICY_REASON_CHOSEN
+		&& strcmp(chosen->kind, "native") == 0
+		&& strcmp(chosen->driver_version, "1.0-test") == 0
+		&& chosen->device.vendor == 0x1234 && chosen->device.product == 0x11e8,
+		"edu_native at %s: %s, kind %s %s", kChosenLocation,
+		chosen != NULL ? driver_policy_reason_name(
+			(driver_policy_reason)chosen->reason) : "(none)",
+		chosen != NULL ? chosen->kind : "-",
+		chosen != NULL ? chosen->driver_version : "-");
+
+	// lkpi_pcitest is loaded by net_server's scan and unloaded while
+	// nothing uses it, which releases its device: its binding is checked in
+	// the syslog (and live, if it is loaded now)
+	const driver_policy_binding* fallback = find_binding(bindings, count,
+		"lkpi_pcitest", kChosenLocation, false);
+	report("binding_default_live", fallback == NULL
+		|| fallback->reason == DRIVER_POLICY_REASON_DEFAULT,
+		"lkpi_pcitest at %s: %s",
+		fallback != NULL ? fallback->device.location : "(not loaded now)",
+		fallback != NULL ? driver_policy_reason_name(
+			(driver_policy_reason)fallback->reason) : "-");
+	report("default_not_on_chosen_device",
+		find_binding(bindings, count, "lkpi_pcitest", kChosenLocation, true)
+			== NULL, "lkpi_pcitest does not run %s", kChosenLocation);
+	report("alternative_not_on_default_device",
+		find_binding(bindings, count, "edu_native", kChosenLocation, false)
+			== NULL, "edu_native runs nothing else");
+
+	char line[256];
+	snprintf(line, sizeof(line),
+		"driver_policy: pci %s [1234:11e8]: lkpi_pcitest not allowed: "
+		"another driver is chosen", kChosenLocation);
+	report("syslog_refused_default", syslog_contains(line), "%s", line);
+	// the first edu device's slot is QEMU's choice: any location but ours
+	report("syslog_refused_alternative", syslog_contains(
+			"[1234:11e8]: edu_native not allowed: alternative, not chosen"),
+		"edu_native refused the default's device");
+	report("syslog_attach_default", syslog_contains(
+			"[1234:11e8]: lkpi_pcitest (linuxkpi 0.1-test), default"),
+		"lkpi_pcitest ran the other device, as LinuxKPI 0.1-test");
+	snprintf(line, sizeof(line),
+		"driver_policy: pci %s [1234:11e8]: edu_native (native 1.0-test), "
+		"chosen", kChosenLocation);
+	report("syslog_attach_chosen", syslog_contains(line), "%s", line);
+	report("syslog_policy_loaded",
+		syslog_contains("driver_policy: policy loaded"),
+		"the boot loader's preloaded policy was used at boot");
+}
+
+
+static void
+test_reload()
+{
+	driver_policy_state_info state;
+	bool gotState = get_state(&state);
+	report("state_at_boot", gotState && state.policy_present
+		&& state.policy_valid && !state.using_previous && !state.native_only
+		&& !state.default_drivers, "present %d valid %d previous %d",
+		(int)state.policy_present, (int)state.policy_valid,
+		(int)state.using_previous);
+
+	char path[B_PATH_NAME_LENGTH];
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, path,
+			sizeof(path)) != B_OK) {
+		report("reload_invalid", false, "no settings directory");
+		return;
+	}
+	strlcat(path, "/kernel/drivers/" DRIVER_POLICY_FILE_NAME, sizeof(path));
+
+	// keep the good file
+	char good[4096];
+	ssize_t goodLength = -1;
+	int fd = open(path, O_RDONLY);
+	if (fd >= 0) {
+		goodLength = read(fd, good, sizeof(good));
+		close(fd);
+	}
+	if (goodLength <= 0) {
+		report("reload_invalid", false, "cannot read %s: %s", path,
+			strerror(errno));
+		return;
+	}
+
+	const char* invalid = "version 1\ndevice pci 1234 11e8 { state maybe }\n";
+	fd = open(path, O_WRONLY | O_TRUNC);
+	if (fd >= 0) {
+		write(fd, invalid, strlen(invalid));
+		close(fd);
+	}
+	status_t status = _kern_generic_syscall(DRIVER_POLICY_SYSCALLS,
+		DRIVER_POLICY_RELOAD, NULL, 0);
+	gotState = get_state(&state);
+	report("reload_invalid", status == B_BAD_DATA && gotState
+		&& state.policy_present && !state.policy_valid,
+		"reload: %s, valid %d", strerror(status), (int)state.policy_valid);
+
+	fd = open(path, O_WRONLY | O_TRUNC);
+	if (fd >= 0) {
+		write(fd, good, goodLength);
+		close(fd);
+	}
+	status = _kern_generic_syscall(DRIVER_POLICY_SYSCALLS,
+		DRIVER_POLICY_RELOAD, NULL, 0);
+	gotState = get_state(&state);
+	report("reload_valid", status == B_OK && gotState && state.policy_valid,
+		"reload: %s, valid %d", strerror(status), (int)state.policy_valid);
+}
+
+
+int
+main()
+{
+	test_binding();
+	test_reload();
+	printf("CE-SUITE %s %s\n", SUITE, sFailures == 0 ? "PASS" : "FAIL");
+	return sFailures == 0 ? 0 : 1;
+}

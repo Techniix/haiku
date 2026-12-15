@@ -1,0 +1,11 @@
+# Driver choice (docs/design/driver-choice.md), harness images only: the
+# second QEMU edu device (slot 1e) runs edu_native, the native test driver
+# declared as an alternative; the first one keeps the default,
+# lkpi_pcitest (driver_choice suite).
+version 1
+device pci 1234 11e8 at 0000:00:1e.0 {
+	state  chosen
+	driver edu_native
+	since  "2026-12-15T00:00:00Z"
+	reason "harness: driver choice test"
+}

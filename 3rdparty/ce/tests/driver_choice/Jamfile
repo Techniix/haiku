@@ -1,0 +1,22 @@
+SubDir HAIKU_TOP 3rdparty ce tests driver_choice ;
+
+# Driver choice (docs/design/driver-choice.md, relay M-12/M-13): the policy
+# file's interpretation (headers/private/shared/driver_policy.h), shared by
+# the kernel and the tools.
+UsePrivateHeaders shared ;
+Application driver_policy_test :
+	driver_policy_test.cpp
+;
+
+# The kernel's decision with a preloaded policy: two QEMU edu devices,
+# lkpi_pcitest (default) and edu_native (alternative, chosen for one).
+UsePrivateHeaders kernel ;
+Application driver_choice_test :
+	driver_choice_test.cpp
+	: be
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests :
+		driver_policy_test driver_choice_test ;
+}

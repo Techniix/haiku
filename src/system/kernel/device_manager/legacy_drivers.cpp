@@ -30,6 +30,8 @@
 #include <util/Stack.h>
 #include <vfs.h>
 
+#include <driver_choice.h>
+
 #include "AbstractModuleDevice.h"
 #include "devfs_private.h"
 
@@ -291,6 +293,13 @@ set_driver_operation(const char* operation, const char* path)
 }
 
 
+// Renga, driver choice: the driver whose image load_driver() is setting up
+// (its init_hardware() reserves devices before driver->image is set).
+// Set and cleared with sLock held.
+static legacy_driver* sLoadingDriver = NULL;
+static image_id sLoadingImage = -1;
+
+
 extern "C" bool
 legacy_driver_current_operation(const char** _operation, const char** _path)
 {
@@ -443,6 +452,8 @@ load_driver(legacy_driver* driver)
 
 	// Init the driver
 
+	sLoadingDriver = driver;
+	sLoadingImage = image;
 	set_driver_operation("init_hardware", driver->path);
 	if (get_image_symbol(image, "init_hardware", B_SYMBOL_TYPE_TEXT,
 			(void**)&init_hardware) == B_OK
@@ -465,6 +476,8 @@ load_driver(legacy_driver* driver)
 		goto error2;
 	}
 	set_driver_operation(NULL, NULL);
+	sLoadingDriver = NULL;
+	sLoadingImage = -1;
 
 	// resolve and cache those for the driver unload code
 	if (get_image_symbol(image, "uninit_driver", B_SYMBOL_TYPE_TEXT,
@@ -485,6 +498,8 @@ error2:
 		driver->uninit_hardware();
 
 error1:
+	sLoadingDriver = NULL;
+	sLoadingImage = -1;
 	if (driver->image < 0) {
 		unload_kernel_add_on(image);
 		driver->image = status;
@@ -1623,4 +1638,68 @@ legacy_driver_init(void)
 		"info about a legacy device");
 
 	return B_OK;
+}
+
+
+// #pragma mark - Renga, driver choice
+
+
+/*!	Renga, driver choice: the declaration (driver_choice_info) of the legacy
+	driver \a name, if it is loaded or being loaded and exports one. Called
+	from pci_reserve_device() during the driver's init_hardware(), with
+	sLock held by this thread (recursive).
+*/
+extern "C" const driver_choice_info*
+legacy_driver_choice_info(const char* name)
+{
+	if (name == NULL || sDriverHash == NULL)
+		return NULL;
+	RecursiveLocker _(sLock);
+	image_id image = -1;
+	if (sLoadingDriver != NULL && strcmp(sLoadingDriver->name, name) == 0)
+		image = sLoadingImage;
+	else {
+		legacy_driver* driver = sDriverHash->Lookup(name);
+		if (driver != NULL)
+			image = driver->image;
+	}
+	if (image < 0)
+		return NULL;
+	driver_choice_info* info;
+	if (get_image_symbol(image, DRIVER_CHOICE_SYMBOL, B_SYMBOL_TYPE_DATA,
+			(void**)&info) != B_OK
+		|| info->version < DRIVER_CHOICE_INFO_VERSION)
+		return NULL;
+	return info;
+}
+
+
+/*!	Renga, driver choice: whether a legacy driver called \a name is
+	installed: drivers/bin/<name> in any driver directory the kernel
+	searches (the user's ones only without the safe-mode option).
+*/
+extern "C" bool
+legacy_driver_installed(const char* name)
+{
+	if (name == NULL || name[0] == '\0' || strchr(name, '/') != NULL)
+		return false;
+	const bool disableUserAddOns = get_safemode_boolean(
+		B_SAFEMODE_DISABLE_USER_ADD_ONS, false);
+	KPath path;
+	for (size_t i = 0; i < B_COUNT_OF(kDriverPaths); i++) {
+		if (i < 3 && disableUserAddOns)
+			continue;
+		if (__find_directory(kDriverPaths[i], gBootDevice, true,
+				path.LockBuffer(), path.BufferSize()) != B_OK) {
+			path.UnlockBuffer();
+			continue;
+		}
+		path.UnlockBuffer();
+		path.Append("kernel/drivers/bin");
+		path.Append(name);
+		struct stat st;
+		if (::stat(path.Path(), &st) == 0 && S_ISREG(st.st_mode))
+			return true;
+	}
+	return false;
 }

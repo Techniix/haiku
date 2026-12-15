@@ -13,6 +13,13 @@ HAIKU_FBSD_DRIVER_GLUE(lkpi_pcitest, lkpi, pci);
 HAIKU_DRIVER_REQUIREMENTS(FBSD_TASKQUEUES);
 NO_HAIKU_FBSD_MII_DRIVER();
 
+/* Driver choice (docs/design/driver-choice.md): a LinuxKPI driver, the
+ * default for QEMU's edu device (edu_native is the alternative). */
+#include <driver_choice_info.h>
+driver_choice_info driver_choice = {
+	DRIVER_CHOICE_INFO_VERSION, "linuxkpi", "0.1-test", false
+};
+
 /* Linux "mediatek/<file>" -> <file> in
  * /boot/system/[non-packaged/]data/firmware/lkpi_pcitest/ */
 HAIKU_FIRMWARE_VERSION(0);

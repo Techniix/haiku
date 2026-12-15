@@ -1,6 +1,6 @@
 SubDir HAIKU_TOP src add-ons kernel drivers misc ;
 
-UsePrivateHeaders drivers ;
+UsePrivateHeaders drivers shared ;
 UsePrivateKernelHeaders ;
 
 KernelAddon <driver>mem :
@@ -13,6 +13,11 @@ KernelAddon <driver>poke :
 
 KernelAddon <driver>kdl :
 	kdl.c
+	;
+
+# Driver choice test driver for QEMU's edu device (harness images only).
+KernelAddon <driver>edu_native :
+	edu_native.c
 	;
 
 KernelAddon <driver>test :

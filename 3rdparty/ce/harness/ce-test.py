@@ -276,7 +276,8 @@ COMPILE_TARGETS = ["kernel_x86_64", "libroot.so", "libgnu.so",
 	"virtio_input", "<input>tablet", "<input>virtio",
 	"usb_audio", "usb", "<usb>xhci", "usb_audio_test",
 	"lkpi_pcitest", "linuxkpi_test", "fbsd_wlantest", "wlan_reload_test",
-	"driver_override_test", "mt7921e", "lkpictl",
+	"driver_override_test", "driver_policy_test", "driver_choice_test", "<driver>edu_native",
+	"mt7921e", "lkpictl",
 	"LinuxKPIManager", "linuxkpi_ui_test", "hda", "hda_eld_test",
 	"usb_webcam.media_addon", "uvc_test", "CodyCam",
 	"video_producer_demo.media_addon", "media_video_test",
@@ -3917,6 +3918,10 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 		# check_linuxkpi()). A 24-bit DMA mask instead of 28 puts nearly
 		# all guest memory above it, so the DMA API must bounce.
 		"-device", "edu,dma_mask=0xffffff",
+		# A second edu device at a fixed slot: the image's driver policy
+		# chooses edu_native for it, lkpi_pcitest keeps the first one
+		# (driver_choice suite, docs/design/driver-choice.md).
+		"-device", "edu,addr=0x1e",
 		# QEMU's PCI test device: fbsd_wlantest, the net80211 test
 		# driver of harness images, attaches to it (wlan_reload suite)
 		"-device", "pci-testdev",
