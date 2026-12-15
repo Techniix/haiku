@@ -395,6 +395,26 @@ test_manager()
 		"switched to %d tabs with --tab, window still open",
 		(int)(sizeof(kTabs) / sizeof(kTabs[0])));
 
+	// driver choice: the Hardware tab links to the Control Panel's
+	// "Devices and drivers" (a tab's views exist while it is shown)
+	{
+		BString command;
+		command << kManager << " --tab hardware &";
+		system(command.String());
+		snooze(1500000);
+		BMessage request(B_GET_PROPERTY);
+		request.AddSpecifier("Label");
+		request.AddSpecifier("View", "devicesPage");
+		request.AddSpecifier("Window", (int32)0);
+		BMessage reply;
+		BString label;
+		if (app.SendMessage(&request, &reply, 2000000, 2000000) == B_OK)
+			label = reply.GetString("result", "");
+		report("devices_page_link",
+			label == "Devices and drivers" B_UTF8_ELLIPSIS,
+			"Hardware tab button: \"%s\"", label.String());
+	}
+
 	test_settings_window(app);
 
 	app.SendMessage(B_QUIT_REQUESTED);

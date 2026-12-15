@@ -423,7 +423,9 @@ policy file, the last 50 history lines and `drivers list`.
   - Hangs are covered by the loader's boot counting.
   - The kernel writes no file for this. crash_collector runs `drivers strike <report>` for each kernel
     report it saves; a report is counted once, and debugger entries on purpose (user request, keyboard,
-    debugger) are not crashes. Not yet: the notification and "Try again" (piece 3).
+    debugger) are not crashes. After login, crash_report_notifier shows one notification per
+    switched-off device (click: the page); its "Change driver..." preselects the driver and says
+    "Try again".
 - **An interrupted switch:** restored at boot from the marker (section 4.5).
 - **Safe mode:** "Default drivers" (ignore the policy file) and "Native drivers only" (allow only
   `kind native`). Each is a `/safemode/` option read by `driver_policy`. Both are in the boot menu's

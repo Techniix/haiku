@@ -240,7 +240,7 @@ CONTROL_PANEL_SCREENSHOTS = ["control_panel_search",
 	"control_panel_devices", "control_panel_workspaces"]
 # Driver choice's page and its "Change driver" sheet (driver_choice_ui).
 DRIVER_CHOICE_SCREENSHOTS = ["driver_choice_page", "driver_choice_disabled",
-	"driver_choice_sheet"]
+	"driver_choice_struck", "driver_choice_sheet"]
 LINUXKPI_SCREENSHOTS = ["linuxkpi_overview", "linuxkpi_drivers",
 	"linuxkpi_hardware", "linuxkpi_compatibility",
 	"linuxkpi_settings_mt7921e"]

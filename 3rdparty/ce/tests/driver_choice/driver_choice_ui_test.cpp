@@ -15,8 +15,21 @@
 	                                   slot 1e grey, "Disabled", no driver
 	  driver_choice_ui.use             "Use this driver" with edu_native:
 	                                   back to green
-	  driver_choice_ui.screenshots     the page and the "Change driver"
-	                                   sheet are saved by the harness
+	  driver_choice_ui.screenshots     the page, slot 1e disabled, slot 1e
+	                                   switched off after the strikes, and
+	                                   the "Change driver" sheet with "Try
+	                                   again" (the notification is checked
+	                                   by the notifier's output, not seen
+	                                   in a screenshot)
+	  driver_choice_ui.strike_notify   two crash strikes switch slot 1e off;
+	                                   crash_report_notifier shows one
+	                                   notification for it, a second run
+	                                   none
+	  driver_choice_ui.strike_row      the page: slot 1e grey, "crashed
+	                                   twice"
+	  driver_choice_ui.try_again       its "Change driver" sheet picks
+	                                   edu_native and says "Try again";
+	                                   trying again restores it
 	  driver_choice_ui.ifconfig_driver ifconfig names fbsd_wlantest's
 	                                   driver line (design section 6)
 
@@ -31,8 +44,11 @@
 #include <Roster.h>
 #include <String.h>
 
+#include <dirent.h>
 #include <signal.h>
+#include <time.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -163,19 +179,135 @@ run_command(const char* command, std::string* output = NULL)
 }
 
 
-/*!	ifconfig's "Driver:" line, with the harness's fbsd_wlantest (slot 07.0),
-	which attaches once wlan_reload_test (an earlier phase) enabled it. If
-	it is not a configured interface now it is added for the check and
-	deleted again.
+//! A made-up kernel crash report blaming edu_native's init hook.
+static std::string
+write_report(const char* name, long when, long uptime)
+{
+	std::string path = std::string("/tmp/driver_choice_ui_") + name + ".txt";
+	FILE* file = fopen(path.c_str(), "w");
+	if (file == NULL)
+		return path;
+	fprintf(file, "Renga kernel crash report\n\n"
+		"==== Renga crash report begin ====\nformat: 1\nreason: panic\n"
+		"message: driver choice UI test\ntime: %ld\n"
+		"uptime_us: %ld, cpu_count: 1, debugger_cpu: 0\n"
+		"driver: /boot/system/non-packaged/add-ons/kernel/drivers/bin/"
+			"edu_native (init_driver)\n"
+		"--- cpu 0: thread 1 \"test\"\n"
+		" 0 ffffffff80000000 (+  16) ffffffff80000010   <kernel_x86_64> "
+			"panic + 0x10\n"
+		"--- loaded kernel images\n==== Renga crash report end ====\n",
+		when, uptime);
+	fclose(file);
+	return path;
+}
+
+
+static BString
+label_of(BMessenger& app, const char* window, const char* view)
+{
+	BMessage request(B_GET_PROPERTY);
+	request.AddSpecifier("Label");
+	request.AddSpecifier("View", view);
+	request.AddSpecifier("Window", window);
+	BMessage reply;
+	if (app.SendMessage(&request, &reply, 2000000, 2000000) != B_OK)
+		return "";
+	return reply.GetString("result", "");
+}
+
+
+/*!	Crash strikes (design 5) from the user's side: the notification after
+	login (crash_report_notifier, run here directly) and "Try again".
+*/
+static void
+test_strike(BMessenger& messenger)
+{
+	static const char* kStrikes = "/boot/system/var/driver_policy/strikes";
+	static const char* kNotifier = "/boot/system/servers/crash_report_notifier";
+	// edu_native must run slot 1e for the strikes to find the device
+	if (DIR* dir = opendir("/dev/misc")) {
+		while (readdir(dir) != NULL)
+			;
+		closedir(dir);
+	}
+	unlink(kStrikes);
+	long now = (long)time(NULL);
+	std::string first = write_report("first", now - 200, 2000);
+	std::string second = write_report("second", now - 100, 3000);
+	std::string output;
+	run_command(("drivers strike " + first + " 2>&1").c_str(), &output);
+	run_command(("drivers strike " + second + " 2>&1").c_str(), &output);
+
+	std::string shown, again;
+	run_command((std::string(kNotifier) + " 2>&1").c_str(), &shown);
+	screenshot("driver_choice_struck");
+	run_command((std::string(kNotifier) + " 2>&1").c_str(), &again);
+	const char* line = "driver notification shown for 0000:00:1e.0 "
+		"(edu_native)";
+	report("strike_notify", shown.find(line) != std::string::npos
+			&& again.find(line) == std::string::npos,
+		"strikes: %s; first run: %s; second run: %s", output.c_str(),
+		shown.find(line) != std::string::npos ? "shown" : shown.c_str(),
+		again.find(line) == std::string::npos ? "nothing" : "shown again");
+
+	BString row;
+	rows(messenger, &row);
+	report("strike_row", row.EndsWith("\tgrey")
+			&& row.FindFirst("edu_native crashed twice") >= 0,
+		"slot 1e: \"%s\"", row.String());
+
+	status_t status = action(messenger, "sheet", "", NULL);
+	snooze(800000);
+	BString label = label_of(messenger, "Change driver", "useDriver");
+	screenshot("driver_choice_sheet");
+	BString text;
+	status_t used = action(messenger, "use", "edu_native", &text);
+	rows(messenger, &row);
+	report("try_again", status == B_OK && label == "Try again"
+			&& used == B_OK && row.EndsWith("\tgreen"),
+		"sheet %s, button \"%s\"; try again: %s (%s); slot 1e: \"%s\"",
+		strerror(status), label.String(), strerror(used), text.String(),
+		row.String());
+
+	unlink(kStrikes);
+	unlink(first.c_str());
+	unlink(second.c_str());
+}
+
+
+/*!	ifconfig's "Driver:" line, with the harness's fbsd_wlantest (slot 07.0).
+	It attaches only once its enable file exists: wlan_reload_test (an
+	earlier phase) makes it; without that test in the run this test makes
+	it (the wlan tests have run by now). If it is not a configured interface
+	now it is added for the check and deleted again.
 */
 static void
 test_ifconfig()
 {
 	static const char* kInterface = "/dev/net/fbsd_wlantest/0";
+	static const char* kEnable
+		= "/boot/system/non-packaged/data/ce-harness/fbsd_wlantest";
+	static const char* kDrivers[] = {
+		"/boot/system/non-packaged/add-ons/kernel/drivers/bin/fbsd_wlantest",
+		"/boot/system/add-ons/kernel/drivers/bin/fbsd_wlantest"
+	};
 	struct stat st;
-	if (stat(kInterface, &st) != 0) {
-		report("ifconfig_driver", false, "no %s (wlan_reload_test enables "
-			"it; was it selected?)", kInterface);
+	if (stat(kInterface, &st) != 0 && stat(kEnable, &st) != 0) {
+		if (FILE* enable = fopen(kEnable, "w"))
+			fclose(enable);
+		for (size_t i = 0; i < sizeof(kDrivers) / sizeof(kDrivers[0]); i++)
+			utimes(kDrivers[i], NULL);
+			// the devfs reloads a touched driver, which then attaches
+	}
+	bool published = false;
+	for (int i = 0; i < 100 && !published; i++) {
+		published = stat(kInterface, &st) == 0;
+		if (!published)
+			snooze(200000);
+	}
+	if (!published) {
+		report("ifconfig_driver", false, "no %s", kInterface);
 		return;
 	}
 	std::string output;
@@ -270,11 +402,7 @@ main()
 		"status %s (%s); slot 1e: \"%s\"", strerror(status), text.String(),
 		row.String());
 
-	status = action(messenger, "sheet", "", NULL);
-	snooze(800000);
-	report("sheet", status == B_OK, "\"Change driver\" for slot 1e: %s",
-		strerror(status));
-	screenshot("driver_choice_sheet");
+	test_strike(messenger);
 
 	messenger.SendMessage(B_QUIT_REQUESTED);
 	snooze(500000);

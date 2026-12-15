@@ -33,7 +33,10 @@
 #include <ColumnListView.h>
 #include <ColumnTypes.h>
 #include <ControlLook.h>
+#include <Entry.h>
 #include <LayoutBuilder.h>
+#include <NodeMonitor.h>
+#include <Path.h>
 #include <Messenger.h>
 #include <RadioButton.h>
 #include <Roster.h>
@@ -68,6 +71,7 @@ static const uint32 kMsgSheetUse = 'dsUs';
 static const uint32 kMsgSheetDisable = 'dsDi';
 static const uint32 kMsgSheetReset = 'dsRe';
 static const uint32 kMsgSheetDone = 'dsDn';
+static const uint32 kMsgSheetPick = 'dsPk';
 
 
 enum Light {
@@ -110,6 +114,7 @@ struct DeviceRow {
 	std::string		why;
 	Light			light;
 	bool			managed;	// a binding or an entry
+	std::string		crashed;	// switched off: "<driver> crashed twice"
 	std::vector<Candidate> candidates;
 };
 
@@ -255,6 +260,20 @@ collect_rows(std::vector<DeviceRow>& rows)
 			row.why = std::string(B_TRANSLATE("Disabled"))
 				+ (entry->reason.empty() ? "" : ": " + entry->reason);
 			row.light = LIGHT_GREY;
+			// crash strikes (design 5): "<driver> crashed twice[; was ...]"
+			size_t crashedAt = entry->reason.find(" crashed twice");
+			if (crashedAt != std::string::npos && crashedAt > 0) {
+				row.crashed = entry->reason.substr(0, crashedAt);
+				if (std::find_if(row.candidates.begin(), row.candidates.end(),
+						[&](const Candidate& candidate) {
+							return candidate.name == row.crashed;
+						}) == row.candidates.end()) {
+					Candidate candidate;
+					candidate.name = row.crashed;
+					candidate.isDefault = false;
+					row.candidates.push_back(candidate);
+				}
+			}
 		} else if (entry != NULL) {
 			row.why = B_TRANSLATE("No driver: the chosen driver did not "
 				"start");
@@ -404,8 +423,8 @@ public:
 			if (candidate.isDefault)
 				label << " " << B_TRANSLATE("(recommended)");
 			BRadioButton* radio = new BRadioButton(candidate.name.c_str(),
-				label, NULL);
-			if (candidate.name == row.driver)
+				label, new BMessage(kMsgSheetPick));
+			if (candidate.name == row.driver || candidate.name == row.crashed)
 				radio->SetValue(B_CONTROL_ON);
 			fRadios.push_back(radio);
 			layout->AddView(radio);
@@ -443,6 +462,7 @@ public:
 		fReset = new BButton("resetDevice", B_TRANSLATE("Reset to default"),
 			new BMessage(kMsgSheetReset));
 		fUse->SetEnabled(!row.candidates.empty());
+		_UpdateUseLabel();
 
 		// a wrapped paragraph, about 45 characters wide at any font size
 		BTextView* hint = new BTextView("sheetHint");
@@ -481,6 +501,9 @@ public:
 	virtual void MessageReceived(BMessage* message)
 	{
 		switch (message->what) {
+			case kMsgSheetPick:
+				_UpdateUseLabel();
+				break;
 			case kMsgSheetUse:
 			{
 				std::string chosen;
@@ -525,6 +548,20 @@ private:
 		std::string		driver;
 		bool			atBoot;
 	};
+
+	//! "Try again" while the driver switched off for crashing is picked
+	void _UpdateUseLabel()
+	{
+		bool again = false;
+		for (BRadioButton* radio : fRadios) {
+			if (radio->Value() == B_CONTROL_ON && !fRow.crashed.empty()
+				&& fRow.crashed == radio->Name()) {
+				again = true;
+			}
+		}
+		fUse->SetLabel(again ? B_TRANSLATE("Try again")
+			: B_TRANSLATE("Use this driver"));
+	}
 
 	void _Start(const char* action, const std::string& driver, bool atBoot,
 		const char* text)
@@ -713,6 +750,22 @@ public:
 			FindView("resetAllDrivers"));
 		if (resetAll != NULL)
 			resetAll->SetTarget(this);
+
+		// a change made elsewhere (the drivers command, lkpictl, a crash
+		// strike, the settle job) shows at once: the library writes the
+		// policy through rename(), an event in its directory
+		BPath directory(DriverChoice::PolicyPath().c_str());
+		node_ref ref;
+		if (directory.GetParent(&directory) == B_OK
+			&& BEntry(directory.Path()).GetNodeRef(&ref) == B_OK) {
+			watch_node(&ref, B_WATCH_DIRECTORY, this);
+		}
+	}
+
+	virtual void DetachedFromWindow()
+	{
+		stop_watching(this);
+		BGroupView::DetachedFromWindow();
 	}
 
 	virtual void MessageReceived(BMessage* message)
@@ -724,6 +777,11 @@ public:
 			case kMsgShowAll:
 			case kMsgRefresh:
 				_Fill();
+				break;
+			case B_NODE_MONITOR:
+				_Fill();
+				if (fHistoryCheck->Value() == B_CONTROL_ON)
+					_FillHistory();
 				break;
 			case kMsgChange:
 			{

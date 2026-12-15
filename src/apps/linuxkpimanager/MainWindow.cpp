@@ -28,6 +28,7 @@
 #include <MenuBar.h>
 #include <MenuItem.h>
 #include <Path.h>
+#include <Roster.h>
 #include <ScrollView.h>
 #include <SeparatorView.h>
 #include <StatusBar.h>
@@ -232,7 +233,15 @@ MainWindow::_BuildHardware()
 		.SetInsets(B_USE_DEFAULT_SPACING)
 		.Add(new BStringView("hardware hint", B_TRANSLATE(
 			"PCI devices that a LinuxKPI driver supports.")))
-		.Add(fHardwareList);
+		.Add(fHardwareList)
+		.AddGroup(B_HORIZONTAL)
+			.Add(new BStringView("devices page hint", B_TRANSLATE(
+				"Which driver runs a device, and choosing another:")))
+			.AddGlue()
+			.Add(new BButton("devicesPage",
+				B_TRANSLATE("Devices and drivers" B_UTF8_ELLIPSIS),
+				new BMessage(kMsgOpenDevicesPage)))
+		.End();
 	return view;
 }
 
@@ -719,6 +728,14 @@ MainWindow::MessageReceived(BMessage* message)
 			_ToggleBoot();
 			break;
 
+		case kMsgOpenDevicesPage:
+		{
+			// the Control Panel takes "--page <id>", running or not
+			const char* args[] = { "--page", "devices", NULL };
+			be_roster->Launch("application/x-vnd.Renga-ControlPanel", 2,
+				args);
+			break;
+		}
 		case kMsgOpenSettings:
 			if (Driver* d = _SelectedDriver())
 				(new SettingsWindow(d->name, BMessenger(this)))->Show();

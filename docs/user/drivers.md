@@ -63,8 +63,10 @@ Renga protects you from a driver that does not work:
   the boot menu opens with recovery choices, and the drivers you chose are
   not used for that start; the menu says so.
 - **A driver that crashes the system twice within seven days:** it is
-  switched off for that device (*Disabled: <driver> crashed twice*). Use
-  **Change driver...** to try it again or to pick another driver.
+  switched off for that device (*Disabled: <driver> crashed twice*), and a
+  notification says so after you log in. Click it, or use **Change
+  driver...** on the page: **Try again** gives the device back to that
+  driver, or pick another one.
 
 You can also start without your choices yourself. Hold **Space** while
 Renga starts (on PCs with a BIOS, **Shift** works too) to open the boot
