@@ -3813,19 +3813,24 @@ main(int argc, char** argv)
 	// seccomp line names it with those bytes escaped (seccomp.cpp,
 	// log_action()), never raw
 	// (syslog_daemon may write the line a little later: up to 20 s; read
-	// here, minimum images have no grep)
+	// here, minimum images have no grep). Both files: the syslog can reach
+	// its 512 KiB limit and rotate to syslog.old between the line and this
+	// check (batch 20 renga-raw sweeps, runs 20261215-155034 and -173646:
+	// the line was on the serial port but no longer in the current syslog)
 	const char* kSyslog = "/boot/system/var/log/syslog";
+	const char* kSyslogOld = "/boot/system/var/log/syslog.old";
 	const char* kEscaped = "(rg-\\x1b[7m-\\x5c-\\x01): system call 110 ";
 	const char* kRaw = "(rg-\x1b[7m-\\-\x01): system call 110 ";
 	bool escaped = false;
 	for (int attempt = 0; attempt < 20 && !escaped; attempt++) {
 		if (attempt > 0)
 			sleep(1);
-		escaped = file_has(kSyslog, kEscaped);
+		escaped = file_has(kSyslog, kEscaped)
+			|| file_has(kSyslogOld, kEscaped);
 	}
-	bool raw = file_has(kSyslog, kRaw);
+	bool raw = file_has(kSyslog, kRaw) || file_has(kSyslogOld, kRaw);
 	report("seccomp_log_name", escaped && !raw,
-		"the name escaped in %s: %s; raw: %s", kSyslog,
+		"the name escaped in %s or %s: %s; raw: %s", kSyslog, kSyslogOld,
 		escaped ? "yes" : "no", raw ? "yes" : "no");
 
 	// batch 17 (R1c, security model section 8): libseccomp's own live
