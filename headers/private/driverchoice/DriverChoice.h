@@ -167,6 +167,18 @@ status_t		StrikeFromReport(const char* reportPath, std::string& summary);
 */
 status_t		Settle(std::string& summary);
 
+/*!	Names from the PCI and USB ID databases (/boot/system/data/ids, pci.ids
+	and usb.ids; DeviceNames.cpp). \a bus is "pci" or "usb". VendorName()
+	is the short vendor name ("Intel", "Red Hat", "AMD/ATI"); DeviceName()
+	the vendor and the device ("Intel 82540EM Gigabit Ethernet Controller").
+	Both are "" when the database does not know the id. Each file is read
+	once per process, on the first call for its bus.
+*/
+std::string		VendorName(const char* bus, uint16 vendor);
+std::string		DeviceName(const char* bus, uint16 vendor, uint16 product);
+std::string		ShortVendorName(const std::string& name);
+					// "Intel Corporation" -> "Intel" (exported for tests)
+
 
 }	// namespace DriverChoice
 

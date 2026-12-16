@@ -12,6 +12,8 @@
 
 #include <File.h>
 
+#include <DriverChoice.h>
+
 #include <lkpi_control.h>
 
 #include "LinuxKPIManage.h"
@@ -94,8 +96,16 @@ cmd_hardware(DriverCatalog& catalog)
 		if (d == NULL)
 			continue;
 		found++;
+		// the manifest's name, else the PCI ID database's (M-15)
+		BString name = id->name;
+		if (name.IsEmpty()) {
+			name = DriverChoice::DeviceName("pci", dev->vendor,
+				dev->device).c_str();
+		}
+		if (name.IsEmpty())
+			name = "-";
 		printf("%04x:%04x  %-28s %s  driver %s%s\n", dev->vendor, dev->device,
-			id->name.String(), PCIClassName(dev->classBase, dev->classSub),
+			name.String(), PCIClassName(dev->classBase, dev->classSub),
 			d->name.String(), d->Installed() ? "" : " (not installed)");
 		BStringList missing;
 		d->MissingFirmware(*id, missing);

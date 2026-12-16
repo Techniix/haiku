@@ -7,5 +7,6 @@ SubDir HAIKU_TOP src libs driverchoice ;
 UsePrivateHeaders driverchoice kernel shared ;
 
 StaticLibrary libdriverchoice.a :
+	DeviceNames.cpp
 	DriverChoice.cpp
 	;

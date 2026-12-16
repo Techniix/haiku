@@ -32,6 +32,24 @@
 	                                   trying again restores it
 	  driver_choice_ui.ifconfig_driver ifconfig names fbsd_wlantest's
 	                                   driver line (design section 6)
+	  driver_choice_ui.vendor_short    "Intel Corporation" -> "Intel",
+	                                   "[AMD/ATI]" -> "AMD/ATI", ... (M-15)
+	  driver_choice_ui.id_names        libdriverchoice's names from the
+	                                   installed pci.ids and usb.ids;
+	                                   unknown ids give ""
+	  driver_choice_ui.row_names       "Show all devices": the harness's
+	                                   Intel chipset rows carry the ID
+	                                   database's name, not the class
+	  driver_choice_ui.details         selecting slot 1e fills the details
+	                                   line: name, class, id, location,
+	                                   driver and the whole reason
+	  driver_choice_ui.sheet_reason    the "Change driver" sheet says what
+	                                   runs the device now and why
+	  driver_choice_ui.scaled          the page at 18 and 24 points (150
+	                                   and 200 %): the rows, slot 1e
+	                                   selected, its details line; a
+	                                   screenshot of each (20 points is
+	                                   largefont's control_panel_devices)
 
 	The test drives the page through the window's test messages
 	(DriversPage.h), which run the same code as the buttons.
@@ -39,10 +57,13 @@
 
 
 #include <Application.h>
+#include <Font.h>
+#include <Menu.h>
 #include <Messenger.h>
 #include <OS.h>
 #include <Roster.h>
 #include <String.h>
+#include <StringList.h>
 
 #include <dirent.h>
 #include <signal.h>
@@ -57,6 +78,8 @@
 
 #include <string>
 
+#include <DriverChoice.h>
+
 
 #define SUITE "driver_choice_ui"
 
@@ -66,6 +89,9 @@ static const uint32 kMsgShowPage = 'cpPg';
 static const uint32 kMsgDriverRows = 'cpDl';
 static const uint32 kMsgDriverAction = 'cpDa';
 static const char* kSlot = "0000:00:1e.0";
+
+extern void _set_system_font_(const char* which, font_family family,
+	font_style style, float size);
 
 static int sFailures = 0;
 
@@ -146,6 +172,29 @@ rows(BMessenger& app, BString* slotRow)
 }
 
 
+/*!	The page's shown rows' device names and the classes behind them, and
+	its details line.
+*/
+static BString
+names(BMessenger& app, BStringList* names, BStringList* classes)
+{
+	BMessage request(kMsgDriverRows);
+	BMessage reply;
+	if (app.SendMessage(&request, &reply, 5000000, 5000000) != B_OK)
+		return "";
+	const char* row;
+	for (int32 i = 0; reply.FindString("row", i, &row) == B_OK; i++) {
+		BString name(row);
+		int32 tab = name.FindFirst('\t');
+		name.Remove(0, tab + 1);
+		name.Truncate(name.FindFirst('\t'));
+		names->Add(name);
+		classes->Add(reply.GetString("class", i, ""));
+	}
+	return reply.GetString("details", "");
+}
+
+
 //! The page's history box: whether it is shown, and its text.
 static bool
 history(BMessenger& app, BString* text)
@@ -218,10 +267,20 @@ write_report(const char* name, long when, long uptime)
 
 
 static BString
-label_of(BMessenger& app, const char* window, const char* view)
+label_of(BMessenger& app, const char* window, const char* view,
+	const char* property = "Label")
 {
 	BMessage request(B_GET_PROPERTY);
-	request.AddSpecifier("Label");
+	if (strcmp(property, "Text") == 0) {
+		// a text view gives its text for a range only (a direct
+		// specifier gives its length)
+		BMessage range(B_RANGE_SPECIFIER);
+		range.AddString("property", "Text");
+		range.AddInt32("index", 0);
+		range.AddInt32("range", 4096);
+		request.AddSpecifier(&range);
+	} else
+		request.AddSpecifier(property);
 	request.AddSpecifier("View", view);
 	request.AddSpecifier("Window", window);
 	BMessage reply;
@@ -274,7 +333,12 @@ test_strike(BMessenger& messenger)
 	status_t status = action(messenger, "sheet", "", NULL);
 	snooze(800000);
 	BString label = label_of(messenger, "Change driver", "useDriver");
+	BString reason = label_of(messenger, "Change driver", "sheetReason",
+		"Text");
 	screenshot("driver_choice_sheet");
+	report("sheet_reason", reason.StartsWith("Now: no driver.")
+			&& reason.FindFirst("edu_native crashed twice") >= 0,
+		"\"%s\"", reason.String());
 	BString text;
 	status_t used = action(messenger, "use", "edu_native", &text);
 	rows(messenger, &row);
@@ -349,20 +413,55 @@ test_ifconfig()
 }
 
 
-int
-main()
+/*!	libdriverchoice's ID database names (M-15 item 1), from the files the
+	Haiku package installs in /boot/system/data/ids.
+*/
+static void
+test_id_names()
 {
-	BApplication app("application/x-vnd.Renga-driver-choice-ui-test");
-	printf("CE-SUITE %s START\n", SUITE);
-	test_ifconfig();
-	if (access(kApp, X_OK) != 0) {
-		printf("CE-INFO no %s on this image, nothing to test\n", kApp);
-		printf("CE-SUITE %s DONE failures=0\n", SUITE);
-		return 0;
+	struct { const char* full; const char* expected; } kVendors[] = {
+		{ "Intel Corporation", "Intel" },
+		{ "Red Hat, Inc.", "Red Hat" },
+		{ "Advanced Micro Devices, Inc. [AMD/ATI]", "AMD/ATI" },
+		{ "Realtek Semiconductor Co., Ltd.", "Realtek Semiconductor" },
+		{ "Broadcom Inc. and subsidiaries", "Broadcom" },
+		{ "NVIDIA Corporation", "NVIDIA" },
+		{ "VMware", "VMware" },
+	};
+	BString wrong;
+	for (size_t i = 0; i < sizeof(kVendors) / sizeof(kVendors[0]); i++) {
+		std::string got = DriverChoice::ShortVendorName(kVendors[i].full);
+		if (got != kVendors[i].expected) {
+			wrong << "\"" << kVendors[i].full << "\" -> \"" << got.c_str()
+				<< "\"; ";
+		}
 	}
+	report("vendor_short", wrong.IsEmpty(), "%s",
+		wrong.IsEmpty() ? "7 names" : wrong.String());
 
-	team_id team = -1;
-	be_roster->Launch(kSignature, (BMessage*)NULL, &team);
+	std::string e1000 = DriverChoice::DeviceName("pci", 0x8086, 0x100e);
+	std::string virtio = DriverChoice::DeviceName("pci", 0x1af4, 0x1000);
+	std::string usbVendor = DriverChoice::VendorName("usb", 0x046d);
+	std::string unknown = DriverChoice::DeviceName("pci", 0x8086, 0xfffe);
+	std::string noVendor = DriverChoice::VendorName("pci", 0x1234);
+	std::string noBus = DriverChoice::DeviceName("isa", 0x8086, 0x100e);
+	report("id_names", e1000 == "Intel 82540EM Gigabit Ethernet Controller"
+			&& virtio == "Red Hat Virtio network device"
+			&& usbVendor == "Logitech" && unknown.empty() && noVendor.empty()
+			&& noBus.empty(),
+		"8086:100e \"%s\", 1af4:1000 \"%s\", usb 046d \"%s\", "
+		"8086:fffe \"%s\", 1234 \"%s\", isa \"%s\"", e1000.c_str(),
+		virtio.c_str(), usbVendor.c_str(), unknown.c_str(),
+		noVendor.c_str(), noBus.c_str());
+}
+
+
+//! Starts Control Panel and shows "Devices and drivers".
+static BMessenger
+launch_page(team_id* team)
+{
+	*team = -1;
+	be_roster->Launch(kSignature, (BMessage*)NULL, team);
 	BMessenger messenger;
 	for (int i = 0; i < 100 && !messenger.IsValid(); i++) {
 		snooze(100000);
@@ -375,6 +474,92 @@ main()
 	BMessage reply;
 	messenger.SendMessage(&show, &reply, 5000000, 5000000);
 	snooze(800000);
+	return messenger;
+}
+
+
+static void
+quit_page(BMessenger& messenger, team_id team)
+{
+	messenger.SendMessage(B_QUIT_REQUESTED);
+	snooze(500000);
+	if (team >= 0)
+		kill(team, SIGKILL);
+	snooze(300000);
+}
+
+
+/*!	The page at 150 and 200 % (M-15 item 1): Control Panel reads the
+	system font at start, so it is started again for each size. The fonts
+	are put back afterwards.
+*/
+static void
+test_scaled()
+{
+	font_family plainFamily, boldFamily;
+	font_style plainStyle, boldStyle;
+	be_plain_font->GetFamilyAndStyle(&plainFamily, &plainStyle);
+	be_bold_font->GetFamilyAndStyle(&boldFamily, &boldStyle);
+	float plainSize = be_plain_font->Size();
+	float boldSize = be_bold_font->Size();
+	menu_info menu;
+	get_menu_info(&menu);
+	menu_info savedMenu = menu;
+
+	struct { float size; const char* percent; } kSizes[] = {
+		{ 18.0f, "150" }, { 24.0f, "200" }
+	};
+	BString result;
+	bool pass = true;
+	for (size_t i = 0; i < sizeof(kSizes) / sizeof(kSizes[0]); i++) {
+		_set_system_font_("plain", plainFamily, plainStyle, kSizes[i].size);
+		_set_system_font_("bold", boldFamily, boldStyle, kSizes[i].size);
+		menu.font_size = kSizes[i].size;
+		set_menu_info(&menu);
+		snooze(1000000);
+
+		team_id team;
+		BMessenger messenger = launch_page(&team);
+		int32 shown = rows(messenger, NULL);
+		status_t selected = action(messenger, "select", "", NULL);
+		snooze(300000);
+		BStringList ignored, ignoredClasses;
+		BString details = names(messenger, &ignored, &ignoredClasses);
+		BString name("driver_choice_details_");
+		name << kSizes[i].percent;
+		screenshot(name.String());
+		quit_page(messenger, team);
+
+		bool ok = shown > 0 && selected == B_OK
+			&& details.FindFirst(kSlot) >= 0;
+		pass = pass && ok;
+		result << kSizes[i].percent << " %: " << shown << " rows, select "
+			<< strerror(selected) << ", details " << (ok ? "shown" : "\"")
+			<< (ok ? "" : details.String()) << (ok ? "" : "\"") << "; ";
+	}
+	_set_system_font_("plain", plainFamily, plainStyle, plainSize);
+	_set_system_font_("bold", boldFamily, boldStyle, boldSize);
+	set_menu_info(&savedMenu);
+	snooze(1000000);
+	report("scaled", pass, "%s", result.String());
+}
+
+
+int
+main()
+{
+	BApplication app("application/x-vnd.Renga-driver-choice-ui-test");
+	printf("CE-SUITE %s START\n", SUITE);
+	test_ifconfig();
+	test_id_names();
+	if (access(kApp, X_OK) != 0) {
+		printf("CE-INFO no %s on this image, nothing to test\n", kApp);
+		printf("CE-SUITE %s DONE failures=0\n", SUITE);
+		return 0;
+	}
+
+	team_id team;
+	BMessenger messenger = launch_page(&team);
 
 	report("controls", has_view(messenger, "deviceList")
 			&& has_view(messenger, "showAllDevices")
@@ -390,11 +575,49 @@ main()
 		"%" B_PRId32 " rows; slot 1e: \"%s\"", shown, row.String());
 	screenshot("driver_choice_page");
 
+	// the details line: what the columns may cut short
+	{
+		BStringList ignored, ignoredClasses;
+		BString before = names(messenger, &ignored, &ignoredClasses);
+		status_t selected = action(messenger, "select", "", NULL);
+		snooze(300000);
+		BString details = names(messenger, &ignored, &ignoredClasses);
+		report("details", selected == B_OK
+				&& before.FindFirst("Select a device") >= 0
+				&& details.FindFirst(kSlot) >= 0
+				&& details.FindFirst("1234:11e8") >= 0
+				&& details.FindFirst("edu_native") >= 0
+				&& details.FindFirst("Chosen by you") >= 0,
+			"select %s; before \"%s\"; after \"%s\"", strerror(selected),
+			before.String(), details.String());
+		screenshot("driver_choice_details");
+	}
+
 	set_value(messenger, "showAllDevices", 1);
 	snooze(500000);
 	int32 all = rows(messenger, NULL);
 	report("show_all", all > shown, "%" B_PRId32 " rows with all devices, %"
 		B_PRId32 " without", all, shown);
+
+	// every QEMU machine has Intel chipset devices (440FX or Q35)
+	BStringList rowNames, rowClasses;
+	names(messenger, &rowNames, &rowClasses);
+	int32 named = 0, intel = 0;
+	BString sample;
+	for (int32 i = 0; i < rowNames.CountStrings(); i++) {
+		if (rowNames.StringAt(i) != rowClasses.StringAt(i))
+			named++;
+		if (rowNames.StringAt(i).StartsWith("Intel ")
+			&& rowNames.StringAt(i).FindFirst("Corporation") < 0) {
+			intel++;
+			if (sample.IsEmpty())
+				sample = rowNames.StringAt(i);
+		}
+	}
+	report("row_names", named > 0 && intel > 0, "%" B_PRId32 " of %" B_PRId32
+		" rows named from the database, %" B_PRId32 " Intel (\"%s\")",
+		named, rowNames.CountStrings(), intel, sample.String());
+	screenshot("driver_choice_names");
 	set_value(messenger, "showAllDevices", 0);
 	set_value(messenger, "showHistory", 1);
 	snooze(500000);
@@ -426,11 +649,9 @@ main()
 		row.String());
 
 	test_strike(messenger);
+	quit_page(messenger, team);
 
-	messenger.SendMessage(B_QUIT_REQUESTED);
-	snooze(500000);
-	if (team >= 0)
-		kill(team, SIGKILL);
+	test_scaled();
 
 	printf("CE-SUITE %s DONE failures=%d\n", SUITE, sFailures);
 	return sFailures == 0 ? 0 : 1;

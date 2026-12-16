@@ -108,7 +108,9 @@ struct DeviceRow {
 	std::string		location;
 	uint16			vendor;
 	uint16			device;
-	std::string		name;
+	std::string		name;		// the manifest's, the ID database's or the
+								// class's (device_name())
+	std::string		className;	// "Network controller"
 	std::string		driver;		// running now, "" if none
 	std::string		kindLabel;
 	std::string		why;
@@ -170,6 +172,46 @@ display_name(const std::string& driver)
 }
 
 
+/*!	The device's name for people (M-15 item 1): the ID database's vendor
+	and device ("Intel 82540EM Gigabit Ethernet Controller"), else the
+	vendor and the class ("Red Hat Network controller"), else the class and
+	the id ("Other device 1234:11e8"), so two unknown devices differ. A
+	driver manifest's name for the id replaces it (collect_rows()).
+*/
+static std::string
+device_name(uint16 vendor, uint16 device, const std::string& className)
+{
+	std::string name = DriverChoice::DeviceName("pci", vendor, device);
+	if (!name.empty())
+		return name;
+	std::string vendorName = DriverChoice::VendorName("pci", vendor);
+	if (!vendorName.empty())
+		return vendorName + " " + className;
+	char id[16];
+	snprintf(id, sizeof(id), " %04x:%04x", vendor, device);
+	return className + id;
+}
+
+
+/*!	A read-only paragraph that wraps, on the panel background: the
+	sheet's hint and reason, the page's details line.
+*/
+static BTextView*
+wrapped_text(const char* name, const char* text, const BFont* font = NULL)
+{
+	BTextView* view = new BTextView(name);
+	if (font != NULL)
+		view->SetFontAndColor(font);
+	view->SetText(text);
+	view->MakeEditable(false);
+	view->MakeSelectable(false);
+	view->SetWordWrap(true);
+	view->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+	view->SetInsets(0, 0, 0, 0);
+	return view;
+}
+
+
 static void
 collect_rows(std::vector<DeviceRow>& rows)
 {
@@ -190,7 +232,9 @@ collect_rows(std::vector<DeviceRow>& rows)
 		row.location = device->location;
 		row.vendor = device->vendor;
 		row.device = device->device;
-		row.name = PCIClassName(device->classBase, device->classSub);
+		row.className = PCIClassName(device->classBase, device->classSub);
+		row.name = device_name(device->vendor, device->device,
+			row.className);
 
 		const driver_policy_binding* binding = NULL;
 		for (const driver_policy_binding& item : bindings) {
@@ -408,8 +452,19 @@ public:
 		BString title;
 		title.SetToFormat(B_TRANSLATE("Driver for %s (%s)"),
 			row.name.c_str(), row.location.c_str());
-		BStringView* heading = new BStringView("sheetTitle", title);
-		heading->SetFont(be_bold_font);
+		BTextView* heading = wrapped_text("sheetTitle", title, be_bold_font);
+
+		// the whole reason, which the page's Why column may cut short
+		BString now;
+		if (row.driver.empty())
+			now = B_TRANSLATE("Now: no driver.");
+		else {
+			now.SetToFormat(B_TRANSLATE("Now: %s (%s)."),
+				display_name(row.driver).c_str(), row.kindLabel.c_str());
+		}
+		if (!row.why.empty())
+			now << " " << row.why.c_str();
+		BTextView* reason = wrapped_text("sheetReason", now);
 
 		fStatus = new BStringView("sheetStatus", "");
 		BGroupView* choices = new BGroupView(B_VERTICAL, 0);
@@ -464,24 +519,23 @@ public:
 		fUse->SetEnabled(!row.candidates.empty());
 		_UpdateUseLabel();
 
-		// a wrapped paragraph, about 45 characters wide at any font size
-		BTextView* hint = new BTextView("sheetHint");
-		hint->SetText(B_TRANSLATE("The switch happens now when the current "
-			"driver can stop; otherwise you are asked to switch at the next "
-			"restart. A driver that does not start is replaced by the "
-			"previous one."));
-		hint->MakeEditable(false);
-		hint->MakeSelectable(false);
-		hint->SetWordWrap(true);
-		hint->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		// wrapped paragraphs, about 45 characters wide at any font size
+		BTextView* hint = wrapped_text("sheetHint", B_TRANSLATE("The switch "
+			"happens now when the current driver can stop; otherwise you are "
+			"asked to switch at the next restart. A driver that does not "
+			"start is replaced by the previous one."));
 		float width = be_plain_font->StringWidth("m") * 45;
-		hint->SetExplicitMinSize(BSize(width, B_SIZE_UNSET));
-		hint->SetExplicitMaxSize(BSize(width, B_SIZE_UNSET));
+		BTextView* paragraphs[] = { heading, reason, hint };
+		for (BTextView* paragraph : paragraphs) {
+			paragraph->SetExplicitMinSize(BSize(width, B_SIZE_UNSET));
+			paragraph->SetExplicitMaxSize(BSize(width, B_SIZE_UNSET));
+		}
 		fStatus->SetExplicitMaxSize(BSize(width, B_SIZE_UNSET));
 
 		BLayoutBuilder::Group<>(this, B_VERTICAL)
 			.SetInsets(B_USE_WINDOW_SPACING)
 			.Add(heading)
+			.Add(reason)
 			.Add(hint)
 			.Add(choices)
 			.Add(fStatus)
@@ -673,18 +727,27 @@ public:
 	{
 		fList = new BColumnListView("deviceList", 0, B_FANCY_BORDER, true);
 		float light = be_plain_font->Size() * 1.6f;
+		// widths grow with the font (100 % = 12 pt); the details line
+		// below the list shows what a column cuts short
+		float scale = std::max(1.0f, be_plain_font->Size() / 12.0f);
 		fList->AddColumn(new LightColumn(light), 0);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("Device"), 200, 60,
-			500, B_TRUNCATE_END), 1);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("Location"), 100, 40,
-			140, B_TRUNCATE_END), 2);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("Driver"), 170, 60,
-			320, B_TRUNCATE_END), 3);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("Why"), 200, 60,
-			500, B_TRUNCATE_END), 4);
-		fList->SetExplicitMinSize(BSize(400, 220));
+		fList->AddColumn(new BStringColumn(B_TRANSLATE("Device"),
+			280 * scale, 60 * scale, 700 * scale, B_TRUNCATE_END), 1);
+		fList->AddColumn(new BStringColumn(B_TRANSLATE("Location"),
+			100 * scale, 40 * scale, 160 * scale, B_TRUNCATE_END), 2);
+		fList->AddColumn(new BStringColumn(B_TRANSLATE("Driver"),
+			170 * scale, 60 * scale, 360 * scale, B_TRUNCATE_END), 3);
+		fList->AddColumn(new BStringColumn(B_TRANSLATE("Why"),
+			240 * scale, 60 * scale, 700 * scale, B_TRUNCATE_END), 4);
+		fList->SetExplicitMinSize(BSize(400 * scale, 220));
+			// wider with the font, not taller: the page must still fit a
+			// 768-pixel screen at 200 % (the list scrolls)
 		fList->SetSelectionMessage(new BMessage(kMsgSelection));
 		fList->SetInvocationMessage(new BMessage(kMsgChange));
+
+		fDetails = wrapped_text("driverDetails", "");
+		// as high as its text (a read-only text view's height follows
+		// its width); weight 0 below gives the list the rest
 
 		fSummary = new BStringView("devicesSummary", "");
 		fShowAll = new BCheckBox("showAllDevices",
@@ -713,6 +776,7 @@ public:
 			.Add(heading)
 			.Add(new BSeparatorView(B_HORIZONTAL))
 			.Add(fList, 1.0f)
+			.Add(fDetails, 0.0f)
 			.AddGroup(B_HORIZONTAL)
 				.Add(fSummary)
 				.AddGlue()
@@ -773,6 +837,7 @@ public:
 		switch (message->what) {
 			case kMsgSelection:
 				fChange->SetEnabled(_Selected() != NULL);
+				_UpdateDetails();
 				break;
 			case kMsgShowAll:
 			case kMsgRefresh:
@@ -813,11 +878,34 @@ public:
 					row.name.c_str(), row.driver.c_str(), row.why.c_str(),
 					light_name(row.light));
 				reply.AddString("row", line);
+				reply.AddString("class", row.className.c_str());
 			}
+			// the details line as shown (the selection's, or the hint)
+			reply.AddString("details", fDetails->Text());
 			// the history box as shown: hidden or not, and its text
 			reply.AddBool("history_shown",
 				!fHistoryScroll->IsHidden(fHistoryScroll));
 			reply.AddString("history", fHistory->Text());
+		} else if (message->what == kMsgDriverAction
+			&& strcmp(message->GetString("action", ""), "select") == 0) {
+			// selects the device's row (the details line, screenshots)
+			status_t status = B_ENTRY_NOT_FOUND;
+			const char* location = message->GetString("location", "");
+			for (int32 i = 0; i < fList->CountRows(); i++) {
+				BRow* item = fList->RowAt(i);
+				LocationField* field
+					= static_cast<LocationField*>(item->GetField(2));
+				if (strcmp(field->Location(), location) == 0) {
+					fList->DeselectAll();
+					fList->AddToSelection(item);
+					fList->ScrollTo(item);
+					fChange->SetEnabled(true);
+					_UpdateDetails();
+					status = B_OK;
+					break;
+				}
+			}
+			reply.AddInt32("status", status);
 		} else if (message->what == kMsgDriverAction
 			&& strcmp(message->GetString("action", ""), "sheet") == 0) {
 			// opens "Change driver..." for the device (screenshots)
@@ -893,9 +981,9 @@ private:
 			item->SetField(new BStringField(driver), 3);
 			item->SetField(new BStringField(row.why.c_str()), 4);
 			fList->AddRow(item);
-			printf("ControlPanel: device %s %s: %s, %s, %s\n",
-				row.location.c_str(), row.name.c_str(), driver.String(),
-				row.why.c_str(), light_name(row.light));
+			printf("ControlPanel: device %s %s (%s): %s, %s, %s\n",
+				row.location.c_str(), row.name.c_str(), row.className.c_str(),
+				driver.String(), row.why.c_str(), light_name(row.light));
 		}
 		BString summary;
 		summary.SetToFormat(B_TRANSLATE("%" B_PRId32 " of %" B_PRIuSIZE
@@ -903,7 +991,37 @@ private:
 			" need attention"), shown, fRows.size(), chosen, problems);
 		fSummary->SetText(summary);
 		fChange->SetEnabled(false);
+		_UpdateDetails();
 		_SyncHistory();
+	}
+
+	/*!	The details line under the list: the selected device's full name,
+		class, id, driver and reason, which the columns may cut short.
+	*/
+	void _UpdateDetails()
+	{
+		const DeviceRow* row = _Selected();
+		if (row == NULL) {
+			fDetails->SetText(B_TRANSLATE("Select a device to see its "
+				"details."));
+			return;
+		}
+		BString driver;
+		if (row->driver.empty())
+			driver = B_TRANSLATE("no driver");
+		else {
+			driver << display_name(row->driver).c_str() << " ("
+				<< row->kindLabel.c_str() << ")";
+		}
+		// the class only when the name does not start with it
+		BString name(row->name.c_str());
+		if (name.FindFirst(row->className.c_str()) != 0)
+			name << " (" << row->className.c_str() << ")";
+		BString text;
+		text.SetToFormat(B_TRANSLATE("%s, PCI %04x:%04x at %s. Driver: %s. "
+			"%s"), name.String(), row->vendor, row->device,
+			row->location.c_str(), driver.String(), row->why.c_str());
+		fDetails->SetText(text);
 	}
 
 	/*!	Shows and fills the history box when its checkbox is on, hides it
@@ -970,6 +1088,7 @@ private:
 	}
 
 	BColumnListView*		fList;
+	BTextView*				fDetails;
 	BStringView*			fSummary;
 	BCheckBox*				fShowAll;
 	BButton*				fChange;
