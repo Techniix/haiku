@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <syslog.h>
 
 #include <Autolock.h>
@@ -34,6 +35,7 @@
 #include <TimeSource.h>
 
 #include <LowLatencyAudio.h>
+#include <PulseStreamIdentity.h>
 
 #include "MixerCore.h"
 #include "MixerInput.h"
@@ -2630,6 +2632,19 @@ AudioMixer::_IdentifyApplication(MixerInput* input,
 	app_info appInfo;
 	if (be_roster != NULL
 		&& be_roster->GetRunningAppInfo(portInfo.team, &appInfo) == B_OK) {
+		// R10 part 1 (relay M-21): pulse_server plays for many Linux
+		// programs; each of its streams names its program
+		// (PulseStreamIdentity.h). Only that server's streams are read
+		// this way, so no other program can take another's identity.
+		BString signature;
+		BString name;
+		if (strcasecmp(appInfo.signature, RENGA_PULSE_SERVER_SIGNATURE) == 0
+			&& BPrivate::parse_pulse_stream_name(input->MediaInput().name,
+				signature, name)) {
+			input->SetApplication(portInfo.team, signature.String(),
+				name.String());
+			return;
+		}
 		input->SetApplication(portInfo.team, appInfo.signature,
 			appInfo.ref.name);
 	} else
