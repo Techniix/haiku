@@ -129,6 +129,24 @@ exists(int socket)
 }
 
 
+/*!	Removes the interface, retrying for up to 1 s while it is busy. (A busy
+	interface is not found by name for SIOCGIFINDEX either, so exists() is
+	only meaningful once the up/down threads have stopped.)
+*/
+static bool
+remove_retrying(int socket, int32* retries)
+{
+	bigtime_t until = system_time() + 1000000;
+	while (remove_interface(socket) != 0) {
+		if (system_time() >= until)
+			return false;
+		(*retries)++;
+		snooze(200);
+	}
+	return true;
+}
+
+
 static void*
 toggle(void*)
 {
@@ -162,7 +180,12 @@ main()
 	for (int i = 0; i < kUpThreads; i++)
 		pthread_create(&threads[i], NULL, toggle, NULL);
 
-	int32 cycles = 0, addFailed = 0, removeFailed = 0;
+	// A busy interface (an up/down under way) is not found by its name, so
+	// SIOCDIFADDR is refused now and then (upstream behaviour, not the bug):
+	// retry it. Only a removal refused for a whole second counts as failed;
+	// until then the interface is still there and every add would fail with
+	// "Name in use" (the first version of this test stopped cycling there).
+	int32 cycles = 0, addFailed = 0, removeRetries = 0, removeFailed = 0;
 	int firstError = 0;
 	bigtime_t end = system_time() + kDuration;
 	while (system_time() < end) {
@@ -175,7 +198,7 @@ main()
 		}
 		// let a bring-up start, then remove under it
 		snooze(cycles % 7 * 50);
-		if (remove_interface(fd) != 0)
+		if (!remove_retrying(fd, &removeRetries))
 			removeFailed++;
 		cycles++;
 	}
@@ -185,20 +208,32 @@ main()
 
 	bool leftOver = exists(fd);
 	if (leftOver)
-		remove_interface(fd);
-	report("cycles", cycles > 100 && sUps > 0 && !leftOver,
+		remove_retrying(fd, &removeRetries);
+	report("cycles", cycles > 100 && sUps > 0 && removeFailed == 0
+			&& !leftOver,
 		"%" B_PRId32 " add/remove cycles in %d s, %" B_PRId32 " ups and %"
-		B_PRId32 " downs from %d threads; %" B_PRId32 " adds and %" B_PRId32
-		" removes failed (first add error: %s); %s left over", cycles,
+		B_PRId32 " downs from %d threads; %" B_PRId32 " adds failed (first "
+		"error: %s), %" B_PRId32 " removes refused while busy and retried, %"
+		B_PRId32 " refused for 1 s; %s left over", cycles,
 		(int)(kDuration / 1000000), sUps, sDowns, kUpThreads, addFailed,
-		removeFailed, firstError != 0 ? strerror(firstError) : "none",
-		leftOver ? "an interface" : "nothing");
+		firstError != 0 ? strerror(firstError) : "none", removeRetries,
+		removeFailed, leftOver ? "an interface" : "nothing");
 
-	int added = add_interface(fd);
+	// With the threads stopped nothing is busy, but the device of the last
+	// interface may still be on its way out: give an add up to 1 s.
+	int added = -1, addError = 0;
+	for (int i = 0; i < 100 && added != 0; i++) {
+		added = add_interface(fd);
+		if (added != 0) {
+			addError = errno;
+			snooze(10000);
+		}
+	}
 	int up = set_up(fd, true);
 	int removed = remove_interface(fd);
 	report("cleanup", added == 0 && up == 0 && removed == 0 && !exists(fd),
-		"add %d, up %d, remove %d, %s", added, up, removed,
+		"add %d (%s), up %d, remove %d, %s", added,
+		added == 0 ? "ok" : strerror(addError), up, removed,
 		exists(fd) ? "still there" : "gone");
 
 	close(fd);
