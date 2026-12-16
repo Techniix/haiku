@@ -1087,6 +1087,21 @@ plain Media Kit calls:
   moves there when it appears (hot-plug), and the route is remembered per
   signature. `AudioStreamControl::SetRoute(id, name)`. The "Output" menus
   show such a route as "<name> (not available)".
+- **Linux programs: one application each (batch 19, R10 part 1).**
+  `pulse_server` (below, "Sound for Linux programs") plays all Linux
+  programs from one team, so the mixer would see one application. Its
+  streams carry their program instead: each sound player is named
+  `pulse:<binary>/<name>` (`headers/private/media/PulseStreamIdentity.h`,
+  `parse_pulse_stream_name()`), and the mixer, only for producers whose
+  team has the signature `application/x-vnd.Renga-PulseServer`, gives the
+  stream the signature `application/x-vnd.Renga-linux-<binary>` and the
+  name `<name>` (libpulse's `application.process.binary` and
+  `application.name`). A native program cannot claim an identity this
+  way: the name means nothing for any other team. Volume, mute and output
+  are remembered per signature as for native applications; the stream's
+  `renga:app_team` is the server's team, so loopbacks by team see all
+  Linux programs at once (by signature, one at a time). Media
+  preferences' application volumes group streams by team and signature.
 
 Since: the commits that added `MixerTap` to the mixer add-on; exclusions,
 teams, loopback only and routes by name in F-58 (`d97f5a34`,
@@ -1949,6 +1964,38 @@ starts it on demand, ends with it, and is its window manager.
   are scaled both ways.
 - **Not yet:** Flatpak's `--socket=x11` (Flatpak reads only `:N`
   displays; R12c), X cursors from X clients (Renga's cursor shows), GLX.
+
+### Sound for Linux programs (Pulse protocol)
+
+Roadmap R10 part 1 (batch 19, relay M-21). **Experimental, not yet tested
+(tests in batch 20).** `pulse_server`, a system server started at login
+(`data/launch/user_pulse_server`), speaks the PulseAudio native protocol on
+`unix:$XDG_RUNTIME_DIR/pulse/native`
+(`/boot/system/var/run/user/<uid>/pulse/native`). The `linux` command sets
+`PULSE_SERVER` to it for every Linux program (also those Deskbar, the
+Renguin Manager and Flatpak start, which go through `linux`), and writes
+`autospawn = no` into the Linux root's
+`/etc/pulse/client.conf.d/50-renga.conf` where libpulse is installed.
+
+- **What it does:** playback only, through the Media Kit (one sound
+  player per stream; the system mixer converts the rate). One sink,
+  `renga` (the system mixer's default output); no sources: recording
+  (`CREATE_RECORD_STREAM`) is refused with `PA_ERR_ACCESS` until Renga's
+  permission prompt. Formats s16le, s24le, s24-32le, s32le, float32le and
+  u8, 1-8 channels. No shared memory or memfd: audio comes inline in the
+  socket. Commands outside the subset in `docs/design/linux-audio.md` are
+  answered with `PA_ERR_NOTSUPPORTED` at once.
+- **Volume:** `pa_context_set_sink_input_volume()` and `_mute()` set the
+  stream's own volume (applied by the server), on top of the
+  per-application volume the user sets in Media preferences.
+- **Switch:** `linux_audio` in `~/config/settings/Renguin/settings` (the
+  Renguin Manager's "Sound for Linux programs"), on by default. Off, the
+  server is not started at login and refuses new connections; libpulse
+  then fails at once ("Connection refused") and the program plays
+  nothing, as when the server is missing or crashed.
+- **Ports:** a native port of a libpulse program can use the same server
+  with `PULSE_SERVER=unix:$XDG_RUNTIME_DIR/pulse/native`; the Media Kit
+  remains the native interface.
 
 ### D-Bus session bus
 
