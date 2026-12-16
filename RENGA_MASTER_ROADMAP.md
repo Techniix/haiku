@@ -1695,7 +1695,7 @@ Order (most used first, adjustable after the report): Tracker, Deskbar, Terminal
 | Field | Value |
 | --- | --- |
 | Upstream maturity | Haiku keeps BeOS's threading model and is responsive, but nothing measures it; no real-time guarantees for media threads beyond priorities |
-| Renga maturity | Media latency checks (`media_latency.*`) only |
+| Renga maturity | Media latency checks (`media_latency.*`); desktop performance gate (batch 21, M-15 item 4): `desktop_perf` suite (idle CPU and memory of the desktop, window move and redraw latency idle and under load) as `CE-METRIC` numbers, compared by `tools/renga/renga-perf-compare`; QEMU Tested; baseline question Q-18 (`docs/design/desktop-perf-gate.md`) |
 | Status | **Designed** (maintainer, 2026-11-11) |
 | Completed | None |
 | Remaining | (1) A harness suite that recreates the BeOS demo under load: a parallel compile plus several video streams plus audio playback plus window dragging, while measuring input-to-screen latency, audio dropouts (xruns), dropped video frames and UI frame times; numbers recorded per commit in the history and compared with a baseline, so no release gets worse (a regression blocks the batch). (2) Real-hardware runs of the same suite on the maintainer's PC through a script he can run (QEMU numbers are relative only). (3) Scheduler work the suite justifies, each measured: media and audio threads that cannot be starved by CPU-bound work, priority inheritance on the locks media and UI threads share, deadline-style scheduling for audio periods, P-core and E-core awareness (with `F-37`), and game mode (`F-50`) building on the same mechanisms |
