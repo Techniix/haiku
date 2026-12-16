@@ -140,6 +140,7 @@ public:
 									size_t length);
 
 			void				SetDown();
+			void				SetDownForRemoval();
 			void				WentDown();
 
 			recursive_lock&		Lock() { return fLock; }
@@ -170,6 +171,8 @@ private:
 private:
 			recursive_lock		fLock;
 			int32				fBusy;
+			bool				fRemoving;
+				// set under sLock by SetDownForRemoval(): no _SetUp() after
 			net_device_interface* fDeviceInterface;
 			AddressList			fAddresses;
 			DatalinkTable		fDatalinkTable;
