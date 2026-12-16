@@ -6,4 +6,3 @@ Idle CPU in percent, CPU time in milliseconds over the 30-second idle window, me
 in milliseconds. QEMU numbers show trends between batches; they are not hardware numbers.
 
 The first row is written by batch 21's final run.
-
