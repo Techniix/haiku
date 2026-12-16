@@ -1,0 +1,20 @@
+# Renga (roadmap R10 part 1, relay M-21): sound for Linux programs under
+# Renguin. pulse_server speaks the PulseAudio protocol on
+# $XDG_RUNTIME_DIR/pulse/native (/boot/system/var/run/user/<uid>; the
+# "linux" command sets PULSE_SERVER) and plays through the Media Kit.
+# Experimental, not yet tested (tests in batch 20).
+# On by default; the Renguin Manager's switch writes "linux_audio false"
+# into ~/config/settings/Renguin/settings to turn it off (the server also
+# refuses new connections while it is off). A service: launch_daemon
+# restarts it if it ends.
+target desktop {
+	service x-vnd.Renga-PulseServer {
+		launch /system/servers/pulse_server
+		if {
+			file_exists /system/servers/pulse_server
+			not setting ~/config/settings/Renguin/settings linux_audio false
+		}
+		on initial_volumes_mounted
+		no_safemode
+	}
+}
