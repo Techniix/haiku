@@ -1472,7 +1472,11 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   `/boot/system/non-packaged/compat/linux`, built by
   `tests/renguin/root/build-root.sh` from Alpine 3.24's minirootfs and a
   few packages (GNU coreutils), pinned with SHA-256 in `alpine.pins` and
-  downloaded once into the download directory, plus the `dyn/` programs
+  downloaded once into the download directory (a package Alpine replaced
+  is taken in its current version, by `build-flatpak-root.sh` too since
+  batch 20, with a "gone from Alpine" line in the build log: run
+  `root/update-pins.py alpine.pins` then; host test
+  `test-replaced-pin.sh <script>`), plus the `dyn/` programs
   linked dynamically against musl (ld-musl) and the build host's glibc
   (ld-linux, copied in). Absolute links become relative ones, `/tmp` is
   Haiku's, `/etc/resolv.conf` links to Haiku's network settings. Checks
