@@ -130,8 +130,7 @@ private:
 			display_mode		fRevertMode;
 			display_mode		fAppliedMode;
 			bool				fRevertToSettings;
-			BString				fRevertSettings;
-			bool				fHadSettings;
+			std::vector<Display> fRevertDisplays;
 			BMessenger			fRevertAlert;
 };
 

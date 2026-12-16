@@ -68,6 +68,30 @@ same_size(const display_mode& a, const display_mode& b)
 }
 
 
+/*!	What the primary display shows: with several outputs the screen's
+	mode (BScreen::GetMode()) is the whole framebuffer, which does not
+	change with one output's mode; the output list says what each shows.
+*/
+static display_mode
+shown_mode(BScreen& screen)
+{
+	display_mode mode;
+	screen.GetMode(&mode);
+	screen_output_info outputs[8];
+	int32 count = 0;
+	if (BPrivate::get_screen_outputs(outputs, 8, &count) == B_OK
+		&& count > 1) {
+		for (int32 i = 0; i < count && i < 8; i++) {
+			if (outputs[i].primary) {
+				mode.virtual_width = outputs[i].width;
+				mode.virtual_height = outputs[i].height;
+			}
+		}
+	}
+	return mode;
+}
+
+
 static BAlert*
 find_alert()
 {
@@ -93,9 +117,17 @@ test_revert(BWindow* window, DisplaysView* page)
 		report("keep", false, "no current mode");
 		return;
 	}
-	display_mode other;
+	display_mode originalScreen = original;
+	original = shown_mode(screen);
+	display_mode other = original;
 	int32 index = -1;
 	window->Lock();
+	// the selected (primary) display's size before, to put back
+	BRect primaryFrame = page->DisplayFrame(0);
+	for (int32 i = 0; i < page->CountDisplays(); i++) {
+		if (page->IsPrimary(i))
+			primaryFrame = page->DisplayFrame(i);
+	}
 	for (int32 i = 0; i < page->CountModes(); i++) {
 		display_mode mode;
 		if (page->ModeAt(i, &mode) && !same_size(mode, original)
@@ -117,22 +149,26 @@ test_revert(BWindow* window, DisplaysView* page)
 	status_t applied = page->ApplyMode(index);
 	window->Unlock();
 	snooze(1500000);
+	// the whole screen: with several outputs it spans them all, so the
+	// new size is not the mode's own; compare with before and after
 	display_mode now;
-	screen.GetMode(&now);
-	bool changed = same_size(now, other);
+	now = shown_mode(screen);
+	display_mode afterApply = now;
+	bool changed = !same_size(now, original);
 	window->Lock();
 	bool asked = page->RevertPending() && find_alert() != NULL;
 	window->Unlock();
 	snooze(14000000);
-	screen.GetMode(&now);
+	now = shown_mode(screen);
 	bool back = same_size(now, original);
 	window->Lock();
 	bool closed = !page->RevertPending();
 	window->Unlock();
 	report("revert", applied == B_OK && changed && asked && back && closed,
-		"%dx%d -> %dx%d: %s, %s, after 15 s %s (%dx%d), %s",
+		"%dx%d -> %dx%d: %s (screen %dx%d), %s, after 15 s %s (%dx%d), %s",
 		original.virtual_width, original.virtual_height, other.virtual_width,
 		other.virtual_height, applied == B_OK ? "set" : strerror(applied),
+		afterApply.virtual_width, afterApply.virtual_height,
 		asked ? "asked to keep" : "not asked", back ? "back" : "NOT back",
 		now.virtual_width, now.virtual_height,
 		closed ? "question gone" : "question still open");
@@ -142,6 +178,7 @@ test_revert(BWindow* window, DisplaysView* page)
 	applied = page->ApplyMode(index);
 	window->Unlock();
 	snooze(1500000);
+	afterApply = shown_mode(screen);
 	BAlert* alert = find_alert();
 	if (alert != NULL) {
 		BMessage keep('ALTB');
@@ -149,16 +186,38 @@ test_revert(BWindow* window, DisplaysView* page)
 		alert->PostMessage(&keep);
 	}
 	snooze(15000000);
-	screen.GetMode(&now);
-	bool kept = same_size(now, other);
+	now = shown_mode(screen);
+	bool kept = !same_size(now, original) && same_size(now, afterApply);
 	report("keep", applied == B_OK && alert != NULL && kept,
-		"%s, %s, after 15 s %dx%d (%s)",
+		"%s (%dx%d), %s, after 15 s %dx%d (%s)",
 		applied == B_OK ? "set" : strerror(applied),
+		afterApply.virtual_width, afterApply.virtual_height,
 		alert != NULL ? "\"Keep\" pressed" : "no question",
 		now.virtual_width, now.virtual_height, kept ? "kept" : "NOT kept");
 
-	// put the old mode back, as the default it was
-	screen.SetMode(&original, true);
+	// put the old mode back, as the default it was (with several outputs,
+	// "Undo" on another change does it through the settings)
+	if (page->CountDisplays() > 1) {
+		window->Lock();
+		int32 back = -1;
+		for (int32 i = 0; i < page->CountModes() && back < 0; i++) {
+			display_mode mode;
+			if (page->ModeAt(i, &mode)
+				&& mode.virtual_width == primaryFrame.IntegerWidth() + 1
+				&& mode.virtual_height == primaryFrame.IntegerHeight() + 1)
+				back = i;
+		}
+		page->ApplyMode(back);
+		window->Unlock();
+		snooze(1500000);
+		if (BAlert* keepOld = find_alert()) {
+			BMessage message('ALTB');
+			message.AddInt32("which", 1);
+			keepOld->PostMessage(&message);
+		}
+		snooze(2000000);
+	} else
+		screen.SetMode(&originalScreen, true);
 	snooze(1000000);
 }
 

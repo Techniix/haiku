@@ -151,8 +151,7 @@ DisplaysView::DisplaysView()
 	fCurrent(0),
 	fRevertToMode(false),
 	fRevertScreen(B_MAIN_SCREEN_ID),
-	fRevertToSettings(false),
-	fHadSettings(false)
+	fRevertToSettings(false)
 {
 	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 
@@ -613,18 +612,10 @@ DisplaysView::ApplyMode(int32 index)
 
 	if (fDisplays.size() > 1) {
 		// several outputs: the arrangement and the primary output's mode
-		// go through the displays settings; keep the old file to put back
-		fHadSettings = false;
-		fRevertSettings = "";
-		BFile old(kDisplaySettings, B_READ_ONLY);
-		off_t size;
-		if (old.InitCheck() == B_OK && old.GetSize(&size) == B_OK
-			&& size < 65536) {
-			char* buffer = fRevertSettings.LockBuffer(size + 1);
-			ssize_t read = old.Read(buffer, size);
-			fRevertSettings.UnlockBuffer(read > 0 ? read : 0);
-			fHadSettings = read >= 0;
-		}
+		// go through the displays settings; the arrangement from before is
+		// what a revert writes (removing a settings file that was not
+		// there before is not enough: app_server keeps what it has)
+		fRevertDisplays = fDisplays;
 		if (fDisplays[fCurrent].primary) {
 			fDisplays[fCurrent].width = fModes[index].virtual_width;
 			fDisplays[fCurrent].height = fModes[index].virtual_height;
@@ -709,11 +700,9 @@ DisplaysView::_Revert()
 		BScreen screen(fRevertScreen);
 		screen.SetMode(&fRevertMode, false);
 	} else if (fRevertToSettings) {
-		if (fHadSettings)
-			WriteDisplaySettings(fRevertSettings.String());
-		else
-			unlink(kDisplaySettings);
-		BPrivate::reload_display_settings();
+		fDisplays = fRevertDisplays;
+		if (_WriteSettings() == B_OK)
+			BPrivate::reload_display_settings();
 	}
 	fRevertToMode = false;
 	fRevertToSettings = false;
