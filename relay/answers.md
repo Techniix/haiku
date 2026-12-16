@@ -270,3 +270,7 @@ Clarifies M-22 for every area where Renga already has substantial work, above al
 - Where both have the same feature, keep Renga's and take nothing unless a test or measurement shows Renku's is better; then merge the better part and keep Renga's behaviour and settings.
 - No regression: every existing Renga test and setting keeps working; add Renga tests for each imported piece; F-61 for latency-sensitive paths.
 - Applies to bluetooth_hid (#396): it feeds Renga's gamepad API and pad families (F-42), not a separate path.
+
+## A-19 (2026-12-16 22:05 UTC): Q-18, desktop performance gate baseline
+Maintainer: **C**: every desktop PR shows no regression against its base (ce/main) beyond the noise margins, and the desktop's own processes (app_server, Deskbar, Tracker, input_server) never idle worse than stock Haiku on idle CPU and memory; Renga's extra services stay outside the stock comparison.
+Addition from the cloud session, accepted with it: guard against slow drift. Margins let many small losses add up, so each batch also compares its final tree with the previous batch's final tree (and the stock numbers at each upstream sync) using the same metrics, with no per-PR margin: a net loss across a batch is listed in the batch summary and fixed or explained before the batch image. Keep the numbers history (one row per batch) in docs/design/desktop-imports.md or a perf history file so trends are visible.
