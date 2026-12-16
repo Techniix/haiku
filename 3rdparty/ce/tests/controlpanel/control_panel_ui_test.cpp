@@ -268,6 +268,10 @@ main()
 
 	// batch 7 (F-25): Windows and workspaces
 	search_check("search_snap", "snap", "workspaces", "Snap layouts");
+	// the desktop's name (A-18, renga_desktop_name.h) finds its page;
+	// change the word here with the define
+	search_check("search_desktop_name", "kasen", "workspaces",
+		"Snap layouts");
 	search_check("search_workspace_names", "workspace names", "workspaces",
 		"Workspace names");
 	shown = show_page(messenger, "workspaces");
