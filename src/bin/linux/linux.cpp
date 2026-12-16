@@ -18,7 +18,9 @@
 	  XDG_RUNTIME_DIR=/boot/system/var/run/user/<uid> (the user's own, 0700;
 	  fix/xdg-runtime-private) and WAYLAND_DISPLAY=wayland-0 (Renga's
 	  Wayland compositor), DBUS_SESSION_BUS_ADDRESS and (batch 12)
-	  DBUS_SYSTEM_BUS_ADDRESS (both Renga's session bus), SHELL.
+	  DBUS_SYSTEM_BUS_ADDRESS (both Renga's session bus),
+	  PULSE_SERVER=unix:$XDG_RUNTIME_DIR/pulse/native (batch 19, R10:
+	  Renga's PulseAudio-protocol server, pulse_server), SHELL.
 	The interactive shell shows that it is Linux: the Terminal window is
 	titled "Linux (Renguin)", a line says so at start-up, and the prompt
 	starts with a coloured "[linux]" (/etc/profile.d/renga.sh in the root,
@@ -549,6 +551,14 @@ linux_environment(const std::string& shell)
 	// for /run/dbus/system_bus_socket (Chromium logged it missing)
 	environment.push_back(std::string("DBUS_SYSTEM_BUS_ADDRESS=unix:path=")
 		+ runtime + "/bus");
+	// batch 19 (R10 part 1, relay M-21): sound through pulse_server, the
+	// PulseAudio-protocol server on the Media Kit. Named whether or not
+	// the switch "linux_audio" is on: libpulse then neither looks for
+	// other servers nor autospawns a daemon in the Linux root, and a
+	// server that is off, missing or crashed refuses the connection at
+	// once, so the program plays nothing rather than waiting.
+	environment.push_back(std::string("PULSE_SERVER=unix:") + runtime
+		+ "/pulse/native");
 	environment.push_back("SHELL=" + shell);
 	// batch 11: HiDPI from Renga's font size (linux-apps theme writes the
 	// scale); what the user set in the environment wins
@@ -942,6 +952,24 @@ ensure_apk_hook()
 	}
 	if (exists(root_path("/etc/apk")))
 		write_root_file(kApkHookPath, kApkHook, 0755);
+}
+
+
+/*!	Batch 19 (R10 part 1): libpulse in the Linux root must never start a
+	PulseAudio daemon of its own (there is none to start, and trying costs
+	time): PULSE_SERVER (linux_environment()) already rules it out, and
+	this client configuration says so for programs that clear their
+	environment. Only where libpulse's configuration directory exists.
+*/
+static void
+ensure_pulse_client_conf()
+{
+	if (!exists(root_path("/etc/pulse")))
+		return;
+	write_root_file("/etc/pulse/client.conf.d/50-renga.conf",
+		"# Written by Renga's \"linux\" command: sound goes to Renga's\n"
+		"# pulse_server (PULSE_SERVER); never start a daemon here.\n"
+		"autospawn = no\n", 0644);
 }
 
 
@@ -1344,6 +1372,7 @@ main(int argc, char** argv)
 	ensure_linux_user();
 	ensure_chromium_flags();
 	ensure_apk_hook();
+	ensure_pulse_client_conf();
 	ensure_shared_tmp();
 	ensure_flatpak();
 	std::string shell = login_shell();
