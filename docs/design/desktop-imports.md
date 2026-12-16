@@ -378,6 +378,21 @@ motion" (S3).
 | 15 | Network tick only on demand; Wayland screen polling by events | Port | S | Lean rule |
 | 16 | Collapsing damage rectangles in `MultiOutput::Push` | Port | S | Only if F-61 shows a gain |
 
+## Base: Renga's own window management (M-24, 2026-12-16)
+
+Kasen builds on the snapping and tiling Renga already has (F-25, `afec25b4`, in app_server, QEMU Tested
+2026-11-20): snap layouts, the window menu and visible workspaces. Every row in this ledger is compared
+with that code and ported onto it only where it adds something (per-output zones, tiling layouts,
+animation curves, overview, damage tracking); nothing starts over. Open items on the base, finished in
+batch 21 alongside the imports:
+
+- The S1-S8 acceptance checklist (rewritten for the in-tree design; S7/S8 not applicable), automated in
+  QEMU.
+- Known limitations: Stack & Tile is not notified of moves made by snapping; the Deskbar panel polls
+  (F4 below, the 150 ms snooze).
+- Snapping and tiling settings in the Control Panel pages from the audit
+  (`docs/design/control-panel-audit.md`).
+
 ## First pieces for batch 21
 
 1. **Snap layouts per output** (F1) and **the pointer clamped to real outputs** (F2), with harness checks
