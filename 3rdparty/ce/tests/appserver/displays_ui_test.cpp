@@ -14,13 +14,20 @@
 	                       are greyed with one display; the Wayland switch
 	                       and workspaces are usable
 	  displays.workspaces  the workspaces control shows count_workspaces()
+	  displays.revert      a new mode asks to be kept and, with no answer,
+	                       the old mode is back after the countdown
+	                       (batch 21, Control Panel audit decision 7)
+	  displays.keep        "Keep" keeps the new mode (then the test puts
+	                       the old one back)
 	Screenshot "displays_page". Output format: see 3rdparty/ce/README.md.
 */
 
 
 #include "DisplaysView.h"
 
+#include <Alert.h>
 #include <Application.h>
+#include <Screen.h>
 #include <GroupLayout.h>
 #include <Spinner.h>
 
@@ -50,6 +57,109 @@ report(const char* name, bool pass, const char* format, ...)
 	fflush(stdout);
 	if (!pass)
 		sFailures++;
+}
+
+
+static bool
+same_size(const display_mode& a, const display_mode& b)
+{
+	return a.virtual_width == b.virtual_width
+		&& a.virtual_height == b.virtual_height;
+}
+
+
+static BAlert*
+find_alert()
+{
+	for (int32 i = 0; BWindow* window = be_app->WindowAt(i); i++) {
+		if (BAlert* alert = dynamic_cast<BAlert*>(window))
+			return alert;
+	}
+	return NULL;
+}
+
+
+/*!	A new mode is only kept with "Keep": no answer (a black screen nobody
+	can see through) brings the old mode back when the 12 s countdown ends.
+	Before, the page set the mode and kept it.
+*/
+static void
+test_revert(BWindow* window, DisplaysView* page)
+{
+	BScreen screen;
+	display_mode original;
+	if (screen.GetMode(&original) != B_OK) {
+		report("revert", false, "no current mode");
+		report("keep", false, "no current mode");
+		return;
+	}
+	display_mode other;
+	int32 index = -1;
+	window->Lock();
+	for (int32 i = 0; i < page->CountModes(); i++) {
+		display_mode mode;
+		if (page->ModeAt(i, &mode) && !same_size(mode, original)
+			&& mode.virtual_width >= 800 && mode.virtual_height >= 600) {
+			index = i;
+			other = mode;
+			break;
+		}
+	}
+	window->Unlock();
+	if (index < 0) {
+		report("revert", false, "no other mode of at least 800x600");
+		report("keep", false, "no other mode of at least 800x600");
+		return;
+	}
+
+	// no answer
+	window->Lock();
+	status_t applied = page->ApplyMode(index);
+	window->Unlock();
+	snooze(1500000);
+	display_mode now;
+	screen.GetMode(&now);
+	bool changed = same_size(now, other);
+	window->Lock();
+	bool asked = page->RevertPending() && find_alert() != NULL;
+	window->Unlock();
+	snooze(14000000);
+	screen.GetMode(&now);
+	bool back = same_size(now, original);
+	window->Lock();
+	bool closed = !page->RevertPending();
+	window->Unlock();
+	report("revert", applied == B_OK && changed && asked && back && closed,
+		"%dx%d -> %dx%d: %s, %s, after 15 s %s (%dx%d), %s",
+		original.virtual_width, original.virtual_height, other.virtual_width,
+		other.virtual_height, applied == B_OK ? "set" : strerror(applied),
+		asked ? "asked to keep" : "not asked", back ? "back" : "NOT back",
+		now.virtual_width, now.virtual_height,
+		closed ? "question gone" : "question still open");
+
+	// "Keep"
+	window->Lock();
+	applied = page->ApplyMode(index);
+	window->Unlock();
+	snooze(1500000);
+	BAlert* alert = find_alert();
+	if (alert != NULL) {
+		BMessage keep('ALTB');
+		keep.AddInt32("which", 1);
+		alert->PostMessage(&keep);
+	}
+	snooze(15000000);
+	screen.GetMode(&now);
+	bool kept = same_size(now, other);
+	report("keep", applied == B_OK && alert != NULL && kept,
+		"%s, %s, after 15 s %dx%d (%s)",
+		applied == B_OK ? "set" : strerror(applied),
+		alert != NULL ? "\"Keep\" pressed" : "no question",
+		now.virtual_width, now.virtual_height, kept ? "kept" : "NOT kept");
+
+	// put the old mode back, as the default it was
+	screen.SetMode(&original, true);
+	snooze(1000000);
 }
 
 
@@ -105,6 +215,8 @@ main()
 	printf("CE-HOST screenshot displays_page\n");
 	fflush(stdout);
 	snooze(1000000);
+
+	test_revert(window, page);
 
 	window->Lock();
 	window->Quit();

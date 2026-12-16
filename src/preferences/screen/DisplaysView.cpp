@@ -11,6 +11,8 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include <algorithm>
 
@@ -32,6 +34,8 @@
 #include <Screen.h>
 #include <ScreenOutputs.h>
 
+#include "AlertWindow.h"
+#include "Constants.h"
 #include "WaylandSwitch.h"
 
 
@@ -144,7 +148,11 @@ private:
 DisplaysView::DisplaysView()
 	:
 	BView("Displays", 0),
-	fCurrent(0)
+	fCurrent(0),
+	fRevertToMode(false),
+	fRevertScreen(B_MAIN_SCREEN_ID),
+	fRevertToSettings(false),
+	fHadSettings(false)
 {
 	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 
@@ -583,25 +591,134 @@ DisplaysView::_Apply()
 	BMenuItem* refresh = fRefreshMenu->FindMarked();
 	if (refresh == NULL)
 		return;
-	int32 index = refresh->Message()->GetInt32("mode", -1);
+	ApplyMode(refresh->Message()->GetInt32("mode", -1));
+}
+
+
+/*!	Sets mode \a index (of the selected display's list) and asks whether to
+	keep it: a mode the monitor cannot show leaves a black screen, and the
+	countdown brings the old mode back without anyone seeing the page
+	(Control Panel audit, docs/design/control-panel-audit.md, decision 7;
+	before, the page set the mode and kept it).
+*/
+status_t
+DisplaysView::ApplyMode(int32 index)
+{
 	if (index < 0 || index >= (int32)fModes.size())
-		return;
+		return B_BAD_INDEX;
+	if (fRevertAlert.IsValid())
+		return B_BUSY;
+	fRevertToMode = false;
+	fRevertToSettings = false;
+
 	if (fDisplays.size() > 1) {
 		// several outputs: the arrangement and the primary output's mode
-		// go through the displays settings
+		// go through the displays settings; keep the old file to put back
+		fHadSettings = false;
+		fRevertSettings = "";
+		BFile old(kDisplaySettings, B_READ_ONLY);
+		off_t size;
+		if (old.InitCheck() == B_OK && old.GetSize(&size) == B_OK
+			&& size < 65536) {
+			char* buffer = fRevertSettings.LockBuffer(size + 1);
+			ssize_t read = old.Read(buffer, size);
+			fRevertSettings.UnlockBuffer(read > 0 ? read : 0);
+			fHadSettings = read >= 0;
+		}
 		if (fDisplays[fCurrent].primary) {
 			fDisplays[fCurrent].width = fModes[index].virtual_width;
 			fDisplays[fCurrent].height = fModes[index].virtual_height;
 		}
-		if (_WriteSettings() == B_OK)
+		status_t status = _WriteSettings();
+		if (status == B_OK) {
 			BPrivate::reload_display_settings();
+			fRevertToSettings = true;
+		}
 		_ScanDisplays();
 		_SelectDisplay(fCurrent);
-		return;
+		if (status == B_OK)
+			_AskToKeep();
+		return status;
 	}
+
 	BScreen screen(fDisplays[fCurrent].id);
-	screen.SetMode(&fModes[index], false);
+	display_mode current;
+	status_t status = screen.GetMode(&current);
+	if (status == B_OK && memcmp(&current, &fModes[index],
+			sizeof(display_mode)) == 0)
+		return B_OK;
+	status = screen.SetMode(&fModes[index], false);
+	if (status == B_OK) {
+		fRevertToMode = true;
+		fRevertScreen = fDisplays[fCurrent].id;
+		fRevertMode = current;
+		fAppliedMode = fModes[index];
+		_AskToKeep();
+	}
 	_ScanDisplays();
+	return status;
+}
+
+
+bool
+DisplaysView::ModeAt(int32 index, display_mode* mode) const
+{
+	if (index < 0 || index >= (int32)fModes.size())
+		return false;
+	*mode = fModes[index];
+	return true;
+}
+
+
+bool
+DisplaysView::RevertPending() const
+{
+	return fRevertAlert.IsValid();
+}
+
+
+void
+DisplaysView::_AskToKeep()
+{
+	AlertWindow* alert = new AlertWindow(BMessenger(this));
+	fRevertAlert = BMessenger(alert);
+	alert->Go(NULL);
+}
+
+
+/*!	"Keep": the mode becomes the screen's default (kept over a restart),
+	as Screen does; settings with several outputs are already written.
+*/
+void
+DisplaysView::_Keep()
+{
+	if (fRevertToMode) {
+		BScreen screen(fRevertScreen);
+		screen.SetMode(&fAppliedMode, true);
+	}
+	fRevertToMode = false;
+	fRevertToSettings = false;
+}
+
+
+//! "Undo" or the end of the countdown: the mode or settings from before.
+void
+DisplaysView::_Revert()
+{
+	if (fRevertToMode) {
+		BScreen screen(fRevertScreen);
+		screen.SetMode(&fRevertMode, false);
+	} else if (fRevertToSettings) {
+		if (fHadSettings)
+			WriteDisplaySettings(fRevertSettings.String());
+		else
+			unlink(kDisplaySettings);
+		BPrivate::reload_display_settings();
+	}
+	fRevertToMode = false;
+	fRevertToSettings = false;
+	_ScanDisplays();
+	_SelectDisplay(fCurrent);
 }
 
 
@@ -757,6 +874,12 @@ DisplaysView::MessageReceived(BMessage* message)
 			break;
 		case kMsgApply:
 			_Apply();
+			break;
+		case BUTTON_UNDO_MSG:
+			_Revert();
+			break;
+		case MAKE_INITIAL_MSG:
+			_Keep();
 			break;
 		case kMsgPrimary:
 			if (fPrimaryBox->Value() == B_CONTROL_ON)

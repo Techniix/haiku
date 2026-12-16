@@ -7,6 +7,7 @@
 
 
 #include <Accelerant.h>
+#include <Messenger.h>
 #include <Screen.h>
 #include <String.h>
 #include <View.h>
@@ -45,6 +46,7 @@ public:
 			// for the harness
 			int32				CountDisplays() const;
 			int32				CountModes() const;
+			bool				ModeAt(int32 index, display_mode* mode) const;
 			bool				FeatureEnabled(const char* name) const;
 			const char*			GpuName() const;
 			// Renga (batch 6, several outputs)
@@ -59,6 +61,12 @@ public:
 									// display relative to the primary
 			static status_t		WriteDisplaySettings(const char* text);
 
+			// Renga (batch 21, audit piece 1): a new mode is kept only when
+			// "Keep" is pressed in the countdown that follows; otherwise
+			// the old one comes back (Screen's AlertWindow)
+			status_t			ApplyMode(int32 index);
+			bool				RevertPending() const;
+
 private:
 			void				_ScanDisplays();
 			void				_SelectDisplay(int32 index);
@@ -66,6 +74,9 @@ private:
 			void				_FillRefreshRates();
 			void				_UpdateGpuInfo();
 			void				_Apply();
+			void				_AskToKeep();
+			void				_Revert();
+			void				_Keep();
 			status_t			_WriteSettings();
 			void				_UpdateControls();
 			BView*				_Feature(const char* name, BView* control,
@@ -112,6 +123,16 @@ private:
 			BStringView*		fGpuMemory;
 			BStringView*		fGpuDriver;
 			BButton*			fApplyButton;
+
+			// what "Undo" or the end of the countdown puts back
+			bool				fRevertToMode;
+			screen_id			fRevertScreen;
+			display_mode		fRevertMode;
+			display_mode		fAppliedMode;
+			bool				fRevertToSettings;
+			BString				fRevertSettings;
+			bool				fHadSettings;
+			BMessenger			fRevertAlert;
 };
 
 
