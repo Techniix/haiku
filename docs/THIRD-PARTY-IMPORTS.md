@@ -47,6 +47,12 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
 
 ## Not imports (recorded so the line stays clear)
 
+- The Kasen desktop (`F-25`: snap layouts, the window menu, workspaces; the panel and widgets to come),
+  formerly named Lumina (renamed under M-15/A-18), credits the [Lumina Desktop](https://github.com/lumina-desktop/lumina)
+  project and [Techniix/Lumina_HaikuOS](https://github.com/Techniix/Lumina_HaikuOS) as design inspiration.
+  No code of either is in this tree: the app_server, Control Panel and Deskbar parts were written for Renga
+  (afec25b4c7, 743638a025, 77a8e2ffa3). Lumina_HaikuOS's own portable core keeps its provenance in that
+  repository.
 - Xwayland (batch 18, R12) is not in this tree: RengaPorts' `x11-base/xwayland` recipe builds X.Org's
   xorg-server 24.1.15 (Xwayland; MIT/X11 family, `COPYING`) as a separate program, with private static
   builds of libX11 1.8.14, libxkbfile 1.2.0, xkbcomp 1.5.0, libxcvt 0.1.3, xorgproto 2026.1 and
