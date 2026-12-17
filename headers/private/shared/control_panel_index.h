@@ -323,13 +323,16 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("hardware pci list") },
 	{ "devices", CP_MARK("Linux drivers"), CP_MARK("linuxkpi") },
 	{ "devices", CP_MARK("Wi-Fi statistics"), CP_MARK("throughput speed") },
-	{ "mouse", CP_MARK("Pointer speed"), CP_MARK("mouse acceleration"),
-		CP_MARK("Change the pointer speed" B_UTF8_ELLIPSIS) },
-	{ "mouse", CP_MARK("Double-click speed"), CP_MARK("click double"),
-		CP_MARK("Change the double-click speed" B_UTF8_ELLIPSIS) },
+	// (piece 11: the Mouse page has these itself; touchpads stay in
+	// Input, behind the page's button)
+	{ "mouse", CP_MARK("Pointer speed"), CP_MARK("mouse acceleration") },
+	{ "mouse", CP_MARK("Double-click speed"), CP_MARK("click double") },
+	{ "mouse", CP_MARK("Primary button (left-handed mouse)"),
+		CP_MARK("left handed swap buttons right") },
+	{ "mouse", CP_MARK("Window focus follows the pointer"),
+		CP_MARK("focus mode click raise") },
 	{ "mouse", CP_MARK("Touchpad scrolling"),
-		CP_MARK("scroll natural reverse direction trackpad"),
-		CP_MARK("Change touchpad scrolling" B_UTF8_ELLIPSIS) },
+		CP_MARK("scroll natural reverse direction trackpad tap") },
 	// (piece 11: the Keyboard page has these itself)
 	{ "keyboard", CP_MARK("Keyboard layout"),
 		CP_MARK("keymap qwerty azerty dvorak language") },

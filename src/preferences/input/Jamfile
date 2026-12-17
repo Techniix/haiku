@@ -1,6 +1,6 @@
 SubDir HAIKU_TOP src preferences input ;
 
-UsePrivateHeaders app input ;
+UsePrivateHeaders app input shared ;
 
 # Renga: the acceleration profile's settings functions
 SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src add-ons input_server devices

@@ -60,6 +60,8 @@
 	  control_panel.power_screen_off the screen-off time is written where
 	                                 screen_blanker reads it (or the menu
 	                                 is off without power saving modes)
+	  control_panel.mouse_*          speeds, primary button and focus mode on
+	                                 "Mouse and touchpad"; Input opens it
 	  control_panel.keyboard_*       layout, shortcut key and key repeat on
 	                                 "Keyboard"; Keymap opens it (piece 11)
 	  control_panel.storage_*        the swap file and mounting on "Storage
@@ -91,6 +93,7 @@
 #include <File.h>
 #include <FindDirectory.h>
 #include <Font.h>
+#include <Input.h>
 #include <InterfaceDefs.h>
 #include <Menu.h>
 #include <Messenger.h>
@@ -701,7 +704,8 @@ actions_checks(const BString& pages)
 
 	// the pages with controls of their own; every other page opens programs
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
-		"streaming", "devices", "boot", "power", "storage", "keyboard" };
+		"streaming", "devices", "boot", "power", "storage", "keyboard",
+		"mouse" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -725,8 +729,8 @@ actions_checks(const BString& pages)
 			missing << id << " ";
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
-	// (piece 11: keyboard is built in)
-	report("actions_every_page", status == 0 && listPages == 21
+	// (piece 11: keyboard and mouse are built in)
+	report("actions_every_page", status == 0 && listPages == 20
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -864,8 +868,9 @@ button_checks(BMessenger& messenger)
 		// pages' buttons instead)
 		{ "buttons_open_shortcuts", "Keyboard shortcuts",
 			"application/x-vnd.Haiku-Shortcuts", "shortcuts" },
-		{ "buttons_open_input", "Pointer speed",
-			"application/x-vnd.Haiku-Input", "mouse" },
+		// (piece 11: Mouse is built in too; Printers instead of Input)
+		{ "buttons_open_printers", "Add a printer",
+			"application/x-vnd.Be-PRNT", "printers" },
 	};
 	for (size_t i = 0; i < sizeof(kLaunches) / sizeof(kLaunches[0]); i++) {
 		show_page(messenger, kLaunches[i].page);
@@ -1722,6 +1727,130 @@ keyboard_checks()
 }
 
 
+// #pragma mark - mouse (audit piece 11)
+
+
+static const char* kInputPath = "/boot/system/preferences/Input";
+static const char* kInputSignature = "application/x-vnd.Haiku-Input";
+
+
+//! The first pointing device's name, as the Mouse page sets them all.
+static BString
+first_pointing_device()
+{
+	BList devices;
+	BString name;
+	if (get_input_devices(&devices) != B_OK)
+		return name;
+	for (int32 i = 0; i < devices.CountItems(); i++) {
+		BInputDevice* device = (BInputDevice*)devices.ItemAt(i);
+		if (name.IsEmpty() && device->Type() == B_POINTING_DEVICE)
+			name = device->Name();
+		delete device;
+	}
+	return name;
+}
+
+
+/*!	Control Panel audit piece 11: the Mouse page sets pointer speed,
+	double-click speed, the primary button and the focus mode; Input opens
+	it when started plainly.
+*/
+static void
+mouse_checks()
+{
+	quit_program(kInputSignature);
+	quit_program(kSignature);
+	BString device = first_pointing_device();
+	int32 speedBefore = 0;
+	bigtime_t clickBefore = 0;
+	mouse_map mapBefore;
+	get_mouse_speed(device.String(), &speedBefore);
+	get_click_speed(device.String(), &clickBefore);
+	bool haveMap = get_mouse_map(device.String(), &mapBefore) == B_OK;
+	mode_mouse modeBefore = mouse_mode();
+
+	launch_path(kInputPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool windowRuns = be_roster->IsRunning(kInputSignature);
+	report("mouse_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "mouse"
+			&& !windowRuns,
+		"Control Panel %s, page \"%s\", Input %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		windowRuns ? "running" : "not running");
+
+	// 500 on Input's scale: 2^3 * 8192; double-click 600: 400000 us
+	BMessage speed = test_button(messenger, "mouseSpeed", true, 500);
+	BMessage click = test_button(messenger, "doubleClickSpeed", true, 600);
+	snooze(500000);
+	int32 speedNow = 0;
+	bigtime_t clickNow = 0;
+	get_mouse_speed(device.String(), &speedNow);
+	get_click_speed(device.String(), &clickNow);
+	report("mouse_speeds", !device.IsEmpty() && speed.GetBool("found", false)
+			&& speedNow == 65536 && clickNow == 400000,
+		"device \"%s\"; speed %" B_PRId32 " (want 65536), double-click %"
+		B_PRIdBIGTIME " us (want 400000)", device.String(), speedNow,
+		clickNow);
+
+	BMessage right = test_button(messenger, "primaryButton", false, -1,
+		"Right (left-handed)");
+	snooze(500000);
+	mouse_map map;
+	get_mouse_map(device.String(), &map);
+	bool swapped = map.button[0] == B_SECONDARY_MOUSE_BUTTON
+		&& map.button[1] == B_PRIMARY_MOUSE_BUTTON;
+	test_button(messenger, "primaryButton", false, -1, "Left");
+	snooze(500000);
+	get_mouse_map(device.String(), &map);
+	bool back = map.button[0] == B_PRIMARY_MOUSE_BUTTON
+		&& map.button[1] == B_SECONDARY_MOUSE_BUTTON;
+	report("mouse_primary_button", right.GetBool("found", false) && swapped
+			&& back,
+		"Right: buttons swapped %d; Left: back %d", swapped, back);
+
+	BMessage focus = test_button(messenger, "focusMode", false, -1,
+		"Focus follows the pointer");
+	snooze(500000);
+	mode_mouse mode = mouse_mode();
+	report("mouse_focus_mode", focus.GetBool("found", false)
+			&& mode == B_FOCUS_FOLLOWS_MOUSE,
+		"mode %d (want %d)", (int)mode, (int)B_FOCUS_FOLLOWS_MOUSE);
+	set_mouse_mode(modeBefore);
+	printf("CE-HOST screenshot control_panel_mouse\n");
+	fflush(stdout);
+	snooze(1500000);
+
+	BMessage legacy = test_button(messenger, "openLegacy_mouse", true);
+	bool started = wait_running(kInputSignature);
+	report("mouse_legacy_button", legacy.GetBool("found", false) && started,
+		"\"%s\" found %d, Input running %d", legacy.GetString("label", ""),
+		legacy.GetBool("found", false), started);
+	quit_program(kInputSignature);
+	quit_program(kSignature);
+
+	launch_path(kInputPath, "--legacy");
+	started = wait_running(kInputSignature);
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("mouse_legacy_flag", started && !panel,
+		"Input running %d, Control Panel running %d", started, panel);
+	quit_program(kInputSignature);
+
+	// as it was
+	if (!device.IsEmpty()) {
+		set_mouse_speed(device.String(), speedBefore);
+		set_click_speed(device.String(), clickBefore);
+		if (haveMap)
+			set_mouse_map(device.String(), &mapBefore);
+	}
+	set_mouse_mode(modeBefore);
+}
+
+
 int
 main()
 {
@@ -1983,6 +2112,7 @@ main()
 	displays_checks();
 	storage_checks();
 	keyboard_checks();
+	mouse_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);

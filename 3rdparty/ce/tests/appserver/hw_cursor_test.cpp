@@ -514,7 +514,10 @@ main(int argc, char** argv)
 	window->Unlock();
 	if (access("/boot/system/preferences/Input", X_OK) == 0) {
 		team_id team = -1;
-		be_roster->Launch(kInputSignature, (BMessage*)NULL, &team);
+		// "--legacy": a plain start opens the Control Panel's Mouse page
+		// (Control Panel audit piece 11)
+		const char* legacyArgs[] = { "--legacy", NULL };
+		be_roster->Launch(kInputSignature, 1, legacyArgs, &team);
 		// The window, once it answers (a busy desktop takes a while to
 		// start an application).
 		BMessenger input;

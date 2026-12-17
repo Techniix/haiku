@@ -46,6 +46,7 @@
 #include <File.h>
 #include <FindDirectory.h>
 #include <GroupView.h>
+#include <Input.h>
 #include <LayoutBuilder.h>
 #include <ListView.h>
 #include <MessageFilter.h>
@@ -143,6 +144,12 @@ static const uint32 kMsgKeyboardLayout = 'kbLy';
 static const uint32 kMsgShortcutKey = 'kbSk';
 static const uint32 kMsgRepeatRate = 'kbRr';
 static const uint32 kMsgRepeatDelay = 'kbRd';
+// piece 11: Mouse
+static const uint32 kMsgMouseSpeed = 'msSp';
+static const uint32 kMsgMouseAcceleration = 'msAc';
+static const uint32 kMsgClickSpeed = 'msCk';
+static const uint32 kMsgPrimaryButton = 'msPb';
+static const uint32 kMsgFocusMode = 'msFm';
 static const uint32 kMsgXWaylandSwitch = 'xwsw';
 static const uint32 kMsgBootDefault = 'bmdf';
 static const uint32 kMsgBootSystems = 'bmsy';
@@ -1994,6 +2001,219 @@ private:
 };
 
 
+/*!	Control Panel audit piece 11 (decision 13: Mouse after Keyboard):
+	pointer speed, acceleration, double-click speed, the primary button and
+	the focus mode, from Input's mouse part. They are set for every
+	pointing device (Input sets them for the device chosen in its list);
+	the values shown are the first one's. Input's sliders and their
+	conversions (src/preferences/input/InputMouse.cpp, SettingsView.cpp)
+	are used as they are. Touchpads and the rarer settings stay in Input
+	(its button).
+*/
+class MousePage : public BGroupView {
+public:
+	MousePage()
+		:
+		BGroupView("mouse", B_VERTICAL)
+	{
+		fSpeed = _Slider("mouseSpeed", B_TRANSLATE("Pointer speed"),
+			kMsgMouseSpeed, B_TRANSLATE("Slow"), B_TRANSLATE("Fast"));
+		fAcceleration = _Slider("mouseAcceleration", B_TRANSLATE(
+			"Pointer acceleration"), kMsgMouseAcceleration,
+			B_TRANSLATE("Slow"), B_TRANSLATE("Fast"));
+		fClick = _Slider("doubleClickSpeed", B_TRANSLATE(
+			"Double-click speed"), kMsgClickSpeed, B_TRANSLATE("Slow"),
+			B_TRANSLATE("Fast"));
+
+		fPrimaryMenu = new BPopUpMenu("primaryButton");
+		BMessage* left = new BMessage(kMsgPrimaryButton);
+		left->AddBool("right", false);
+		fPrimaryMenu->AddItem(new BMenuItem(B_TRANSLATE("Left"), left));
+		BMessage* right = new BMessage(kMsgPrimaryButton);
+		right->AddBool("right", true);
+		fPrimaryMenu->AddItem(new BMenuItem(B_TRANSLATE(
+			"Right (left-handed)"), right));
+		fPrimaryField = new BMenuField("primaryButton", NULL, fPrimaryMenu);
+
+		fFocusMenu = new BPopUpMenu("focusMode");
+		const struct {
+			const char*	label;
+			mode_mouse	mode;
+		} kModes[] = {
+			{ B_TRANSLATE("Click to focus and raise"), B_NORMAL_MOUSE },
+			{ B_TRANSLATE("Click to focus"), B_CLICK_TO_FOCUS_MOUSE },
+			{ B_TRANSLATE("Focus follows the pointer"),
+				B_FOCUS_FOLLOWS_MOUSE },
+		};
+		for (size_t i = 0; i < B_COUNT_OF(kModes); i++) {
+			BMessage* message = new BMessage(kMsgFocusMode);
+			message->AddInt32("mode", kModes[i].mode);
+			fFocusMenu->AddItem(new BMenuItem(kModes[i].label, message));
+		}
+		fFocusField = new BMenuField("focusMode", NULL, fFocusMenu);
+		fNote = new BPrivate::WrappingNote("mouseNote", "");
+
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("mouse")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fSpeed)
+			.Add(fAcceleration)
+			.Add(fClick)
+			.Add(BPrivate::labeled_flow("primaryButtonRow", B_TRANSLATE(
+				"Primary button:"), fPrimaryField))
+			.Add(BPrivate::labeled_flow("focusModeRow", B_TRANSLATE(
+				"Window focus:"), fFocusField))
+			.Add(fNote)
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("mouse"), B_TRANSLATE(
+					"Touchpad and more pointer settings" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fSpeed->SetTarget(this);
+		fAcceleration->SetTarget(this);
+		fClick->SetTarget(this);
+		fPrimaryMenu->SetTargetForItems(this);
+		fFocusMenu->SetTargetForItems(this);
+		_Show();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		std::vector<BString> devices = _Devices();
+		switch (message->what) {
+			case kMsgMouseSpeed:
+			{
+				// slow = 8192, fast = 524287 (Input)
+				int32 speed = (int32)pow(2, fSpeed->Value() * 6.0 / 1000)
+					* 8192;
+				for (size_t i = 0; i < devices.size(); i++)
+					set_mouse_speed(devices[i].String(), speed);
+				break;
+			}
+			case kMsgMouseAcceleration:
+			{
+				int32 factor = (int32)pow(fAcceleration->Value() * 4.0 / 1000,
+					2) * 16384;
+				for (size_t i = 0; i < devices.size(); i++)
+					set_mouse_acceleration(devices[i].String(), factor);
+				break;
+			}
+			case kMsgClickSpeed:
+			{
+				bigtime_t speed = 1000000LL - fClick->Value() * 1000;
+				for (size_t i = 0; i < devices.size(); i++)
+					set_click_speed(devices[i].String(), speed);
+				break;
+			}
+			case kMsgPrimaryButton:
+			{
+				bool right = message->GetBool("right", false);
+				for (size_t i = 0; i < devices.size(); i++) {
+					mouse_map map;
+					if (get_mouse_map(devices[i].String(), &map) != B_OK)
+						continue;
+					map.button[0] = right ? B_SECONDARY_MOUSE_BUTTON
+						: B_PRIMARY_MOUSE_BUTTON;
+					map.button[1] = right ? B_PRIMARY_MOUSE_BUTTON
+						: B_SECONDARY_MOUSE_BUTTON;
+					set_mouse_map(devices[i].String(), &map);
+				}
+				printf("ControlPanel: primary button %s on %zu device(s)\n",
+					right ? "right" : "left", devices.size());
+				break;
+			}
+			case kMsgFocusMode:
+				set_mouse_mode((mode_mouse)message->GetInt32("mode",
+					B_NORMAL_MOUSE));
+				break;
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	BSlider* _Slider(const char* name, const char* label, uint32 what,
+		const char* low, const char* high)
+	{
+		BSlider* slider = new BSlider(name, label, new BMessage(what), 0,
+			1000, B_HORIZONTAL);
+		slider->SetHashMarks(B_HASH_MARKS_BOTTOM);
+		slider->SetHashMarkCount(7);
+		slider->SetLimitLabels(low, high);
+		return slider;
+	}
+
+	//! The names of the pointing devices input_server has.
+	static std::vector<BString> _Devices()
+	{
+		std::vector<BString> names;
+		BList devices;
+		if (get_input_devices(&devices) != B_OK)
+			return names;
+		for (int32 i = 0; i < devices.CountItems(); i++) {
+			BInputDevice* device = (BInputDevice*)devices.ItemAt(i);
+			if (device->Type() == B_POINTING_DEVICE)
+				names.push_back(device->Name());
+			delete device;
+		}
+		return names;
+	}
+
+	void _Show()
+	{
+		std::vector<BString> devices = _Devices();
+		bool have = !devices.empty();
+		fSpeed->SetEnabled(have);
+		fAcceleration->SetEnabled(have);
+		fClick->SetEnabled(have);
+		fPrimaryField->SetEnabled(have);
+		fNote->SetText(have ? B_TRANSLATE("These apply to every mouse and "
+				"touchpad.") : B_TRANSLATE("No mouse or touchpad was found."));
+		if (have) {
+			const char* name = devices[0].String();
+			int32 speed;
+			if (get_mouse_speed(name, &speed) == B_OK && speed > 0) {
+				fSpeed->SetValue(int32((log(speed / 8192.0) / log(2)) * 1000
+					/ 6));
+			}
+			int32 factor;
+			if (get_mouse_acceleration(name, &factor) == B_OK)
+				fAcceleration->SetValue(int32(sqrt(factor / 16384.0) * 1000
+					/ 4));
+			bigtime_t click;
+			if (get_click_speed(name, &click) == B_OK)
+				fClick->SetValue(int32((1000000LL - click) / 1000));
+			mouse_map map;
+			if (get_mouse_map(name, &map) == B_OK) {
+				fPrimaryMenu->ItemAt(map.button[0] == B_SECONDARY_MOUSE_BUTTON
+					? 1 : 0)->SetMarked(true);
+			}
+		}
+		mode_mouse mode = mouse_mode();
+		for (int32 i = 0; i < fFocusMenu->CountItems(); i++) {
+			BMenuItem* item = fFocusMenu->ItemAt(i);
+			item->SetMarked(item->Message()->GetInt32("mode", -1) == mode);
+		}
+	}
+
+	BSlider*		fSpeed;
+	BSlider*		fAcceleration;
+	BSlider*		fClick;
+	BPopUpMenu*		fPrimaryMenu;
+	BMenuField*		fPrimaryField;
+	BPopUpMenu*		fFocusMenu;
+	BMenuField*		fFocusField;
+	BPrivate::WrappingNote* fNote;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -3056,6 +3276,8 @@ private:
 			return new StoragePage();
 		if (strcmp(page->id, "keyboard") == 0)
 			return new KeyboardPage();
+		if (strcmp(page->id, "mouse") == 0)
+			return new MousePage();
 		return new PreferencePage(page);
 	}
 
