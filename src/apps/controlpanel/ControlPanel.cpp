@@ -48,9 +48,12 @@
 #include <LayoutBuilder.h>
 #include <ListView.h>
 #include <MessageFilter.h>
+#include <MenuField.h>
+#include <MenuItem.h>
 #include <MessageRunner.h>
 #include <OutlineListView.h>
 #include <Path.h>
+#include <PopUpMenu.h>
 #include <Roster.h>
 #include <Screen.h>
 #include <ScrollBar.h>
@@ -78,6 +81,7 @@
 #include <vector>
 
 #include <AppServerLink.h>
+#include <RosterPrivate.h>
 #include <FrontCopyInfo.h>
 #include <ServerProtocol.h>
 #include <boot_state_file.h>
@@ -113,6 +117,13 @@ static const uint32 kMsgRestorePointSelected = 'rpsl';
 static const uint32 kMsgRemoveRestorePoint = 'rprm';
 static const uint32 kMsgKeepRengaRestorePoints = 'rpkn';
 static const uint32 kMsgKeepRengaRestorePointsWrite = 'rpkw';
+// piece 8: the boot menu and "Restart into", from BootMenu
+static const uint32 kMsgBootMenuOption = 'bmop';
+static const uint32 kMsgBootDefault = 'bmdf';
+static const uint32 kMsgBootSystems = 'bmsy';
+static const uint32 kMsgRestartChoice = 'bmrc';
+static const uint32 kMsgRestartNow = 'bmrs';
+static const uint32 kMsgBootDefaults = 'bmrd';
 // from other programs (tests)
 static const uint32 kMsgSearch = 'cpSr';
 static const uint32 kMsgShowPage = 'cpPg';
@@ -485,6 +496,14 @@ private:
 	"bootstate remove"), and how many restore points made before replacing
 	Renga packages the automatic clean-up keeps.
 */
+static BButton* legacy_button(const PageInfo* page, const char* label);
+
+
+//! BootMenu's limits (src/preferences/bootmenu/BootMenu.cpp).
+static const int32 kDefaultBootMenuTimeout = 5;
+static const int32 kMaxBootMenuTimeout = 600;
+
+
 class BootPage : public BGroupView {
 public:
 	BootPage()
@@ -525,16 +544,73 @@ public:
 			"all at the next clean-up. The last working system is never "
 			"removed."));
 		fKeepRengaRunner = NULL;
-		BMessage* open = new BMessage(kMsgOpenPreference);
-		open->AddString("id", "boot");
+
+		// piece 8: what the Boot menu app had alone
+		fShowMenu = new BPrivate::WrappingCheckBox("showMenu", B_TRANSLATE(
+			"Show the boot menu every time the computer starts"),
+			new BMessage(kMsgBootMenuOption));
+		BPrivate::WrappingNote* timeoutLabel = new BPrivate::WrappingNote(
+			"menuTimeoutLabel", B_TRANSLATE("Start the default entry after "
+				"(seconds):"));
+		fTimeout = new BSpinner("menuTimeout", NULL,
+			new BMessage(kMsgBootMenuOption));
+		fTimeout->SetRange(1, kMaxBootMenuTimeout);
+		fDefaultMenu = new BPopUpMenu("defaultEntry");
+		fDefaultField = new BMenuField("defaultEntry",
+			B_TRANSLATE("Default entry:"), fDefaultMenu);
+		fVolumeSystem = new BPrivate::WrappingCheckBox("volumeSystem",
+			B_TRANSLATE("Show the system on each volume (\"Haiku - Renga\") "
+				"in \"Select boot volume\""),
+			new BMessage(kMsgBootMenuOption));
+		fFound = new BPrivate::WrappingNote("systemsFound", B_TRANSLATE(
+			"Looking for other operating systems" B_UTF8_ELLIPSIS));
+		fRestartMenu = new BPopUpMenu("restartInto");
+		fRestartField = new BMenuField("restartInto",
+			B_TRANSLATE("Restart into:"), fRestartMenu);
+		fRestart = new BButton("restartNow", B_TRANSLATE(
+			"Restart" B_UTF8_ELLIPSIS), new BMessage(kMsgRestartNow));
+		fDefaults = new BButton("bootDefaults", B_TRANSLATE(
+			"Restore defaults"), new BMessage(kMsgBootDefaults));
+		fSystemsThread = -1;
+
 		BLayoutBuilder::Group<>(this)
 			.SetInsets(B_USE_WINDOW_SPACING)
 			.Add(page_heading(find_page("boot")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fShowMenu)
+			.AddGroup(B_VERTICAL)
+				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
+				.Add(timeoutLabel)
+				.AddGroup(B_HORIZONTAL)
+					.Add(fTimeout)
+					.AddGlue()
+				.End()
+				.AddGroup(B_HORIZONTAL)
+					.Add(fDefaultField)
+					.AddGlue()
+				.End()
+			.End()
+			.Add(new BPrivate::WrappingNote("showMenuNote", B_TRANSLATE(
+				"Without this, hold Shift or Space while the computer starts. "
+				"The menu finds other systems and removable media by "
+				"itself.")))
+			.Add(fFound)
+			.Add(fVolumeSystem)
 			.Add(new BSeparatorView(B_HORIZONTAL))
 			.Add(fBootState)
 			.AddGroup(B_VERTICAL)
 				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
 				.Add(fRecovery)
+			.End()
+			// one control a row: side by side they made the page wider than
+			// 1024x600 allows at 24 pt (fit_1024x600)
+			.AddGroup(B_HORIZONTAL)
+				.Add(fRestartField)
+				.AddGlue()
+			.End()
+			.AddGroup(B_HORIZONTAL)
+				.Add(fRestart)
+				.AddGlue()
 			.End()
 			.Add(fNativeMode)
 			.Add(new BPrivate::WrappingNote("pointsLabel", B_TRANSLATE(
@@ -551,8 +627,12 @@ public:
 				.AddGlue()
 			.End()
 			.AddGroup(B_HORIZONTAL)
-				.Add(new BButton("bootMenu", B_TRANSLATE(
-					"Boot menu and Restart into" B_UTF8_ELLIPSIS), open))
+				.Add(fDefaults)
+				.AddGlue()
+			.End()
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("boot"), B_TRANSLATE(
+					"Open the legacy Boot menu app" B_UTF8_ELLIPSIS)))
 				.AddGlue()
 			.End()
 			.AddGlue();
@@ -564,6 +644,18 @@ public:
 		fRecovery->SetTarget(this);
 		fBootState->SetTarget(this);
 		fNativeMode->SetTarget(this);
+		fShowMenu->SetTarget(this);
+		fTimeout->SetTarget(this);
+		fVolumeSystem->SetTarget(this);
+		fRestart->SetTarget(this);
+		fDefaults->SetTarget(this);
+		_FillMenus();
+		// other systems: BootMenu --list reads every disk, so not at launch
+		BMessenger* messenger = new BMessenger(this);
+		fSystemsThread = spawn_thread(&_FindSystems, "find systems",
+			B_LOW_PRIORITY, messenger);
+		if (fSystemsThread < 0 || resume_thread(fSystemsThread) != B_OK)
+			delete messenger;
 		fPoints->SetTarget(this);
 		fRemove->SetTarget(this);
 		fKeepRenga->SetTarget(this);
@@ -605,6 +697,55 @@ public:
 				BPackageKit::BPrivate::RengaBoundary::WriteKeepRestorePoints(
 					fKeepRenga->Value());
 				return;
+			case kMsgBootMenuOption:
+			{
+				BControl* source = NULL;
+				message->FindPointer("source", (void**)&source);
+				if (source == fVolumeSystem) {
+					_BootMenu("--set-volume-system",
+						fVolumeSystem->Value() != 0 ? "on" : "off");
+				} else {
+					// the menu off is a timeout of 0 (BootMenu's own rule)
+					BString seconds;
+					seconds << (fShowMenu->Value() != 0
+						? (fTimeout->Value() > 0 ? fTimeout->Value()
+							: kDefaultBootMenuTimeout) : 0);
+					_BootMenu("--set-timeout", seconds.String());
+				}
+				_Show();
+				return;
+			}
+			case kMsgBootDefault:
+				_BootMenu("--set-default", message->GetString("name", ""));
+				_Show();
+				return;
+			case kMsgBootSystems:
+				fSystemsThread = -1;
+				fSystems.clear();
+				for (int32 i = 0; message->HasString("name", i); i++) {
+					fSystems.push_back(std::make_pair(
+						std::string(message->GetString("name", i, "")),
+						std::string(message->GetString("where", i, ""))));
+				}
+				fSystemsFound = true;
+				_FillMenus();
+				_Show();
+				return;
+			case kMsgRestartChoice:
+				fRestartChoice = message->GetString("next", "menu");
+				return;
+			case kMsgRestartNow:
+				_RestartInto();
+				return;
+			case kMsgBootDefaults:
+				// as the Boot menu app's "Restore defaults"
+				_BootMenu("--set-boot-state", "on");
+				_BootMenu("--set-auto-recovery", "on");
+				_BootMenu("--set-volume-system", "on");
+				_BootMenu("--set-default", "renga");
+				_BootMenu("--set-timeout", "0");
+				_Show();
+				return;
 		}
 		if (message->what != kMsgRecoveryOption) {
 			BGroupView::MessageReceived(message);
@@ -627,6 +768,154 @@ public:
 	}
 
 private:
+	//! BootMenu's command line, without a shell (names come from disks).
+	static int _BootMenu(const char* option, const char* value)
+	{
+		const char* argv[] = { "/boot/system/preferences/BootMenu", option,
+			value, NULL };
+		return run_argv(argv);
+	}
+
+	static status_t _FindSystems(void* data)
+	{
+		BMessenger* messenger = (BMessenger*)data;
+		std::string listed;
+		run("/boot/system/preferences/BootMenu --list 2>/dev/null", &listed);
+		BMessage found(kMsgBootSystems);
+		size_t start = 0;
+		while (start < listed.size()) {
+			size_t end = listed.find('\n', start);
+			if (end == std::string::npos)
+				end = listed.size();
+			std::string line = listed.substr(start, end - start);
+			size_t tab = line.find('\t');
+			if (tab != std::string::npos && tab > 0) {
+				found.AddString("name", line.substr(0, tab).c_str());
+				found.AddString("where", line.substr(tab + 1).c_str());
+			}
+			start = end + 1;
+		}
+		messenger->SendMessage(&found);
+		delete messenger;
+		return B_OK;
+	}
+
+	/*!	The default entry and "Restart into" menus, as the Boot menu app
+		fills them; other systems once _FindSystems() reported them.
+	*/
+	void _FillMenus()
+	{
+		while (BMenuItem* item = fDefaultMenu->RemoveItem((int32)0))
+			delete item;
+		BMessage* message = new BMessage(kMsgBootDefault);
+		message->AddString("name", "renga");
+		fDefaultMenu->AddItem(new BMenuItem(B_TRANSLATE(
+			"Renga (this system)"), message));
+		for (size_t i = 0; i < fSystems.size(); i++) {
+			message = new BMessage(kMsgBootDefault);
+			message->AddString("name", fSystems[i].first.c_str());
+			BString label;
+			label.SetToFormat("%s (%s)", fSystems[i].first.c_str(),
+				fSystems[i].second.c_str());
+			fDefaultMenu->AddItem(new BMenuItem(label, message));
+		}
+		fDefaultMenu->SetTargetForItems(this);
+
+		while (BMenuItem* item = fRestartMenu->RemoveItem((int32)0))
+			delete item;
+		message = new BMessage(kMsgRestartChoice);
+		message->AddString("next", "menu");
+		BMenuItem* item = new BMenuItem(B_TRANSLATE("Show the boot menu"),
+			message);
+		item->SetMarked(true);
+		fRestartMenu->AddItem(item);
+		fRestartChoice = "menu";
+		for (size_t i = 0; i < fSystems.size(); i++) {
+			message = new BMessage(kMsgRestartChoice);
+			BString next("system:");
+			next << fSystems[i].first.c_str();
+			message->AddString("next", next);
+			fRestartMenu->AddItem(new BMenuItem(fSystems[i].first.c_str(),
+				message));
+		}
+		static char names[64][BootState::kNameLength];
+		int count = BootState::list_restore_points(names, 64);
+		if (count > 0)
+			fRestartMenu->AddSeparatorItem();
+		for (int i = 0; i < count; i++) {
+			char label[160];
+			BootState::restore_point_label(names[i], label, sizeof(label));
+			message = new BMessage(kMsgRestartChoice);
+			BString next("state:");
+			next << names[i];
+			message->AddString("next", next);
+			fRestartMenu->AddItem(new BMenuItem(label, message));
+		}
+		fRestartMenu->SetTargetForItems(this);
+
+		if (!fSystemsFound)
+			return;
+		BString found;
+		if (fSystems.empty())
+			found = B_TRANSLATE("No other operating systems found.");
+		else {
+			found.SetToFormat(B_TRANSLATE("Other operating systems found: "
+				"%d"), (int)fSystems.size());
+		}
+		fFound->SetText(found);
+	}
+
+	void _RestartInto()
+	{
+		BMenuItem* marked = fRestartMenu->FindMarked();
+		BString text;
+		text.SetToFormat(B_TRANSLATE("Restart now into \"%s\"? This "
+			"applies to the next start only."),
+			marked != NULL ? marked->Label() : "");
+		BAlert* alert = new BAlert(B_TRANSLATE("Restart into"), text,
+			B_TRANSLATE("Cancel"), B_TRANSLATE("Restart"), NULL,
+			B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		alert->SetShortcut(0, B_ESCAPE);
+		if (alert->Go() != 1)
+			return;
+
+		// "system:<name>" and "state:<directory>" as BootMenu takes them
+		std::string choice(fRestartChoice.String());
+		size_t colon = choice.find(':');
+		std::string kind = choice.substr(0, colon);
+		std::string name = colon != std::string::npos
+			? choice.substr(colon + 1) : "";
+		const char* argv[] = { "/boot/system/preferences/BootMenu",
+			"--restart-into", kind.c_str(),
+			colon != std::string::npos ? name.c_str() : NULL, NULL };
+		std::string output;
+		if (run_argv(argv, &output) != 0) {
+			BString error;
+			error.SetToFormat(B_TRANSLATE("The choice could not be saved: "
+				"%s"), output.c_str());
+			(new BAlert(B_TRANSLATE("Restart into"), error, B_TRANSLATE("OK"),
+				NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT))->Go(NULL);
+			return;
+		}
+		printf("ControlPanel: next start \"%s\", restarting\n",
+			fRestartChoice.String());
+		BRoster roster;
+		BRoster::Private(roster).ShutDown(true, true, false);
+	}
+
+	//! A line "<key> <value>" of BootMenu --show.
+	static std::string _Value(const std::string& shown, const char* key)
+	{
+		std::string prefix = std::string(key) + " ";
+		size_t start = shown.find(prefix);
+		if (start == std::string::npos)
+			return "";
+		start += prefix.size();
+		size_t end = shown.find('\n', start);
+		return shown.substr(start, end == std::string::npos ? end
+			: end - start);
+	}
+
 	void _Show()
 	{
 		std::string shown;
@@ -636,6 +925,48 @@ private:
 		bool bootState = shown.find("boot_state off") == std::string::npos;
 		fBootState->SetValue(bootState);
 		fRecovery->SetEnabled(bootState);
+		fRestartField->SetEnabled(bootState);
+		fRestart->SetEnabled(bootState);
+
+		int32 timeout = atoi(_Value(shown, "timeout").c_str());
+		bool show = timeout > 0;
+		fShowMenu->SetValue(show);
+		fTimeout->SetValue(show ? timeout : kDefaultBootMenuTimeout);
+		fTimeout->SetEnabled(show);
+		fDefaultField->SetEnabled(show);
+		bool volumeSystem = _Value(shown, "volume_system") != "off";
+		fVolumeSystem->SetValue(volumeSystem);
+		std::string name = _Value(shown, "default");
+		if (name.empty())
+			name = "renga";
+		bool marked = false;
+		for (int32 i = 0; i < fDefaultMenu->CountItems(); i++) {
+			BMenuItem* item = fDefaultMenu->ItemAt(i);
+			if (strcasecmp(item->Message()->GetString("name", ""),
+					name.c_str()) == 0) {
+				item->SetMarked(true);
+				marked = true;
+				break;
+			}
+		}
+		if (!marked) {
+			// a default not found now (or before the search is done) is
+			// kept and shown, as the Boot menu app does
+			BMessage* message = new BMessage(kMsgBootDefault);
+			message->AddString("name", name.c_str());
+			BString label(name.c_str());
+			if (fSystemsFound) {
+				label.SetToFormat(B_TRANSLATE("%s (not found now)"),
+					name.c_str());
+			}
+			BMenuItem* item = new BMenuItem(label, message);
+			item->SetTarget(this);
+			fDefaultMenu->AddItem(item);
+			item->SetMarked(true);
+		}
+		fDefaults->SetEnabled(show || name != "renga" || !volumeSystem
+			|| shown.find("auto_recovery off") != std::string::npos
+			|| !bootState);
 		fNativeMode->SetValue(native_mode_enabled());
 
 		fKeepRenga->SetValue(
@@ -723,6 +1054,20 @@ private:
 	BCheckBox*	fRecovery;
 	BCheckBox*	fBootState;
 	BCheckBox*	fNativeMode;
+	BCheckBox*	fShowMenu;
+	BSpinner*	fTimeout;
+	BPopUpMenu*	fDefaultMenu;
+	BMenuField*	fDefaultField;
+	BCheckBox*	fVolumeSystem;
+	BPrivate::WrappingNote* fFound;
+	BPopUpMenu*	fRestartMenu;
+	BMenuField*	fRestartField;
+	BButton*	fRestart;
+	BButton*	fDefaults;
+	BString		fRestartChoice;
+	thread_id	fSystemsThread;
+	bool		fSystemsFound = false;
+	std::vector<std::pair<std::string, std::string> > fSystems;
 	BListView*	fPoints;
 	BButton*	fRemove;
 	BSpinner*	fKeepRenga;
@@ -874,7 +1219,10 @@ legacy_button(const PageInfo* page, const char* label)
 	open->AddString("id", page->id);
 	open->AddString("target", page->program);
 	open->AddBool("legacy", true);
-	BButton* button = new BButton("openLegacy", label, open);
+	// one name per page ("openLegacy_audio"): FindView() takes the first
+	BString name("openLegacy_");
+	name << page->id;
+	BButton* button = new BButton(name.String(), label, open);
 	button->SetEnabled(page->program != NULL
 		&& access(page->program, X_OK) == 0);
 	return button;
@@ -1598,20 +1946,51 @@ public:
 			}
 			case kMsgTestButton:
 			{
-				BButton* button = dynamic_cast<BButton*>(
-					FindView(message->GetString("view", "")));
+				// any control (piece 8: check boxes and spinners take a
+				// "value" first); a menu field chooses its "item"
+				BView* view = FindView(message->GetString("view", ""));
+				BControl* button = dynamic_cast<BControl*>(view);
+				BMenuField* field = dynamic_cast<BMenuField*>(view);
 				BMessage reply(B_REPLY);
-				reply.AddBool("found", button != NULL);
+				reply.AddBool("found", button != NULL || field != NULL);
 				if (button != NULL) {
-					reply.AddString("label", button->Label());
+					reply.AddString("label", button->Label() != NULL
+						? button->Label() : "");
 					reply.AddBool("enabled", button->IsEnabled());
 					BMessage* open = button->Message();
 					reply.AddString("target", open != NULL
 						? open->GetString("target", "") : "");
+					int32 value;
+					if (message->FindInt32("value", &value) == B_OK
+						&& button->IsEnabled()) {
+						button->SetValue(value);
+					}
 					if (message->GetBool("invoke", false)
 						&& button->IsEnabled()) {
 						button->Invoke();
 					}
+					reply.AddInt32("value", button->Value());
+				} else if (field != NULL) {
+					BMenu* menu = field->Menu();
+					reply.AddBool("enabled", field->IsEnabled());
+					const char* choose = message->GetString("item", NULL);
+					for (int32 i = 0; menu != NULL && i < menu->CountItems();
+							i++) {
+						BMenuItem* item = menu->ItemAt(i);
+						if (item->Label() == NULL)
+							continue;
+						reply.AddString("item", item->Label());
+						if (choose != NULL && field->IsEnabled()
+							&& strcmp(item->Label(), choose) == 0) {
+							item->SetMarked(true);
+							// public in BInvoker, protected in BMenuItem
+							static_cast<BInvoker*>(item)->Invoke();
+						}
+					}
+					BMenuItem* marked = menu != NULL ? menu->FindMarked()
+						: NULL;
+					reply.AddString("label", marked != NULL
+						&& marked->Label() != NULL ? marked->Label() : "");
 				}
 				message->SendReply(&reply);
 				break;

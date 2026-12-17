@@ -491,8 +491,14 @@ main()
 		"application/x-vnd.Renga-Gamepads");
 	audit_program("linuxkpi_manager", "/boot/system/apps/LinuxKPIManager",
 		"application/x-vnd.LinuxKPI-Manager");
-	audit_program("boot_menu", "/boot/system/preferences/BootMenu",
-		"application/x-vnd.Renga-BootMenu");
+	{
+		// Control Panel audit piece 8: the window itself, not the
+		// Control Panel page a plain start opens
+		std::vector<const char*> arguments;
+		arguments.push_back("--legacy");
+		audit_program("boot_menu", "/boot/system/preferences/BootMenu",
+			"application/x-vnd.Renga-BootMenu", arguments);
+	}
 	audit_program("renga_doctor", "/boot/system/apps/RengaDoctor",
 		"application/x-vnd.Renga-Doctor");
 	{
