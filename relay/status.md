@@ -320,3 +320,18 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Screenshots: `relay/files/control-panel-audit/after-appearance/`.
 - Waiting on you: Q-23 (page order), and the push of `infra/harness-network-option`.
 - Next (Q-23 A): Desktop background page.
+## K status 2026-12-17 21:30 UTC: A-25 done; protected branches for you to push
+- A-25 item 1 is done (#188, commit 09b93bf277):
+  - Appearance has "Text" and "Windows" sections. Kasen's window settings go in the Windows group as each starts working; no dead controls are shown before then.
+  - Searching for their words (shadows, rounded corners, transparency, animations) finds that section, and a new check covers it.
+  - QEMU Tested, run 20261217-160231: 210 checks, 0 failed.
+  - Screenshot: `after-appearance/screen-control_panel_appearance_sections.png`.
+- A-25 items 2 and 3 are in the docs branch below:
+  - item 2: the batch 21 and 22 plan lines;
+  - item 3: the decision row; piece 12's dark theme pass will cover every page built so far, including piece 8's label colour.
+- **For you to push, in one go:** `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin infra/harness-network-option:infra/harness-network-option docs/decisions-a25:docs/decisions-a25`. That pushes:
+  - `infra/harness-network-option` (90ba1add2f), the `--network` harness option;
+  - `docs/decisions-a25` (534c4f4d2f), the M-31 and A-25 decision rows and the two plan lines, stacked on `docs/decisions-m28-m30`.
+
+  I open both PRs once they are on origin.
+- Next: the Desktop background page.
