@@ -60,6 +60,9 @@
 	  control_panel.power_screen_off the screen-off time is written where
 	                                 screen_blanker reads it (or the menu
 	                                 is off without power saving modes)
+	  control_panel.network_*        connections and their switches on
+	                                 "Network" (the switch only with a
+	                                 network device); Network opens it
 	  control_panel.time_*           the hardware clock, internet time and
 	                                 the Deskbar's clock on "Date and
 	                                 time"; Time opens it, --update kept
@@ -111,6 +114,8 @@
 #include <Messenger.h>
 #include <Node.h>
 #include <OS.h>
+#include <NetworkInterface.h>
+#include <NetworkRoster.h>
 #include <Path.h>
 #include <Roster.h>
 #include <Screen.h>
@@ -132,6 +137,7 @@
 
 #include <ShortcutKeyStyle.h>
 #include <streamer_mode.h>
+#include <net/if.h>
 #include <syscalls.h>
 
 // libbe (input_globals.h)
@@ -720,7 +726,7 @@ actions_checks(const BString& pages)
 	// the pages with controls of their own; every other page opens programs
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
-		"mouse", "notifications", "deskbar", "tracker", "time" };
+		"mouse", "notifications", "deskbar", "tracker", "time", "network" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -744,9 +750,9 @@ actions_checks(const BString& pages)
 			missing << id << " ";
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
-	// (piece 11: keyboard, mouse, notifications, deskbar, tracker and time
-	// are built in)
-	report("actions_every_page", status == 0 && listPages == 16
+	// (piece 11: keyboard, mouse, notifications, deskbar, tracker, time
+	// and network are built in)
+	report("actions_every_page", status == 0 && listPages == 15
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -2566,6 +2572,131 @@ time_checks()
 }
 
 
+// #pragma mark - network (audit piece 11)
+
+
+static const char* kNetworkPrefsPath = "/boot/system/preferences/Network";
+static const char* kNetworkSig = "application/x-vnd.Haiku-Network";
+
+
+/*!	Control Panel audit piece 11: the Network page shows each connection
+	and turns it on or off; Network opens it when started plainly. Harness
+	runs are offline (-nic none), so the switch is checked only when the
+	VM has a network device (a run with QEMU's user network); otherwise
+	the page must say that it found none.
+*/
+static void
+network_checks()
+{
+	quit_program(kNetworkSig);
+	quit_program(kSignature);
+	BString device;
+	{
+		BNetworkRoster& roster = BNetworkRoster::Default();
+		BNetworkInterface interface;
+		uint32 cookie = 0;
+		while (roster.GetNextInterface(&cookie, interface) == B_OK) {
+			if ((interface.Flags() & IFF_LOOPBACK) == 0) {
+				device = interface.Name();
+				break;
+			}
+		}
+	}
+
+	launch_path(kNetworkPrefsPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool networkRunning = be_roster->IsRunning(kNetworkSig);
+	report("network_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "network"
+			&& !networkRunning,
+		"Control Panel %s, page \"%s\", Network %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		networkRunning ? "running" : "not running");
+
+	BMessage none = test_button(messenger, "networkNone");
+	if (device.IsEmpty()) {
+		report("network_list", none.GetBool("found", false)
+				&& none.GetBool("visible", false),
+			"no network device in this VM (offline run); note shown %d: "
+			"\"%s\"", none.GetBool("visible", false),
+			none.GetString("label", ""));
+		printf("CE-INFO control_panel: network_switch needs a network "
+			"device (a run with QEMU's user network); not run\n");
+	} else {
+		BString shortName(device);
+		shortName.RemoveFirst("/dev/net/");
+		BString useName("useNetwork_");
+		useName << shortName;
+		BString stateName("networkState_");
+		stateName << shortName;
+		BMessage use = test_button(messenger, useName.String());
+		BMessage stateNote = test_button(messenger, stateName.String());
+		report("network_list", use.GetBool("found", false)
+				&& use.GetInt32("value", 0) == 1
+				&& stateNote.GetBool("found", false)
+				&& !none.GetBool("visible", true),
+			"%s: switch found %d, on %d; state \"%s\"; \"none\" note "
+			"shown %d", device.String(), use.GetBool("found", false),
+			(int)use.GetInt32("value", 0), stateNote.GetString("label", ""),
+			none.GetBool("visible", true));
+
+		test_button(messenger, useName.String(), true, 0);
+		snooze(1000000);
+		bool down = (BNetworkInterface(device.String()).Flags() & IFF_UP)
+			== 0;
+		BString offText = test_button(messenger, stateName.String())
+			.GetString("label", "");
+		printf("CE-HOST screenshot control_panel_network_off\n");
+		fflush(stdout);
+		snooze(1500000);
+		test_button(messenger, useName.String(), true, 1);
+		bool up = false;
+		for (int i = 0; i < 40 && !up; i++) {
+			snooze(250000);
+			up = (BNetworkInterface(device.String()).Flags() & IFF_UP) != 0;
+		}
+		// just after: "Starting…" or connected, not "no cable"
+		snooze(500000);
+		BString onText = test_button(messenger, stateName.String())
+			.GetString("label", "");
+		report("network_switch", down && up && offText == "Off."
+				&& !onText.StartsWith("No cable") && !onText.IsEmpty(),
+			"off: down %d, state \"%s\"; on again %d, state \"%s\"", down,
+			offText.String(), up, onText.String());
+	}
+	printf("CE-HOST screenshot control_panel_network\n");
+	fflush(stdout);
+	snooze(1500000);
+
+	BMessage legacy = test_button(messenger, "openLegacy_network", true);
+	bool shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kNetworkSig, "Network");
+	}
+	report("network_legacy_button", legacy.GetBool("found", false) && shown,
+		"\"%s\" found %d, Network's window shown %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false), shown);
+	quit_program(kNetworkSig);
+	quit_program(kSignature);
+	snooze(500000);
+
+	launch_path(kNetworkPrefsPath, "--legacy");
+	shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kNetworkSig, "Network");
+	}
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("network_legacy_flag", shown && !panel,
+		"Network's window shown %d, Control Panel running %d", shown, panel);
+	quit_program(kNetworkSig);
+}
+
+
 int
 main()
 {
@@ -2832,6 +2963,7 @@ main()
 	deskbar_checks();
 	tracker_checks();
 	time_checks();
+	network_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);

@@ -10,6 +10,8 @@
 #include <Locale.h>
 #include <Window.h>
 
+#include <control_panel_redirect.h>
+
 #include "NetworkWindow.h"
 
 
@@ -44,8 +46,13 @@ Application::ReadyToRun()
 
 
 int
-main()
+main(int argc, char** argv)
 {
+	// Control Panel audit piece 11: a plain start opens the Control
+	// Panel's "Network" page; "--legacy" (any argument) opens this window
+	if (BPrivate::redirect_to_control_panel(argc, argv, "network"))
+		return 0;
+
 	Application* app = new Application();
 	app->Run();
 	delete app;
