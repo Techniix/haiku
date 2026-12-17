@@ -41,6 +41,7 @@
 #include <ColumnListView.h>
 #include <ColumnTypes.h>
 #include <ControlLook.h>
+#include <File.h>
 #include <FindDirectory.h>
 #include <GroupView.h>
 #include <LayoutBuilder.h>
@@ -727,6 +728,10 @@ private:
 using namespace LKPI;
 
 
+/*!	The screen "--fit WxH" lays the window out for (invalid otherwise). */
+static BRect sFitScreen;
+
+
 class DriversPage : public BGroupView {
 public:
 	DriversPage()
@@ -734,14 +739,22 @@ public:
 		BGroupView("devices", B_VERTICAL)
 	{
 		fList = new BColumnListView("deviceList", 0, B_FANCY_BORDER, true);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("Device"), 220, 60,
-			500, B_TRUNCATE_END), 0);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("ID"), 80, 40, 120,
-			B_TRUNCATE_END), 1);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("Driver"), 130, 60,
-			300, B_TRUNCATE_END), 2);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("State"), 170, 60,
-			400, B_TRUNCATE_END), 3);
+		// widths in ems (the former pixels at 12 pt), so that they grow
+		// with the font (batch 21, audit piece 4)
+		fList->AddColumn(_Column(B_TRANSLATE("Device"), 18.3f, 5, 42), 0);
+		fList->AddColumn(_Column(B_TRANSLATE("ID"), 6.7f, 3.3f, 10), 1);
+		fList->AddColumn(_Column(B_TRANSLATE("Driver"), 10.8f, 5, 25), 2);
+		fList->AddColumn(_Column(B_TRANSLATE("State"), 14.2f, 5, 33), 3);
+		if (sFitScreen.IsValid()) {
+			// "--fit": the columns against their titles
+			for (int32 i = 0; i < fList->CountColumns(); i++) {
+				BString title;
+				fList->ColumnAt(i)->GetColumnName(&title);
+				printf("ControlPanel: column %" B_PRId32 " %.0f %.0f\n", i,
+					fList->ColumnAt(i)->Width(),
+					ceilf(be_plain_font->StringWidth(title.String())));
+			}
+		}
 		fList->SetExplicitMinSize(BSize(400, 220));
 		fSummary = new BStringView("devicesSummary", "");
 		BMessage* open = new BMessage(kMsgOpenPreference);
@@ -816,6 +829,22 @@ private:
 		fSummary->SetText(summary);
 	}
 
+	/*!	A column \a ems wide at the plain font, and never narrower than its
+		title (the title's margins and the sort mark take about two ems).
+	*/
+	static BStringColumn* _Column(const char* title, float ems,
+		float minEms, float maxEms)
+	{
+		float em = be_plain_font->Size();
+		float titleWidth = ceilf(be_plain_font->StringWidth(title) + 2 * em);
+		float width = std::max(ceilf(ems * em), titleWidth);
+		float minimum = std::min(width, std::max(ceilf(minEms * em),
+			titleWidth));
+		float maximum = std::max(width, ceilf(maxEms * em));
+		return new BStringColumn(title, width, minimum, maximum,
+			B_TRUNCATE_END);
+	}
+
 	BColumnListView*	fList;
 	BStringView*		fSummary;
 };
@@ -885,9 +914,6 @@ public:
 	to --fit (a test of the layout at screen sizes the machine does not
 	have).
 */
-static BRect sFitScreen;
-
-
 static BRect
 screen_frame()
 {
@@ -1040,6 +1066,21 @@ private:
 };
 
 
+/*!	The Control Panel's own settings (batch 21): the window frame, as a
+	flattened BMessage in ~/config/settings/Renga/ControlPanel.
+*/
+static bool
+control_panel_settings_path(BPath& path, bool create)
+{
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path, create) != B_OK)
+		return false;
+	path.Append("Renga");
+	if (create)
+		mkdir(path.Path(), 0755);
+	return path.Append("ControlPanel") == B_OK;
+}
+
+
 class ControlPanelWindow : public BWindow {
 public:
 	ControlPanelWindow(const char* pageID)
@@ -1133,9 +1174,31 @@ public:
 		float width = std::min(preferred.width, screen.Width() - 2 * inset);
 		float height = std::min(preferred.height,
 			screen.Height() - 2 * inset - 30);
+		// batch 21 (audit piece 4): the size the user left it at, still
+		// within the screen and the layout's minimum; the place too, when
+		// the whole window is on the screen there
+		BRect saved;
+		bool remembered = !sFitScreen.IsValid() && _LoadFrame(saved);
+		if (remembered) {
+			width = std::min(saved.Width(), screen.Width() - 2 * inset);
+			height = std::min(saved.Height(),
+				screen.Height() - 2 * inset - 30);
+		}
 		ResizeTo(std::max(width, minimum.width),
 			std::max(height, minimum.height));
-		CenterOnScreen();
+		BRect placed = Frame().OffsetToCopy(saved.LeftTop());
+		if (remembered && placed.top >= screen.top + 30
+			&& screen.Contains(placed)) {
+			MoveTo(saved.LeftTop());
+		} else
+			CenterOnScreen();
+	}
+
+	virtual bool QuitRequested()
+	{
+		if (!sFitScreen.IsValid())
+			_SaveFrame();
+		return true;
 	}
 
 	virtual void MessageReceived(BMessage* message)
@@ -1196,6 +1259,29 @@ public:
 	}
 
 private:
+	static bool _LoadFrame(BRect& frame)
+	{
+		BPath path;
+		if (!control_panel_settings_path(path, false))
+			return false;
+		BFile file(path.Path(), B_READ_ONLY);
+		BMessage settings;
+		return file.InitCheck() == B_OK && settings.Unflatten(&file) == B_OK
+			&& settings.FindRect("frame", &frame) == B_OK && frame.IsValid();
+	}
+
+	void _SaveFrame()
+	{
+		BPath path;
+		if (!control_panel_settings_path(path, true))
+			return;
+		BMessage settings;
+		settings.AddRect("frame", Frame());
+		BFile file(path.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+		if (file.InitCheck() == B_OK)
+			settings.Flatten(&file);
+	}
+
 	BView* _MakePage(const PageInfo* page)
 	{
 		if (strcmp(page->id, "displays") == 0) {
