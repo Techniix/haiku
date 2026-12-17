@@ -60,6 +60,9 @@
 	  control_panel.power_screen_off the screen-off time is written where
 	                                 screen_blanker reads it (or the menu
 	                                 is off without power saving modes)
+	  control_panel.time_*           the hardware clock, internet time and
+	                                 the Deskbar's clock on "Date and
+	                                 time"; Time opens it, --update kept
 	  control_panel.tracker_*        Tracker's options through Tracker on
 	                                 "Files and desktop"; its preferences
 	                                 open it
@@ -124,10 +127,12 @@
 #include <sys/wait.h>
 
 #include <algorithm>
+#include <string>
 #include <vector>
 
 #include <ShortcutKeyStyle.h>
 #include <streamer_mode.h>
+#include <syscalls.h>
 
 // libbe (input_globals.h)
 status_t _restore_key_map_();
@@ -715,7 +720,7 @@ actions_checks(const BString& pages)
 	// the pages with controls of their own; every other page opens programs
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
-		"mouse", "notifications", "deskbar", "tracker" };
+		"mouse", "notifications", "deskbar", "tracker", "time" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -739,9 +744,9 @@ actions_checks(const BString& pages)
 			missing << id << " ";
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
-	// (piece 11: keyboard, mouse, notifications, deskbar and tracker are
-	// built in)
-	report("actions_every_page", status == 0 && listPages == 17
+	// (piece 11: keyboard, mouse, notifications, deskbar, tracker and time
+	// are built in)
+	report("actions_every_page", status == 0 && listPages == 16
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -2348,6 +2353,219 @@ tracker_checks()
 }
 
 
+// #pragma mark - time (audit piece 11)
+
+
+static const char* kTimePrefsPath = "/boot/system/preferences/Time";
+static const char* kTimeSig = "application/x-vnd.Haiku-Time";
+
+
+static void
+put_bytes_back(const char* path, bool existed, const std::vector<char>& bytes)
+{
+	if (existed) {
+		BFile file(path, B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+		file.Write(bytes.data(), bytes.size());
+	} else
+		unlink(path);
+}
+
+
+static BMessage
+deskbar_clock()
+{
+	BMessage request('GCkS');
+		// kGetClockSettings (src/apps/deskbar/TimeView.h)
+	BMessage reply;
+	BMessenger("application/x-vnd.Be-TSKB").SendMessage(&request, &reply,
+		2000000, 2000000);
+	return reply;
+}
+
+
+/*!	Control Panel audit piece 11: the "Date and time" page has the
+	hardware clock's mode, setting the clock from the internet and the
+	Deskbar's clock; Time opens it when started plainly.
+*/
+static void
+time_checks()
+{
+	quit_program(kTimeSig);
+	quit_program(kSignature);
+	BPath settingsDir;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &settingsDir);
+	BPath rtcPath(settingsDir.Path(), "RTC_time_settings");
+	BPath ntpPath(settingsDir.Path(), "networktime settings");
+	bool rtcExisted, ntpExisted;
+	std::vector<char> rtcBefore = read_bytes(rtcPath.Path(), &rtcExisted);
+	std::vector<char> ntpBefore = read_bytes(ntpPath.Path(), &ntpExisted);
+	bool gmtBefore = false;
+	_kern_get_real_time_clock_is_gmt(&gmtBefore);
+	// the Deskbar's clock needs the Deskbar (none in the first-login
+	// phase, relay A-24)
+	if (!be_roster->IsRunning("application/x-vnd.Be-TSKB")) {
+		be_roster->Launch("application/x-vnd.Be-TSKB");
+		for (int i = 0; i < 40 && !deskbar_clock().HasBool("showClock"); i++)
+			snooze(250000);
+	}
+
+	launch_path(kTimePrefsPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool timeRunning = be_roster->IsRunning(kTimeSig);
+	report("time_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "time"
+			&& !timeRunning,
+		"Control Panel %s, page \"%s\", Time %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		timeRunning ? "running" : "not running");
+
+	// the hardware clock: UTC, then local time
+	BMessage utc = test_button(messenger, "rtcMode", false, -1,
+		"Universal time (UTC), as Linux uses");
+	snooze(300000);
+	bool gmtSet = false;
+	_kern_get_real_time_clock_is_gmt(&gmtSet);
+	bool fileGmt;
+	std::vector<char> rtcNow = read_bytes(rtcPath.Path(), &fileGmt);
+	fileGmt = fileGmt && std::string(rtcNow.begin(), rtcNow.end()) == "gmt";
+	test_button(messenger, "rtcMode", false, -1, "Local time");
+	snooze(300000);
+	bool gmtLocal = true;
+	_kern_get_real_time_clock_is_gmt(&gmtLocal);
+	bool fileLocal;
+	rtcNow = read_bytes(rtcPath.Path(), &fileLocal);
+	fileLocal = fileLocal
+		&& std::string(rtcNow.begin(), rtcNow.end()) == "local";
+	report("time_rtc", utc.GetBool("found", false) && gmtSet && fileGmt
+			&& !gmtLocal && fileLocal,
+		"UTC: kernel %d, file %d; local: kernel %d, file %d", gmtSet,
+		fileGmt, gmtLocal, fileLocal);
+	_kern_set_real_time_clock_is_gmt(gmtBefore);
+	put_bytes_back(rtcPath.Path(), rtcExisted, rtcBefore);
+
+	// at startup: off, with a planted entry kept, then on
+	{
+		BMessage planted;
+		planted.AddString("server", "cptest.example");
+		planted.AddInt32("default server", 0);
+		planted.AddBool("synchronize at boot", true);
+		planted.AddBool("try all servers", false);
+		BFile file(ntpPath.Path(), B_WRITE_ONLY | B_CREATE_FILE
+			| B_ERASE_FILE);
+		planted.Flatten(&file);
+	}
+	snooze(2500000);
+		// the page reads it again every 2 s
+	BMessage off = test_button(messenger, "syncAtBoot", true, 0);
+	snooze(300000);
+	BMessage ntp;
+	{
+		BFile file(ntpPath.Path(), B_READ_ONLY);
+		ntp.Unflatten(&file);
+	}
+	bool syncOff = !ntp.GetBool("synchronize at boot", true);
+	bool kept = BString(ntp.GetString("server", "")) == "cptest.example"
+		&& !ntp.GetBool("try all servers", true);
+	test_button(messenger, "syncAtBoot", true, 1);
+	snooze(300000);
+	{
+		BFile file(ntpPath.Path(), B_READ_ONLY);
+		ntp.MakeEmpty();
+		ntp.Unflatten(&file);
+	}
+	bool syncOn = ntp.GetBool("synchronize at boot", false);
+	report("time_sync_at_boot", off.GetBool("found", false) && syncOff
+			&& syncOn && kept,
+		"off %d, on %d, server and \"try all\" kept %d", syncOff, syncOn,
+		kept);
+	put_bytes_back(ntpPath.Path(), ntpExisted, ntpBefore);
+
+	// now: the button greys while Time --update runs and comes back, at
+	// the latest after the page's 20 s limit (the harness has no internet)
+	BMessage now = test_button(messenger, "syncNow", true);
+	snooze(300000);
+	BMessage during = test_button(messenger, "syncNow");
+	bool back = false;
+	for (int i = 0; i < 120 && !back; i++) {
+		snooze(250000);
+		back = test_button(messenger, "syncNow").GetBool("enabled", false);
+	}
+	report("time_sync_now", now.GetBool("found", false) && back,
+		"found %d, enabled while asking %d, enabled again %d",
+		now.GetBool("found", false), during.GetBool("enabled", true), back);
+
+	// the Deskbar's clock: seconds on and off
+	BMessage clockBefore = deskbar_clock();
+	bool secondsBefore = clockBefore.GetBool("showSeconds", false);
+	BMessage seconds = test_button(messenger, "showSeconds", true,
+		secondsBefore ? 0 : 1);
+	snooze(500000);
+	bool secondsNow = deskbar_clock().GetBool("showSeconds", secondsBefore);
+	// the same value again: the Deskbar's messages toggle, so the page
+	// must not send one
+	test_button(messenger, "showSeconds", true, secondsBefore ? 0 : 1);
+	snooze(500000);
+	bool secondsStill = deskbar_clock().GetBool("showSeconds", secondsBefore);
+	printf("CE-HOST screenshot control_panel_time\n");
+	fflush(stdout);
+	snooze(1500000);
+	test_button(messenger, "showSeconds", true, secondsBefore ? 1 : 0);
+	snooze(500000);
+	bool secondsAfter = deskbar_clock().GetBool("showSeconds", !secondsBefore);
+	report("time_deskbar_clock", clockBefore.HasBool("showClock")
+			&& seconds.GetBool("found", false)
+			&& secondsNow != secondsBefore && secondsStill == secondsNow
+			&& secondsAfter == secondsBefore,
+		"clock read %d; seconds %d -> %d, same value again %d, back %d",
+		clockBefore.HasBool("showClock"), secondsBefore, secondsNow,
+		secondsStill, secondsAfter);
+
+	BMessage legacy = test_button(messenger, "openLegacy_time", true);
+	bool shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kTimeSig, "Time");
+	}
+	report("time_legacy_button", legacy.GetBool("found", false) && shown,
+		"\"%s\" found %d, Time's window shown %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false), shown);
+	quit_program(kTimeSig);
+	quit_program(kSignature);
+	snooze(500000);
+
+	launch_path(kTimePrefsPath, "--legacy");
+	shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kTimeSig, "Time");
+	}
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("time_legacy_flag", shown && !panel,
+		"Time's window shown %d, Control Panel running %d", shown, panel);
+	quit_program(kTimeSig);
+
+	// "--update" still syncs and exits, without a window or the page
+	// (bounded: name lookups can take minutes without internet; exit 124
+	// is timeout's, and still not the page)
+	int status = -1;
+	BString output = run("timeout 20 /boot/system/preferences/Time --update "
+		"2>&1", &status);
+	output.Trim();
+	panel = be_roster->IsRunning(kSignature);
+	report("time_update_flag", !panel && !be_roster->IsRunning(kTimeSig)
+			&& (output.StartsWith("Synchronization successful")
+				|| output.StartsWith("The following error")
+				|| (output.IsEmpty() && WIFEXITED(status)
+					&& WEXITSTATUS(status) == 124)),
+		"exit %d, Control Panel running %d, \"%.60s\"", status, panel,
+		output.String());
+	put_bytes_back(ntpPath.Path(), ntpExisted, ntpBefore);
+}
+
+
 int
 main()
 {
@@ -2613,6 +2831,7 @@ main()
 	notifications_checks();
 	deskbar_checks();
 	tracker_checks();
+	time_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);

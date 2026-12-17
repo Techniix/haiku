@@ -1,6 +1,8 @@
 SubDir HAIKU_TOP 3rdparty ce tests controlpanel ;
 
 UsePrivateHeaders shared ;
+UsePrivateSystemHeaders ;
+	# syscalls.h (the hardware clock, piece 11)
 
 # The Control Panel (F-28, batch 5): pages, search and built-in pages; needs
 # the desktop of the renga-* images, hence the second phase's directory.

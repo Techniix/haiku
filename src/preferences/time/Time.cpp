@@ -15,6 +15,7 @@
 
 #include <locale.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <AboutWindow.h>
@@ -22,6 +23,8 @@
 #include <Catalog.h>
 #include <Locale.h>
 #include <LocaleRoster.h>
+
+#include <control_panel_redirect.h>
 
 #include "NetworkTimeView.h"
 #include "TimeMessages.h"
@@ -99,10 +102,19 @@ TimeApplication::MessageReceived(BMessage* message)
 int
 main(int argc, char** argv)
 {
-	if (argc > 1) {
+	// Control Panel audit piece 11: a plain start opens the Control
+	// Panel's "Date and time" page; "--legacy" opens this window, and
+	// "--update" still syncs the clock and exits
+	if (BPrivate::redirect_to_control_panel(argc, argv, "time"))
+		return 0;
+	bool legacy = argc > 1 && strcmp(argv[1], "--legacy") == 0;
+
+	if (argc > 1 && !legacy) {
 		if (strcmp(argv[1], "--update") != 0) {
-			fprintf(stderr, "Usage: %s [--update]\n", argv[0]);
-			fprintf(stderr, "    --update    Optionally force an NTP clock sync and exit\n\n");
+			fprintf(stderr, "Usage: %s [--update | --legacy]\n", argv[0]);
+			fprintf(stderr, "    --update    Optionally force an NTP clock sync and exit\n");
+			fprintf(stderr, "    --legacy    Open the Time window (without "
+				"arguments: the Control Panel's page)\n\n");
 			return 0;
 		}
 

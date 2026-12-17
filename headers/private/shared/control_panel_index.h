@@ -422,12 +422,16 @@ static const SettingInfo kSettings[] = {
 	{ "welcome", CP_MARK("Show the welcome tour again"),
 		CP_MARK("tour first login open"),
 		CP_MARK("Show the welcome tour again" B_UTF8_ELLIPSIS) },
-	{ "time", CP_MARK("Date and time"), CP_MARK("day clock set"),
-		CP_MARK("Change the date and time" B_UTF8_ELLIPSIS) },
-	{ "time", CP_MARK("Time zone"), CP_MARK("clock"),
-		CP_MARK("Change the time zone" B_UTF8_ELLIPSIS) },
-	{ "time", CP_MARK("Synchronize the clock"), CP_MARK("ntp internet time"),
-		CP_MARK("Set the clock from the internet" B_UTF8_ELLIPSIS) },
+	// (piece 11: the "Date and time" page shows the zone and sets the
+	// clock from the internet; choosing the date, time and zone stays in
+	// the Time window, behind its button)
+	{ "time", CP_MARK("Date and time"), CP_MARK("day clock set") },
+	{ "time", CP_MARK("Time zone"), CP_MARK("clock") },
+	{ "time", CP_MARK("Synchronize the clock"), CP_MARK("ntp internet time") },
+	{ "time", CP_MARK("Hardware clock in UTC or local time"),
+		CP_MARK("rtc bios gmt dual boot linux windows") },
+	{ "time", CP_MARK("Clock in the Deskbar"),
+		CP_MARK("seconds day of week time zone show hide") },
 	{ "locale", CP_MARK("Language"), CP_MARK("translation"),
 		CP_MARK("Change the language" B_UTF8_ELLIPSIS) },
 	{ "locale", CP_MARK("Formats for dates, times, numbers and money"),
