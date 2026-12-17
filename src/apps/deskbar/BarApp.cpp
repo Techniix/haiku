@@ -514,6 +514,11 @@ TBarApp::MessageReceived(BMessage* message)
 			ShowPreferencesWindow();
 			break;
 
+		case kOpenControlPanel:
+			// Control Panel audit piece 7: the menu's "Settings…"
+			be_roster->Launch("application/x-vnd.Renga-ControlPanel");
+			break;
+
 		case kConfigQuit:
 			QuitPreferencesWindow();
 			break;

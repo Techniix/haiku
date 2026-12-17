@@ -61,6 +61,7 @@ const uint32 kAddTeam = 'AdTm';
 const uint32 kRemoveTeam = 'RmTm';
 const uint32 kRestart = 'Rtrt';
 const uint32 kShutDown = 'ShDn';
+const uint32 kOpenControlPanel = 'OpCP';
 
 // from roster_private.h
 const uint32 kShutdownSystem = 301;

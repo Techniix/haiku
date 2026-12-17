@@ -41,6 +41,7 @@
 #include <ColumnListView.h>
 #include <ColumnTypes.h>
 #include <ControlLook.h>
+#include <Directory.h>
 #include <File.h>
 #include <FindDirectory.h>
 #include <GroupView.h>
@@ -862,6 +863,24 @@ private:
 };
 
 
+/*!	Control Panel audit piece 7 (decision 6): a page that fully replaces a
+	preference app, which then opens the page when started plainly, offers
+	the app itself; it is started with "--legacy".
+*/
+static BButton*
+legacy_button(const PageInfo* page, const char* label)
+{
+	BMessage* open = new BMessage(kMsgOpenPreference);
+	open->AddString("id", page->id);
+	open->AddString("target", page->program);
+	open->AddBool("legacy", true);
+	BButton* button = new BButton("openLegacy", label, open);
+	button->SetEnabled(page->program != NULL
+		&& access(page->program, X_OK) == 0);
+	return button;
+}
+
+
 //! The program the button of \a setting opens: its own, or else its page's.
 static const char*
 setting_target(const SettingInfo& setting)
@@ -1094,10 +1113,149 @@ public:
 	{
 	}
 
+	//! A preference app under "Legacy settings" (piece 7).
+	PageItem(const char* name, const char* program)
+		:
+		BStringItem(name, 1),
+		fPage(NULL),
+		fProgram(program)
+	{
+	}
+
 	const PageInfo* Page() const { return fPage; }
+	const char* Program() const { return fProgram.String(); }
+	bool IsCategory() const { return fPage == NULL && fProgram.IsEmpty(); }
 
 private:
 	const PageInfo*	fPage;
+	BString			fProgram;
+};
+
+
+/*!	The page a preference app's settings now live on: the page that
+	names it as its program, or a page with a setting kept by it; NULL if
+	there is none.
+*/
+static const PageInfo*
+page_of_program(const char* program)
+{
+	for (size_t i = 0; i < sizeof(kPages) / sizeof(kPages[0]); i++) {
+		if (kPages[i].program != NULL
+			&& strcmp(kPages[i].program, program) == 0) {
+			return &kPages[i];
+		}
+	}
+	for (size_t i = 0; i < sizeof(kSettings) / sizeof(kSettings[0]); i++) {
+		if (kSettings[i].program != NULL
+			&& strcmp(kSettings[i].program, program) == 0) {
+			return find_page(kSettings[i].page);
+		}
+	}
+	return NULL;
+}
+
+
+//! The preference apps in the image, by name (piece 7).
+static std::vector<std::string>
+legacy_apps()
+{
+	std::vector<std::string> apps;
+	BDirectory directory("/boot/system/preferences");
+	BEntry entry;
+	while (directory.GetNextEntry(&entry, true) == B_OK) {
+		BPath path;
+		if (entry.GetPath(&path) == B_OK && entry.IsFile()
+			&& access(path.Path(), X_OK) == 0) {
+			apps.push_back(path.Leaf());
+		}
+	}
+	std::sort(apps.begin(), apps.end());
+	return apps;
+}
+
+
+/*!	Piece 7: the card of a legacy preference app, shown when it is picked
+	under "Legacy settings": what it is, the page that holds its settings
+	now, and buttons for both. Picking an app in the sidebar never starts
+	it (arrow keys walk the sidebar).
+*/
+class LegacyPage : public BGroupView {
+public:
+	LegacyPage()
+		:
+		BGroupView("legacy", B_VERTICAL)
+	{
+		fTitle = new BStringView("legacyTitle", "");
+		BFont font(be_bold_font);
+		font.SetSize(font.Size() * 1.4f);
+		fTitle->SetFont(&font);
+		fNote = new BPrivate::WrappingNote("legacyNote", "");
+		fOpen = new BButton("openLegacyApp", "", NULL);
+		fGoTo = new BButton("goToPage", "", NULL);
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(fTitle)
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fNote)
+			.AddGroup(B_HORIZONTAL)
+				.Add(fOpen)
+				.AddGlue()
+			.End()
+			.AddGroup(B_HORIZONTAL)
+				.Add(fGoTo)
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	void SetApp(const char* name, const char* program)
+	{
+		fTitle->SetText(name);
+		const PageInfo* page = page_of_program(program);
+		BString note;
+		if (page != NULL) {
+			note.SetToFormat(B_TRANSLATE("%s is a preference app from "
+				"Haiku. Its settings are on the Control Panel's \"%s\" page; "
+				"the app still works and opens in its own window."), name,
+				tr(page->title));
+		} else {
+			note.SetToFormat(B_TRANSLATE("%s is a preference app from "
+				"Haiku. It opens in its own window."), name);
+		}
+		fNote->SetText(note);
+
+		BMessage* open = new BMessage(kMsgOpenPreference);
+		open->AddString("target", program);
+		open->AddBool("legacy", true);
+		BString label;
+		label.SetToFormat(B_TRANSLATE("Open %s" B_UTF8_ELLIPSIS), name);
+		fOpen->SetLabel(label);
+		fOpen->SetMessage(open);
+		fOpen->SetEnabled(access(program, X_OK) == 0);
+
+		// Hide() and Show() nest: change only when the state changes
+		if ((page == NULL) != fGoToHidden) {
+			fGoToHidden = page == NULL;
+			if (fGoToHidden)
+				fGoTo->Hide();
+			else
+				fGoTo->Show();
+		}
+		if (page != NULL) {
+			BMessage* show = new BMessage(kMsgShowPage);
+			show->AddString("id", page->id);
+			label.SetToFormat(B_TRANSLATE("Go to \"%s\""), tr(page->title));
+			fGoTo->SetLabel(label);
+			fGoTo->SetMessage(show);
+		}
+	}
+
+private:
+	BStringView*				fTitle;
+	BPrivate::WrappingNote*		fNote;
+	BButton*					fOpen;
+	BButton*					fGoTo;
+	bool						fGoToHidden = false;
 };
 
 
@@ -1198,6 +1356,16 @@ public:
 					fSidebar->AddUnder(new PageItem(&kPages[i], 1), category);
 			}
 		}
+		// piece 7: every preference app, collapsed, last
+		PageItem* legacy = new PageItem(kLegacyCategory);
+		fSidebar->AddItem(legacy);
+		std::vector<std::string> apps = legacy_apps();
+		for (size_t i = apps.size(); i-- > 0;) {
+			BString path("/boot/system/preferences/");
+			path << apps[i].c_str();
+			fSidebar->AddUnder(new PageItem(apps[i].c_str(), path), legacy);
+		}
+		fSidebar->Collapse(legacy);
 		BScrollView* sidebarScroll = new BScrollView("sidebarScroll",
 			fSidebar, 0, false, true);
 
@@ -1247,6 +1415,8 @@ public:
 			true));
 		for (size_t i = 0; i < sizeof(kPages) / sizeof(kPages[0]); i++)
 			fCards->AddView(scrolling(_MakePage(&kPages[i]), pageMaxWidth));
+		fLegacy = new LegacyPage();
+		fCards->AddView(scrolling(fLegacy, pageMaxWidth));
 
 		BLayoutBuilder::Group<>(this, B_HORIZONTAL, 0)
 			.AddGroup(B_VERTICAL)
@@ -1329,7 +1499,7 @@ public:
 				int32 index = fSidebar->CurrentSelection();
 				PageItem* item = dynamic_cast<PageItem*>(fSidebar->ItemAt(
 					index));
-				if (item != NULL && item->Page() == NULL) {
+				if (item != NULL && item->IsCategory()) {
 					// a category is a heading, not a stop (review 3): go on
 					// to the page in the direction the selection moved, or
 					// its first page for a click
@@ -1346,8 +1516,10 @@ public:
 					break;
 				}
 				fSidebarIndex = index;
-				if (item != NULL)
+				if (item != NULL && item->Page() != NULL)
 					_ShowPage(item->Page()->id, false);
+				else if (item != NULL)
+					_ShowLegacy(item, false);
 				break;
 			}
 			case kMsgResultSelected:
@@ -1475,7 +1647,13 @@ public:
 				if (path == NULL)
 					break;
 				entry_ref ref;
-				if (get_ref_for_path(path, &ref) == B_OK)
+				if (get_ref_for_path(path, &ref) != B_OK)
+					break;
+				if (message->GetBool("legacy", false)) {
+					// piece 7: the app itself, not its redirect to a page
+					const char* arguments[] = { "--legacy", NULL };
+					be_roster->Launch(&ref, 1, arguments);
+				} else
 					be_roster->Launch(&ref);
 				break;
 			}
@@ -1544,7 +1722,12 @@ private:
 			BLayoutBuilder::Group<>(group)
 				.SetInsets(B_USE_WINDOW_SPACING)
 				.Add(page_heading(page))
-				.Add(new AudioSettingsView());
+				.Add(new AudioSettingsView())
+				.AddGroup(B_HORIZONTAL)
+					.Add(legacy_button(page, B_TRANSLATE(
+						"Open the legacy Audio app" B_UTF8_ELLIPSIS)))
+					.AddGlue()
+				.End();
 			return group;
 		}
 		if (strcmp(page->id, "renguin") == 0) {
@@ -1566,8 +1749,42 @@ private:
 		return new PreferencePage(page);
 	}
 
+	/*!	Piece 7: the card of the legacy app \a item, as page
+		"legacy:<name>".
+	*/
+	void _ShowLegacy(PageItem* item, bool selectInSidebar)
+	{
+		fLegacy->SetApp(item->Text(), item->Program());
+		fCards->SetVisibleItem(
+			(int32)(sizeof(kPages) / sizeof(kPages[0])) + 1);
+		fCurrent = std::string("legacy:") + item->Text();
+		printf("ControlPanel: page %s\n", fCurrent.c_str());
+		if (selectInSidebar) {
+			PageItem* category = dynamic_cast<PageItem*>(
+				fSidebar->Superitem(item));
+			if (category != NULL && !category->IsExpanded())
+				fSidebar->Expand(category);
+			fSidebar->Select(fSidebar->IndexOf(item));
+			if (!IsHidden())
+				fSidebar->ScrollToSelection();
+			fSidebarIndex = fSidebar->CurrentSelection();
+		}
+	}
+
 	void _ShowPage(const char* id, bool selectInSidebar = true)
 	{
+		if (strncmp(id, "legacy:", 7) == 0) {
+			for (int32 j = 0; j < fSidebar->FullListCountItems(); j++) {
+				PageItem* item = dynamic_cast<PageItem*>(
+					fSidebar->FullListItemAt(j));
+				if (item != NULL && item->Program()[0] != '\0'
+					&& strcmp(item->Text(), id + 7) == 0) {
+					_ShowLegacy(item, selectInSidebar);
+					return;
+				}
+			}
+			return;
+		}
 		// a former id (kAliases) opens the page it became
 		if (const PageInfo* page = find_page(id))
 			id = page->id;
@@ -1624,6 +1841,7 @@ private:
 	BListView*			fResults;
 	std::vector<std::string> fResultPages;
 	BCardLayout*		fCards;
+	LegacyPage*			fLegacy;
 	std::string			fCurrent;
 	int32				fSidebarIndex = -1;
 };

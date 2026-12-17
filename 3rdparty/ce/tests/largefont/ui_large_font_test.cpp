@@ -464,7 +464,10 @@ main()
 		const char* directory = "/tmp/ce-large-font-audio";
 		const char* path = "/boot/system/preferences/Audio";
 		const char* signature = "application/x-vnd.Renga-Audio";
+		// Control Panel audit piece 7: the app itself, not the
+		// Control Panel page a plain start opens
 		std::vector<const char*> arguments;
+		arguments.push_back("--legacy");
 		pid_t pid = start_audited(directory, path, arguments);
 		BMessenger messenger = wait_messenger(signature);
 		if (!messenger.IsValid())

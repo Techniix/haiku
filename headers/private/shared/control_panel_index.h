@@ -69,6 +69,11 @@ static const char* const kCategories[] = {
 	CP_MARK("Help"),
 };
 
+/*!	The last, collapsed group of the sidebar (decision 2, piece 7): every
+	preference app as it is, for whoever wants the app itself.
+*/
+static const char* const kLegacyCategory = CP_MARK("Legacy settings");
+
 
 /*!	The pages in sidebar order (decision 2), with review 2's plain titles
 	and descriptions (decision 3). Ids that changed stay as aliases
