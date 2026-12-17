@@ -234,3 +234,15 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - The roadmap's decision entries are protected, so this branch is yours to push. It is local in ~/renga/wt-int/haiku, branch docs/decisions-m28-m30, commit 1387402034, stacked on docs/decisions-a19-m27 (#177):
   `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push -q origin docs/decisions-m28-m30` — then I open its PR.
 - Order (working answer, say if you want it sooner): I finish piece 11 (Deskbar, Tracker, Time, Network, Software pages) and piece 12, then start M-30 with the comparison step (app_server's back buffer against Renku's WindowBuffer/compositor code), before any code. The app_server is protected, so its pieces will also come to you to push.
+## K status 2026-12-17 15:05 UTC: Control Panel piece 11, Deskbar (PR #182)
+- Deskbar: PR #182, stacked on #181. Built in:
+  - where the Deskbar sits; always on top, auto-raise and auto-hide;
+  - the menu search options, "Restart into" and the start button;
+  - the running-programs options.
+
+  The page sets these on the running Deskbar and reads them back. If the Deskbar isn't running, the page says so and offers "Start the Deskbar". The recent items' counts and the icon size stay in the Deskbar's own window, behind a button.
+- Bug fixed in passing: the Deskbar toggled its switches whatever value it was sent, so `BDeskbar::SetAlwaysOnTop(true)` turned the setting off when it was already on. Regression test: `deskbar.set_always_on_top`.
+- QEMU Tested (renga-raw), run 20261217-094401: controlpanel, largefont, tour, deskbar, 202 checks, 0 failed. 6 of the 7 new checks fail on the #181 tree (run 095548).
+- Screenshots: `relay/files/control-panel-audit/after-piece-11-deskbar/`. The tour images show the page without a running Deskbar (renga-raw's first-login phase); `screen-control_panel_deskbar.png` shows it with the Deskbar running.
+- Waiting on you: push of `docs/decisions-m28-m30` (M-30), see the 14:20 entry.
+- Next: Tracker page.
