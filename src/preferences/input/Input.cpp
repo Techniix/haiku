@@ -12,6 +12,8 @@
 #include <GroupLayout.h>
 #include <GroupLayoutBuilder.h>
 
+#include <control_panel_redirect.h>
+
 #include "InputConstants.h"
 #include "InputDeviceView.h"
 #include "InputTouchpadPrefView.h"
@@ -78,8 +80,14 @@ InputApplication::MessageReceived(BMessage* message)
 
 
 int
-main(int /*argc*/, char** /*argv*/)
+main(int argc, char** argv)
 {
+	// Control Panel audit piece 11: the mouse settings are on the Control
+	// Panel's "Mouse and touchpad" page; "--legacy" (any argument) opens
+	// this window, which also has touchpads and the keyboard
+	if (BPrivate::redirect_to_control_panel(argc, argv, "mouse"))
+		return 0;
+
 	InputApplication app;
 	app.Run();
 
