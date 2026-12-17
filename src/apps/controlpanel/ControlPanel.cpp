@@ -323,6 +323,16 @@ page_heading(const PageInfo* page)
 }
 
 
+//!	A section's heading inside a page (relay A-25: Appearance's sections).
+static BView*
+section_heading(const char* name, const char* label)
+{
+	BStringView* heading = new BStringView(name, label);
+	heading->SetFont(be_bold_font);
+	return heading;
+}
+
+
 /*!	Streaming and privacy: streamer mode and its parts, the Hide from
 	capture switch; the list of hidden windows stays in Screen recording.
 */
@@ -3707,6 +3717,13 @@ extern status_t get_subpixel_antialiasing(bool* subpix);
 	page's button. The current sizes come from app_server's saved font
 	settings, since be_plain_font does not follow changes in a running
 	program.
+
+	Relay A-25: the page has two sections, "Text" and "Windows". Kasen's
+	window settings (shadows, rounded corners, transparency, animations,
+	tear-free drawing from M-30, and its decorator choice, which replaces
+	"Window borders") are added to the "appearanceWindows" group with
+	their features, each with its index entry; none is shown before it
+	works. Snapping and tiling stay on "Windows and workspaces".
 */
 class AppearancePage : public BGroupView {
 public:
@@ -3763,10 +3780,20 @@ public:
 			B_TRANSLATE("Smooth text for LCD screens (subpixel)"),
 			new BMessage(kMsgAppearanceSubpixel));
 
+		// the "Windows" section: where Kasen's settings go (A-25)
+		fWindows = new BGroupView("appearanceWindows", B_VERTICAL);
+		BLayoutBuilder::Group<>(fWindows)
+			.Add(BPrivate::labeled_flow("windowBordersRow", B_TRANSLATE(
+				"Window borders:"), decorField))
+			.Add(BPrivate::labeled_flow("scrollArrowsRow", B_TRANSLATE(
+				"Scroll bar arrows:"), arrowsField));
+
 		BLayoutBuilder::Group<>(this)
 			.SetInsets(B_USE_WINDOW_SPACING)
 			.Add(page_heading(find_page("appearance")))
 			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(section_heading("appearanceTextHeading", B_TRANSLATE(
+				"Text")))
 			.Add(BPrivate::labeled_flow("textSizeRow", B_TRANSLATE(
 				"Text size:"), sizeField))
 			.AddGroup(B_VERTICAL)
@@ -3775,11 +3802,11 @@ public:
 					"Window titles change at once; programs that are open "
 					"show the new size when they start again.")))
 			.End()
-			.Add(BPrivate::labeled_flow("windowBordersRow", B_TRANSLATE(
-				"Window borders:"), decorField))
-			.Add(BPrivate::labeled_flow("scrollArrowsRow", B_TRANSLATE(
-				"Scroll bar arrows:"), arrowsField))
 			.Add(fSubpixel)
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(section_heading("appearanceWindowsHeading", B_TRANSLATE(
+				"Windows")))
+			.Add(fWindows)
 			.AddGroup(B_HORIZONTAL)
 				.Add(legacy_button(find_page("appearance"), B_TRANSLATE(
 					"Colours, fonts and more" B_UTF8_ELLIPSIS)))
@@ -3904,6 +3931,7 @@ private:
 	}
 
 	DecorInfoUtility			fDecors;
+	BGroupView*					fWindows;
 	BPopUpMenu*					fSizeMenu;
 	BPopUpMenu*					fDecorMenu;
 	BPopUpMenu*					fArrowsMenu;

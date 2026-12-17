@@ -446,8 +446,11 @@ static const SettingInfo kSettings[] = {
 	{ "appearance", CP_MARK("Fonts"), CP_MARK("typeface family") },
 	{ "appearance", CP_MARK("Text size"),
 		CP_MARK("font size bigger smaller larger points") },
+	// (relay A-25: Kasen's window settings get their own entries with
+	// their controls; until then their words find the "Windows" section)
 	{ "appearance", CP_MARK("Window borders and scroll bars"),
-		CP_MARK("decorator controls look style arrows") },
+		CP_MARK("decorator controls look style arrows shadows rounded "
+			"corners transparency animations kasen") },
 	{ "appearance", CP_MARK("Smooth text for LCD screens"),
 		CP_MARK("subpixel antialiasing cleartype font rendering") },
 	{ "keyboard", CP_MARK("Shortcut key (Ctrl or Alt)"),

@@ -3217,6 +3217,10 @@ main()
 		"Appearance");
 	search_check("search_newcomer_file_manager", "file manager", "tracker",
 		"Files and desktop");
+	// relay A-25: Kasen's words find Appearance's "Windows" section until
+	// its settings have their own entries
+	search_check("search_kasen_rounded_corners", "rounded corners",
+		"appearance", "Window borders and scroll bars");
 	search_check("search_newcomer_sound_off", "turn off sound", "sounds",
 		"System sounds");
 	search_check("search_shortcut_key_page", "shortcut key", "keyboard",
