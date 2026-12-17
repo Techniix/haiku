@@ -20,6 +20,7 @@ class BButton;
 class BCheckBox;
 class BMenuField;
 class BPopUpMenu;
+class BSlider;
 class BSpinner;
 class BStringView;
 class ArrangementView;
@@ -39,6 +40,13 @@ class ArrangementView;
 class DisplaysView : public BView {
 public:
 								DisplaysView();
+			/*!	The Control Panel's page (audit piece 9): workspaces and
+				the Wayland and X11 switches are on other pages there, so
+				this shows buttons that send \a showPage (with "id"
+				"workspaces" or "renguin") to the window instead; the old
+				dual-head settings open Screen ("--legacy").
+			*/
+								DisplaysView(uint32 showPage);
 
 	virtual	void				AttachedToWindow();
 	virtual	void				MessageReceived(BMessage* message);
@@ -81,6 +89,10 @@ private:
 			void				_UpdateControls();
 			BView*				_Feature(const char* name, BView* control,
 									const char* note);
+			void				_Init();
+			void				_UpdateBrightness();
+			void				_FillVideoDecoding();
+			status_t			_WriteVideoDecoding(const char* choice);
 
 			struct Display {
 				screen_id		id;
@@ -123,6 +135,12 @@ private:
 			BStringView*		fGpuMemory;
 			BStringView*		fGpuDriver;
 			BButton*			fApplyButton;
+			// audit piece 9
+			uint32				fShowPage;		// 0: in Screen
+			BSlider*			fBrightness;
+			BPopUpMenu*			fVideoMenu;
+			BMenuField*			fVideoField;
+			BButton*			fDualHead;
 
 			// what "Undo" or the end of the countdown puts back
 			bool				fRevertToMode;

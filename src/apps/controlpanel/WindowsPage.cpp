@@ -31,12 +31,14 @@
 #include <ScrollView.h>
 #include <SeparatorView.h>
 #include <Slider.h>
+#include <Spinner.h>
 #include <StringItem.h>
 #include <StringView.h>
 #include <TextControl.h>
 #include <Window.h>
 
 #include <ScreenFit.h>
+#include <InterfacePrivate.h>
 #include <ServerProtocol.h>
 #include <window_layouts.h>
 
@@ -62,6 +64,9 @@ static const uint32 kMsgRestoreArrangement = 'wpRa';
 static const uint32 kMsgAddWorkspace = 'wpAw';
 static const uint32 kMsgRemoveWorkspace = 'wpRw';
 static const uint32 kMsgWorkspaceName = 'wpWn';
+// Control Panel audit piece 9: the grid of workspaces, from Screen
+static const uint32 kMsgWorkspaceColumns = 'wpWc';
+static const uint32 kMsgWorkspaceRows = 'wpWr';
 static const uint32 kMsgSwitcher = 'wpSw';
 static const uint32 kMsgOverview = 'wpOv';
 static const uint32 kMsgWallpaper = 'wpWp';
@@ -333,6 +338,12 @@ public:
 		fArrangementStatus = new BStringView("arrangementStatus", "");
 
 		fCount = new BStringView("workspaceCount", "");
+		fColumns = new BSpinner("workspaceColumns", B_TRANSLATE("Columns:"),
+			new BMessage(kMsgWorkspaceColumns));
+		fColumns->SetRange(1, 32);
+		fRows = new BSpinner("workspaceRows", B_TRANSLATE("Rows:"),
+			new BMessage(kMsgWorkspaceRows));
+		fRows->SetRange(1, 32);
 		fName = new BTextControl("workspaceName",
 			B_TRANSLATE("Name of this workspace:"), "",
 			new BMessage(kMsgWorkspaceName));
@@ -411,6 +422,7 @@ public:
 					"Remove last"), new BMessage(kMsgRemoveWorkspace)))
 				->Add(new BButton("overview", B_TRANSLATE("Overview"),
 					new BMessage(kMsgOverview))))
+			.Add((new FlowRow("workspaceGrid"))->Add(fColumns)->Add(fRows))
 			.Add((new FlowRow("workspaceName"))->Add(fName)
 				->Add(new BButton("wallpaper", B_TRANSLATE("Wallpaper"
 					B_UTF8_ELLIPSIS), new BMessage(kMsgWallpaper))))
@@ -589,6 +601,22 @@ public:
 					text.SetToFormat(B_TRANSLATE("%" B_PRId32 " windows "
 						"restored"), restored);
 				fArrangementStatus->SetText(text.String());
+				break;
+			}
+			case kMsgWorkspaceColumns:
+			case kMsgWorkspaceRows:
+			{
+				// as Screen does: the other side follows (the app_server
+				// keeps columns x rows at most 32)
+				save = false;
+				uint32 columns;
+				uint32 rows;
+				BPrivate::get_workspaces_layout(&columns, &rows);
+				if (message->what == kMsgWorkspaceColumns)
+					columns = fColumns->Value();
+				else
+					rows = fRows->Value();
+				BPrivate::set_workspaces_layout(columns, rows);
 				break;
 			}
 			case kMsgAddWorkspace:
@@ -827,6 +855,11 @@ private:
 		count.SetToFormat(B_TRANSLATE("Workspaces: %" B_PRId32),
 			count_workspaces());
 		fCount->SetText(count.String());
+		uint32 columns;
+		uint32 rows;
+		BPrivate::get_workspaces_layout(&columns, &rows);
+		fColumns->SetValue(columns);
+		fRows->SetValue(rows);
 		if (!fName->TextView()->IsFocus()) {
 			fName->SetText(workspace < WindowLayouts::kMaxWorkspaces
 				? settings.workspaceName[workspace] : "");
@@ -858,6 +891,8 @@ private:
 	BTextControl*	fArrangement;
 	BStringView*	fArrangementStatus;
 	BStringView*	fCount;
+	BSpinner*		fColumns;
+	BSpinner*		fRows;
 	BTextControl*	fName;
 	BCheckBox*		fSwitcher;
 	BCheckBox*		fPlus;

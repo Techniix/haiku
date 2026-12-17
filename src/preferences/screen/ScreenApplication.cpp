@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "WaylandSwitch.h"
+#include <control_panel_redirect.h>
 #include "ScreenWindow.h"
 #include "ScreenSettings.h"
 #include "Constants.h"
@@ -73,6 +74,13 @@ ScreenApplication::MessageReceived(BMessage* message)
 int
 main(int argc, char** argv)
 {
+	// Control Panel audit piece 9: started plainly, the Control Panel's
+	// Displays page, which has every setting of this window but the old
+	// dual-head ones (a button there opens them here); "--legacy" or any
+	// other argument runs Screen itself
+	if (BPrivate::redirect_to_control_panel(argc, argv, "displays"))
+		return 0;
+
 	// Renga: "Screen --wayland on|off" switches the Wayland compositor as
 	// the window's check box does, without a window (scripts, the harness).
 	if (argc == 3 && strcmp(argv[1], "--wayland") == 0
