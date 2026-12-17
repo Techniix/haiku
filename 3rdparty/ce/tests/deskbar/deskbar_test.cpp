@@ -14,6 +14,11 @@
 	choice without restarting.
 
 	  deskbar.menu_search_item     "Search..." heads the Deskbar menu
+	  deskbar.legacy_items_to_deskbar  "Legacy settings" items go to the
+	                               Deskbar (relay A-21)
+	  deskbar.legacy_item_opens_app    such an item opens the app's own
+	                               window ("--legacy"), not the Control
+	                               Panel
 	  deskbar.menu_settings        "Settings..." opens the Control Panel,
 	                               followed by "Legacy settings" (the
 	                               preference apps); no "Preferences"
@@ -314,6 +319,47 @@ main(int argc, char** argv)
 		"\"Settings\xE2\x80\xA6\" at %" B_PRId32 ", \"Legacy settings\" at %"
 		B_PRId32 ", \"Preferences\" %s", settingsIndex, legacyIndex,
 		preferences ? "still there" : "gone");
+
+	// relay A-21: the "Legacy settings" items open the apps' own windows
+	// ("--legacy"); a plain start would open their Control Panel page.
+	// The submenu sends to the Deskbar, which launches them.
+	report("legacy_items_to_deskbar", first.GetBool("legacyToDeskbar", false),
+		"the submenu's target is %s", first.GetBool("legacyToDeskbar", false)
+			? "the Deskbar" : "not the Deskbar");
+	{
+		const char* kKeymapSig = "application/x-vnd.Haiku-Keymap";
+		const char* kPanelSig = "application/x-vnd.Renga-ControlPanel";
+		const char* kItem = "/boot/system/data/deskbar/menu/Preferences/Keymap";
+		entry_ref ref;
+		bool haveItem = get_ref_for_path(kItem, &ref) == B_OK
+			&& BEntry(&ref).Exists();
+		bool panelBefore = be_roster->IsRunning(kPanelSig);
+		if (panelBefore) {
+			BMessenger(kPanelSig).SendMessage(B_QUIT_REQUESTED);
+			snooze(1500000);
+		}
+		BMessage refs(B_REFS_RECEIVED);
+		refs.AddRef("refs", &ref);
+		status_t sent = haveItem
+			? BMessenger(kDeskbarSignature).SendMessage(&refs) : B_ERROR;
+		bool keymap = false;
+		for (int i = 0; i < 40 && !keymap; i++) {
+			snooze(250000);
+			keymap = be_roster->IsRunning(kKeymapSig);
+		}
+		snooze(1500000);
+		bool panel = be_roster->IsRunning(kPanelSig);
+		report("legacy_item_opens_app", haveItem && sent == B_OK && keymap
+				&& !panel,
+			"%s %s; sent 0x%x; Keymap running %d, Control Panel running %d "
+			"(before %d)", kItem, haveItem ? "exists" : "missing",
+			(unsigned)sent, keymap, panel, panelBefore);
+		const char* kQuit[] = { kKeymapSig, kPanelSig };
+		for (size_t i = 0; i < 2; i++) {
+			BMessenger(kQuit[i]).SendMessage(B_QUIT_REQUESTED);
+		}
+		snooze(1000000);
+	}
 
 	// Restart into.
 	char statePath[B_PATH_NAME_LENGTH];

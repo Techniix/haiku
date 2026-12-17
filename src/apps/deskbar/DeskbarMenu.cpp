@@ -171,6 +171,13 @@ TDeskbarMenu::DoneBuildingItemList()
 		if (!_IsPreferencesFolder(item))
 			continue;
 		item->SetLabel(B_TRANSLATE("Legacy settings"));
+		// relay A-21: its items open the apps themselves, with "--legacy"
+		// (a plain start opens their Control Panel page); the Deskbar
+		// launches them (TBarApp::RefsReceived), not Tracker. While
+		// something is dragged, items take drops as before.
+		BNavMenu* legacy = dynamic_cast<BNavMenu*>(item->Submenu());
+		if (legacy != NULL && (fBarView == NULL || !fBarView->Dragging()))
+			legacy->SetTarget(BMessenger(be_app));
 		BMenuItem* settings = new BMenuItem(
 			B_TRANSLATE("Settings" B_UTF8_ELLIPSIS),
 			new BMessage(kOpenControlPanel));
@@ -491,6 +498,11 @@ TDeskbarMenu::BuildForTest(TBarView* bar, BMessage* reply)
 		BMenuItem* item = menu->ItemAt(i);
 		reply->AddString("item", item->Label() != NULL ? item->Label() : "");
 		BMenu* submenu = item->Submenu();
+		if (_IsPreferencesFolder(item)) {
+			BNavMenu* legacy = dynamic_cast<BNavMenu*>(submenu);
+			reply->AddBool("legacyToDeskbar", legacy != NULL
+				&& legacy->Target() == BMessenger(be_app));
+		}
 		if (submenu == NULL
 			|| strcmp(item->Label(), B_TRANSLATE("Shutdown" B_UTF8_ELLIPSIS))
 				!= 0) {
