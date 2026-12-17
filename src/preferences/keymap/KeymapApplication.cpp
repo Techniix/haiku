@@ -11,6 +11,8 @@
 
 #include "KeymapApplication.h"
 
+#include <control_panel_redirect.h>
+
 
 //	#pragma mark - KeymapApplication
 
@@ -62,8 +64,14 @@ KeymapApplication::_ShowModifierKeysWindow()
 
 
 int
-main(int, char**)
+main(int argc, char** argv)
 {
+	// Control Panel audit piece 11: the layout, the shortcut key and key
+	// repeat are on the Control Panel's "Keyboard" page; "--legacy" (any
+	// argument) opens this window, which also edits single keys
+	if (BPrivate::redirect_to_control_panel(argc, argv, "keyboard"))
+		return 0;
+
 	new KeymapApplication;
 	be_app->Run();
 	delete be_app;

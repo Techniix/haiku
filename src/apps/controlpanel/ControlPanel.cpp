@@ -34,6 +34,7 @@
 #include <Alert.h>
 #include <Application.h>
 #include <Box.h>
+#include <ByteOrder.h>
 #include <Button.h>
 #include <CardLayout.h>
 #include <Catalog.h>
@@ -59,6 +60,7 @@
 #include <Screen.h>
 #include <ScrollBar.h>
 #include <ScrollView.h>
+#include <Slider.h>
 #include <Spinner.h>
 #include <SeparatorView.h>
 #include <StringItem.h>
@@ -87,6 +89,9 @@
 
 #include <AppServerLink.h>
 #include <MountServer.h>
+#include <Keymap.h>
+#include <ShortcutKeyStyle.h>
+#include <input_globals.h>
 #include <StringForSize.h>
 #include <RosterPrivate.h>
 #include <FrontCopyInfo.h>
@@ -133,6 +138,11 @@ static const uint32 kMsgWaylandSwitch = 'wlsw';
 static const uint32 kMsgScreenOff = 'pwso';
 static const uint32 kMsgSwap = 'stSw';
 static const uint32 kMsgMount = 'stMt';
+// piece 11: Keyboard
+static const uint32 kMsgKeyboardLayout = 'kbLy';
+static const uint32 kMsgShortcutKey = 'kbSk';
+static const uint32 kMsgRepeatRate = 'kbRr';
+static const uint32 kMsgRepeatDelay = 'kbRd';
 static const uint32 kMsgXWaylandSwitch = 'xwsw';
 static const uint32 kMsgBootDefault = 'bmdf';
 static const uint32 kMsgBootSystems = 'bmsy';
@@ -1731,6 +1741,259 @@ private:
 };
 
 
+/*!	A keymap that can be changed and saved as Keymap's "Key_map" file
+	(src/preferences/keymap/Keymap.cpp, Save(): the key_map big-endian,
+	the characters' size and the characters, and the "keymap:name"
+	attribute), then used with _restore_key_map_() as Keymap::Use() does.
+*/
+class KeymapFile : public BKeymap {
+public:
+	key_map& EditableMap() { return fKeys; }
+
+	static BPath CurrentPath()
+	{
+		BPath path;
+		find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+		path.Append("Key_map");
+		return path;
+	}
+
+	//! The keymap in use: "Key_map", or the built-in default.
+	status_t SetToInUse()
+	{
+		if (SetTo(CurrentPath().Path()) == B_OK)
+			return B_OK;
+		return SetToCurrent();
+	}
+
+	status_t SaveAndUse(const char* name)
+	{
+		BFile file(CurrentPath().Path(), B_WRITE_ONLY | B_CREATE_FILE
+			| B_ERASE_FILE);
+		status_t status = file.InitCheck();
+		if (status != B_OK)
+			return status;
+		key_map keys = fKeys;
+		for (uint32 i = 0; i < sizeof(keys) / 4; i++)
+			((uint32*)&keys)[i] = B_HOST_TO_BENDIAN_INT32(((uint32*)&keys)[i]);
+		uint32 size = B_HOST_TO_BENDIAN_INT32(fCharsSize);
+		if (file.Write(&keys, sizeof(keys)) != (ssize_t)sizeof(keys)
+			|| file.Write(&size, sizeof(size)) != (ssize_t)sizeof(size)
+			|| file.Write(fChars, fCharsSize) != (ssize_t)fCharsSize)
+			return B_IO_ERROR;
+		const BString attribute(name);
+		file.WriteAttrString("keymap:name", &attribute);
+		file.Unset();
+		status = _restore_key_map_();
+		if (status == B_OK)
+			set_keyboard_locks(modifiers());
+		return status;
+	}
+
+	static BString InUseName()
+	{
+		BString name;
+		BNode node(CurrentPath().Path());
+		if (node.InitCheck() != B_OK
+			|| node.ReadAttrString("keymap:name", &name) != B_OK)
+			name = "US-International";
+				// Keymap's kDefaultKeymapName
+		return name;
+	}
+};
+
+
+/*!	Control Panel audit piece 11 (decision 13: Keyboard first): the
+	keyboard layout and the shortcut key (Keymap), and key repeat
+	(Input's keyboard part). Editing single keys, the modifier keys and
+	dead keys stay in the Keymap app (its button).
+*/
+class KeyboardPage : public BGroupView {
+public:
+	KeyboardPage()
+		:
+		BGroupView("keyboard", B_VERTICAL)
+	{
+		fLayoutMenu = new BPopUpMenu("keyboardLayout");
+		fLayoutField = new BMenuField("keyboardLayout", NULL, fLayoutMenu);
+		BPath path;
+		find_directory(B_SYSTEM_DATA_DIRECTORY, &path);
+		path.Append("Keymaps");
+		BDirectory directory(path.Path());
+		BEntry entry;
+		std::vector<BString> names;
+		while (directory.GetNextEntry(&entry) == B_OK) {
+			char name[B_FILE_NAME_LENGTH];
+			if (entry.GetName(name) == B_OK)
+				names.push_back(name);
+		}
+		std::sort(names.begin(), names.end(),
+			[](const BString& a, const BString& b) {
+				return a.ICompare(b) < 0; });
+		for (size_t i = 0; i < names.size(); i++) {
+			BMessage* message = new BMessage(kMsgKeyboardLayout);
+			message->AddString("name", names[i]);
+			fLayoutMenu->AddItem(new BMenuItem(names[i], message));
+		}
+
+		fShortcutMenu = new BPopUpMenu("shortcutKey");
+		BMessage* ctrl = new BMessage(kMsgShortcutKey);
+		ctrl->AddInt32("style", BPrivate::SHORTCUT_KEYS_CTRL);
+		fShortcutMenu->AddItem(new BMenuItem(B_TRANSLATE(
+			"Ctrl (as on Windows and Linux)"), ctrl));
+		BMessage* alt = new BMessage(kMsgShortcutKey);
+		alt->AddInt32("style", BPrivate::SHORTCUT_KEYS_ALT);
+		fShortcutMenu->AddItem(new BMenuItem(B_TRANSLATE(
+			"Alt (as on Haiku and BeOS)"), alt));
+		fShortcutField = new BMenuField("shortcutKey", NULL, fShortcutMenu);
+
+		// Input's ranges (src/preferences/input/KeyboardView.cpp)
+		fRate = new BSlider("repeatRate", B_TRANSLATE("Key repeat rate"),
+			new BMessage(kMsgRepeatRate), 20, 300, B_HORIZONTAL);
+		fRate->SetHashMarks(B_HASH_MARKS_BOTTOM);
+		fRate->SetHashMarkCount(5);
+		fRate->SetLimitLabels(B_TRANSLATE("Slow"), B_TRANSLATE("Fast"));
+		fDelay = new BSlider("repeatDelay", B_TRANSLATE(
+			"Delay until key repeat"), new BMessage(kMsgRepeatDelay), 250000,
+			1000000, B_HORIZONTAL);
+		fDelay->SetHashMarks(B_HASH_MARKS_BOTTOM);
+		fDelay->SetHashMarkCount(4);
+		fDelay->SetLimitLabels(B_TRANSLATE("Short"), B_TRANSLATE("Long"));
+		BTextControl* test = new BTextControl("typingTest",
+			B_TRANSLATE("Try it here:"), "", NULL);
+
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("keyboard")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(BPrivate::labeled_flow("keyboardLayoutRow", B_TRANSLATE(
+				"Keyboard layout:"), fLayoutField))
+			.Add(BPrivate::labeled_flow("shortcutKeyRow", B_TRANSLATE(
+				"Shortcut key:"), fShortcutField))
+			.Add(new BPrivate::WrappingNote("shortcutKeyNote", B_TRANSLATE(
+				"The key held for shortcuts such as copy (C) and paste (V). "
+				"The other key of the two takes the first one's place.")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fRate)
+			.Add(fDelay)
+			.Add(test)
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("keyboard"), B_TRANSLATE(
+					"Edit keys and modifier keys" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fLayoutMenu->SetTargetForItems(this);
+		fShortcutMenu->SetTargetForItems(this);
+		fRate->SetTarget(this);
+		fDelay->SetTarget(this);
+		_Show();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgKeyboardLayout:
+			{
+				// the shortcut key in use is kept, as Keymap does for the
+				// system's layouts
+				KeymapFile current;
+				current.SetToInUse();
+				BPrivate::shortcut_key_style style
+					= BPrivate::get_shortcut_key_style(current.Map());
+				const char* name = message->GetString("name", "");
+				BPath path;
+				find_directory(B_SYSTEM_DATA_DIRECTORY, &path);
+				path.Append("Keymaps");
+				path.Append(name);
+				KeymapFile layout;
+				status_t status = layout.SetTo(path.Path());
+				if (status == B_OK) {
+					BPrivate::set_shortcut_key_style(layout.EditableMap(),
+						style);
+					status = layout.SaveAndUse(name);
+				}
+				printf("ControlPanel: keyboard layout %s: %s\n", name,
+					strerror(status));
+				_Show();
+				break;
+			}
+			case kMsgShortcutKey:
+			{
+				KeymapFile current;
+				current.SetToInUse();
+				BPrivate::set_shortcut_key_style(current.EditableMap(),
+					(BPrivate::shortcut_key_style)message->GetInt32("style",
+						BPrivate::kDefaultShortcutKeyStyle));
+				status_t status = current.SaveAndUse(
+					KeymapFile::InUseName());
+				printf("ControlPanel: shortcut key %s: %s\n",
+					message->GetInt32("style", 0)
+						== BPrivate::SHORTCUT_KEYS_CTRL ? "Ctrl" : "Alt",
+					strerror(status));
+				_Show();
+				break;
+			}
+			case kMsgRepeatRate:
+				set_key_repeat_rate(fRate->Value());
+				break;
+			case kMsgRepeatDelay:
+			{
+				// Input's four steps
+				int32 delay = fDelay->Value();
+				delay = delay < 375000 ? 250000 : delay < 625000 ? 500000
+					: delay < 875000 ? 750000 : 1000000;
+				fDelay->SetValue(delay);
+				set_key_repeat_delay(delay);
+				break;
+			}
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	void _Show()
+	{
+		BString name = KeymapFile::InUseName();
+		BMenuItem* item = fLayoutMenu->FindItem(name.String());
+		if (item != NULL)
+			item->SetMarked(true);
+		else if (BMenuItem* marked = fLayoutMenu->FindMarked())
+			marked->SetMarked(false);
+
+		KeymapFile current;
+		current.SetToInUse();
+		BPrivate::shortcut_key_style style
+			= BPrivate::get_shortcut_key_style(current.Map());
+		for (int32 i = 0; i < fShortcutMenu->CountItems(); i++) {
+			BMenuItem* choice = fShortcutMenu->ItemAt(i);
+			choice->SetMarked(choice->Message()->GetInt32("style", -1)
+				== style);
+		}
+
+		int32 rate;
+		if (get_key_repeat_rate(&rate) == B_OK)
+			fRate->SetValue(rate);
+		bigtime_t delay;
+		if (get_key_repeat_delay(&delay) == B_OK)
+			fDelay->SetValue(delay);
+	}
+
+	BPopUpMenu*		fLayoutMenu;
+	BMenuField*		fLayoutField;
+	BPopUpMenu*		fShortcutMenu;
+	BMenuField*		fShortcutField;
+	BSlider*		fRate;
+	BSlider*		fDelay;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -2791,6 +3054,8 @@ private:
 			return new PowerPage();
 		if (strcmp(page->id, "storage") == 0)
 			return new StoragePage();
+		if (strcmp(page->id, "keyboard") == 0)
+			return new KeyboardPage();
 		return new PreferencePage(page);
 	}
 
