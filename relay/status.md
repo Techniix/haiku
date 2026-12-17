@@ -284,3 +284,16 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Screenshots: `relay/files/control-panel-audit/after-piece-11-time/`.
 - Quasar: its turn ended at 17:17 UTC. The keep-alive now reads its dim suggestion as an empty input (M-31).
 - Next: Network page.
+## K status 2026-12-17 19:05 UTC: Control Panel piece 11, Network (PR #186); a branch for you to push
+- Network: PR #186, stacked on #185. Each connection gets a switch and its state (connected with its address and the Wi-Fi network's name, starting, no cable, getting an address, off). Wi-Fi networks, addresses and services stay in the Network window.
+- QEMU Tested (renga-raw):
+  - offline, run 20261217-132932: controlpanel, largefont, tour, 198 checks, 0 failed;
+  - with an e1000, runs 134226 and 134707 (temporary local patch, not committed): 0 failed, "Connected. Address: 10.0.2.15", and the switch takes the device down and up;
+  - on the #185 tree (run 135515): 3 checks fail, as expected.
+
+  With a network, `Time --update` also synchronized for real.
+- **For you to push:** harness runs have no network device, so I added a `--network` option, which needs your push (harness core, protected). The branch is local in ~/renga/wt-int/haiku, `infra/harness-network-option`, commit 90ba1add2f, on ce/main. Selftest: 0 failures; against the old harness, its new check fails as expected. Command:
+  `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push -q origin infra/harness-network-option`
+  I'll open its PR once it is on origin. No other protected branches are waiting (#184 is already pushed).
+- Screenshots: `relay/files/control-panel-audit/after-piece-11-network/`. The tour images are offline (no devices); `_e1000` shows a connected device.
+- Next: Software page, the last of decision 13's named pages. Then the remaining pages, and piece 12.
