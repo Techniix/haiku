@@ -51,6 +51,7 @@
 #include <MenuField.h>
 #include <MenuItem.h>
 #include <MessageRunner.h>
+#include <NodeMonitor.h>
 #include <OutlineListView.h>
 #include <Path.h>
 #include <PopUpMenu.h>
@@ -122,6 +123,8 @@ static const uint32 kMsgKeepRengaRestorePointsWrite = 'rpkw';
 static const uint32 kMsgBootMenuOption = 'bmop';
 // piece 9
 static const uint32 kMsgWaylandSwitch = 'wlsw';
+// piece 10
+static const uint32 kMsgScreenOff = 'pwso';
 static const uint32 kMsgXWaylandSwitch = 'xwsw';
 static const uint32 kMsgBootDefault = 'bmdf';
 static const uint32 kMsgBootSystems = 'bmsy';
@@ -1125,6 +1128,230 @@ public:
 private:
 	BCheckBox*	fWayland;
 	BCheckBox*	fXWayland;
+};
+
+
+/*!	Audit piece 10: Power and screen off. The screen-off time is kept
+	where ScreenSaver and screen_blanker read it (ScreenSaver_settings,
+	src/kits/screensaver/ScreenSaverSettings.cpp): the DPMS flags and
+	"timeoff"/"timesuspend"/"timestandby", in seconds after the screen
+	saver starts ("timefade"). The file is read and written as a whole and
+	in place (the input_server filter watches its node; it also holds the
+	lock password and the modules' states), as ScreenSaver does.
+	screen_blanker turns the screen off, so this needs the screen saver on.
+*/
+class PowerPage : public BGroupView {
+public:
+	PowerPage()
+		:
+		BGroupView("power", B_VERTICAL)
+	{
+		fMenu = new BPopUpMenu("screenOff");
+		static const int32 kMinutes[] = { 0, 1, 2, 5, 10, 15, 20, 30, 60,
+			120 };
+		for (size_t i = 0; i < B_COUNT_OF(kMinutes); i++) {
+			BMessage* message = new BMessage(kMsgScreenOff);
+			message->AddInt32("minutes", kMinutes[i]);
+			BString label;
+			if (kMinutes[i] == 0)
+				label = B_TRANSLATE("Never");
+			else if (kMinutes[i] == 1)
+				label = B_TRANSLATE("After 1 minute");
+			else {
+				label.SetToFormat(B_TRANSLATE("After %d minutes"),
+					(int)kMinutes[i]);
+			}
+			fMenu->AddItem(new BMenuItem(label, message));
+		}
+		fField = new BMenuField("screenOff", NULL, fMenu);
+		fNote = new BPrivate::WrappingNote("screenOffNote", "");
+		BMessage* saver = new BMessage(kMsgShowPage);
+		saver->AddString("id", "screensaver");
+		fSaverButton = new BButton("goToScreenSaver", B_TRANSLATE(
+			"Screen saver"), saver);
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("power")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(BPrivate::labeled_flow("screenOffRow", B_TRANSLATE(
+				"Turn the screen off:"), fField))
+			.Add(fNote)
+			.AddGroup(B_HORIZONTAL)
+				.Add(fSaverButton)
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fMenu->SetTargetForItems(this);
+		_Watch();
+		_Show();
+	}
+
+	virtual void DetachedFromWindow()
+	{
+		stop_watching(this);
+		BGroupView::DetachedFromWindow();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		if (message->what == B_NODE_MONITOR) {
+			// ScreenSaver (or anyone) changed the file, or created it
+			_Watch();
+			_Show();
+			return;
+		}
+		if (message->what != kMsgScreenOff) {
+			BGroupView::MessageReceived(message);
+			return;
+		}
+		int32 minutes = message->GetInt32("minutes", 0);
+		BMessage settings;
+		_Load(settings);
+		int32 flags = settings.GetInt32("timeflags", kDefaultFlags);
+		int32 fade = settings.GetInt32("timefade", kDefaultFade);
+		if (minutes == 0)
+			flags &= ~kDpmsMask;
+		else {
+			flags |= _Capabilities();
+			// as ScreenSaver's sliders: the saver starts no later than
+			// the screen turns off
+			int32 off = minutes * 60;
+			if (fade > off)
+				fade = off;
+			_Set(settings, "timefade", fade);
+			_Set(settings, "timeoff", off - fade);
+			_Set(settings, "timesuspend", off - fade);
+			_Set(settings, "timestandby", off - fade);
+		}
+		_Set(settings, "timeflags", flags);
+		_Save(settings);
+		printf("ControlPanel: screen off %s\n", minutes == 0 ? "never"
+			: BString().SetToFormat("after %d min", (int)minutes).String());
+		_Show();
+	}
+
+private:
+	// ScreenSaverSettings.h: ENABLE_SAVER 0x01, the DPMS flags 0x02-0x08;
+	// the defaults of ScreenSaverSettings::Defaults()
+	static const int32 kSaverFlag = 0x01;
+	static const int32 kDpmsMask = 0x02 | 0x04 | 0x08;
+	static const int32 kDefaultFlags = 0x01 | 0x02 | 0x04 | 0x08;
+	static const int32 kDefaultFade = 900;
+	static const int32 kDefaultOff = 300;
+
+	static int32 _Capabilities()
+	{
+		uint32 capabilities = BScreen().DPMSCapabilites();
+		int32 flags = 0;
+		if ((capabilities & B_DPMS_STAND_BY) != 0)
+			flags |= 0x02;
+		if ((capabilities & B_DPMS_SUSPEND) != 0)
+			flags |= 0x04;
+		if ((capabilities & B_DPMS_OFF) != 0)
+			flags |= 0x08;
+		return flags;
+	}
+
+	static BPath _Path()
+	{
+		BPath path;
+		find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+		path.Append("ScreenSaver_settings");
+		return path;
+	}
+
+	static void _Load(BMessage& settings)
+	{
+		BFile file(_Path().Path(), B_READ_ONLY);
+		if (file.InitCheck() != B_OK || settings.Unflatten(&file) != B_OK)
+			settings.MakeEmpty();
+	}
+
+	static void _Save(const BMessage& settings)
+	{
+		BFile file(_Path().Path(), B_READ_WRITE | B_CREATE_FILE
+			| B_ERASE_FILE);
+		if (file.InitCheck() != B_OK || settings.Flatten(&file) != B_OK)
+			fprintf(stderr, "ControlPanel: the screen saver settings could "
+				"not be saved\n");
+	}
+
+	//! The settings directory (the file appearing) and the file itself.
+	void _Watch()
+	{
+		stop_watching(this);
+		BPath directory;
+		find_directory(B_USER_SETTINGS_DIRECTORY, &directory);
+		node_ref ref;
+		BNode node(directory.Path());
+		if (node.GetNodeRef(&ref) == B_OK)
+			watch_node(&ref, B_WATCH_DIRECTORY, this);
+		BNode file(_Path().Path());
+		if (file.GetNodeRef(&ref) == B_OK)
+			watch_node(&ref, B_WATCH_STAT, this);
+	}
+
+	static void _Set(BMessage& settings, const char* name, int32 value)
+	{
+		if (settings.ReplaceInt32(name, value) != B_OK)
+			settings.AddInt32(name, value);
+	}
+
+	void _Show()
+	{
+		BMessage settings;
+		_Load(settings);
+		int32 flags = settings.GetInt32("timeflags", kDefaultFlags);
+		int32 minutes = 0;
+		if ((flags & kDpmsMask) != 0) {
+			minutes = (settings.GetInt32("timefade", kDefaultFade)
+				+ settings.GetInt32("timeoff", kDefaultOff) + 59) / 60;
+		}
+		// the matching choice; a time set elsewhere (ScreenSaver's slider)
+		// is added to the menu as it is
+		BMenuItem* best = NULL;
+		for (int32 i = 0; i < fMenu->CountItems(); i++) {
+			BMenuItem* item = fMenu->ItemAt(i);
+			if (item->Message()->GetInt32("minutes", -1) == minutes)
+				best = item;
+		}
+		if (best == NULL) {
+			BMessage* message = new BMessage(kMsgScreenOff);
+			message->AddInt32("minutes", minutes);
+			BString label;
+			label.SetToFormat(B_TRANSLATE("After %d minutes"), (int)minutes);
+			best = new BMenuItem(label, message);
+			best->SetTarget(this);
+			fMenu->AddItem(best);
+		}
+		best->SetMarked(true);
+
+		bool saver = (flags & kSaverFlag) != 0;
+		bool capable = _Capabilities() != 0;
+		fField->SetEnabled(saver && capable);
+		BString note;
+		if (!capable) {
+			note = B_TRANSLATE("This display cannot be turned off by Renga "
+				"(its driver has no power saving modes).");
+		} else if (!saver) {
+			note = B_TRANSLATE("The screen is turned off by the screen "
+				"saver, which is off. Turn it on to choose a time.");
+		} else {
+			note = B_TRANSLATE("The screen saver starts first, at the time "
+				"set on its page, or at this time if that is later.");
+		}
+		fNote->SetText(note);
+	}
+
+	BPopUpMenu*		fMenu;
+	BMenuField*		fField;
+	BPrivate::WrappingNote* fNote;
+	BButton*		fSaverButton;
 };
 
 
@@ -2184,6 +2411,8 @@ private:
 			return new DriversPage();
 		if (strcmp(page->id, "boot") == 0)
 			return new BootPage();
+		if (strcmp(page->id, "power") == 0)
+			return new PowerPage();
 		return new PreferencePage(page);
 	}
 
