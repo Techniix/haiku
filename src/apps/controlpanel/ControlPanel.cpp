@@ -93,6 +93,7 @@
 
 #include "AudioSettingsView.h"
 #include "DisplaysView.h"
+#include "WaylandSwitch.h"
 #include "LinuxKPIManage.h"
 #include "RenguinView.h"
 #include "WindowsPage.h"
@@ -119,6 +120,9 @@ static const uint32 kMsgKeepRengaRestorePoints = 'rpkn';
 static const uint32 kMsgKeepRengaRestorePointsWrite = 'rpkw';
 // piece 8: the boot menu and "Restart into", from BootMenu
 static const uint32 kMsgBootMenuOption = 'bmop';
+// piece 9
+static const uint32 kMsgWaylandSwitch = 'wlsw';
+static const uint32 kMsgXWaylandSwitch = 'xwsw';
 static const uint32 kMsgBootDefault = 'bmdf';
 static const uint32 kMsgBootSystems = 'bmsy';
 static const uint32 kMsgRestartChoice = 'bmrc';
@@ -1072,6 +1076,55 @@ private:
 	BButton*	fRemove;
 	BSpinner*	fKeepRenga;
 	BMessageRunner* fKeepRengaRunner;
+};
+
+
+/*!	Audit piece 9: the Wayland and X11 switches, moved here from Displays
+	(they are about Linux programs, not displays); WaylandSwitch.cpp keeps
+	them as Screen has them.
+*/
+class WaylandSwitches : public BGroupView {
+public:
+	WaylandSwitches()
+		:
+		BGroupView("waylandSwitches", B_VERTICAL, B_USE_SMALL_SPACING)
+	{
+		fWayland = new BPrivate::WrappingCheckBox("wayland", B_TRANSLATE(
+			"Show Wayland programs"), new BMessage(kMsgWaylandSwitch));
+		fXWayland = new BPrivate::WrappingCheckBox("xwayland", B_TRANSLATE(
+			"Run X11 programs (from the next login)"),
+			new BMessage(kMsgXWaylandSwitch));
+		BLayoutBuilder::Group<>(this)
+			.Add(fWayland)
+			.Add(fXWayland);
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fWayland->SetTarget(this);
+		fXWayland->SetTarget(this);
+		fWayland->SetValue(wayland_compositor_enabled());
+		fXWayland->SetValue(xwayland_enabled());
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgWaylandSwitch:
+				set_wayland_compositor_enabled(fWayland->Value() != 0);
+				break;
+			case kMsgXWaylandSwitch:
+				xwayland_check_box_changed(fXWayland);
+				break;
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	BCheckBox*	fWayland;
+	BCheckBox*	fXWayland;
 };
 
 
@@ -2092,8 +2145,13 @@ private:
 			BLayoutBuilder::Group<>(group)
 				.SetInsets(B_USE_WINDOW_SPACING)
 				.Add(page_heading(page))
-				.Add(without_side_insets(new DisplaysView()))
-				.Add(new FrontCopySwitch());
+				.Add(without_side_insets(new DisplaysView(kMsgShowPage)))
+				.Add(new FrontCopySwitch())
+				.AddGroup(B_HORIZONTAL)
+					.Add(legacy_button(page, B_TRANSLATE(
+						"Open the legacy Screen app" B_UTF8_ELLIPSIS)))
+					.AddGlue()
+				.End();
 			return group;
 		}
 		if (strcmp(page->id, "audio") == 0) {
@@ -2114,6 +2172,7 @@ private:
 			BLayoutBuilder::Group<>(group)
 				.SetInsets(B_USE_WINDOW_SPACING)
 				.Add(page_heading(page))
+				.Add(new WaylandSwitches())
 				.Add(new RenguinView());
 			return group;
 		}

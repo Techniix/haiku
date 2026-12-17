@@ -736,8 +736,19 @@ WorkspacesView::MessageReceived(BMessage* message)
 		}
 
 		case kMsgChangeCount:
-			be_roster->Launch(kScreenPrefletSignature);
+		{
+			// Control Panel audit piece 9: the count is on the Control
+			// Panel's "Windows and workspaces" page; Screen without it
+			entry_ref ref;
+			const char* arguments[] = { "--page", "workspaces", NULL };
+			status_t status = get_ref_for_path(
+				"/boot/system/apps/ControlPanel", &ref);
+			if (status == B_OK)
+				status = be_roster->Launch(&ref, 2, arguments);
+			if (status != B_OK && status != B_ALREADY_RUNNING)
+				be_roster->Launch(kScreenPrefletSignature);
 			break;
+		}
 
 		case kMsgToggleLiveInDeskbar:
 		{

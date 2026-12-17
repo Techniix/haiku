@@ -7,6 +7,7 @@ SubDir HAIKU_TOP src apps controlpanel ;
 UsePrivateHeaders app interface media preferences shared system linuxkpi ;
 UsePrivateSystemHeaders ;
 UsePrivateHeaders [ FDirName graphics common ] ;
+UsePrivateHeaders [ FDirName graphics radeon ] ;
 
 local screenDir = [ FDirName $(HAIKU_TOP) src preferences screen ] ;
 local audioDir = [ FDirName $(HAIKU_TOP) src preferences audio ] ;
@@ -28,6 +29,7 @@ Application ControlPanel :
 	DisplaysView.cpp
 	AlertWindow.cpp
 	WaylandSwitch.cpp
+	multimon.cpp
 	AudioDevices.cpp
 	AudioSettingsView.cpp
 	AudioMixingPages.cpp

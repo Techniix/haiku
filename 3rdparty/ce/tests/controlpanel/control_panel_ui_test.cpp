@@ -53,6 +53,12 @@
 	                                 empty pages have theirs; Key repeat is
 	                                 on Keyboard (Control Panel audit
 	                                 piece 6)
+	  control_panel.displays_*       Screen started plainly opens Displays;
+	                                 video decoding writes the setting;
+	                                 brightness follows the driver; links
+	                                 to the moved settings (audit piece 9)
+	  control_panel.workspace_grid   columns and rows on "Windows and
+	                                 workspaces"
 	  control_panel.boot_*           BootMenu started plainly opens the
 	                                 "Startup and recovery" page, which has
 	                                 every Boot menu setting; "--legacy"
@@ -96,6 +102,13 @@
 #include <vector>
 
 #include <streamer_mode.h>
+
+
+// libbe (headers/private/interface/InterfacePrivate.h)
+namespace BPrivate {
+void get_workspaces_layout(uint32* _columns, uint32* _rows);
+void set_workspaces_layout(uint32 columns, uint32 rows);
+}
 
 
 #define SUITE "control_panel"
@@ -1126,6 +1139,179 @@ boot_checks()
 }
 
 
+// #pragma mark - Displays (audit piece 9)
+
+
+static const char* kScreenPath = "/boot/system/preferences/Screen";
+static const char* kScreenSignature = "application/x-vnd.Haiku-Screen";
+
+
+//! Whether \a view is hidden, through scripting (-1: no answer).
+static int
+view_hidden(BMessenger& app, const char* view)
+{
+	BMessage request(B_GET_PROPERTY);
+	request.AddSpecifier("Hidden");
+	request.AddSpecifier("View", view);
+	request.AddSpecifier("Window", (int32)0);
+	BMessage reply;
+	bool hidden;
+	if (app.SendMessage(&request, &reply, 2000000, 2000000) != B_OK
+		|| reply.FindBool("result", &hidden) != B_OK) {
+		return -1;
+	}
+	return hidden ? 1 : 0;
+}
+
+
+static BString
+read_text_file(const char* path, bool* _exists = NULL)
+{
+	BString text;
+	BFile file(path, B_READ_ONLY);
+	off_t size = 0;
+	bool exists = file.InitCheck() == B_OK && file.GetSize(&size) == B_OK;
+	if (exists && size > 0 && size < 65536) {
+		char* buffer = text.LockBuffer(size + 1);
+		ssize_t bytes = file.Read(buffer, size);
+		text.UnlockBuffer(bytes > 0 ? bytes : 0);
+	}
+	if (_exists != NULL)
+		*_exists = exists;
+	return text;
+}
+
+
+/*!	Control Panel audit piece 9: the Displays page completed (video
+	decoding, brightness; workspaces and the Wayland switches on their own
+	pages), and Screen redirected to it.
+*/
+static void
+displays_checks()
+{
+	quit_program(kScreenSignature);
+	quit_program(kSignature);
+
+	BPath videoPath;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &videoPath);
+	videoPath.Append("system/video_acceleration");
+	bool videoExisted;
+	BString videoBefore = read_text_file(videoPath.Path(), &videoExisted);
+	uint32 columnsBefore;
+	uint32 rowsBefore;
+	BPrivate::get_workspaces_layout(&columnsBefore, &rowsBefore);
+
+	// a plain start of Screen: the Displays page
+	launch_path(kScreenPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool screenRuns = be_roster->IsRunning(kScreenSignature);
+	report("displays_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "displays"
+			&& !screenRuns,
+		"Control Panel %s, page \"%s\", Screen %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		screenRuns ? "running" : "not running");
+
+	// hardware video decoding writes system/video_acceleration
+	BMessage off = test_button(messenger, "videoDecoding", false, -1,
+		"Off (software only)");
+	snooze(500000);
+	BString writtenOff = read_text_file(videoPath.Path());
+	BMessage automatic = test_button(messenger, "videoDecoding", false, -1,
+		"Automatic");
+	snooze(500000);
+	BString writtenAuto = read_text_file(videoPath.Path());
+	report("displays_video_decoding", off.GetBool("found", false)
+			&& writtenOff.FindFirst("backend off") >= 0
+			&& writtenAuto.FindFirst("backend auto") >= 0
+			&& BString(automatic.GetString("label", "")) == "Automatic",
+		"menu found %d (%s, %s...), \"Off\" wrote %s, \"Automatic\" wrote "
+		"%s, marked \"%s\"", off.GetBool("found", false),
+		off.GetString("item", 0, ""), off.GetString("item", 1, ""),
+		writtenOff.FindFirst("backend off") >= 0 ? "backend off" : "no line",
+		writtenAuto.FindFirst("backend auto") >= 0 ? "backend auto"
+			: "no line", automatic.GetString("label", ""));
+
+	// brightness: shown exactly when the driver has it
+	float brightness;
+	bool hasBrightness = BScreen().GetBrightness(&brightness) == B_OK;
+	int hidden = view_hidden(messenger, "brightness");
+	report("displays_brightness", hidden == (hasBrightness ? 0 : 1),
+		"driver brightness %s, slider %s", hasBrightness ? "yes" : "no",
+		hidden < 0 ? "not found" : hidden ? "hidden" : "shown");
+	printf("CE-HOST screenshot control_panel_displays_completed\n");
+	fflush(stdout);
+	snooze(1500000);
+
+	// the links to the pages that have workspaces and the Wayland switches
+	BMessage toWorkspaces = test_button(messenger, "goToWorkspaces", true);
+	snooze(500000);
+	BString afterWorkspaces = window_state(messenger).GetString("page", "");
+	show_page(messenger, "displays");
+	BMessage toLinux = test_button(messenger, "goToLinux", true);
+	snooze(500000);
+	BString afterLinux = window_state(messenger).GetString("page", "");
+	report("displays_moved_links", toWorkspaces.GetBool("found", false)
+			&& afterWorkspaces == "workspaces" && toLinux.GetBool("found", false)
+			&& afterLinux == "renguin" && has_view(messenger, "xwayland"),
+		"workspaces link %d -> \"%s\", Linux link %d -> \"%s\", X11 switch "
+		"%s", toWorkspaces.GetBool("found", false), afterWorkspaces.String(),
+		toLinux.GetBool("found", false), afterLinux.String(),
+		has_view(messenger, "xwayland") ? "there" : "missing");
+
+	// the workspace grid on "Windows and workspaces"
+	show_page(messenger, "workspaces");
+	uint32 wantColumns = columnsBefore == 2 ? 3 : 2;
+	BMessage columns = test_button(messenger, "workspaceColumns", true,
+		wantColumns);
+	snooze(1000000);
+	uint32 columnsNow;
+	uint32 rowsNow;
+	BPrivate::get_workspaces_layout(&columnsNow, &rowsNow);
+	report("workspace_grid", columns.GetBool("found", false)
+			&& columnsNow == wantColumns
+			&& has_view(messenger, "workspaceRows"),
+		"columns spinner found %d, set %" B_PRIu32 ": the layout is %" B_PRIu32
+		"x%" B_PRIu32 ", rows spinner %s", columns.GetBool("found", false),
+		wantColumns, columnsNow, rowsNow,
+		has_view(messenger, "workspaceRows") ? "there" : "missing");
+	BPrivate::set_workspaces_layout(columnsBefore, rowsBefore);
+
+	// the legacy app, from the page and with "--legacy"
+	show_page(messenger, "displays");
+	BMessage legacy = test_button(messenger, "openLegacy_displays", true);
+	bool started = wait_running(kScreenSignature);
+	report("displays_legacy_button", legacy.GetBool("found", false)
+			&& started, "\"%s\" found %d, Screen running %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false),
+		started);
+	quit_program(kScreenSignature);
+	quit_program(kSignature);
+
+	launch_path(kScreenPath, "--legacy");
+	started = wait_running(kScreenSignature);
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("displays_legacy_flag", started && !panel,
+		"Screen running %d, Control Panel running %d", started, panel);
+	quit_program(kScreenSignature);
+
+	// put back what was there
+	if (videoExisted) {
+		BFile file(videoPath.Path(), B_WRITE_ONLY | B_CREATE_FILE
+			| B_ERASE_FILE);
+		file.Write(videoBefore.String(), videoBefore.Length());
+	} else
+		unlink(videoPath.Path());
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("Renga/ControlPanel");
+	unlink(path.Path());
+}
+
+
 int
 main()
 {
@@ -1292,6 +1478,10 @@ main()
 
 	// batch 7 (F-25): Windows and workspaces
 	search_check("search_snap", "snap", "workspaces", "Snap layouts");
+	// audit piece 9: the new setting and a moved one
+	search_check("search_video_decoding", "video decoding", "displays",
+		"Hardware video decoding");
+	search_check("search_x11", "x11", "renguin", "Run X11 programs");
 
 	// batch 21, Control Panel audit decision 4 (review 2's newcomer
 	// queries): filler words are left out, words match at word starts,
@@ -1377,6 +1567,7 @@ main()
 	frame_checks();
 	legacy_checks();
 	boot_checks();
+	displays_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);

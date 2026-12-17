@@ -1833,9 +1833,12 @@ switch_test(const std::string& socketPath)
 		connected ? "works" : "fails");
 
 	// The switch in its window, for the screenshot.
+	// Control Panel audit piece 9: "--legacy", as a plain start opens the
+	// Control Panel's Displays page, which no longer has the switch
 	entry_ref ref;
+	const char* legacy[] = { "--legacy", NULL };
 	if (get_ref_for_path(kScreen, &ref) == B_OK
-		&& be_roster->Launch(&ref) == B_OK) {
+		&& be_roster->Launch(&ref, 1, legacy) == B_OK) {
 		snooze(3000000);
 		printf("CE-HOST screenshot wayland_switch\n");
 		fflush(stdout);
