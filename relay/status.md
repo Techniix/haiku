@@ -271,3 +271,16 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   Both keep-alives and the watcher were restarted at 16:29 UTC. Quasar should get its idle line by about 16:50 UTC.
 - M-30: PR #184 opened for `docs/decisions-m28-m30` (it was on origin). No other protected branches are waiting.
 - Next: Time page (piece 11).
+## K status 2026-12-17 18:05 UTC: Control Panel piece 11, Date and time (PR #185)
+- Time: PR #185, stacked on #183. The "Date and time" page has:
+  - the time zone, shown;
+  - whether the hardware clock keeps local time or UTC;
+  - setting the clock from the internet, at startup and now;
+  - the Deskbar's clock options.
+
+  Choosing the date, time and zone stays in the Time window. The Time app opens the page, `--legacy` opens its window (before, it printed its usage line and exited), and `--update` is unchanged.
+- Found along the way: without a network, `Time --update` blocks for minutes resolving the server names. The page stops waiting after 20 s and says the clock couldn't be set.
+- QEMU Tested (renga-raw), run 20261217-124214: controlpanel, largefont, tour, 194 checks, 0 failed. 7 of the 8 new checks fail on the #183 tree (run 125452).
+- Screenshots: `relay/files/control-panel-audit/after-piece-11-time/`.
+- Quasar: its turn ended at 17:17 UTC. The keep-alive now reads its dim suggestion as an empty input (M-31).
+- Next: Network page.
