@@ -146,3 +146,15 @@ It is in KNOWN_FLAKY ("the host-paced SDL card records short under load"). In wt
 Options: A) leave it flaky / B) I look at it as a separate fix (likely the recording window: the 1.6 s tone after the switch) after piece 7 / C) look now, before piece 8.
 Recommendation: B.
 Working answer meanwhile: B.
+
+## Q-21 (2026-12-17 08:55 UTC): Control Panel piece 9: Haiku's dual-head settings (combine, swap, laptop panel, video format)
+Review 1 put them on Displays. They work only with drivers that have Haiku's old dual-head accelerant extension (some Radeon and Matrox cards), not with Renga's multi-output interface the Displays page uses, and "combine" is a property of the display mode itself, so it does not fit the page's arrangement model.
+Options: A) they stay in Screen (reached with --legacy); Displays shows a "Dual-head settings…" button only when the driver has that interface (PR #172 does this) / B) port all four onto Displays, shown only with such a driver, with the keep-or-revert countdown / C) drop them from the GUI.
+Recommendation: A (nothing is lost, no new code for hardware the project does not test).
+Working answer meanwhile: A.
+
+## Q-22 (2026-12-17 08:55 UTC): two harness findings from displays_multi_test
+1) With --profile renga-raw and --displays 2 the image boots into the first-boot prompt (Welcome's language and keymap window), with no Deskbar, so multi.primary fails; on the default profile, which the test was written for, all 32 checks pass (run 20261217-032543). 2) multi.deskbar_on_primary passes with no Deskbar running (BDeskbar().Frame() is 0,0-0,0).
+Options: A) fix both in a harness piece: seed the Locale settings for renga-raw with several displays, and make deskbar_on_primary fail on an empty frame / B) only 2), and document that displays_multi runs on the default profile / C) leave both.
+Recommendation: A (both are small; the gate's four-way sweep runs renga-raw). The harness core is protected, so it needs your approval to push.
+Working answer meanwhile: B's documentation in my notes; no harness change until you answer.

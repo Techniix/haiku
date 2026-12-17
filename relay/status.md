@@ -178,3 +178,9 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Known polish item: the timeout's label stays dark while its spinner is disabled (the menu off); for piece 12's theme pass.
 - Screenshots at 100/150/200 % after piece 8, plus the page: `relay/files/control-panel-audit/after-piece-8/`.
 - Next: piece 9 (Displays completed, then Screen redirected).
+## K status 2026-12-17 08:55 UTC: Control Panel piece 9 (PR #172); Q-21, Q-22
+- Piece 9 (Displays completed, Screen redirected): PR #172, stacked on #171. Displays gets brightness and "Hardware video decoding" (writes system/video_acceleration, which had no writer); the workspace count and the Wayland/X11 switches move to "Windows and workspaces" (now with columns and rows) and "Linux programs", with links from Displays; Screen started plainly opens the page; Workspaces' "Change workspace count…" opens the Windows page.
+- Found and fixed: a regression from my piece 4 (#167 stack): Displays' primary, mirror and enabled controls were reported disabled to FeatureEnabled() (rows named like their controls); displays_multi.page_controls caught it, which piece 4's runs did not include (needs --displays 2).
+- QEMU Tested: renga-raw 20261217-032739, 247 checks, 0 failed; default profile with two displays 032543, 32 checks, 0 failed. The 8 new checks fail on the #171 tree (034201).
+- Screenshots after piece 9: `relay/files/control-panel-audit/after-piece-9/`.
+- Next: piece 10 (Storage and memory, File types and translators, E-mail accounts, Power pages).
