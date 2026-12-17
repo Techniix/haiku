@@ -44,6 +44,9 @@
 	                                 it was left at
 	  control_panel.frame_fitted     a saved frame too large for the screen
 	                                 is fitted to it
+	  control_panel.frame_grown_on_screen a window that grows after it
+	                                 is shown (a frame saved at 12 pt,
+	                                 opened at 24 pt) stays on the screen
 	  control_panel.actions_*        a page that opens other programs has
 	                                 one button per listed setting,
 	                                 labelled with the setting; the four
@@ -410,6 +413,39 @@ frame_checks()
 		"saved 4501x3401 at -500,-400; opened %.0fx%.0f at %.0f,%.0f on "
 		"%.0fx%.0f", fitted.Width() + 1, fitted.Height() + 1, fitted.left,
 		fitted.top, screen.Width() + 1, screen.Height() + 1);
+
+	// piece 6 (found by the tour, then largefont): a small frame saved at
+	// 12 pt, opened at 24 pt; the window grows after it is shown and must
+	// stay on the screen
+	font_family plainFamily, boldFamily;
+	font_style plainStyle, boldStyle;
+	be_plain_font->GetFamilyAndStyle(&plainFamily, &plainStyle);
+	be_bold_font->GetFamilyAndStyle(&boldFamily, &boldStyle);
+	float plainSize = be_plain_font->Size();
+	float boldSize = be_bold_font->Size();
+	BRect small(0, 0, 399, 299);
+	small.OffsetTo(floorf((screen.Width() - small.Width()) / 2), 100);
+	settings.MakeEmpty();
+	settings.AddRect("frame", small);
+	file.SetTo(path.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+	settings.Flatten(&file);
+	file.Unset();
+	_set_system_font_("plain", plainFamily, plainStyle, 24);
+	_set_system_font_("bold", boldFamily, boldStyle, 24);
+	snooze(1000000);
+	messenger = launch_control_panel(&team);
+	snooze(2000000);
+	BRect grown = window_frame(messenger);
+	quit_control_panel(messenger, team);
+	_set_system_font_("plain", plainFamily, plainStyle, plainSize);
+	_set_system_font_("bold", boldFamily, boldStyle, boldSize);
+	snooze(1000000);
+	report("frame_grown_on_screen", grown.IsValid()
+			&& screen.Contains(grown),
+		"saved 400x300 at %.0f,%.0f (12 pt); at 24 pt %.0fx%.0f at "
+		"%.0f,%.0f on %.0fx%.0f", small.left, small.top, grown.Width() + 1,
+		grown.Height() + 1, grown.left, grown.top, screen.Width() + 1,
+		screen.Height() + 1);
 	unlink(path.Path());
 }
 
@@ -684,10 +720,12 @@ actions_checks(const BString& pages)
 		}
 	}
 	report("actions_labels", !actions.empty() && badLabels.IsEmpty(), "%s",
-		badLabels.IsEmpty() ? "every label names its setting"
+		actions.empty() ? "no buttons"
+			: badLabels.IsEmpty() ? "every label names its setting"
 			: badLabels.String());
 	report("actions_programs", !actions.empty() && badPrograms.IsEmpty(),
-		"%s", badPrograms.IsEmpty() ? "every program is installed"
+		"%s", actions.empty() ? "no buttons"
+			: badPrograms.IsEmpty() ? "every program is installed"
 			: badPrograms.String());
 
 	// decision 3: Keyboard holds key repeat (kept by Input)
@@ -770,8 +808,8 @@ button_checks(BMessenger& messenger)
 		}
 	}
 	report("buttons_in_window", !actions.empty() && wrong.IsEmpty(),
-		"%zu buttons; %s", actions.size(),
-		wrong.IsEmpty() ? "each on its page" : wrong.String());
+		"%zu buttons; %s", actions.size(), actions.empty() ? "none listed"
+			: wrong.IsEmpty() ? "each on its page" : wrong.String());
 
 	const struct {
 		const char*	check;

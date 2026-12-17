@@ -1295,6 +1295,22 @@ public:
 		PostMessage(kMsgScrollSidebar);
 	}
 
+	/*!	The layout's minimum size can grow after the window is shown
+		(wrapping notes measure themselves in their first layout, and
+		B_AUTO_UPDATE_SIZE_LIMITS widens the window to it), so a window
+		placed from a small saved frame could grow past the screen's
+		edge. Move it back, as little as needed. Found when the tour left
+		a frame saved at 12 pt and the large-font test opened the window
+		at 24 pt.
+	*/
+	virtual void FrameResized(float width, float height)
+	{
+		BWindow::FrameResized(width, height);
+		if (!sFitScreen.IsValid())
+			MoveOnScreen(B_DO_NOT_RESIZE_TO_FIT
+				| B_MOVE_IF_PARTIALLY_OFFSCREEN);
+	}
+
 	virtual bool QuitRequested()
 	{
 		if (!sFitScreen.IsValid())
