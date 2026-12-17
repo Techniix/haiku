@@ -60,6 +60,9 @@
 	  control_panel.power_screen_off the screen-off time is written where
 	                                 screen_blanker reads it (or the menu
 	                                 is off without power saving modes)
+	  control_panel.appearance_*     text size, window borders, scroll bar
+	                                 arrows and LCD smoothing on
+	                                 "Appearance"; Appearance opens it
 	  control_panel.software_*       updates, HaikuDepot, protecting Renga's
 	                                 packages and the repositories on
 	                                 "Software and updates"; Repositories
@@ -121,6 +124,7 @@
 #include <NetworkInterface.h>
 #include <NetworkRoster.h>
 #include <Path.h>
+#include <ScrollBar.h>
 #include <StringList.h>
 #include <package/PackageRoster.h>
 #include <Roster.h>
@@ -733,7 +737,7 @@ actions_checks(const BString& pages)
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
 		"mouse", "notifications", "deskbar", "tracker", "time", "network",
-		"software" };
+		"software", "appearance" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -758,8 +762,8 @@ actions_checks(const BString& pages)
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
 	// (piece 11: keyboard, mouse, notifications, deskbar, tracker, time,
-	// network and software are built in)
-	report("actions_every_page", status == 0 && listPages == 14
+	// network and software are built in; Q-23: appearance)
+	report("actions_every_page", status == 0 && listPages == 13
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -2876,6 +2880,158 @@ software_checks()
 }
 
 
+// #pragma mark - appearance (Q-23)
+
+
+static const char* kAppearancePath = "/boot/system/preferences/Appearance";
+static const char* kAppearanceSig = "application/x-vnd.Haiku-Appearance";
+
+extern void _set_system_font_(const char* which, font_family family,
+	font_style style, float size);
+extern void set_subpixel_antialiasing(bool subpix);
+extern status_t get_subpixel_antialiasing(bool* subpix);
+
+
+//! app_server's saved system fonts
+static BMessage
+saved_fonts()
+{
+	BMessage fonts;
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("system/app_server/fonts");
+	BFile file(path.Path(), B_READ_ONLY);
+	fonts.Unflatten(&file);
+	return fonts;
+}
+
+
+/*!	Control Panel audit (Q-23, working answer A): the Appearance page has
+	the text size, window borders, scroll bar arrows and LCD smoothing;
+	Appearance opens it when started plainly.
+*/
+static void
+appearance_checks()
+{
+	quit_program(kAppearanceSig);
+	quit_program(kSignature);
+	BMessage fontsBefore = saved_fonts();
+	menu_info menuBefore;
+	get_menu_info(&menuBefore);
+	scroll_bar_info arrowsBefore;
+	get_scroll_bar_info(&arrowsBefore);
+	bool subpixelBefore = false;
+	get_subpixel_antialiasing(&subpixelBefore);
+
+	launch_path(kAppearancePath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool appearanceRunning = be_roster->IsRunning(kAppearanceSig);
+	report("appearance_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "appearance"
+			&& !appearanceRunning,
+		"Control Panel %s, page \"%s\", Appearance %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		appearanceRunning ? "running" : "not running");
+
+	// text size: 14 points for the plain, bold and fixed fonts
+	float plainBefore = fontsBefore.GetFloat("plain size", 0);
+	BMessage sizeBefore = test_button(messenger, "textSize");
+	BMessage size = test_button(messenger, "textSize", false, -1,
+		"14 points");
+	snooze(1000000);
+	BMessage fontsNow = saved_fonts();
+	float plainNow = fontsNow.GetFloat("plain size", 0);
+	float boldNow = fontsNow.GetFloat("bold size", 0);
+	float fixedNow = fontsNow.GetFloat("fixed size", 0);
+	bool familyKept = BString(fontsNow.GetString("plain family", ""))
+		== fontsBefore.GetString("plain family", "-");
+	printf("CE-HOST screenshot control_panel_appearance\n");
+	fflush(stdout);
+	snooze(1500000);
+	report("appearance_text_size", size.GetBool("found", false)
+			&& BString(sizeBefore.GetString("label", "")).StartsWith(
+				BString() << (int)plainBefore << " ")
+			&& plainNow == 14 && boldNow == 14 && fixedNow == 14
+			&& familyKept,
+		"shown before \"%s\" (saved %g); after: plain %g, bold %g, fixed "
+		"%g, family kept %d", sizeBefore.GetString("label", ""), plainBefore,
+		plainNow, boldNow, fixedNow, familyKept);
+	const char* kWhich[] = { "plain", "bold", "fixed" };
+	for (size_t i = 0; i < sizeof(kWhich) / sizeof(kWhich[0]); i++) {
+		BString familyKey(kWhich[i]), styleKey(kWhich[i]), sizeKey(kWhich[i]);
+		familyKey << " family";
+		styleKey << " style";
+		sizeKey << " size";
+		font_family family;
+		font_style style;
+		strlcpy(family, fontsBefore.GetString(familyKey.String(), ""),
+			sizeof(family));
+		strlcpy(style, fontsBefore.GetString(styleKey.String(), ""),
+			sizeof(style));
+		if (family[0] != '\0') {
+			_set_system_font_(kWhich[i], family, style,
+				fontsBefore.GetFloat(sizeKey.String(), 12));
+		}
+	}
+	_set_system_font_("menu", menuBefore.f_family, menuBefore.f_style,
+		menuBefore.font_size);
+
+	// scroll bar arrows and LCD smoothing
+	BMessage arrows = test_button(messenger, "scrollArrows", false, -1,
+		arrowsBefore.double_arrows ? "One at each end" : "Two at each end");
+	snooze(300000);
+	scroll_bar_info arrowsNow;
+	get_scroll_bar_info(&arrowsNow);
+	BMessage subpixel = test_button(messenger, "subpixelText", true,
+		subpixelBefore ? 0 : 1);
+	snooze(300000);
+	bool subpixelNow = subpixelBefore;
+	get_subpixel_antialiasing(&subpixelNow);
+	BMessage borders = test_button(messenger, "windowBorders");
+	report("appearance_look", arrows.GetBool("found", false)
+			&& arrowsNow.double_arrows != arrowsBefore.double_arrows
+			&& subpixel.GetBool("found", false)
+			&& subpixelNow != subpixelBefore
+			&& borders.GetBool("found", false)
+			&& BString(borders.GetString("label", "")).Length() > 0,
+		"double arrows %d -> %d; LCD smoothing %d -> %d; window borders "
+		"\"%s\" of %d", arrowsBefore.double_arrows, arrowsNow.double_arrows,
+		subpixelBefore, subpixelNow, borders.GetString("label", ""),
+		(int)borders.CountNames(B_STRING_TYPE));
+	set_scroll_bar_info(&arrowsBefore);
+	set_subpixel_antialiasing(subpixelBefore);
+
+	BMessage legacy = test_button(messenger, "openLegacy_appearance", true);
+	bool shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kAppearanceSig, "Appearance");
+	}
+	report("appearance_legacy_button", legacy.GetBool("found", false)
+			&& shown,
+		"\"%s\" found %d, Appearance's window shown %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false), shown);
+	quit_program(kAppearanceSig);
+	quit_program(kSignature);
+	snooze(500000);
+
+	launch_path(kAppearancePath, "--legacy");
+	shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kAppearanceSig, "Appearance");
+	}
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("appearance_legacy_flag", shown && !panel,
+		"Appearance's window shown %d, Control Panel running %d", shown,
+		panel);
+	quit_program(kAppearanceSig);
+}
+
+
 int
 main()
 {
@@ -3061,6 +3217,10 @@ main()
 		"Appearance");
 	search_check("search_newcomer_file_manager", "file manager", "tracker",
 		"Files and desktop");
+	// relay A-25: Kasen's words find Appearance's "Windows" section until
+	// its settings have their own entries
+	search_check("search_kasen_rounded_corners", "rounded corners",
+		"appearance", "Window borders and scroll bars");
 	search_check("search_newcomer_sound_off", "turn off sound", "sounds",
 		"System sounds");
 	search_check("search_shortcut_key_page", "shortcut key", "keyboard",
@@ -3144,6 +3304,7 @@ main()
 	time_checks();
 	network_checks();
 	software_checks();
+	appearance_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);

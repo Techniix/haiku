@@ -439,13 +439,20 @@ static const SettingInfo kSettings[] = {
 	{ "locale", CP_MARK("Formats for dates, times, numbers and money"),
 		CP_MARK("format currency decimal region"),
 		CP_MARK("Change formats" B_UTF8_ELLIPSIS) },
-	{ "appearance", CP_MARK("Colours"), CP_MARK("colors theme"),
-		CP_MARK("Change colours" B_UTF8_ELLIPSIS) },
-	{ "appearance", CP_MARK("Fonts"), CP_MARK("text size"),
-		CP_MARK("Change fonts and text size" B_UTF8_ELLIPSIS) },
+	// (Q-23: the Appearance page has the text size, window borders,
+	// scroll bar arrows and LCD smoothing; colours, fonts and the controls'
+	// look stay in the Appearance window, behind its button)
+	{ "appearance", CP_MARK("Colours"), CP_MARK("colors theme") },
+	{ "appearance", CP_MARK("Fonts"), CP_MARK("typeface family") },
+	{ "appearance", CP_MARK("Text size"),
+		CP_MARK("font size bigger smaller larger points") },
+	// (relay A-25: Kasen's window settings get their own entries with
+	// their controls; until then their words find the "Windows" section)
 	{ "appearance", CP_MARK("Window borders and scroll bars"),
-		CP_MARK("decorator controls look style"),
-		CP_MARK("Change the look of windows" B_UTF8_ELLIPSIS) },
+		CP_MARK("decorator controls look style arrows shadows rounded "
+			"corners transparency animations kasen") },
+	{ "appearance", CP_MARK("Smooth text for LCD screens"),
+		CP_MARK("subpixel antialiasing cleartype font rendering") },
 	{ "keyboard", CP_MARK("Shortcut key (Ctrl or Alt)"),
 		CP_MARK("command control") },
 	{ "backgrounds", CP_MARK("Desktop background"), CP_MARK("wallpaper"),
