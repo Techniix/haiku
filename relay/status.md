@@ -308,3 +308,15 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Screenshots: `relay/files/control-panel-audit/after-piece-11-software/`.
 - Decision 13's list is done: 8 pages, PRs #175 and #180 to #187, stacked in that order. Q-23 asks which pages come next. Working answer: A, starting with Appearance.
 - Still waiting for your push: `infra/harness-network-option` (see the 19:05 entry).
+## K status 2026-12-17 21:00 UTC: Appearance page (PR #188), per Q-23's working answer A
+- Appearance: PR #188, stacked on #187. The page has:
+  - text size, applied to all the system fonts with each keeping its typeface; a note says open programs show the new size when they restart;
+  - window borders (the decorator);
+  - scroll bar arrows;
+  - LCD text smoothing.
+
+  Colours, font families and the controls' look stay in the Appearance window. Appearance opens the page; `--legacy` opens its window.
+- QEMU Tested (renga-raw), runs 20261217-152916 and 154814: controlpanel, largefont, tour, 209 checks, 0 failed. 4 of the 5 new checks fail on the #187 tree (run 154240).
+- Screenshots: `relay/files/control-panel-audit/after-appearance/`.
+- Waiting on you: Q-23 (page order), and the push of `infra/harness-network-option`.
+- Next (Q-23 A): Desktop background page.
