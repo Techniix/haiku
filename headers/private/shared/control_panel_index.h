@@ -455,8 +455,14 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("subpixel antialiasing cleartype font rendering") },
 	{ "keyboard", CP_MARK("Shortcut key (Ctrl or Alt)"),
 		CP_MARK("command control") },
-	{ "backgrounds", CP_MARK("Desktop background"), CP_MARK("wallpaper"),
-		CP_MARK("Change the desktop background" B_UTF8_ELLIPSIS) },
+	// (A-25: the Desktop background page has these; a picture for each
+	// workspace and folder backgrounds stay in Backgrounds)
+	{ "backgrounds", CP_MARK("Desktop background"),
+		CP_MARK("wallpaper picture image") },
+	{ "backgrounds", CP_MARK("Desktop colour"),
+		CP_MARK("background color") },
+	{ "backgrounds", CP_MARK("Outline icon labels"),
+		CP_MARK("desktop text readable") },
 	{ "shortcuts", CP_MARK("Keyboard shortcuts"), CP_MARK("hotkeys"),
 		CP_MARK("Add or change keyboard shortcuts" B_UTF8_ELLIPSIS) },
 	{ "storage", CP_MARK("Swap file"), CP_MARK("virtual memory size") },

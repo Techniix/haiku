@@ -32,6 +32,10 @@
 
 
 #include <Alert.h>
+#include <be_apps/Tracker/Background.h>
+#include <FilePanel.h>
+#include <NodeInfo.h>
+#include <fs_attr.h>
 #include <Application.h>
 #include <Box.h>
 #include <ByteOrder.h>
@@ -185,6 +189,12 @@ static const uint32 kMsgAppearanceTextSize = 'apTs';
 static const uint32 kMsgAppearanceDecor = 'apDc';
 static const uint32 kMsgAppearanceArrows = 'apAr';
 static const uint32 kMsgAppearanceSubpixel = 'apSp';
+// A-25: Desktop background
+static const uint32 kMsgBackgroundPicture = 'bgPc';
+static const uint32 kMsgBackgroundChoose = 'bgCh';
+static const uint32 kMsgBackgroundPlacement = 'bgPl';
+static const uint32 kMsgBackgroundColour = 'bgCo';
+static const uint32 kMsgBackgroundOutline = 'bgOl';
 static const uint32 kMsgSoftwareGuardOff = 'swGo';
 static const uint32 kMsgSoftwareOpen = 'swOp';
 static const uint32 kMsgSoftwareRefresh = 'swRf';
@@ -3939,6 +3949,376 @@ private:
 };
 
 
+/*!	Control Panel audit (relay A-25, Q-23 option A): the Backgrounds
+	preferences' everyday settings for the desktop: the picture, how it
+	is placed, the colour around it, and outlined icon labels. They apply
+	to every workspace; a picture per workspace, Tracker folder
+	backgrounds and a position in pixels stay in Backgrounds, behind the
+	page's button. The page writes the same attribute Backgrounds writes
+	(B_BACKGROUND_INFO on the Desktop folder, one entry for all
+	workspaces) and asks Tracker to show it.
+*/
+class BackgroundsPage : public BGroupView {
+public:
+	BackgroundsPage()
+		:
+		BGroupView("backgrounds", B_VERTICAL),
+		fPanel(NULL)
+	{
+		fPictureMenu = new BPopUpMenu("backgroundPicture");
+		BMenuField* pictureField = new BMenuField("backgroundPicture", NULL,
+			fPictureMenu);
+		fChoose = new BButton("backgroundChoose",
+			B_TRANSLATE("Choose a picture" B_UTF8_ELLIPSIS),
+			new BMessage(kMsgBackgroundChoose));
+
+		fPlacementMenu = new BPopUpMenu("backgroundPlacement");
+		struct { const char* label; int32 mode; } kPlacements[] = {
+			{ B_TRANSLATE("Fill the screen"), B_BACKGROUND_MODE_SCALED },
+			{ B_TRANSLATE("Centred"), B_BACKGROUND_MODE_CENTERED },
+			{ B_TRANSLATE("Tiled"), B_BACKGROUND_MODE_TILED },
+			{ B_TRANSLATE("At a set position"),
+				B_BACKGROUND_MODE_USE_ORIGIN },
+		};
+		for (size_t i = 0; i < B_COUNT_OF(kPlacements); i++) {
+			BMessage* message = new BMessage(kMsgBackgroundPlacement);
+			message->AddInt32("mode", kPlacements[i].mode);
+			fPlacementMenu->AddItem(new BMenuItem(kPlacements[i].label,
+				message));
+		}
+		BMenuField* placementField = new BMenuField("backgroundPlacement",
+			NULL, fPlacementMenu);
+
+		fColourMenu = new BPopUpMenu("backgroundColour");
+		struct { const char* label; rgb_color colour; } kColours[] = {
+			{ B_TRANSLATE("Blue (standard)"), { 51, 102, 152, 255 } },
+			{ B_TRANSLATE("Dark blue"), { 24, 44, 76, 255 } },
+			{ B_TRANSLATE("Teal"), { 32, 106, 112, 255 } },
+			{ B_TRANSLATE("Green"), { 46, 104, 64, 255 } },
+			{ B_TRANSLATE("Purple"), { 86, 60, 120, 255 } },
+			{ B_TRANSLATE("Grey"), { 96, 96, 100, 255 } },
+			{ B_TRANSLATE("Dark grey"), { 40, 40, 44, 255 } },
+			{ B_TRANSLATE("Black"), { 0, 0, 0, 255 } },
+		};
+		for (size_t i = 0; i < B_COUNT_OF(kColours); i++) {
+			BMessage* message = new BMessage(kMsgBackgroundColour);
+			message->AddData("colour", B_RGB_COLOR_TYPE, &kColours[i].colour,
+				sizeof(rgb_color));
+			fColourMenu->AddItem(new BMenuItem(kColours[i].label, message));
+		}
+		fCustomColour = new BMenuItem(B_TRANSLATE("Your own colour"), NULL);
+		fCustomColour->SetEnabled(false);
+		fColourMenu->AddItem(fCustomColour);
+		BMenuField* colourField = new BMenuField("backgroundColour", NULL,
+			fColourMenu);
+
+		fOutline = new BPrivate::WrappingCheckBox("backgroundOutline",
+			B_TRANSLATE("Outline icon labels on the desktop"),
+			new BMessage(kMsgBackgroundOutline));
+		fNote = new BPrivate::WrappingNote("backgroundNote", "");
+
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("backgrounds")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(BPrivate::labeled_flow("backgroundPictureRow", B_TRANSLATE(
+				"Picture:"), pictureField))
+			.AddGroup(B_HORIZONTAL)
+				.Add(fChoose)
+				.AddGlue()
+			.End()
+			.Add(BPrivate::labeled_flow("backgroundPlacementRow",
+				B_TRANSLATE("Placement:"), placementField))
+			.Add(BPrivate::labeled_flow("backgroundColourRow", B_TRANSLATE(
+				"Colour:"), colourField))
+			.Add(fOutline)
+			.Add(fNote)
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("backgrounds"), B_TRANSLATE(
+					"A picture for each workspace and more" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual ~BackgroundsPage()
+	{
+		delete fPanel;
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fChoose->SetTarget(this);
+		fPlacementMenu->SetTargetForItems(this);
+		fColourMenu->SetTargetForItems(this);
+		fOutline->SetTarget(this);
+		_Show();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgBackgroundPicture:
+				_Write(message->GetString("path", ""), -1, -1);
+				break;
+			case kMsgBackgroundChoose:
+			{
+				if (fPanel == NULL) {
+					BMessenger target(this);
+					fPanel = new BFilePanel(B_OPEN_PANEL, &target, NULL,
+						B_FILE_NODE, false);
+					BPath artwork;
+					if (find_directory(B_SYSTEM_DATA_DIRECTORY, &artwork)
+							== B_OK
+						&& artwork.Append("artwork") == B_OK)
+						fPanel->SetPanelDirectory(artwork.Path());
+				}
+				fPanel->Show();
+				break;
+			}
+			case B_REFS_RECEIVED:
+			{
+				entry_ref ref;
+				if (message->FindRef("refs", &ref) == B_OK) {
+					BPath path(&ref);
+					_Write(path.Path(), -1, -1);
+				}
+				break;
+			}
+			case kMsgBackgroundPlacement:
+				_Write(NULL, message->GetInt32("mode", -1), -1);
+				break;
+			case kMsgBackgroundOutline:
+				_Write(NULL, -1, fOutline->Value() == B_CONTROL_ON ? 1 : 0);
+				break;
+			case kMsgBackgroundColour:
+			{
+				const void* data;
+				ssize_t size;
+				if (message->FindData("colour", B_RGB_COLOR_TYPE, &data, &size)
+						== B_OK && size == sizeof(rgb_color)) {
+					rgb_color colour = *(const rgb_color*)data;
+					BScreen screen;
+					for (int32 i = 0; i < count_workspaces(); i++)
+						screen.SetDesktopColor(colour, i, true);
+					printf("ControlPanel: desktop colour %d,%d,%d\n",
+						colour.red, colour.green, colour.blue);
+				}
+				_Show();
+				break;
+			}
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	static bool _DesktopNode(BNode& node)
+	{
+		BPath path;
+		return find_directory(B_DESKTOP_DIRECTORY, &path) == B_OK
+			&& node.SetTo(path.Path()) == B_OK;
+	}
+
+	//! Backgrounds' attribute on the Desktop folder (may be empty)
+	static BMessage _Read()
+	{
+		BMessage info;
+		BNode node;
+		attr_info attrInfo;
+		if (_DesktopNode(node)
+			&& node.GetAttrInfo(B_BACKGROUND_INFO, &attrInfo) == B_OK
+			&& attrInfo.size > 0) {
+			char* buffer = new(std::nothrow) char[attrInfo.size];
+			if (buffer != NULL
+				&& node.ReadAttr(B_BACKGROUND_INFO, B_MESSAGE_TYPE, 0, buffer,
+					attrInfo.size) == attrInfo.size)
+				info.Unflatten(buffer);
+			delete[] buffer;
+		}
+		return info;
+	}
+
+	/*!	Writes one entry for every workspace, keeping what is not given
+		(NULL, -1) from the entry for the current workspace.
+	*/
+	void _Write(const char* picture, int32 mode, int32 outline)
+	{
+		BMessage old = _Read();
+		int32 index = _CurrentEntry(old);
+		BString path = picture != NULL ? BString(picture)
+			: BString(old.GetString(B_BACKGROUND_IMAGE, index, ""));
+		if (mode < 0) {
+			mode = old.GetInt32(B_BACKGROUND_MODE, index,
+				B_BACKGROUND_MODE_SCALED);
+		}
+		bool outlined = outline >= 0 ? outline == 1
+			: old.GetBool(B_BACKGROUND_ERASE_TEXT, index, true);
+		BPoint offset = old.GetPoint(B_BACKGROUND_ORIGIN, index,
+			BPoint(0, 0));
+
+		BMessage info;
+		info.AddBool(B_BACKGROUND_ERASE_TEXT, outlined);
+		info.AddString(B_BACKGROUND_IMAGE, path);
+		info.AddInt32(B_BACKGROUND_WORKSPACES, (int32)B_ALL_WORKSPACES);
+		info.AddPoint(B_BACKGROUND_ORIGIN, offset);
+		info.AddInt32(B_BACKGROUND_MODE, mode);
+		info.AddInt32("be:bgndimginfoset", 0);
+
+		status_t status = B_ERROR;
+		BNode node;
+		ssize_t size = info.FlattenedSize();
+		char* buffer = new(std::nothrow) char[size];
+		if (buffer != NULL && _DesktopNode(node)
+			&& info.Flatten(buffer, size) == B_OK) {
+			ssize_t written = node.WriteAttr(B_BACKGROUND_INFO,
+				B_MESSAGE_TYPE, 0, buffer, size);
+			status = written == size ? B_OK
+				: written < 0 ? (status_t)written : B_IO_ERROR;
+		}
+		delete[] buffer;
+		BMessenger("application/x-vnd.Be-TRAK").SendMessage(
+			B_RESTORE_BACKGROUND_IMAGE);
+		printf("ControlPanel: desktop background \"%s\", mode %d, outline "
+			"%d: %s\n", path.String(), (int)mode, outlined, strerror(status));
+		_Show();
+	}
+
+	//! The entry that covers the current workspace, or 0
+	static int32 _CurrentEntry(const BMessage& info)
+	{
+		uint32 bit = 1UL << current_workspace();
+		int32 workspaces;
+		for (int32 i = 0; info.FindInt32(B_BACKGROUND_WORKSPACES, i,
+				&workspaces) == B_OK; i++) {
+			if (((uint32)workspaces & bit) != 0)
+				return i;
+		}
+		return 0;
+	}
+
+	static bool _IsPicture(const BEntry& entry)
+	{
+		BNode node(&entry);
+		BNodeInfo nodeInfo(&node);
+		char type[B_MIME_TYPE_LENGTH];
+		if (nodeInfo.GetType(type) == B_OK)
+			return strncmp(type, "image/", 6) == 0;
+		BString name(entry.Name());
+		name.ToLower();
+		return name.EndsWith(".png") || name.EndsWith(".jpg")
+			|| name.EndsWith(".jpeg") || name.EndsWith(".gif")
+			|| name.EndsWith(".bmp") || name.EndsWith(".webp");
+	}
+
+	void _AddPicture(const char* path, const char* current)
+	{
+		BMessage* message = new BMessage(kMsgBackgroundPicture);
+		message->AddString("path", path);
+		BString label(BPath(path).Leaf());
+		int32 dot = label.FindLast('.');
+		if (dot > 0)
+			label.Truncate(dot);
+		BMenuItem* item = new BMenuItem(label, message);
+		item->SetTarget(this);
+		item->SetMarked(strcmp(path, current) == 0);
+		fPictureMenu->AddItem(item);
+	}
+
+	void _Show()
+	{
+		BMessage info = _Read();
+		int32 index = _CurrentEntry(info);
+		BString current = info.GetString(B_BACKGROUND_IMAGE, index, "");
+
+		// pictures: none, the system's and the user's artwork, and the
+		// current one wherever it is
+		fPictureMenu->RemoveItems(0, fPictureMenu->CountItems(), true);
+		BMessage* none = new BMessage(kMsgBackgroundPicture);
+		none->AddString("path", "");
+		BMenuItem* noneItem = new BMenuItem(B_TRANSLATE("None, only the "
+			"colour"), none);
+		noneItem->SetTarget(this);
+		noneItem->SetMarked(current.IsEmpty());
+		fPictureMenu->AddItem(noneItem);
+		bool listed = current.IsEmpty();
+		const directory_which kFolders[] = { B_SYSTEM_DATA_DIRECTORY,
+			B_SYSTEM_NONPACKAGED_DATA_DIRECTORY, B_USER_DATA_DIRECTORY,
+			B_USER_NONPACKAGED_DATA_DIRECTORY };
+		std::vector<std::string> paths;
+		for (size_t i = 0; i < B_COUNT_OF(kFolders); i++) {
+			BPath folder;
+			if (find_directory(kFolders[i], &folder) != B_OK
+				|| folder.Append("artwork") != B_OK)
+				continue;
+			BDirectory directory(folder.Path());
+			BEntry entry;
+			while (directory.GetNextEntry(&entry, true) == B_OK) {
+				BPath path(&entry);
+				if (entry.IsFile() && _IsPicture(entry)
+					&& std::find(paths.begin(), paths.end(),
+						std::string(path.Path())) == paths.end())
+					paths.push_back(path.Path());
+			}
+		}
+		std::sort(paths.begin(), paths.end());
+		for (size_t i = 0; i < paths.size(); i++) {
+			_AddPicture(paths[i].c_str(), current.String());
+			listed |= current == paths[i].c_str();
+		}
+		if (!listed)
+			_AddPicture(current.String(), current.String());
+
+		int32 mode = info.GetInt32(B_BACKGROUND_MODE, index,
+			B_BACKGROUND_MODE_SCALED);
+		for (int32 i = 0; i < fPlacementMenu->CountItems(); i++) {
+			BMenuItem* item = fPlacementMenu->ItemAt(i);
+			item->SetMarked(item->Message()->GetInt32("mode", -1) == mode);
+		}
+		fPlacementMenu->SetEnabled(!current.IsEmpty());
+
+		rgb_color colour = BScreen().DesktopColor();
+		bool preset = false;
+		for (int32 i = 0; i < fColourMenu->CountItems(); i++) {
+			BMenuItem* item = fColourMenu->ItemAt(i);
+			const void* data;
+			ssize_t size;
+			bool match = item->Message() != NULL
+				&& item->Message()->FindData("colour", B_RGB_COLOR_TYPE,
+					&data, &size) == B_OK
+				&& ((const rgb_color*)data)->red == colour.red
+				&& ((const rgb_color*)data)->green == colour.green
+				&& ((const rgb_color*)data)->blue == colour.blue;
+			item->SetMarked(match);
+			preset |= match;
+		}
+		fCustomColour->SetMarked(!preset);
+
+		fOutline->SetValue(info.GetBool(B_BACKGROUND_ERASE_TEXT, index, true)
+			? B_CONTROL_ON : B_CONTROL_OFF);
+
+		int32 entries = 0;
+		int32 workspaces;
+		while (info.FindInt32(B_BACKGROUND_WORKSPACES, entries, &workspaces)
+				== B_OK)
+			entries++;
+		fNote->SetText(entries > 1 ? B_TRANSLATE("Your workspaces have "
+			"different backgrounds. A change here gives every workspace this "
+			"one.") : B_TRANSLATE("These apply to every workspace."));
+	}
+
+	BPopUpMenu*					fPictureMenu;
+	BButton*					fChoose;
+	BPopUpMenu*					fPlacementMenu;
+	BPopUpMenu*					fColourMenu;
+	BMenuItem*					fCustomColour;
+	BPrivate::WrappingCheckBox*	fOutline;
+	BPrivate::WrappingNote*		fNote;
+	BFilePanel*					fPanel;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -5029,6 +5409,8 @@ private:
 			return new SoftwarePage();
 		if (strcmp(page->id, "appearance") == 0)
 			return new AppearancePage();
+		if (strcmp(page->id, "backgrounds") == 0)
+			return new BackgroundsPage();
 		return new PreferencePage(page);
 	}
 
