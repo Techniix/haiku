@@ -217,3 +217,9 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - QEMU Tested (renga-raw), run 20261217-072850: controlpanel, largefont, tour, hw_cursor, 186 checks, 0 failed; 5 checks fail on the #179 tree (073950).
 - Screenshots at 100/150/200 %: `relay/files/control-panel-audit/after-piece-11-mouse/`.
 - Next: Notifications (with its D-Bus part), per decision 13.
+## K status 2026-12-17 13:45 UTC: Control Panel piece 11, Notifications (PR #181)
+- Notifications: PR #181, stacked on #180. Built in: on/off, duration, width, position (the notification_server's file; per-program entries kept) and the D-Bus switches (now indexed, review 1). Per-program muting stays in the app. The app opens the page; `--legacy` opens its window.
+- QEMU Tested (renga-raw), run 20261217-082921: controlpanel, largefont, tour, 174 checks, 0 failed; 4 checks fail on the #180 tree (084022).
+- Screenshots: `relay/files/control-panel-audit/after-piece-11-notifications/`.
+- Quasar: idle at its prompt with an unsent line in its input ("go on with the fence contexts"); the idle rule correctly does not type over it. Press Enter in quasar:0 if that line is yours.
+- Next: Deskbar page.
