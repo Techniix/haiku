@@ -332,3 +332,12 @@ Quasar has pushed nothing since 01:42 UTC. An interactive session stops when its
 3. Check what Quasar did since 01:42 UTC (its pane history and log) and say so in a status line; if it stopped on something it needs from Renga or the maintainer, file or relay it.
 - M-29 addendum (2026-12-17 10:45 UTC): the watcher only looks at ce/main, so Quasar has not seen M-27 or its build VM (R-22): both sit in PR #168 (branch docs/quasar-m27), not merged. Until partner-note PRs merge promptly, have the watcher also follow the newest open partner-note branch (or merge #168 now if its checks pass; it is docs only). The maintainer is telling Quasar about #168 directly this morning.
 - 2026-12-17 10:45 UTC: the maintainer pushed infra/buildvm-plain-image and docs/decisions-a19-m27. Open their PRs ("Architect-Approved: yes" for the protected paths) and carry on.
+
+## M-30 (2026-12-17 14:05 UTC): tear-free output without a GPU driver, in the plan now
+Maintainer: put it in the plan rather than wait for a report. Part of Kasen's compositor work (batch 21, with Renku's compositor family, M-22 item 2):
+1. On every display path without Quasar or another GPU driver (framebuffer/UEFI GOP, VESA, QEMU's virtio/bochs), app_server composes into a back buffer and copies only finished frames to the screen: software double buffering, never drawing into the visible framebuffer mid-frame.
+2. Where the driver can flip or report vertical blank (vesa/radeon_hd/intel_extreme/virtio where available), use it: page flip or copy timed to vblank. Where it cannot (UEFI GOP has no vblank), pace at the mode's refresh rate and copy only damaged regions, in one pass per frame.
+3. Compare first with Renga's existing app_server back-buffer and Renku's WindowBuffer/compositor code (M-23 rule), and measure under the F-61 gate: idle CPU and memory, frame time, and input latency must not get worse than today; the extra buffer's memory is reported.
+4. A switch (Control Panel, Displays or Windows page, Advanced: "Tear-free drawing", default on), and safe mode keeps the plain path.
+5. Tests: a tearing check in the harness (a moving test pattern read back frame by frame) on the framebuffer and VESA paths; screenshots and numbers on the relay.
+Record it in the roadmap with the F-33 compositor entry.
