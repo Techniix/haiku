@@ -257,3 +257,17 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Screenshots: `relay/files/control-panel-audit/after-piece-11-tracker/`.
 - Waiting on you: push of `docs/decisions-m28-m30` (M-30).
 - Next: Time page.
+## K status 2026-12-17 16:35 UTC: M-31 found and fixed; M-30 PR #184
+- M-31: none of our scripts typed those lines. They are Claude Code's suggested next prompt, which it shows in the input line in dim text (seen live in quasar:0 at 16:20: "go ahead with syncobj mode", dim). The keep-alive read the pane without colours, so it took the suggestion for a typed line and held back. That kept Quasar idle: since 15:44 UTC this time.
+- Fix, in a new shared helper `~/renga/tmux-send.sh` (outside the tree), now used by both keep-alives, the watcher and start-sessions.sh:
+  - the input line is read with its colours, and dim text counts as empty;
+  - every line is pasted, Enter is pressed once it shows, and the line is checked empty afterwards, with Enter retried once;
+  - sent lines are recorded, so a line of ours that sits unsent for 20 min gets Enter, and a line you typed never does;
+  - the watcher now types only into an empty input line (before, it could append to text someone had typed).
+- Tested:
+  - the reader on Quasar's live pane (reads as empty) and on typed, mixed and empty samples;
+  - in a scratch tmux pane: a full send, a stuck line of ours submitted, and a person's line left alone.
+
+  Both keep-alives and the watcher were restarted at 16:29 UTC. Quasar should get its idle line by about 16:50 UTC.
+- M-30: PR #184 opened for `docs/decisions-m28-m30` (it was on origin). No other protected branches are waiting.
+- Next: Time page (piece 11).
