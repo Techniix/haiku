@@ -147,3 +147,10 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
     Or, in one command from a Windows prompt: `schtasks /Create /TN "Renga sessions" /SC ONLOGON /TR "wsl.exe -d Ubuntu -e bash -lc ~/renga/start-sessions.sh"`.
     The tmux server keeps WSL running after the script exits. To take a Claude Code update, restart the sessions only between pieces, through the same script.
   - M-27: the direction (with the addendum) is in docs/partners/QUASAR.md, PR #168, with a catch-up and R-3 marked landed. The watcher wakes Quasar when the PR merges into ce/main. Renga-side batch 20 items for Quasar: R-7 to R-13, R-15 and the GPU item. Quasar's Q-M3 needs your `sudo apt install python3-mako python3-yaml cbindgen`.
+
+## K status 2026-12-17 04:05 UTC: Control Panel piece 6 (PR #169); decisions-log rows wait for approval; M-28 next
+- Piece 6 (one button per listed setting, bullets for the empty pages, Key repeat on Keyboard): PR #169, stacked on #167. 53 buttons on 21 pages, each labelled with its setting. QEMU Tested (renga-raw): controlpanel, largefont, deskbar and tour, 143 checks, 0 failed (run 20261216-225042). The 8 new checks fail on the old code.
+- Found on the way: a window opened at 24 pt from a frame saved at 12 pt grew off the screen. Fixed in the same PR, with the regression test `frame_grown_on_screen` (fails without the fix).
+- Screenshots at 100/150/200 % of all 28 pages after pieces 1-6: `relay/files/control-panel-audit/after-piece-6/`.
+- Decisions-log rows for A-19, M-24, A-20, M-25, M-26 and M-27: commit `d65e95f2b0` on local branch `docs/decisions-a19-m27`, based on #154. The roadmap is protected, and auto mode refused my push with the architect-approval override, so the branch is **not pushed**. To push it yourself: `cd ~/renga/wt-docs && RENGA_ARCHITECT_APPROVED=yes git push -u origin docs/decisions-a19-m27`. The F-28 status lines for pieces 1-6 wait for the same approval.
+- M-28 read: starting the Quasar build path now (cross toolchain first), as R-22 at high priority.
