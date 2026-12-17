@@ -581,6 +581,14 @@ expect("no network when the option is absent (other callers)",
 expect("user networking with --mesa-upgrade",
 	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=True))
 		== ["-nic", "user,model=e1000"])
+# --no-hpet (relay M-32): a machine without an HPET, as VirtualBox's
+# default VM, only on request
+expect("no HPET with --no-hpet",
+	ce_test.machine_args(types.SimpleNamespace(no_hpet=True))
+		== ["-machine", "hpet=off"])
+expect("the HPET stays without --no-hpet",
+	ce_test.machine_args(types.SimpleNamespace(no_hpet=False)) == []
+	and ce_test.machine_args(types.SimpleNamespace()) == [])
 # --package-integrity (batch 17, M-3) is the other run with a network.
 expect("user networking with --package-integrity",
 	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,

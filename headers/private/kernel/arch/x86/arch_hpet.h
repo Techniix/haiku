@@ -26,6 +26,12 @@
 #define HPET_GET_VENDOR_ID(regs)	(((regs)->capabilities & HPET_CAP_MASK_VENDOR_ID) >> 16)
 #define HPET_GET_PERIOD(regs)		(((regs)->capabilities & HPET_CAP_MASK_PERIOD) >> 32)
 
+/* The counter period in femtoseconds is at most 100 ns (HPET specification
+   1.0a, 2.3.4) and never 0. Firmware without a working HPET (VirtualBox,
+   relay M-32) can report 0: callers check before dividing by it. */
+#define HPET_MAX_PERIOD				100000000ULL
+#define HPET_PERIOD_VALID(period)	((period) != 0 && (period) <= HPET_MAX_PERIOD)
+
 /* Global Config Register Masks */
 #define HPET_CONF_MASK_ENABLED			0x00000001
 #define HPET_CONF_MASK_LEGACY			0x00000002
