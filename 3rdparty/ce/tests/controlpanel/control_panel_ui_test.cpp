@@ -63,6 +63,10 @@
 	  control_panel.appearance_*     text size, window borders, scroll bar
 	                                 arrows and LCD smoothing on
 	                                 "Appearance"; Appearance opens it
+	  control_panel.backgrounds_*    picture, placement, colour and
+	                                 outlined labels on "Desktop
+	                                 background"; Backgrounds opens it, and
+	                                 its window for a folder
 	  control_panel.software_*       updates, HaikuDepot, protecting Renga's
 	                                 packages and the repositories on
 	                                 "Software and updates"; Repositories
@@ -124,11 +128,14 @@
 #include <NetworkInterface.h>
 #include <NetworkRoster.h>
 #include <Path.h>
+#include <fs_attr.h>
+#include <be_apps/Tracker/Background.h>
 #include <ScrollBar.h>
 #include <StringList.h>
 #include <package/PackageRoster.h>
 #include <Roster.h>
 #include <Screen.h>
+#include <Window.h>
 #include <String.h>
 #include <View.h>
 
@@ -737,7 +744,7 @@ actions_checks(const BString& pages)
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
 		"mouse", "notifications", "deskbar", "tracker", "time", "network",
-		"software", "appearance" };
+		"software", "appearance", "backgrounds" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -762,8 +769,8 @@ actions_checks(const BString& pages)
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
 	// (piece 11: keyboard, mouse, notifications, deskbar, tracker, time,
-	// network and software are built in; Q-23: appearance)
-	report("actions_every_page", status == 0 && listPages == 13
+	// network and software are built in; A-25: appearance, backgrounds)
+	report("actions_every_page", status == 0 && listPages == 12
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -3032,6 +3039,219 @@ appearance_checks()
 }
 
 
+// #pragma mark - desktop background (A-25)
+
+
+static const char* kBackgroundsPath = "/boot/system/preferences/Backgrounds";
+static const char* kBackgroundsSig = "application/x-vnd.Haiku-Backgrounds";
+
+
+//! The Desktop folder's background attribute, raw (empty when unset)
+static BString
+desktop_background_raw()
+{
+	BPath path;
+	find_directory(B_DESKTOP_DIRECTORY, &path);
+	BNode node(path.Path());
+	attr_info info;
+	BString raw;
+	if (node.GetAttrInfo(B_BACKGROUND_INFO, &info) == B_OK && info.size > 0) {
+		char* buffer = raw.LockBuffer(info.size);
+		node.ReadAttr(B_BACKGROUND_INFO, B_MESSAGE_TYPE, 0, buffer,
+			info.size);
+		raw.UnlockBuffer(info.size);
+	}
+	return raw;
+}
+
+
+static void
+put_desktop_background(const BString& raw)
+{
+	BPath path;
+	find_directory(B_DESKTOP_DIRECTORY, &path);
+	BNode node(path.Path());
+	if (raw.Length() == 0)
+		node.RemoveAttr(B_BACKGROUND_INFO);
+	else {
+		node.WriteAttr(B_BACKGROUND_INFO, B_MESSAGE_TYPE, 0, raw.String(),
+			raw.Length());
+	}
+	BMessenger(kTrackerSig).SendMessage(B_RESTORE_BACKGROUND_IMAGE);
+}
+
+
+static BMessage
+desktop_background()
+{
+	BMessage info;
+	BString raw = desktop_background_raw();
+	if (raw.Length() > 0)
+		info.Unflatten(raw.String());
+	return info;
+}
+
+
+/*!	Control Panel audit (relay A-25): the Desktop background page has the
+	picture, its placement, the colour and outlined labels, for every
+	workspace; Backgrounds opens it when started plainly, and still opens
+	its window for a folder (the Tracker add-on) and with "--legacy".
+*/
+static void
+backgrounds_checks()
+{
+	quit_program(kBackgroundsSig);
+	quit_program(kSignature);
+	if (!be_roster->IsRunning(kTrackerSig)) {
+		be_roster->Launch(kTrackerSig);
+		for (int i = 0; i < 40 && tracker_settings().IsEmpty(); i++)
+			snooze(250000);
+	}
+	BString rawBefore = desktop_background_raw();
+	rgb_color colourBefore = BScreen().DesktopColor();
+
+	launch_path(kBackgroundsPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool backgroundsRunning = be_roster->IsRunning(kBackgroundsSig);
+	report("backgrounds_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "backgrounds"
+			&& !backgroundsRunning,
+		"Control Panel %s, page \"%s\", Backgrounds %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		backgroundsRunning ? "running" : "not running");
+
+	// a picture from the list, centred
+	BMessage pictures = test_button(messenger, "backgroundPicture");
+	BString first = pictures.GetString("item", 1, "");
+	BString noneLabel = pictures.GetString("item", 0, "");
+	if (first.Length() > 0) {
+		test_button(messenger, "backgroundPicture", false, -1,
+			first.String());
+		snooze(500000);
+		BMessage placement = test_button(messenger, "backgroundPlacement",
+			false, -1, "Centred");
+		snooze(500000);
+		BMessage now = desktop_background();
+		BString path = now.GetString(B_BACKGROUND_IMAGE, "");
+		int32 workspaces = now.GetInt32(B_BACKGROUND_WORKSPACES, 0);
+		int32 entries = 0;
+		int32 value;
+		while (now.FindInt32(B_BACKGROUND_WORKSPACES, entries, &value)
+				== B_OK)
+			entries++;
+		BMessage shown = test_button(messenger, "backgroundPicture");
+		printf("CE-HOST screenshot control_panel_backgrounds\n");
+		fflush(stdout);
+		snooze(1500000);
+		report("backgrounds_picture", placement.GetBool("found", false)
+				&& BString(BPath(path.String()).Leaf()).StartsWith(first)
+				&& now.GetInt32(B_BACKGROUND_MODE, -1)
+					== B_BACKGROUND_MODE_CENTERED
+				&& entries == 1 && (uint32)workspaces == B_ALL_WORKSPACES
+				&& BString(shown.GetString("label", "")) == first,
+			"chose \"%s\" of %d: saved \"%s\", mode %d, %d entr%s for "
+			"workspaces 0x%x; shown \"%s\"", first.String(),
+			(int)pictures.CountNames(B_STRING_TYPE), path.String(),
+			(int)now.GetInt32(B_BACKGROUND_MODE, -1), (int)entries,
+			entries == 1 ? "y" : "ies", (unsigned)workspaces,
+			shown.GetString("label", ""));
+
+		// none: only the colour; the placement is greyed
+		test_button(messenger, "backgroundPicture", false, -1,
+			noneLabel.String());
+		snooze(500000);
+		BMessage none = desktop_background();
+		BMessage placementNone = test_button(messenger,
+			"backgroundPlacement");
+		report("backgrounds_none", BString(none.GetString(
+				B_BACKGROUND_IMAGE, "-")).IsEmpty()
+				&& !placementNone.GetBool("enabled", true),
+			"\"%s\": saved \"%s\", placement enabled %d", noneLabel.String(),
+			none.GetString(B_BACKGROUND_IMAGE, "-"),
+			placementNone.GetBool("enabled", true));
+	} else {
+		printf("CE-INFO control_panel.backgrounds_picture: no pictures in "
+			"the image's artwork folders; only \"%s\" listed\n",
+			noneLabel.String());
+	}
+
+	// colour and outlined labels
+	BMessage colour = test_button(messenger, "backgroundColour", false, -1,
+		"Dark grey");
+	snooze(500000);
+	rgb_color colourNow = BScreen().DesktopColor();
+	bool outlineBefore = desktop_background().GetBool(
+		B_BACKGROUND_ERASE_TEXT, true);
+	BMessage outline = test_button(messenger, "backgroundOutline", true,
+		outlineBefore ? 0 : 1);
+	snooze(500000);
+	bool outlineNow = desktop_background().GetBool(B_BACKGROUND_ERASE_TEXT,
+		outlineBefore);
+	report("backgrounds_colour_outline", colour.GetBool("found", false)
+			&& colourNow.red == 40 && colourNow.green == 40
+			&& colourNow.blue == 44 && outline.GetBool("found", false)
+			&& outlineNow != outlineBefore,
+		"colour %d,%d,%d; outlined labels %d -> %d", colourNow.red,
+		colourNow.green, colourNow.blue, outlineBefore, outlineNow);
+	BScreen screen;
+	for (int32 i = 0; i < count_workspaces(); i++)
+		screen.SetDesktopColor(colourBefore, i, true);
+	put_desktop_background(rawBefore);
+
+	BMessage legacy = test_button(messenger, "openLegacy_backgrounds", true);
+	bool shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kBackgroundsSig, "Backgrounds");
+	}
+	report("backgrounds_legacy_button", legacy.GetBool("found", false)
+			&& shown,
+		"\"%s\" found %d, Backgrounds' window shown %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false), shown);
+	quit_program(kBackgroundsSig);
+	quit_program(kSignature);
+	snooze(500000);
+
+	launch_path(kBackgroundsPath, "--legacy");
+	shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kBackgroundsSig, "Backgrounds");
+	}
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("backgrounds_legacy_flag", shown && !panel,
+		"Backgrounds' window shown %d, Control Panel running %d", shown,
+		panel);
+	quit_program(kBackgroundsSig);
+	snooze(500000);
+
+	// a folder, as Tracker's add-on sends it: the window, not the page
+	BMessage refs(B_REFS_RECEIVED);
+	entry_ref home;
+	get_ref_for_path("/boot/home", &home);
+	refs.AddRef("refs", &home);
+	refs.AddRef("dir_ref", &home);
+	entry_ref app;
+	get_ref_for_path(kBackgroundsPath, &app);
+	status_t status = be_roster->Launch(&app, &refs);
+	shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kBackgroundsSig, "Backgrounds");
+	}
+	snooze(1000000);
+	panel = be_roster->IsRunning(kSignature);
+	report("backgrounds_folder", status == B_OK && shown && !panel,
+		"launched with a folder: %s; Backgrounds' window shown %d, Control "
+		"Panel running %d", strerror(status), shown, panel);
+	quit_program(kBackgroundsSig);
+	quit_program(kSignature);
+}
+
+
 int
 main()
 {
@@ -3305,6 +3525,7 @@ main()
 	network_checks();
 	software_checks();
 	appearance_checks();
+	backgrounds_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);
