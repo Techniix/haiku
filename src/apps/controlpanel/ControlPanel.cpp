@@ -97,6 +97,7 @@
 #include <vector>
 
 #include <AppServerLink.h>
+#include <DecorInfo.h>
 #include <syscalls.h>
 #include <package/PackageRoster.h>
 #include <DeskbarPrivate.h>
@@ -179,6 +180,11 @@ static const uint32 kMsgTimeRTC = 'tmRc';
 static const uint32 kMsgNetworkUse = 'nwUs';
 // piece 11: Software
 static const uint32 kMsgSoftwareGuard = 'swGd';
+// Q-23 (working answer A): Appearance
+static const uint32 kMsgAppearanceTextSize = 'apTs';
+static const uint32 kMsgAppearanceDecor = 'apDc';
+static const uint32 kMsgAppearanceArrows = 'apAr';
+static const uint32 kMsgAppearanceSubpixel = 'apSp';
 static const uint32 kMsgSoftwareGuardOff = 'swGo';
 static const uint32 kMsgSoftwareOpen = 'swOp';
 static const uint32 kMsgSoftwareRefresh = 'swRf';
@@ -3682,6 +3688,229 @@ private:
 };
 
 
+// the Appearance preferences' private calls (src/preferences/appearance)
+extern void _set_system_font_(const char* which, font_family family,
+	font_style style, float size);
+extern status_t _get_system_default_font_(const char* which,
+	font_family family, font_style style, float* _size);
+extern void set_subpixel_antialiasing(bool subpix);
+extern status_t get_subpixel_antialiasing(bool* subpix);
+
+
+/*!	Control Panel audit, after decision 13's pages (Q-23, working answer
+	A): the Appearance preferences' everyday settings. Text size (the
+	plain, bold, fixed and menu fonts, each keeping its family and style),
+	window borders (the decorator, DecorInfoUtility), scroll bar arrows
+	(scroll_bar_info) and smoothing text for LCD screens (subpixel
+	antialiasing). Colours, the fonts themselves, the controls' look and
+	the finer text rendering stay in the Appearance window, behind the
+	page's button. The current sizes come from app_server's saved font
+	settings, since be_plain_font does not follow changes in a running
+	program.
+*/
+class AppearancePage : public BGroupView {
+public:
+	AppearancePage()
+		:
+		BGroupView("appearance", B_VERTICAL)
+	{
+		fSizeMenu = new BPopUpMenu("textSize");
+		font_family family;
+		font_style style;
+		float standard = 12;
+		_get_system_default_font_("plain", family, style, &standard);
+		const int kSizes[] = { 10, 11, 12, 13, 14, 16, 18, 20, 24 };
+		for (size_t i = 0; i < B_COUNT_OF(kSizes); i++) {
+			BString label;
+			if (kSizes[i] == (int)standard) {
+				label.SetToFormat(B_TRANSLATE("%d points (standard)"),
+					kSizes[i]);
+			} else
+				label.SetToFormat(B_TRANSLATE("%d points"), kSizes[i]);
+			BMessage* message = new BMessage(kMsgAppearanceTextSize);
+			message->AddFloat("size", kSizes[i]);
+			fSizeMenu->AddItem(new BMenuItem(label, message));
+		}
+		BMenuField* sizeField = new BMenuField("textSize", NULL, fSizeMenu);
+
+		fDecorMenu = new BPopUpMenu("windowBorders");
+		for (int32 i = 0; i < fDecors.CountDecorators(); i++) {
+			DecorInfo* decor = fDecors.DecoratorAt(i);
+			if (decor == NULL)
+				continue;
+			BString label(decor->Name());
+			label.RemoveLast("Decorator").Trim();
+			BMessage* message = new BMessage(kMsgAppearanceDecor);
+			message->AddString("decor", decor->ShortcutName());
+			fDecorMenu->AddItem(new BMenuItem(label, message));
+		}
+		BMenuField* decorField = new BMenuField("windowBorders", NULL,
+			fDecorMenu);
+
+		fArrowsMenu = new BPopUpMenu("scrollArrows");
+		BMessage* single = new BMessage(kMsgAppearanceArrows);
+		single->AddBool("double", false);
+		fArrowsMenu->AddItem(new BMenuItem(B_TRANSLATE("One at each end"),
+			single));
+		BMessage* both = new BMessage(kMsgAppearanceArrows);
+		both->AddBool("double", true);
+		fArrowsMenu->AddItem(new BMenuItem(B_TRANSLATE("Two at each end"),
+			both));
+		BMenuField* arrowsField = new BMenuField("scrollArrows", NULL,
+			fArrowsMenu);
+
+		fSubpixel = new BPrivate::WrappingCheckBox("subpixelText",
+			B_TRANSLATE("Smooth text for LCD screens (subpixel)"),
+			new BMessage(kMsgAppearanceSubpixel));
+
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("appearance")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(BPrivate::labeled_flow("textSizeRow", B_TRANSLATE(
+				"Text size:"), sizeField))
+			.AddGroup(B_VERTICAL)
+				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
+				.Add(new BPrivate::WrappingNote("textSizeNote", B_TRANSLATE(
+					"Window titles change at once; programs that are open "
+					"show the new size when they start again.")))
+			.End()
+			.Add(BPrivate::labeled_flow("windowBordersRow", B_TRANSLATE(
+				"Window borders:"), decorField))
+			.Add(BPrivate::labeled_flow("scrollArrowsRow", B_TRANSLATE(
+				"Scroll bar arrows:"), arrowsField))
+			.Add(fSubpixel)
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("appearance"), B_TRANSLATE(
+					"Colours, fonts and more" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fSizeMenu->SetTargetForItems(this);
+		fDecorMenu->SetTargetForItems(this);
+		fArrowsMenu->SetTargetForItems(this);
+		fSubpixel->SetTarget(this);
+		_Show();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgAppearanceTextSize:
+			{
+				float size = message->GetFloat("size", 12);
+				BMessage fonts;
+				_ReadFonts(fonts);
+				const char* kWhich[] = { "plain", "bold", "fixed" };
+				for (size_t i = 0; i < B_COUNT_OF(kWhich); i++) {
+					BString familyKey(kWhich[i]), styleKey(kWhich[i]);
+					familyKey << " family";
+					styleKey << " style";
+					font_family family;
+					font_style style;
+					strlcpy(family, fonts.GetString(familyKey.String(), ""),
+						sizeof(family));
+					strlcpy(style, fonts.GetString(styleKey.String(), ""),
+						sizeof(style));
+					if (family[0] == '\0') {
+						const BFont* font = i == 0 ? be_plain_font
+							: i == 1 ? be_bold_font : be_fixed_font;
+						font->GetFamilyAndStyle(&family, &style);
+					}
+					_set_system_font_(kWhich[i], family, style, size);
+				}
+				menu_info menu;
+				if (get_menu_info(&menu) == B_OK)
+					_set_system_font_("menu", menu.f_family, menu.f_style, size);
+				printf("ControlPanel: text size %g\n", size);
+				snooze(200000);
+				_Show();
+				break;
+			}
+			case kMsgAppearanceDecor:
+			{
+				DecorInfo* decor = fDecors.FindDecorator(
+					message->GetString("decor", ""));
+				status_t status = decor != NULL
+					? fDecors.SetDecorator(decor) : B_ENTRY_NOT_FOUND;
+				printf("ControlPanel: window borders %s: %s\n",
+					message->GetString("decor", ""), strerror(status));
+				_Show();
+				break;
+			}
+			case kMsgAppearanceArrows:
+			{
+				scroll_bar_info info;
+				get_scroll_bar_info(&info);
+				info.double_arrows = message->GetBool("double", false);
+				status_t status = set_scroll_bar_info(&info);
+				printf("ControlPanel: double scroll arrows %d: %s\n",
+					info.double_arrows, strerror(status));
+				_Show();
+				break;
+			}
+			case kMsgAppearanceSubpixel:
+				set_subpixel_antialiasing(fSubpixel->Value() == B_CONTROL_ON);
+				_Show();
+				break;
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	//! app_server's saved system fonts (DesktopSettings.cpp)
+	static bool _ReadFonts(BMessage& fonts)
+	{
+		BPath path;
+		BFile file;
+		return find_directory(B_USER_SETTINGS_DIRECTORY, &path) == B_OK
+			&& path.Append("system/app_server/fonts") == B_OK
+			&& file.SetTo(path.Path(), B_READ_ONLY) == B_OK
+			&& fonts.Unflatten(&file) == B_OK;
+	}
+
+	void _Show()
+	{
+		BMessage fonts;
+		float size = be_plain_font->Size();
+		if (_ReadFonts(fonts))
+			size = fonts.GetFloat("plain size", size);
+		for (int32 i = 0; i < fSizeMenu->CountItems(); i++) {
+			BMenuItem* item = fSizeMenu->ItemAt(i);
+			item->SetMarked(item->Message()->GetFloat("size", 0) == size);
+		}
+
+		DecorInfo* current = fDecors.CurrentDecorator();
+		for (int32 i = 0; i < fDecorMenu->CountItems(); i++) {
+			BMenuItem* item = fDecorMenu->ItemAt(i);
+			item->SetMarked(current != NULL
+				&& current->ShortcutName() == item->Message()->GetString(
+					"decor", ""));
+		}
+
+		scroll_bar_info info;
+		if (get_scroll_bar_info(&info) == B_OK)
+			fArrowsMenu->ItemAt(info.double_arrows ? 1 : 0)->SetMarked(true);
+
+		bool subpixel = false;
+		get_subpixel_antialiasing(&subpixel);
+		fSubpixel->SetValue(subpixel ? B_CONTROL_ON : B_CONTROL_OFF);
+	}
+
+	DecorInfoUtility			fDecors;
+	BPopUpMenu*					fSizeMenu;
+	BPopUpMenu*					fDecorMenu;
+	BPopUpMenu*					fArrowsMenu;
+	BPrivate::WrappingCheckBox*	fSubpixel;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -4770,6 +4999,8 @@ private:
 			return new NetworkPage();
 		if (strcmp(page->id, "software") == 0)
 			return new SoftwarePage();
+		if (strcmp(page->id, "appearance") == 0)
+			return new AppearancePage();
 		return new PreferencePage(page);
 	}
 

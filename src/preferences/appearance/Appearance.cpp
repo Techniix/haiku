@@ -12,6 +12,8 @@
 #include <Catalog.h>
 #include <Locale.h>
 
+#include <control_panel_redirect.h>
+
 AppearanceApplication::AppearanceApplication(void)
  :	BApplication("application/x-vnd.Haiku-Appearance")
 {
@@ -20,8 +22,14 @@ AppearanceApplication::AppearanceApplication(void)
 }
 
 int
-main(int, char**)
-{	
+main(int argc, char** argv)
+{
+	// Control Panel audit (Q-23, working answer A): a plain start opens the
+	// Control Panel's "Appearance" page; "--legacy" (any argument) opens
+	// this window
+	if (BPrivate::redirect_to_control_panel(argc, argv, "appearance"))
+		return 0;
+
 	AppearanceApplication myApplication;
 	myApplication.Run();
 
