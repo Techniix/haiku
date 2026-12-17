@@ -60,6 +60,8 @@
 	  control_panel.power_screen_off the screen-off time is written where
 	                                 screen_blanker reads it (or the menu
 	                                 is off without power saving modes)
+	  control_panel.notifications_*  on/off, duration, position and D-Bus on
+	                                 "Notifications"; the app opens it
 	  control_panel.mouse_*          speeds, primary button and focus mode on
 	                                 "Mouse and touchpad"; Input opens it
 	  control_panel.keyboard_*       layout, shortcut key and key repeat on
@@ -92,6 +94,7 @@
 #include <Entry.h>
 #include <File.h>
 #include <FindDirectory.h>
+#include <Directory.h>
 #include <Font.h>
 #include <Input.h>
 #include <InterfaceDefs.h>
@@ -103,6 +106,7 @@
 #include <Roster.h>
 #include <Screen.h>
 #include <String.h>
+#include <View.h>
 
 #include <math.h>
 #include <signal.h>
@@ -705,7 +709,7 @@ actions_checks(const BString& pages)
 	// the pages with controls of their own; every other page opens programs
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
-		"mouse" };
+		"mouse", "notifications" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -729,8 +733,8 @@ actions_checks(const BString& pages)
 			missing << id << " ";
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
-	// (piece 11: keyboard and mouse are built in)
-	report("actions_every_page", status == 0 && listPages == 20
+	// (piece 11: keyboard, mouse and notifications are built in)
+	report("actions_every_page", status == 0 && listPages == 19
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -1851,6 +1855,152 @@ mouse_checks()
 }
 
 
+// #pragma mark - notifications (audit piece 11)
+
+
+static const char* kNotificationsPath
+	= "/boot/system/preferences/Notifications";
+static const char* kNotificationsSignature
+	= "application/x-vnd.Haiku-Notifications";
+
+
+static BMessage
+notification_settings()
+{
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("system/notifications");
+	BMessage settings;
+	BFile file(path.Path(), B_READ_ONLY);
+	if (file.InitCheck() == B_OK)
+		settings.Unflatten(&file);
+	return settings;
+}
+
+
+/*!	Control Panel audit piece 11: the Notifications page writes the
+	notification_server's settings (keeping the per-program entries) and
+	the D-Bus switches; Notifications opens it when started plainly.
+*/
+static void
+notifications_checks()
+{
+	quit_program(kNotificationsSignature);
+	quit_program(kSignature);
+	BPath settingsPath;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &settingsPath);
+	settingsPath.Append("system/notifications");
+	bool settingsExisted;
+	std::vector<char> settingsBefore = read_bytes(settingsPath.Path(),
+		&settingsExisted);
+	BPath busPath;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &busPath);
+	busPath.Append("Renga/dbus");
+	bool busExisted;
+	std::vector<char> busBefore = read_bytes(busPath.Path(), &busExisted);
+
+	// a per-program entry the page must keep
+	{
+		BMessage settings = notification_settings();
+		BMessage usage;
+		usage.AddString("signature", "application/x-vnd.Renga-CPTest");
+		settings.AddMessage("cptest_marker", &usage);
+		BPath parent;
+		settingsPath.GetParent(&parent);
+		create_directory(parent.Path(), 0755);
+		BFile file(settingsPath.Path(), B_WRITE_ONLY | B_CREATE_FILE
+			| B_ERASE_FILE);
+		settings.Flatten(&file);
+	}
+
+	launch_path(kNotificationsPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool windowRuns = be_roster->IsRunning(kNotificationsSignature);
+	report("notifications_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "notifications"
+			&& !windowRuns,
+		"Control Panel %s, page \"%s\", Notifications %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		windowRuns ? "running" : "not running");
+
+	test_button(messenger, "notificationsEnabled", true, 1);
+	BMessage duration = test_button(messenger, "notificationDuration", true,
+		20);
+	BMessage position = test_button(messenger, "notificationPosition",
+		false, -1, "Upper left");
+	snooze(500000);
+	BMessage saved = notification_settings();
+	int32 where = saved.GetInt32("notification position", -1);
+	report("notifications_settings", duration.GetBool("found", false)
+			&& position.GetBool("found", false)
+			&& saved.GetBool("auto-start", false)
+			&& saved.GetInt32("timeout", -1) == 20
+			&& where == (int32)(B_FOLLOW_TOP | B_FOLLOW_LEFT)
+			&& saved.HasMessage("cptest_marker"),
+		"auto-start %d, timeout %" B_PRId32 " (want 20), position 0x%"
+		B_PRIx32 " (want 0x%x), other entries kept %d",
+		saved.GetBool("auto-start", false), saved.GetInt32("timeout", -1),
+		where, (unsigned)(B_FOLLOW_TOP | B_FOLLOW_LEFT),
+		saved.HasMessage("cptest_marker"));
+
+	BMessage busOff = test_button(messenger, "sessionBusNotifications", true,
+		0);
+	snooze(500000);
+	BString bus = read_text_file(busPath.Path());
+	BMessage busOn = test_button(messenger, "sessionBusNotifications", true,
+		1);
+	snooze(500000);
+	BString busAgain = read_text_file(busPath.Path());
+	report("notifications_dbus", busOff.GetBool("found", false)
+			&& bus.FindFirst("notifications false") >= 0
+			&& busAgain.FindFirst("notifications true") >= 0,
+		"off: \"%s\"; on: \"%s\"", bus.String(), busAgain.String());
+	printf("CE-HOST screenshot control_panel_notifications\n");
+	fflush(stdout);
+	snooze(1500000);
+
+	BMessage legacy = test_button(messenger, "openLegacy_notifications",
+		true);
+	bool started = wait_running(kNotificationsSignature);
+	report("notifications_legacy_button", legacy.GetBool("found", false)
+			&& started,
+		"\"%s\" found %d, Notifications running %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false),
+		started);
+	quit_program(kNotificationsSignature);
+	quit_program(kSignature);
+
+	launch_path(kNotificationsPath, "--legacy");
+	started = wait_running(kNotificationsSignature);
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("notifications_legacy_flag", started && !panel,
+		"Notifications running %d, Control Panel running %d", started,
+		panel);
+	quit_program(kNotificationsSignature);
+
+	// as it was
+	const struct {
+		BPath*				path;
+		bool				existed;
+		std::vector<char>*	bytes;
+	} kRestore[] = {
+		{ &settingsPath, settingsExisted, &settingsBefore },
+		{ &busPath, busExisted, &busBefore },
+	};
+	for (size_t i = 0; i < 2; i++) {
+		if (kRestore[i].existed) {
+			BFile file(kRestore[i].path->Path(), B_WRITE_ONLY | B_CREATE_FILE
+				| B_ERASE_FILE);
+			file.Write(kRestore[i].bytes->data(), kRestore[i].bytes->size());
+		} else
+			unlink(kRestore[i].path->Path());
+	}
+}
+
+
 int
 main()
 {
@@ -2113,6 +2263,7 @@ main()
 	storage_checks();
 	keyboard_checks();
 	mouse_checks();
+	notifications_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);

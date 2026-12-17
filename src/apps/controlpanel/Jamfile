@@ -43,7 +43,7 @@ Application ControlPanel :
 	FlatpakView.cpp
 	WindowsPage.cpp
 	: liblinuxkpi_manage.a
-		libcolumnlistview.a <$(TARGET_PACKAGING_ARCH)>libshared.a be media bnetapi network package localestub
+		libcolumnlistview.a libnotification.a <$(TARGET_PACKAGING_ARCH)>libshared.a be media bnetapi network package localestub
 		[ TargetLibstdc++ ] [ TargetLibsupc++ ]
 	: ControlPanel.rdef ControlPanelIcon.rdef
 ;

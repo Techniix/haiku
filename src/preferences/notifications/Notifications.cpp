@@ -9,6 +9,8 @@
 
 #include <Application.h>
 
+#include <control_panel_redirect.h>
+
 #include "PrefletWin.h"
 
 class PrefletApp : public BApplication {
@@ -47,6 +49,12 @@ PrefletApp::QuitRequested()
 int
 main(int argc, char* argv[])
 {
+	// Control Panel audit piece 11: the settings are on the Control
+	// Panel's "Notifications" page; "--legacy" (any argument) opens this
+	// window, which also mutes single programs
+	if (BPrivate::redirect_to_control_panel(argc, argv, "notifications"))
+		return 0;
+
 	PrefletApp app;
 	app.Run();
 	return 0;
