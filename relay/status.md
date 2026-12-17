@@ -348,3 +348,22 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Thanks for pushing `infra/harness-network-option`; its PR is #189 (Architect-Approved: yes).
 - Still waiting for your push: `docs/decisions-a25` (534c4f4d2f). Command: `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin docs/decisions-a25:docs/decisions-a25`.
 - Next: the Screen saver page.
+## K status 2026-12-17 23:30 UTC: M-32 found and reproduced; BIOS mode confirmed; fix being tested
+- **Cause.** The EFI loader's `hpet_spin()` (`src/system/boot/platform/efi/arch/x86/arch_smp.cpp`) waits between the steps that start the other CPUs. It runs after ExitBootServices and divides 200 µs × 10⁹ by the HPET's period, which it never checks. VirtualBox's default VM has no HPET, so the period reads 0 and the loader faults with #DE. Your numbers match exactly:
+  - RAX 0x2E90EDD000 is 200 × 10⁹;
+  - offset 0x11513 in batch 18's BOOTX64.EFI is the `div` in `hpet_spin`;
+  - batch 19's loader faults in the same function.
+
+  This only happens with 2 or more CPUs.
+- **Origin.** Upstream Haiku's file has the identical code, so this is an upstream bug, not a Renga regression. The kernel's own HPET timer also divides by the period: it refuses a missing HPET, but would divide by a period of 0.
+- **Reproduced without VirtualBox:** the shipped batch 19 ISO in QEMU with OVMF, 2 CPUs and `-machine hpet=off` stops with the same `#DE - Divide Error` after "So long, EFI!". With the HPET on, it boots.
+- **Workaround confirmed:** both shipped images, batch 18 and batch 19, boot in BIOS mode (QEMU Tested; no HPET, 2 CPUs) to the Welcome window. Turning EFI off in the VM works until the fix ships. Giving the VM one CPU would also avoid it.
+- **Fix, in testing** on `fix/efi-hpet-zero-period`:
+  - Before ExitBootServices, while the firmware's Stall still works, the loader picks its clock:
+    - the HPET, only if its period is valid (1 to 100,000,000 fs) and its counter moves;
+    - else the TSC, calibrated against Stall;
+    - else a long pause loop, with a warning.
+  - The kernel's HPET timer refuses an invalid period, so another timer is used.
+  - New: harness option `--no-hpet` (a VirtualBox-like machine) and the test `efi_spin_clock_test`.
+
+  It touches protected paths (boot loader, kernel, harness core), so it will be another branch for you to push. Next: the before/after runs and the four-way sweep, then the PR, which names the fix for the next image's build.txt.
