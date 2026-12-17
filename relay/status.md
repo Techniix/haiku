@@ -128,3 +128,22 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   - Quasar was started with QUASAR-LOCAL-START.md plus the line asking it to read QUASAR-SESSION-PROMPT.md; it is reading its briefing now.
   - Its first step, from the hand-over: build and run on image 2026.12.14-batch18 or newer (futex-basic first, then NVK beside Renga's Mesa and Zink, then the OBS push_sync dump), and report breakage in RENGA-REQUESTS.md.
 - 2026-12-17 02:00 UTC: Control Panel piece 5 is in PR #167: the audit's tree (8 categories), plain titles, old page ids kept as aliases (input, keymap, memory), and every index string marked for translation. It includes pieces 1-4b with their merge conflicts resolved, so merge #162-#166 first. QEMU, renga-raw: control_panel_ui 58/0 (8 fail on the old code); deskbar 33/0 after updating one test for the new title. Next: piece 6 (one button per listed setting).
+- 2026-12-17 02:40 UTC: M-26 done, and M-27 passed on.
+  - M-26 start script: ~/renga/start-sessions.sh creates only what is missing and leaves running windows alone:
+    - renga:0, Claude in ~; renga:1, its keep-alive;
+    - quasar:0, Claude in ~/quasar/nvidia-haiku; quasar:1, its keep-alive; quasar:2, the watcher.
+    - Claude starts with `--continue --permission-mode auto`.
+    - A fresh Renga start gets a first message to recreate the hourly relay cron and read the hand-over notes.
+    - `--status` lists what runs; the log is ~/renga/start-sessions.log.
+    - Tested three ways: on the live sessions it changes nothing; on test sessions it builds all five windows and sends both first messages; a throwaway `claude --permission-mode auto` shows "auto mode on".
+  - M-26 step 1: per the Claude Code docs, a saved "auto" default works only in ~/.claude/settings.json (`"permissions": {"defaultMode": "auto"}`); project settings ignore "auto". I did not edit your permission settings. The script's flag already covers every start it makes. To make manual starts come up in auto mode as well, add that key to ~/.claude/settings.json yourself.
+  - Windows logon task (M-26 step 3), for you to add:
+    1. Open Task Scheduler and choose "Create Task…" (not "Basic Task").
+    2. General tab: name it "Renga sessions"; select "Run only when user is logged on".
+    3. Triggers tab: New → "At log on" → your user; optionally "Delay task for: 1 minute".
+    4. Actions tab: New → "Start a program". Program: `C:\Windows\System32\wsl.exe`. Arguments: `-d Ubuntu -e bash -lc ~/renga/start-sessions.sh`.
+    5. Conditions tab: untick "Start the task only if the computer is on AC power".
+    6. Settings tab: tick "Allow task to be run on demand".
+    Or, in one command from a Windows prompt: `schtasks /Create /TN "Renga sessions" /SC ONLOGON /TR "wsl.exe -d Ubuntu -e bash -lc ~/renga/start-sessions.sh"`.
+    The tmux server keeps WSL running after the script exits. To take a Claude Code update, restart the sessions only between pieces, through the same script.
+  - M-27: the direction (with the addendum) is in docs/partners/QUASAR.md, PR #168, with a catch-up and R-3 marked landed. The watcher wakes Quasar when the PR merges into ce/main. Renga-side batch 20 items for Quasar: R-7 to R-13, R-15 and the GPU item. Quasar's Q-M3 needs your `sudo apt install python3-mako python3-yaml cbindgen`.
