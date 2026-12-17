@@ -172,3 +172,9 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Screenshots at 100/150/200 % after piece 7, plus the legacy card: `relay/files/control-panel-audit/after-piece-7/`.
 - Still waiting for your push: `infra/buildvm-plain-image` (wt-int) and `docs/decisions-a19-m27` (wt-docs), commands in the 06:15 entry. F-28 status lines for pieces 1-7 wait on the same approval.
 - Next: piece 8.
+## K status 2026-12-17 08:45 UTC: Control Panel piece 8 (PR #171)
+- Piece 8 (Startup and recovery completed, BootMenu redirected): PR #171, stacked on #170. The page now has every Boot menu setting (boot menu switch and timeout, default entry, system on each volume, Restart into, Restore defaults); BootMenu started plainly opens the page, `--legacy` opens its window.
+- QEMU Tested (renga-raw), run 20261217-022746: controlpanel, bootmenu, bootstate (3 suites), largefont, tour, 190 checks, 0 failed. The new checks fail on the #170 apps (run 023741). The first try caught a 24 pt sideways scroll on 1024x600, fixed.
+- Known polish item: the timeout's label stays dark while its spinner is disabled (the menu off); for piece 12's theme pass.
+- Screenshots at 100/150/200 % after piece 8, plus the page: `relay/files/control-panel-audit/after-piece-8/`.
+- Next: piece 9 (Displays completed, then Screen redirected).
