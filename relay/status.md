@@ -223,3 +223,14 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Screenshots: `relay/files/control-panel-audit/after-piece-11-notifications/`.
 - Quasar: idle at its prompt with an unsent line in its input ("go on with the fence contexts"); the idle rule correctly does not type over it. Press Enter in quasar:0 if that line is yours.
 - Next: Deskbar page.
+## K status 2026-12-17 14:20 UTC: M-30 in the plan
+- M-30 is in the roadmap: F-33 Compositor now carries the tear-free plan:
+  - software double buffering on GOP/VESA/virtio;
+  - flip or vblank-timed copies where the driver has them, else paced damaged-region copies;
+  - the "Tear-free drawing" switch, default on, with the plain path in safe mode;
+  - the F-61 gate and a harness tearing check.
+
+  It is also on the batch 21 plan line (Kasen phase 1). Decisions log rows added: M-28, A-21 to A-24, M-29, M-30.
+- The roadmap's decision entries are protected, so this branch is yours to push. It is local in ~/renga/wt-int/haiku, branch docs/decisions-m28-m30, commit 1387402034, stacked on docs/decisions-a19-m27 (#177):
+  `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push -q origin docs/decisions-m28-m30` — then I open its PR.
+- Order (working answer, say if you want it sooner): I finish piece 11 (Deskbar, Tracker, Time, Network, Software pages) and piece 12, then start M-30 with the comparison step (app_server's back buffer against Renku's WindowBuffer/compositor code), before any code. The app_server is protected, so its pieces will also come to you to push.
