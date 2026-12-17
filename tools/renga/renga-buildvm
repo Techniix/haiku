@@ -210,8 +210,10 @@ prepare)
 	EOF
 	"$bfs_shell_path" "$dir/system.image" > "$work/log" 2>&1 <<-EOF || true
 	rm /myfs/system/settings/launch/ce-harness
+	mkdir -p /myfs/system/settings/launch
 	cp -f :$work/job /myfs/system/settings/launch/renga-buildvm
-	mkdir /myfs/home/config/settings/ssh
+	mkdir -p /myfs/home/config/settings/ssh
+	mkdir -p /myfs/system/settings/ssh
 	cp -f :$work/authorized_keys /myfs/home/config/settings/ssh/authorized_keys
 	chmod 600 /myfs/home/config/settings/ssh/authorized_keys
 	cp -f :$work/ssh_host_ed25519_key /myfs/system/settings/ssh/ssh_host_ed25519_key
