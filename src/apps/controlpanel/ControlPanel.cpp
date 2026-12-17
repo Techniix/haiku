@@ -50,6 +50,7 @@
 #include <Input.h>
 #include <LayoutBuilder.h>
 #include <ListView.h>
+#include <LocaleRoster.h>
 #include <MessageFilter.h>
 #include <MenuField.h>
 #include <MenuItem.h>
@@ -69,6 +70,7 @@
 #include <StringView.h>
 #include <TextControl.h>
 #include <TextView.h>
+#include <TimeZone.h>
 #include <Volume.h>
 #include <VolumeRoster.h>
 #include <Window.h>
@@ -90,6 +92,7 @@
 #include <vector>
 
 #include <AppServerLink.h>
+#include <syscalls.h>
 #include <DeskbarPrivate.h>
 #include <tracker_private.h>
 #include <MountServer.h>
@@ -164,6 +167,19 @@ static const uint32 kMsgDeskbarLocation = 'dbLc';
 static const uint32 kMsgStartDeskbar = 'dbSt';
 // piece 11: Tracker
 static const uint32 kMsgTrackerSwitch = 'trSw';
+// piece 11: Time
+static const uint32 kMsgTimeRTC = 'tmRc';
+static const uint32 kMsgTimeSyncAtBoot = 'tmSb';
+static const uint32 kMsgTimeSyncNow = 'tmSn';
+static const uint32 kMsgTimeSyncDone = 'tmSd';
+static const uint32 kMsgTimeClock = 'tmCk';
+static const uint32 kMsgTimeRefresh = 'tmRf';
+// the Deskbar's clock (src/apps/deskbar/TimeView.h): each toggles
+static const uint32 kDeskbarShowHideTime = 'ShTm';
+static const uint32 kDeskbarShowSeconds = 'SwSc';
+static const uint32 kDeskbarShowDayOfWeek = 'SwDw';
+static const uint32 kDeskbarShowTimeZone = 'SwTz';
+static const uint32 kDeskbarGetClockSettings = 'GCkS';
 static const uint32 kMsgTrackerVolumes = 'trVo';
 static const uint32 kMsgStartTracker = 'trSt';
 static const uint32 kMsgXWaylandSwitch = 'xwsw';
@@ -2908,6 +2924,329 @@ private:
 };
 
 
+/*!	Control Panel audit piece 11 (decision 13: Time after Tracker): the
+	time zone (shown; choosing one stays in the Time window with its map
+	of zones), what the hardware clock keeps (RTC_time_settings and the
+	kernel, as Time's zone tab does), setting the clock from the internet
+	at startup ("networktime settings", other entries kept) and now (Time
+	--update), and the Deskbar's clock (its own messages, which toggle: a
+	switch is sent only when the Deskbar's state differs).
+*/
+class TimePage : public BGroupView {
+public:
+	TimePage()
+		:
+		BGroupView("time", B_VERTICAL),
+		fSyncThread(-1)
+	{
+		fZone = new BStringView("timeZone", "");
+		fRTCMenu = new BPopUpMenu("rtcMode");
+		BMessage* local = new BMessage(kMsgTimeRTC);
+		local->AddBool("gmt", false);
+		fRTCMenu->AddItem(new BMenuItem(B_TRANSLATE("Local time"), local));
+		BMessage* gmt = new BMessage(kMsgTimeRTC);
+		gmt->AddBool("gmt", true);
+		fRTCMenu->AddItem(new BMenuItem(B_TRANSLATE("Universal time (UTC), "
+			"as Linux uses"), gmt));
+		BMenuField* rtcField = new BMenuField("rtcMode", NULL, fRTCMenu);
+
+		fSyncAtBoot = new BPrivate::WrappingCheckBox("syncAtBoot",
+			B_TRANSLATE("Set the clock from the internet at startup"),
+			new BMessage(kMsgTimeSyncAtBoot));
+		fSyncNow = new BButton("syncNow", B_TRANSLATE(
+			"Set the clock from the internet now"),
+			new BMessage(kMsgTimeSyncNow));
+		fSyncResult = new BPrivate::WrappingNote("syncResult", "");
+
+		fShowClock = _ClockBox("showClock", B_TRANSLATE(
+			"Show the clock in the Deskbar"));
+		fShowSeconds = _ClockBox("showSeconds", B_TRANSLATE("With seconds"));
+		fShowDayOfWeek = _ClockBox("showDayOfWeek", B_TRANSLATE(
+			"With the day of the week"));
+		fShowTimeZone = _ClockBox("showTimeZone", B_TRANSLATE(
+			"With the time zone"));
+
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("time")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(BPrivate::labeled_flow("timeZoneRow", B_TRANSLATE(
+				"Time zone:"), fZone))
+			.Add(BPrivate::labeled_flow("rtcModeRow", B_TRANSLATE(
+				"The computer's hardware clock keeps:"), rtcField))
+			.Add(fSyncAtBoot)
+			.AddGroup(B_HORIZONTAL)
+				.Add(fSyncNow)
+				.AddGlue()
+			.End()
+			.Add(fSyncResult)
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fShowClock)
+			.AddGroup(B_VERTICAL)
+				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
+				.Add(fShowSeconds)
+				.Add(fShowDayOfWeek)
+				.Add(fShowTimeZone)
+			.End()
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("time"), B_TRANSLATE(
+					"Date, time and time zone" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual ~TimePage()
+	{
+		delete fRefresh;
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fRTCMenu->SetTargetForItems(this);
+		fSyncAtBoot->SetTarget(this);
+		fSyncNow->SetTarget(this);
+		fShowClock->SetTarget(this);
+		fShowSeconds->SetTarget(this);
+		fShowDayOfWeek->SetTarget(this);
+		fShowTimeZone->SetTarget(this);
+		_Show();
+		// the zone and the clock can change elsewhere (the Time window,
+		// the Deskbar's menu)
+		BMessage refresh(kMsgTimeRefresh);
+		fRefresh = new BMessageRunner(BMessenger(this), &refresh, 2000000);
+	}
+
+	virtual void DetachedFromWindow()
+	{
+		delete fRefresh;
+		fRefresh = NULL;
+		BGroupView::DetachedFromWindow();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgTimeRTC:
+			{
+				bool gmt = message->GetBool("gmt", false);
+				BPath path;
+				if (find_directory(B_USER_SETTINGS_DIRECTORY, &path, true)
+						== B_OK) {
+					path.Append("RTC_time_settings");
+					BFile file(path.Path(), B_CREATE_FILE | B_ERASE_FILE
+						| B_WRITE_ONLY);
+					if (file.InitCheck() == B_OK)
+						file.Write(gmt ? "gmt" : "local", gmt ? 3 : 5);
+				}
+				status_t status = _kern_set_real_time_clock_is_gmt(gmt);
+				printf("ControlPanel: hardware clock keeps %s: %s\n",
+					gmt ? "UTC" : "local time", strerror(status));
+				_Show();
+				break;
+			}
+			case kMsgTimeSyncAtBoot:
+			{
+				BMessage settings;
+				_ReadNetworkTime(settings);
+				bool on = fSyncAtBoot->Value() == B_CONTROL_ON;
+				if (settings.ReplaceBool("synchronize at boot", on) != B_OK)
+					settings.AddBool("synchronize at boot", on);
+				status_t status = _WriteNetworkTime(settings);
+				printf("ControlPanel: synchronize at boot %d: %s\n", on,
+					strerror(status));
+				_Show();
+				break;
+			}
+			case kMsgTimeSyncNow:
+			{
+				if (fSyncThread >= 0)
+					break;
+				fSyncNow->SetEnabled(false);
+				fSyncResult->SetText(B_TRANSLATE("Asking the time servers"
+					B_UTF8_ELLIPSIS));
+				BMessenger* target = new BMessenger(this);
+				fSyncThread = spawn_thread(_SyncThread, "time sync",
+					B_NORMAL_PRIORITY, target);
+				if (fSyncThread < 0 || resume_thread(fSyncThread) != B_OK) {
+					delete target;
+					fSyncThread = -1;
+					fSyncNow->SetEnabled(true);
+				}
+				break;
+			}
+			case kMsgTimeSyncDone:
+			{
+				fSyncThread = -1;
+				fSyncNow->SetEnabled(true);
+				BString output = message->GetString("output", "");
+				printf("ControlPanel: time sync: %s\n", output.String());
+				fSyncResult->SetText(output.StartsWith("Synchronization "
+						"successful")
+					? B_TRANSLATE("The clock was set from the internet.")
+					: B_TRANSLATE("The clock could not be set from the "
+						"internet. Check the network, or the servers in the "
+						"Time window."));
+				break;
+			}
+			case kMsgTimeClock:
+			{
+				BControl* source = NULL;
+				message->FindPointer("source", (void**)&source);
+				BMessage clock;
+				if (source == NULL || !_ReadClock(clock))
+					break;
+				bool want = source->Value() == B_CONTROL_ON;
+				if (clock.GetBool(source->Name(), !want) != want) {
+					uint32 what = source == fShowClock
+							? kDeskbarShowHideTime
+						: source == fShowSeconds ? kDeskbarShowSeconds
+						: source == fShowDayOfWeek ? kDeskbarShowDayOfWeek
+						: kDeskbarShowTimeZone;
+					BMessenger(kDeskbarSignature).SendMessage(what);
+					printf("ControlPanel: Deskbar clock %s %d\n",
+						source->Name(), want);
+				}
+				snooze(150000);
+				_Show();
+				break;
+			}
+			case kMsgTimeRefresh:
+				_Show();
+				break;
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	BPrivate::WrappingCheckBox* _ClockBox(const char* name, const char* label)
+	{
+		return new BPrivate::WrappingCheckBox(name, label,
+			new BMessage(kMsgTimeClock));
+	}
+
+	static status_t _SyncThread(void* data)
+	{
+		BMessenger* target = (BMessenger*)data;
+		BString output;
+		// at most 20 s: without a network, resolving the servers' names
+		// can take minutes (seen in the harness)
+		FILE* pipe = popen("timeout 20 /boot/system/preferences/Time "
+			"--update 2>&1", "r");
+		if (pipe != NULL) {
+			char line[256];
+			while (fgets(line, sizeof(line), pipe) != NULL)
+				output << line;
+			pclose(pipe);
+		}
+		output.Trim();
+		BMessage done(kMsgTimeSyncDone);
+		done.AddString("output", output);
+		target->SendMessage(&done);
+		delete target;
+		return B_OK;
+	}
+
+	static status_t _NetworkTimePath(BPath& path)
+	{
+		status_t status = find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+		if (status == B_OK)
+			status = path.Append("networktime settings");
+		return status;
+	}
+
+	//! The Time preferences' file, or its defaults (NetworkTimeView.cpp)
+	static void _ReadNetworkTime(BMessage& settings)
+	{
+		BPath path;
+		BFile file;
+		if (_NetworkTimePath(path) == B_OK
+			&& file.SetTo(path.Path(), B_READ_ONLY) == B_OK
+			&& settings.Unflatten(&file) == B_OK) {
+			return;
+		}
+		settings.MakeEmpty();
+		settings.AddString("server", "pool.ntp.org");
+		settings.AddString("server", "de.pool.ntp.org");
+		settings.AddString("server", "time.nist.gov");
+		settings.AddInt32("default server", 0);
+		settings.AddBool("synchronize at boot", true);
+		settings.AddBool("try all servers", true);
+	}
+
+	static status_t _WriteNetworkTime(const BMessage& settings)
+	{
+		BPath path;
+		status_t status = _NetworkTimePath(path);
+		if (status != B_OK)
+			return status;
+		BFile file(path.Path(), B_WRITE_ONLY | B_CREATE_FILE
+			| B_ERASE_FILE);
+		status = file.InitCheck();
+		if (status == B_OK)
+			status = settings.Flatten(&file);
+		return status;
+	}
+
+	bool _ReadClock(BMessage& clock)
+	{
+		BMessage request(kDeskbarGetClockSettings);
+		return BMessenger(kDeskbarSignature).SendMessage(&request, &clock,
+			1000000, 1000000) == B_OK && clock.HasBool("showClock");
+	}
+
+	void _Show()
+	{
+		BTimeZone zone;
+		BString zoneText;
+		if (BLocaleRoster::Default()->GetDefaultTimeZone(&zone) == B_OK) {
+			int32 offset = zone.OffsetFromGMT();
+			zoneText.SetToFormat("%s (UTC%c%02d:%02d)", zone.ID().String(),
+				offset < 0 ? '-' : '+', (int)(labs(offset) / 3600),
+				(int)(labs(offset) % 3600 / 60));
+		} else
+			zoneText = B_TRANSLATE("Unknown");
+		if (zoneText != fZone->Text())
+			fZone->SetText(zoneText);
+
+		bool gmt = false;
+		_kern_get_real_time_clock_is_gmt(&gmt);
+		fRTCMenu->ItemAt(gmt ? 1 : 0)->SetMarked(true);
+
+		BMessage settings;
+		_ReadNetworkTime(settings);
+		fSyncAtBoot->SetValue(settings.GetBool("synchronize at boot", true)
+			? B_CONTROL_ON : B_CONTROL_OFF);
+
+		BMessage clock;
+		bool read = _ReadClock(clock);
+		bool shown = read && clock.GetBool("showClock", false);
+		fShowClock->SetEnabled(read);
+		fShowClock->SetValue(shown ? B_CONTROL_ON : B_CONTROL_OFF);
+		BControl* parts[] = { fShowSeconds, fShowDayOfWeek, fShowTimeZone };
+		for (size_t i = 0; i < B_COUNT_OF(parts); i++) {
+			parts[i]->SetEnabled(shown);
+			parts[i]->SetValue(clock.GetBool(parts[i]->Name(), false)
+				? B_CONTROL_ON : B_CONTROL_OFF);
+		}
+	}
+
+	BStringView*				fZone;
+	BPopUpMenu*					fRTCMenu;
+	BPrivate::WrappingCheckBox*	fSyncAtBoot;
+	BButton*					fSyncNow;
+	BPrivate::WrappingNote*		fSyncResult;
+	BPrivate::WrappingCheckBox*	fShowClock;
+	BPrivate::WrappingCheckBox*	fShowSeconds;
+	BPrivate::WrappingCheckBox*	fShowDayOfWeek;
+	BPrivate::WrappingCheckBox*	fShowTimeZone;
+	BMessageRunner*				fRefresh = NULL;
+	thread_id					fSyncThread;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -3983,6 +4322,8 @@ private:
 			return new DeskbarPage();
 		if (strcmp(page->id, "tracker") == 0)
 			return new TrackerPage();
+		if (strcmp(page->id, "time") == 0)
+			return new TimePage();
 		return new PreferencePage(page);
 	}
 
