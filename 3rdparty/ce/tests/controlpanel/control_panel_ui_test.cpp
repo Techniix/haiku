@@ -53,6 +53,10 @@
 	                                 empty pages have theirs; Key repeat is
 	                                 on Keyboard (Control Panel audit
 	                                 piece 6)
+	  control_panel.boot_*           BootMenu started plainly opens the
+	                                 "Startup and recovery" page, which has
+	                                 every Boot menu setting; "--legacy"
+	                                 opens the app (audit piece 8)
 	  control_panel.legacy_*         Audio started plainly opens the Audio
 	                                 page; "--legacy" starts the app; the
 	                                 page's button and "Legacy settings"
@@ -86,6 +90,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 #include <algorithm>
 #include <vector>
@@ -753,11 +758,16 @@ actions_checks(const BString& pages)
 
 //! The window's button \a view; with \a invoke, it is pressed as well.
 static BMessage
-test_button(BMessenger& app, const char* view, bool invoke = false)
+test_button(BMessenger& app, const char* view, bool invoke = false,
+	int32 value = -1, const char* item = NULL)
 {
 	BMessage request(kMsgTestButton);
 	request.AddString("view", view);
 	request.AddBool("invoke", invoke);
+	if (value >= 0)
+		request.AddInt32("value", value);
+	if (item != NULL)
+		request.AddString("item", item);
 	BMessage reply;
 	if (app.SendMessage(&request, &reply, 5000000, 5000000) != B_OK)
 		reply.MakeEmpty();
@@ -901,7 +911,7 @@ legacy_checks()
 		audioRuns ? "still running" : "not running");
 
 	// the page's button starts the app itself
-	BMessage button = test_button(messenger, "openLegacy", true);
+	BMessage button = test_button(messenger, "openLegacy_audio", true);
 	bool started = wait_running(kAudioSignature);
 	report("legacy_page_button", button.GetBool("found", false) && started,
 		"\"%s\" found %d, Audio running %d", button.GetString("label", ""),
@@ -940,6 +950,175 @@ legacy_checks()
 
 	// the frame the Control Panel saved when it quit (main() puts back
 	// the user's own afterwards)
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("Renga/ControlPanel");
+	unlink(path.Path());
+}
+
+
+// #pragma mark - Startup and recovery (audit piece 8)
+
+
+static const char* kBootMenuPath = "/boot/system/preferences/BootMenu";
+static const char* kBootMenuSignature = "application/x-vnd.Renga-BootMenu";
+
+
+//! A value of "BootMenu --show" ("timeout", "default", "volume_system"...).
+static BString
+boot_setting(const char* key)
+{
+	BString shown = run("/boot/system/preferences/BootMenu --show");
+	BString prefix(key);
+	prefix << " ";
+	int32 start = shown.FindFirst(prefix);
+	if (start < 0)
+		return "";
+	start += prefix.Length();
+	int32 end = shown.FindFirst("\n", start);
+	BString value;
+	shown.CopyInto(value, start, (end < 0 ? shown.Length() : end) - start);
+	return value;
+}
+
+
+/*!	Control Panel audit piece 8: the "Startup and recovery" page has every
+	setting of the Boot menu app, which opens that page when started
+	plainly and its own window with "--legacy".
+*/
+static void
+boot_checks()
+{
+	quit_program(kBootMenuSignature);
+	quit_program(kSignature);
+	// the settings as they were, put back at the end
+	BString timeout = boot_setting("timeout");
+	BString defaultName = boot_setting("default");
+	BString volumeSystem = boot_setting("volume_system");
+	run("/boot/system/preferences/BootMenu --set-timeout 0");
+	run("/boot/system/preferences/BootMenu --set-volume-system on");
+
+	// a plain start: the Control Panel at the page, no Boot menu window
+	launch_path(kBootMenuPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool bootMenuRuns = be_roster->IsRunning(kBootMenuSignature);
+	report("boot_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "boot"
+			&& !bootMenuRuns,
+		"Control Panel %s, page \"%s\", Boot menu %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		bootMenuRuns ? "running" : "not running");
+
+	// the boot menu on, then its timeout
+	BMessage timeoutOff = test_button(messenger, "menuTimeout");
+	BMessage show = test_button(messenger, "showMenu", true, 1);
+	snooze(500000);
+	BString shownTimeout = boot_setting("timeout");
+	BMessage timeoutOn = test_button(messenger, "menuTimeout", true, 12);
+	snooze(500000);
+	BString setTimeout = boot_setting("timeout");
+	report("boot_menu_timeout", show.GetBool("found", false)
+			&& !timeoutOff.GetBool("enabled", true)
+			&& shownTimeout == "5" && timeoutOn.GetBool("enabled", false)
+			&& setTimeout == "12",
+		"switch found %d; timeout enabled %d with the menu off, %d on; "
+		"BootMenu --show: timeout %s after the switch (want 5), %s after 12",
+		show.GetBool("found", false), timeoutOff.GetBool("enabled", true),
+		timeoutOn.GetBool("enabled", false), shownTimeout.String(),
+		setTimeout.String());
+
+	// the default entry: this system first, chosen
+	BMessage entries = test_button(messenger, "defaultEntry", false, -1,
+		"Renga (this system)");
+	snooze(300000);
+	report("boot_default_entry", entries.GetBool("found", false)
+			&& entries.GetBool("enabled", false)
+			&& BString(entries.GetString("item", 0, "")) == "Renga (this system)"
+			&& BString(entries.GetString("label", "")) == "Renga (this system)"
+			&& boot_setting("default") == "renga",
+		"found %d, enabled %d, first \"%s\", marked \"%s\", BootMenu: "
+		"default %s", entries.GetBool("found", false),
+		entries.GetBool("enabled", false), entries.GetString("item", 0, ""),
+		entries.GetString("label", ""), boot_setting("default").String());
+
+	// the system on each volume
+	BMessage volume = test_button(messenger, "volumeSystem", true, 0);
+	snooze(300000);
+	report("boot_volume_system", volume.GetBool("found", false)
+			&& boot_setting("volume_system") == "off",
+		"found %d, BootMenu: volume_system %s (want off)",
+		volume.GetBool("found", false),
+		boot_setting("volume_system").String());
+
+	// "Restart into" (not pressed: it restarts)
+	BMessage restartInto = test_button(messenger, "restartInto");
+	BMessage restart = test_button(messenger, "restartNow");
+	report("boot_restart_into", restartInto.GetBool("found", false)
+			&& BString(restartInto.GetString("item", 0, ""))
+				== "Show the boot menu"
+			&& restart.GetBool("found", false)
+			&& restart.GetBool("enabled", false),
+		"menu found %d, first \"%s\", Restart button found %d enabled %d",
+		restartInto.GetBool("found", false),
+		restartInto.GetString("item", 0, ""), restart.GetBool("found", false),
+		restart.GetBool("enabled", false));
+	printf("CE-HOST screenshot control_panel_boot\n");
+	fflush(stdout);
+	snooze(1500000);
+
+	// "Restore defaults": the menu off, the volume system on
+	BMessage defaults = test_button(messenger, "bootDefaults", true);
+	snooze(1000000);
+	BMessage after = test_button(messenger, "bootDefaults");
+	report("boot_defaults", defaults.GetBool("found", false)
+			&& boot_setting("timeout") == "0"
+			&& boot_setting("volume_system") == "on"
+			&& control_value(messenger, "showMenu") == 0
+			&& !after.GetBool("enabled", true),
+		"found %d; BootMenu: timeout %s, volume_system %s; switch %" B_PRId32
+		", button enabled %d afterwards", defaults.GetBool("found", false),
+		boot_setting("timeout").String(),
+		boot_setting("volume_system").String(),
+		control_value(messenger, "showMenu"), after.GetBool("enabled", true));
+
+	// the page's button opens the Boot menu window
+	BMessage legacy = test_button(messenger, "openLegacy_boot", true);
+	bool started = wait_running(kBootMenuSignature);
+	report("boot_legacy_button", legacy.GetBool("found", false) && started,
+		"\"%s\" found %d, Boot menu running %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false),
+		started);
+	quit_program(kBootMenuSignature);
+	quit_program(kSignature);
+
+	// "--legacy": the window, no Control Panel
+	launch_path(kBootMenuPath, "--legacy");
+	started = wait_running(kBootMenuSignature);
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("boot_legacy_flag", started && !panel,
+		"Boot menu running %d, Control Panel running %d", started, panel);
+	quit_program(kBootMenuSignature);
+
+	BString restore("/boot/system/preferences/BootMenu --set-timeout ");
+	restore << (timeout.IsEmpty() ? "0" : timeout.String());
+	run(restore.String());
+	if (!defaultName.IsEmpty() && defaultName != "renga") {
+		const char* argv[] = { kBootMenuPath, "--set-default",
+			defaultName.String(), NULL };
+		pid_t child = fork();
+		if (child == 0) {
+			execv(kBootMenuPath, (char* const*)argv);
+			_exit(127);
+		}
+		int status;
+		waitpid(child, &status, 0);
+	}
+	restore = "/boot/system/preferences/BootMenu --set-volume-system ";
+	restore << (volumeSystem == "off" ? "off" : "on");
+	run(restore.String());
 	BPath path;
 	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
 	path.Append("Renga/ControlPanel");
@@ -1197,6 +1376,7 @@ main()
 
 	frame_checks();
 	legacy_checks();
+	boot_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);
