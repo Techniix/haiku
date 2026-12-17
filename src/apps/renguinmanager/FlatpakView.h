@@ -17,6 +17,9 @@ class BListView;
 class BStringView;
 class BTextControl;
 class BTextView;
+namespace BPrivate {
+	class WrappingNote;
+}
 
 
 /*!	R5 PR B: the Renguin Manager's "Flatpak" tab. Whether Flatpak's
@@ -48,7 +51,8 @@ private:
 
 	static	status_t			_Worker(void* data);
 
-			BStringView*		fState;
+			BPrivate::WrappingNote*	fState;
+				// wraps (BPrivate::WrappingNote, batch 21)
 			BTextControl*		fSearchText;
 			BButton*			fSearchButton;
 			BListView*			fResults;

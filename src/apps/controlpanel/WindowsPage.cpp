@@ -36,6 +36,7 @@
 #include <TextControl.h>
 #include <Window.h>
 
+#include <ScreenFit.h>
 #include <ServerProtocol.h>
 #include <window_layouts.h>
 
@@ -302,8 +303,8 @@ public:
 		fLayoutName = new BTextControl("layoutName",
 			B_TRANSLATE("Name:"), "", NULL);
 
-		fDoubleClick = _Menu("tabDoubleClick",
-			B_TRANSLATE("Double-click on a window's tab:"), NULL, 0);
+		// the label apart, so that the menu goes under it when narrow
+		fDoubleClick = _Menu("tabDoubleClick", NULL, NULL, 0);
 		{
 			const char* labels[] = { B_TRANSLATE("Minimize"),
 				B_TRANSLATE("Zoom"), B_TRANSLATE("Nothing") };
@@ -335,7 +336,7 @@ public:
 		fName = new BTextControl("workspaceName",
 			B_TRANSLATE("Name of this workspace:"), "",
 			new BMessage(kMsgWorkspaceName));
-		fSwitcher = new BCheckBox("switcher", B_TRANSLATE(
+		fSwitcher = new BPrivate::WrappingCheckBox("switcher", B_TRANSLATE(
 			"Show the workspace switcher in the Deskbar"),
 			new BMessage(kMsgSwitcher));
 		fPlus = _Check("switcherPlus", B_TRANSLATE("End the switcher with a "
@@ -348,6 +349,10 @@ public:
 			false, true);
 		ruleScroll->SetExplicitMinSize(BSize(B_SIZE_UNSET, 60));
 
+		// batch 21 (Control Panel audit): the rows of controls and buttons
+		// wrap to a second line when the page is narrow (FlowRow), instead
+		// of the page scrolling sideways from 18 pt on a 1024x600 screen
+		using BPrivate::FlowRow;
 		BLayoutBuilder::Group<>(this, B_VERTICAL)
 			.SetInsets(B_USE_WINDOW_SPACING)
 			.Add(_Heading(B_TRANSLATE("Windows and workspaces"),
@@ -356,16 +361,9 @@ public:
 			.Add(fSnap)
 			.AddGroup(B_VERTICAL)
 				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
-				.AddGroup(B_HORIZONTAL)
-					.Add(fModifier)
-					.Add(fDefault)
-					.AddGlue()
-				.End()
-				.AddGroup(B_HORIZONTAL)
-					.Add(fWorkspaceLayout)
-					.Add(fDisplayLayout)
-					.AddGlue()
-				.End()
+				.Add((new FlowRow("snapKeys"))->Add(fModifier)->Add(fDefault))
+				.Add((new FlowRow("snapLayouts"))->Add(fWorkspaceLayout)
+					->Add(fDisplayLayout))
 				.Add(fSpan)
 				.Add(fGrid)
 				.Add(fEdgeSnap)
@@ -374,77 +372,59 @@ public:
 					"Zone editor: drag over cells to make a zone")))
 				.AddGroup(B_HORIZONTAL)
 					.Add(fEditor)
-					.AddGroup(B_VERTICAL)
-						.Add(fEditorGrid)
-						.Add(fLayoutName)
-						.AddGroup(B_HORIZONTAL)
-							.Add(new BButton("editorClear",
-								B_TRANSLATE("Clear"),
-								new BMessage(kMsgEditorClear)))
-							.Add(new BButton("editorSave",
-								B_TRANSLATE("Save layout"),
-								new BMessage(kMsgEditorSave)))
-						.End()
-						.AddGlue()
-					.End()
+					.AddGlue()
 				.End()
+				.Add((new FlowRow("editorControls"))->Add(fEditorGrid)
+					->Add(fLayoutName)
+					->Add(new BButton("editorClear", B_TRANSLATE("Clear"),
+						new BMessage(kMsgEditorClear)))
+					->Add(new BButton("editorSave", B_TRANSLATE("Save layout"),
+						new BMessage(kMsgEditorSave))))
 			.End()
 			.Add(fShortcuts)
 			.Add(fTabMenu)
-			.Add(fDoubleClick)
+			.Add(BPrivate::labeled_flow("tabDoubleClickRow", B_TRANSLATE(
+				"Double-click on a window's tab:"), fDoubleClick))
 			.Add(fRules)
 			.AddGroup(B_VERTICAL)
 				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
 				.Add(ruleScroll)
-				.AddGroup(B_HORIZONTAL)
-					.Add(fRuleSignature)
-					.Add(fRuleZone)
-					.Add(new BButton("addRule", B_TRANSLATE("Add"),
+				.Add((new FlowRow("ruleControls"))->Add(fRuleSignature)
+					->Add(fRuleZone)
+					->Add(new BButton("addRule", B_TRANSLATE("Add"),
 						new BMessage(kMsgAddRule)))
-					.Add(new BButton("removeRule", B_TRANSLATE("Remove"),
-						new BMessage(kMsgRemoveRule)))
-				.End()
+					->Add(new BButton("removeRule", B_TRANSLATE("Remove"),
+						new BMessage(kMsgRemoveRule))))
 			.End()
-			.AddGroup(B_HORIZONTAL)
-				.Add(fArrangement)
-				.Add(new BButton("saveArrangement", B_TRANSLATE(
+			.Add((new FlowRow("arrangementControls"))->Add(fArrangement)
+				->Add(new BButton("saveArrangement", B_TRANSLATE(
 					"Save window arrangement"),
 					new BMessage(kMsgSaveArrangement)))
-				.Add(new BButton("restoreArrangement", B_TRANSLATE("Restore"),
+				->Add(new BButton("restoreArrangement", B_TRANSLATE("Restore"),
 					new BMessage(kMsgRestoreArrangement)))
-				.Add(fArrangementStatus)
-				.AddGlue()
-			.End()
+				->Add(fArrangementStatus))
 			.Add(new BSeparatorView(B_HORIZONTAL))
-			.AddGroup(B_HORIZONTAL)
-				.Add(fCount)
-				.Add(new BButton("addWorkspace", B_TRANSLATE("Add workspace"),
+			.Add((new FlowRow("workspaceControls"))->Add(fCount)
+				->Add(new BButton("addWorkspace", B_TRANSLATE("Add workspace"),
 					new BMessage(kMsgAddWorkspace)))
-				.Add(new BButton("removeWorkspace", B_TRANSLATE(
+				->Add(new BButton("removeWorkspace", B_TRANSLATE(
 					"Remove last"), new BMessage(kMsgRemoveWorkspace)))
-				.Add(new BButton("overview", B_TRANSLATE("Overview"),
-					new BMessage(kMsgOverview)))
-				.AddGlue()
-			.End()
-			.AddGroup(B_HORIZONTAL)
-				.Add(fName)
-				.Add(new BButton("wallpaper", B_TRANSLATE("Wallpaper"
-					B_UTF8_ELLIPSIS), new BMessage(kMsgWallpaper)))
-			.End()
+				->Add(new BButton("overview", B_TRANSLATE("Overview"),
+					new BMessage(kMsgOverview))))
+			.Add((new FlowRow("workspaceName"))->Add(fName)
+				->Add(new BButton("wallpaper", B_TRANSLATE("Wallpaper"
+					B_UTF8_ELLIPSIS), new BMessage(kMsgWallpaper))))
 			.Add(fSwitcher)
 			.AddGroup(B_VERTICAL)
 				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
 				.Add(fPlus)
 			.End()
-			.AddGroup(B_HORIZONTAL)
-				.Add(fSetName)
-				.Add(new BButton("saveSet", B_TRANSLATE("Save set"),
+			.Add((new FlowRow("setControls"))->Add(fSetName)
+				->Add(new BButton("saveSet", B_TRANSLATE("Save set"),
 					new BMessage(kMsgSaveSet)))
-				.Add(new BButton("loadSet", B_TRANSLATE("Load set"),
+				->Add(new BButton("loadSet", B_TRANSLATE("Load set"),
 					new BMessage(kMsgLoadSet)))
-				.Add(fSetStatus)
-				.AddGlue()
-			.End()
+				->Add(fSetStatus))
 			.AddGlue();
 	}
 
@@ -688,7 +668,7 @@ public:
 private:
 	BCheckBox* _Check(const char* name, const char* label)
 	{
-		return new BCheckBox(name, label, new BMessage(kMsgChanged));
+		return new BPrivate::WrappingCheckBox(name, label, new BMessage(kMsgChanged));
 	}
 
 	BMenuField* _Menu(const char* name, const char* label,
@@ -713,7 +693,8 @@ private:
 		heading->SetFont(&font);
 		BGroupView* group = new BGroupView(B_VERTICAL, 0);
 		group->AddChild(heading);
-		group->AddChild(new BStringView("description", text));
+		// batch 21: the description wraps (Control Panel audit)
+		group->AddChild(new BPrivate::WrappingNote("description", text));
 		return group;
 	}
 

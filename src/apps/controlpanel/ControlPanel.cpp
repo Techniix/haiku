@@ -41,6 +41,7 @@
 #include <ColumnListView.h>
 #include <ColumnTypes.h>
 #include <ControlLook.h>
+#include <File.h>
 #include <FindDirectory.h>
 #include <GroupView.h>
 #include <LayoutBuilder.h>
@@ -177,6 +178,24 @@ run_argv(const char* const* argv, std::string* output = NULL)
 // #pragma mark - built-in pages
 
 
+/*!	An embedded preference view without the window insets of its own
+	sides: the page around it has them already (batch 21, Control Panel
+	audit: doubled insets made Displays wider than a 1024x600 screen
+	allows at 24 pt).
+*/
+static BView*
+without_side_insets(BView* view)
+{
+	if (BGroupLayout* layout = dynamic_cast<BGroupLayout*>(
+			view->GetLayout())) {
+		float left, top, right, bottom;
+		layout->GetInsets(&left, &top, &right, &bottom);
+		layout->SetInsets(0, top, 0, bottom);
+	}
+	return view;
+}
+
+
 //!	The heading every page starts with.
 static BView*
 page_heading(const PageInfo* page)
@@ -205,18 +224,18 @@ public:
 		:
 		BGroupView("streaming", B_VERTICAL)
 	{
-		fStreamer = new BCheckBox("streamerMode", B_TRANSLATE(
+		fStreamer = new BPrivate::WrappingCheckBox("streamerMode", B_TRANSLATE(
 			"Streamer mode"), new BMessage(kMsgStreamerOption));
-		fContent = new BCheckBox("streamerContent", B_TRANSLATE(
+		fContent = new BPrivate::WrappingCheckBox("streamerContent", B_TRANSLATE(
 			"Notifications show only the application's name"),
 			new BMessage(kMsgStreamerOption));
-		fPause = new BCheckBox("streamerPause", B_TRANSLATE(
+		fPause = new BPrivate::WrappingCheckBox("streamerPause", B_TRANSLATE(
 			"Hold notifications until streamer mode ends"),
 			new BMessage(kMsgStreamerOption));
-		fWindows = new BCheckBox("streamerWindows", B_TRANSLATE(
+		fWindows = new BPrivate::WrappingCheckBox("streamerWindows", B_TRANSLATE(
 			"Keep windows hidden from captures while streaming"),
 			new BMessage(kMsgStreamerOption));
-		fPrivacy = new BCheckBox("hideFromCapture", B_TRANSLATE(
+		fPrivacy = new BPrivate::WrappingCheckBox("hideFromCapture", B_TRANSLATE(
 			"Hide marked windows from captures, recordings and screenshots"),
 			new BMessage(kMsgStreamerOption));
 		BMessage* open = new BMessage(kMsgOpenPreference);
@@ -301,11 +320,12 @@ private:
 	(<FrontCopyInfo.h>): on is "changed" (the default), off is "stream".
 	Saved in ~/config/settings/Renga/framebuffer and sent to app_server.
 */
-class FrontCopySwitch : public BCheckBox {
+class FrontCopySwitch : public BPrivate::WrappingCheckBox {
 public:
 	FrontCopySwitch()
 		:
-		BCheckBox("frontCopy", B_TRANSLATE("Write only changed pixels to the "
+		BPrivate::WrappingCheckBox("frontCopy", B_TRANSLATE("Write only "
+			"changed pixels to the "
 			"screen (faster with the default display driver)"),
 			new BMessage('fcSw'))
 	{
@@ -313,7 +333,7 @@ public:
 
 	virtual void AttachedToWindow()
 	{
-		BCheckBox::AttachedToWindow();
+		BPrivate::WrappingCheckBox::AttachedToWindow();
 		SetTarget(this);
 		BPrivate::AppServerLink link;
 		link.StartMessage(AS_GET_FRONT_COPY_STATS);
@@ -328,7 +348,7 @@ public:
 	virtual void MessageReceived(BMessage* message)
 	{
 		if (message->what != 'fcSw') {
-			BCheckBox::MessageReceived(message);
+			BPrivate::WrappingCheckBox::MessageReceived(message);
 			return;
 		}
 		int32 mode = Value() != 0 ? B_FRONT_COPY_CHANGED : B_FRONT_COPY_STREAM;
@@ -459,13 +479,13 @@ public:
 		BGroupView("boot", B_VERTICAL)
 	{
 		// batch 6: the switch for every boot loader write
-		fBootState = new BCheckBox("bootState", B_TRANSLATE(
+		fBootState = new BPrivate::WrappingCheckBox("bootState", B_TRANSLATE(
 			"Count starts and keep restore choices in the boot loader"),
 			new BMessage(kMsgRecoveryOption));
-		fRecovery = new BCheckBox("autoRecovery", B_TRANSLATE(
+		fRecovery = new BPrivate::WrappingCheckBox("autoRecovery", B_TRANSLATE(
 			"After two failed starts, open the boot menu with the last "
 			"working system selected"), new BMessage(kMsgRecoveryOption));
-		fNativeMode = new BCheckBox("nativeMode", B_TRANSLATE(
+		fNativeMode = new BPrivate::WrappingCheckBox("nativeMode", B_TRANSLATE(
 			"Start in the monitor's native resolution (off: the largest "
 			"mode the firmware offers)"), new BMessage(kMsgRecoveryOption));
 		fPoints = new BListView("restorePoints");
@@ -476,9 +496,14 @@ public:
 		fRemove = new BButton("removeRestorePoint", B_TRANSLATE(
 			"Remove" B_UTF8_ELLIPSIS), new BMessage(kMsgRemoveRestorePoint));
 		fRemove->SetEnabled(false);
-		fKeepRenga = new BSpinner("keepRengaRestorePoints", B_TRANSLATE(
-			"Keep at most this many restore points made before replacing "
-			"Renga packages:"), new BMessage(kMsgKeepRengaRestorePoints));
+		// batch 21 (Control Panel audit): the spinner's long label as a
+		// note that wraps above it (a BSpinner's label is one line, and
+		// this one made the page scroll sideways from 15 pt)
+		fKeepRenga = new BSpinner("keepRengaRestorePoints", NULL,
+			new BMessage(kMsgKeepRengaRestorePoints));
+		BPrivate::WrappingNote* keepLabel = new BPrivate::WrappingNote(
+			"keepRengaRestorePointsLabel", B_TRANSLATE("Keep at most this "
+				"many restore points made before replacing Renga packages:"));
 		fKeepRenga->SetRange(0,
 			BPackageKit::BPrivate::RengaBoundary::kMaxKeepRestorePoints);
 		fKeepRenga->SetToolTip(B_TRANSLATE("The clean-up of old states "
@@ -499,7 +524,7 @@ public:
 				.Add(fRecovery)
 			.End()
 			.Add(fNativeMode)
-			.Add(new BStringView("pointsLabel", B_TRANSLATE(
+			.Add(new BPrivate::WrappingNote("pointsLabel", B_TRANSLATE(
 				"Restore points (saved before every update; start one from "
 				"the boot menu):")))
 			.Add(scroll)
@@ -507,7 +532,11 @@ public:
 				.Add(fRemove)
 				.AddGlue()
 			.End()
-			.Add(fKeepRenga)
+			.Add(keepLabel)
+			.AddGroup(B_HORIZONTAL)
+				.Add(fKeepRenga)
+				.AddGlue()
+			.End()
 			.AddGroup(B_HORIZONTAL)
 				.Add(new BButton("bootMenu", B_TRANSLATE(
 					"Boot menu and Restart into" B_UTF8_ELLIPSIS), open))
@@ -699,6 +728,10 @@ private:
 using namespace LKPI;
 
 
+/*!	The screen "--fit WxH" lays the window out for (invalid otherwise). */
+static BRect sFitScreen;
+
+
 class DriversPage : public BGroupView {
 public:
 	DriversPage()
@@ -706,14 +739,22 @@ public:
 		BGroupView("devices", B_VERTICAL)
 	{
 		fList = new BColumnListView("deviceList", 0, B_FANCY_BORDER, true);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("Device"), 220, 60,
-			500, B_TRUNCATE_END), 0);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("ID"), 80, 40, 120,
-			B_TRUNCATE_END), 1);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("Driver"), 130, 60,
-			300, B_TRUNCATE_END), 2);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("State"), 170, 60,
-			400, B_TRUNCATE_END), 3);
+		// widths in ems (the former pixels at 12 pt), so that they grow
+		// with the font (batch 21, audit piece 4)
+		fList->AddColumn(_Column(B_TRANSLATE("Device"), 18.3f, 5, 42), 0);
+		fList->AddColumn(_Column(B_TRANSLATE("ID"), 6.7f, 3.3f, 10), 1);
+		fList->AddColumn(_Column(B_TRANSLATE("Driver"), 10.8f, 5, 25), 2);
+		fList->AddColumn(_Column(B_TRANSLATE("State"), 14.2f, 5, 33), 3);
+		if (sFitScreen.IsValid()) {
+			// "--fit": the columns against their titles
+			for (int32 i = 0; i < fList->CountColumns(); i++) {
+				BString title;
+				fList->ColumnAt(i)->GetColumnName(&title);
+				printf("ControlPanel: column %" B_PRId32 " %.0f %.0f\n", i,
+					fList->ColumnAt(i)->Width(),
+					ceilf(be_plain_font->StringWidth(title.String())));
+			}
+		}
 		fList->SetExplicitMinSize(BSize(400, 220));
 		fSummary = new BStringView("devicesSummary", "");
 		BMessage* open = new BMessage(kMsgOpenPreference);
@@ -788,6 +829,22 @@ private:
 		fSummary->SetText(summary);
 	}
 
+	/*!	A column \a ems wide at the plain font, and never narrower than its
+		title (the title's margins and the sort mark take about two ems).
+	*/
+	static BStringColumn* _Column(const char* title, float ems,
+		float minEms, float maxEms)
+	{
+		float em = be_plain_font->Size();
+		float titleWidth = ceilf(be_plain_font->StringWidth(title) + 2 * em);
+		float width = std::max(ceilf(ems * em), titleWidth);
+		float minimum = std::min(width, std::max(ceilf(minEms * em),
+			titleWidth));
+		float maximum = std::max(width, ceilf(maxEms * em));
+		return new BStringColumn(title, width, minimum, maximum,
+			B_TRUNCATE_END);
+	}
+
 	BColumnListView*	fList;
 	BStringView*		fSummary;
 };
@@ -853,13 +910,27 @@ public:
 	wider than a 1024-pixel screen at a 20-point font, which is why it was
 	reverted.
 */
+/*!	The screen the window is laid out for: the real one, or the size given
+	to --fit (a test of the layout at screen sizes the machine does not
+	have).
+*/
+static BRect
+screen_frame()
+{
+	if (sFitScreen.IsValid())
+		return sFitScreen;
+	return BScreen().Frame();
+}
+
+
 class PageScroller : public BView {
 public:
-	PageScroller(BView* page, float maxWidth)
+	PageScroller(BView* page, float maxWidth, bool horizontal)
 		:
 		BView(page->Name(), B_WILL_DRAW | B_FRAME_EVENTS),
 		fPage(page),
-		fMaxWidth(maxWidth)
+		fMaxWidth(maxWidth),
+		fHorizontal(horizontal)
 	{
 		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 		AddChild(page);
@@ -868,12 +939,29 @@ public:
 	virtual void AttachedToWindow()
 	{
 		BView::AttachedToWindow();
+		// the page's width as laid out in the window (a tab view, for
+		// one, measures its tabs only once attached): the Control Panel
+		// audit's check that no page scrolls sideways or is cut off
+		float width = fPage->MinSize().width;
+		bool wide = width > fMaxWidth;
+		if (sFitScreen.IsValid() || (wide && !fHorizontal)) {
+			printf("ControlPanel: %s %s %.0f %.0f\n",
+				!wide ? "fits" : fHorizontal ? "hscroll" : "clipped",
+				fPage->Name(), width, fMaxWidth);
+		}
 		_Layout();
 	}
 
 	virtual void FrameResized(float width, float height)
 	{
 		BView::FrameResized(width, height);
+		_Layout();
+	}
+
+	virtual void DoLayout()
+	{
+		// the page's size can change after it is laid out (rows that wrap
+		// get taller): lay it out again whenever its layout changed
 		_Layout();
 	}
 
@@ -887,7 +975,7 @@ public:
 	virtual BSize PreferredSize()
 	{
 		BSize size = fPage->PreferredSize();
-		BRect screen = BScreen().Frame();
+		BRect screen = screen_frame();
 		return BSize(std::min(size.width, fMaxWidth),
 			std::min(size.height, floorf(screen.Height() * 0.75f)));
 	}
@@ -907,6 +995,9 @@ private:
 			std::max(preferred.height, minimum.height));
 		fPage->MoveTo(0, 0);
 		fPage->ResizeTo(width, height);
+		// its views at that size now (as ScreenFitScroller, batch 21)
+		fPage->Layout(true);
+		height = BPrivate::fit_children(fPage, width, height);
 		float step = ceilf(be_plain_font->Size() * 1.6f);
 		if (BScrollBar* bar = ScrollBar(B_VERTICAL)) {
 			float range = std::max(0.0f, height - Bounds().Height());
@@ -926,6 +1017,7 @@ private:
 
 	BView*	fPage;
 	float	fMaxWidth;
+	bool	fHorizontal;
 };
 
 
@@ -935,9 +1027,15 @@ private:
 static BView*
 scrolling(BView* page, float maxWidth)
 {
-	bool horizontal = page->MinSize().width > maxWidth;
+	float width = page->MinSize().width;
+	bool horizontal = width > maxWidth;
+	if (horizontal && !sFitScreen.IsValid()) {
+		printf("ControlPanel: hscroll %s %.0f %.0f\n", page->Name(), width,
+			maxWidth);
+	}
 	BScrollView* scroll = new BScrollView(page->Name(),
-		new PageScroller(page, maxWidth), 0, horizontal, true, B_NO_BORDER);
+		new PageScroller(page, maxWidth, horizontal), 0, horizontal, true,
+		B_NO_BORDER);
 	return scroll;
 }
 
@@ -966,6 +1064,21 @@ public:
 private:
 	const PageInfo*	fPage;
 };
+
+
+/*!	The Control Panel's own settings (batch 21): the window frame, as a
+	flattened BMessage in ~/config/settings/Renga/ControlPanel.
+*/
+static bool
+control_panel_settings_path(BPath& path, bool create)
+{
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path, create) != B_OK)
+		return false;
+	path.Append("Renga");
+	if (create)
+		mkdir(path.Path(), 0755);
+	return path.Append("ControlPanel") == B_OK;
+}
 
 
 class ControlPanelWindow : public BWindow {
@@ -1024,7 +1137,7 @@ public:
 		fSearch->SetExplicitMaxSize(BSize(sidebarWidth, B_SIZE_UNSET));
 
 		// what the screen leaves for a page beside the sidebar
-		BRect screen = BScreen().Frame();
+		BRect screen = screen_frame();
 		float inset = be_control_look->ComposeSpacing(B_USE_WINDOW_SPACING);
 		float pageMaxWidth = std::max(ceilf(plain * 24),
 			screen.Width() - sidebarWidth - 3 * inset
@@ -1061,9 +1174,31 @@ public:
 		float width = std::min(preferred.width, screen.Width() - 2 * inset);
 		float height = std::min(preferred.height,
 			screen.Height() - 2 * inset - 30);
+		// batch 21 (audit piece 4): the size the user left it at, still
+		// within the screen and the layout's minimum; the place too, when
+		// the whole window is on the screen there
+		BRect saved;
+		bool remembered = !sFitScreen.IsValid() && _LoadFrame(saved);
+		if (remembered) {
+			width = std::min(saved.Width(), screen.Width() - 2 * inset);
+			height = std::min(saved.Height(),
+				screen.Height() - 2 * inset - 30);
+		}
 		ResizeTo(std::max(width, minimum.width),
 			std::max(height, minimum.height));
-		CenterOnScreen();
+		BRect placed = Frame().OffsetToCopy(saved.LeftTop());
+		if (remembered && placed.top >= screen.top + 30
+			&& screen.Contains(placed)) {
+			MoveTo(saved.LeftTop());
+		} else
+			CenterOnScreen();
+	}
+
+	virtual bool QuitRequested()
+	{
+		if (!sFitScreen.IsValid())
+			_SaveFrame();
+		return true;
 	}
 
 	virtual void MessageReceived(BMessage* message)
@@ -1124,6 +1259,29 @@ public:
 	}
 
 private:
+	static bool _LoadFrame(BRect& frame)
+	{
+		BPath path;
+		if (!control_panel_settings_path(path, false))
+			return false;
+		BFile file(path.Path(), B_READ_ONLY);
+		BMessage settings;
+		return file.InitCheck() == B_OK && settings.Unflatten(&file) == B_OK
+			&& settings.FindRect("frame", &frame) == B_OK && frame.IsValid();
+	}
+
+	void _SaveFrame()
+	{
+		BPath path;
+		if (!control_panel_settings_path(path, true))
+			return;
+		BMessage settings;
+		settings.AddRect("frame", Frame());
+		BFile file(path.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+		if (file.InitCheck() == B_OK)
+			settings.Flatten(&file);
+	}
+
 	BView* _MakePage(const PageInfo* page)
 	{
 		if (strcmp(page->id, "displays") == 0) {
@@ -1131,7 +1289,7 @@ private:
 			BLayoutBuilder::Group<>(group)
 				.SetInsets(B_USE_WINDOW_SPACING)
 				.Add(page_heading(page))
-				.Add(new DisplaysView())
+				.Add(without_side_insets(new DisplaysView()))
 				.Add(new FrontCopySwitch());
 			return group;
 		}
@@ -1283,12 +1441,30 @@ main(int argc, char** argv)
 		}
 		return 0;
 	}
+	int fitWidth, fitHeight;
+	if (argc == 3 && strcmp(argv[1], "--fit") == 0
+		&& sscanf(argv[2], "%dx%d", &fitWidth, &fitHeight) == 2) {
+		// lay the window out for a screen of that size, at the current
+		// system font, and print each page's minimum width against the
+		// width it has ("fits" or "hscroll"); the window is not shown
+		BApplication fitApp("application/x-vnd.Renga-ControlPanel-fit");
+		sFitScreen.Set(0, 0, fitWidth - 1, fitHeight - 1);
+		printf("ControlPanel: fit %dx%d at %.0f pt\n", fitWidth, fitHeight,
+			be_plain_font->Size());
+		ControlPanelWindow* window = new ControlPanelWindow(NULL);
+		BRect frame = window->Frame();
+		printf("ControlPanel: window %.0fx%.0f\n", frame.Width() + 1,
+			frame.Height() + 1);
+		window->Lock();
+		window->Quit();
+		return 0;
+	}
 	const char* page = NULL;
 	if (argc == 3 && strcmp(argv[1], "--page") == 0)
 		page = argv[2];
 	else if (argc != 1) {
 		fprintf(stderr, "usage: ControlPanel [--page <id> | --search <text> "
-			"| --pages]\n");
+			"| --pages | --fit <width>x<height>]\n");
 		return 1;
 	}
 

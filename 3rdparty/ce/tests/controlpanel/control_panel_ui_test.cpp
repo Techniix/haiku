@@ -9,6 +9,9 @@
 	  control_panel.search_*         the search finds a setting by its name
 	                                 and by a synonym, on the right page
 	  control_panel.search_none      nothing for nonsense
+	  control_panel.fit_<screen>     no page scrolls sideways at 12 to
+	                                 24 pt on 1024x600 and 1280x800
+	                                 (batch 21, Control Panel audit)
 	  control_panel.window_search    the window's search lists the results
 	  control_panel.window_page_*    the window shows a page, built in
 	                                 (Displays, Audio, Streaming and privacy,
@@ -19,23 +22,39 @@
 	                                 mode file's state
 	  control_panel.screenshots      search results and a page are saved by
 	                                 the harness
+	  control_panel.devices_columns  the Devices columns grow with the font
+	                                 and each fits its title (12-24 pt)
+	  control_panel.frame_remembered the window reopens at the size and place
+	                                 it was left at
+	  control_panel.frame_fitted     a saved frame too large for the screen
+	                                 is fitted to it
 
 	The old preferences are unchanged; their own tests still run.
 */
 
 
 #include <Application.h>
+#include <DataIO.h>
+#include <File.h>
+#include <FindDirectory.h>
+#include <Font.h>
+#include <Menu.h>
 #include <Messenger.h>
 #include <OS.h>
+#include <Path.h>
 #include <Roster.h>
+#include <Screen.h>
 #include <String.h>
 
+#include <math.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#include <algorithm>
 
 #include <streamer_mode.h>
 
@@ -47,6 +66,9 @@ static const char* kSignature = "application/x-vnd.Renga-ControlPanel";
 static const uint32 kMsgSearch = 'cpSr';
 static const uint32 kMsgShowPage = 'cpPg';
 static int sFailures = 0;
+
+extern void _set_system_font_(const char* which, font_family family,
+	font_style style, float size);
 
 
 static void
@@ -108,6 +130,215 @@ search_check(const char* name, const char* text, const char* page,
 	output.ReplaceAll("\n", "; ");
 	report(name, status == 0 && found, "\"%s\": %s", text,
 		output.String());
+}
+
+
+/*!	Control Panel audit piece 4 (review 3, fix 1): no page scrolls
+	sideways at 100 to 200 % (12 to 24 pt) on a 1024x600 or 1280x800
+	screen. "ControlPanel --fit WxH" lays the window out for that screen
+	at the current system font and prints "fits" or "hscroll" per page.
+*/
+static void
+fit_checks()
+{
+	font_family plainFamily, boldFamily;
+	font_style plainStyle, boldStyle;
+	be_plain_font->GetFamilyAndStyle(&plainFamily, &plainStyle);
+	be_bold_font->GetFamilyAndStyle(&boldFamily, &boldStyle);
+	float plainSize = be_plain_font->Size();
+	float boldSize = be_bold_font->Size();
+	menu_info menu;
+	get_menu_info(&menu);
+	menu_info savedMenu = menu;
+
+	const float kSizes[] = { 12.0f, 15.0f, 18.0f, 24.0f };
+	const char* kScreens[] = { "1024x600", "1280x800" };
+	// piece 4: the Devices columns from the font (each at least its title
+	// plus margins; the Device column twice as wide at 24 pt as at 12)
+	BString narrow;
+	int columns = 0;
+	float device12 = 0, device24 = 0;
+	BString firstOutput;
+	for (size_t screen = 0; screen < 2; screen++) {
+		BString wide;
+		int pages = 0;
+		for (size_t s = 0; s < 4; s++) {
+			_set_system_font_("plain", plainFamily, plainStyle, kSizes[s]);
+			_set_system_font_("bold", boldFamily, boldStyle, kSizes[s]);
+			menu.font_size = kSizes[s];
+			set_menu_info(&menu);
+			snooze(500000);
+			BString command;
+			command << kApp << " --fit " << kScreens[screen] << " 2>&1";
+			BString output = run(command.String());
+			if (screen == 0 && s == 0)
+				firstOutput = output;
+			int32 start = 0;
+			while (start < output.Length()) {
+				int32 end = output.FindFirst('\n', start);
+				if (end < 0)
+					end = output.Length();
+				BString line;
+				output.CopyInto(line, start, end - start);
+				start = end + 1;
+				char id[64];
+				float width, max;
+				int column;
+				if (screen == 0 && sscanf(line.String(),
+						"ControlPanel: column %d %f %f", &column, &width,
+						&max) == 3) {
+					columns++;
+					if (width < max + kSizes[s])
+						narrow << " " << column << "@" << (int)kSizes[s]
+							<< "pt(" << (int)width << "<" << (int)max
+							<< "+margins)";
+					if (column == 0 && s == 0)
+						device12 = width;
+					if (column == 0 && s == 3)
+						device24 = width;
+				} else if (sscanf(line.String(), "ControlPanel: fits %63s %f %f",
+						id, &width, &max) == 3) {
+					pages++;
+				} else if (sscanf(line.String(),
+						"ControlPanel: hscroll %63s %f %f", id, &width,
+						&max) == 3) {
+					pages++;
+					wide << " " << id << "@" << (int)kSizes[s] << "pt("
+						<< (int)width << ">" << (int)max << ")";
+				}
+			}
+		}
+		BString name;
+		name << "fit_" << kScreens[screen];
+		report(name.String(), pages > 0 && wide.IsEmpty(),
+			"%d page layouts at 12/15/18/24 pt; %s%s", pages,
+			wide.IsEmpty() ? "none scrolls sideways" : "sideways:",
+			wide.String());
+	}
+
+	report("devices_columns", columns > 0 && narrow.IsEmpty()
+			&& device24 >= 1.8f * device12,
+		"%d column layouts; Device %.0f at 12 pt, %.0f at 24 pt; %s%s",
+		columns, device12, device24,
+		narrow.IsEmpty() ? "every title fits" : "narrow:", narrow.String());
+	if (columns == 0) {
+		firstOutput.ReplaceAll("\n", " | ");
+		printf("CE-INFO control_panel devices_columns: %s\n",
+			firstOutput.String() + std::max((int32)0,
+				firstOutput.Length() - 600));
+	}
+
+	_set_system_font_("plain", plainFamily, plainStyle, plainSize);
+	_set_system_font_("bold", boldFamily, boldStyle, boldSize);
+	set_menu_info(&savedMenu);
+	snooze(1000000);
+}
+
+
+/*!	The Control Panel's window frame, by BWindow scripting. */
+static BRect
+window_frame(BMessenger& app)
+{
+	BMessage get(B_GET_PROPERTY);
+	get.AddSpecifier("Frame");
+	get.AddSpecifier("Window", (int32)0);
+	BMessage reply;
+	BRect frame;
+	if (app.SendMessage(&get, &reply, 5000000, 5000000) != B_OK
+		|| reply.FindRect("result", &frame) != B_OK)
+		return BRect();
+	return frame;
+}
+
+
+static BMessenger
+launch_control_panel(team_id* _team)
+{
+	be_roster->Launch(kSignature, (BMessage*)NULL, _team);
+	BMessenger messenger;
+	for (int i = 0; i < 100 && !messenger.IsValid(); i++) {
+		snooze(100000);
+		messenger = BMessenger(kSignature);
+	}
+	snooze(2000000);
+	return messenger;
+}
+
+
+static void
+quit_control_panel(BMessenger& messenger, team_id team)
+{
+	messenger.SendMessage(B_QUIT_REQUESTED);
+	for (int i = 0; i < 50 && BMessenger(kSignature).IsValid(); i++)
+		snooze(100000);
+	if (BMessenger(kSignature).IsValid() && team >= 0)
+		kill(team, SIGKILL);
+	snooze(300000);
+}
+
+
+static bool
+same_frame(BRect a, BRect b)
+{
+	return fabsf(a.left - b.left) <= 1 && fabsf(a.top - b.top) <= 1
+		&& fabsf(a.Width() - b.Width()) <= 1
+		&& fabsf(a.Height() - b.Height()) <= 1;
+}
+
+
+/*!	Control Panel audit piece 4: the window comes back at the size and
+	place it was left at, and a saved frame that no longer fits the screen
+	is fitted to it. The settings file is restored afterwards.
+*/
+static void
+frame_checks()
+{
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("Renga/ControlPanel");
+	unlink(path.Path());
+
+	team_id team = -1;
+	BMessenger messenger = launch_control_panel(&team);
+	BRect first = window_frame(messenger);
+	BRect wanted(30, 60, 30 + first.Width(), 60 + first.Height() - 40);
+	BMessage set(B_SET_PROPERTY);
+	set.AddSpecifier("Frame");
+	set.AddSpecifier("Window", (int32)0);
+	set.AddRect("data", wanted);
+	BMessage reply;
+	messenger.SendMessage(&set, &reply, 5000000, 5000000);
+	snooze(500000);
+	BRect left = window_frame(messenger);
+	quit_control_panel(messenger, team);
+
+	messenger = launch_control_panel(&team);
+	BRect again = window_frame(messenger);
+	quit_control_panel(messenger, team);
+	report("frame_remembered", first.IsValid() && same_frame(left, wanted)
+			&& same_frame(again, wanted),
+		"first %.0fx%.0f at %.0f,%.0f; left at %.0fx%.0f at %.0f,%.0f; "
+		"reopened %.0fx%.0f at %.0f,%.0f", first.Width() + 1,
+		first.Height() + 1, first.left, first.top, left.Width() + 1,
+		left.Height() + 1, left.left, left.top, again.Width() + 1,
+		again.Height() + 1, again.left, again.top);
+
+	// a frame from a larger screen
+	BMessage settings;
+	settings.AddRect("frame", BRect(-500, -400, 4000, 3000));
+	BFile file(path.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+	settings.Flatten(&file);
+	file.Unset();
+	messenger = launch_control_panel(&team);
+	BRect fitted = window_frame(messenger);
+	quit_control_panel(messenger, team);
+	BRect screen = BScreen().Frame();
+	report("frame_fitted", fitted.IsValid() && screen.Contains(fitted)
+			&& fitted.top > 0,
+		"saved 4501x3401 at -500,-400; opened %.0fx%.0f at %.0f,%.0f on "
+		"%.0fx%.0f", fitted.Width() + 1, fitted.Height() + 1, fitted.left,
+		fitted.top, screen.Width() + 1, screen.Height() + 1);
+	unlink(path.Path());
 }
 
 
@@ -198,6 +429,22 @@ main()
 	StreamerMode::defaults(streamer);
 	streamer.enabled = true;
 	StreamerMode::save(streamer);
+
+	// the user's own Control Panel settings, put back at the end
+	BPath framePath;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &framePath);
+	framePath.Append("Renga/ControlPanel");
+	BMallocIO frameSaved;
+	{
+		BFile file(framePath.Path(), B_READ_ONLY);
+		char buffer[4096];
+		ssize_t read;
+		while (file.InitCheck() == B_OK
+			&& (read = file.Read(buffer, sizeof(buffer))) > 0)
+			frameSaved.Write(buffer, read);
+	}
+
+	fit_checks();
 
 	team_id team = -1;
 	be_roster->Launch(kSignature, (BMessage*)NULL, &team);
@@ -312,6 +559,13 @@ main()
 	snooze(500000);
 	if (team >= 0)
 		kill(team, SIGKILL);
+
+	frame_checks();
+	if (frameSaved.BufferLength() > 0) {
+		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
+			| B_ERASE_FILE);
+		file.Write(frameSaved.Buffer(), frameSaved.BufferLength());
+	}
 
 	if (streamerExisted)
 		StreamerMode::save(saved);
