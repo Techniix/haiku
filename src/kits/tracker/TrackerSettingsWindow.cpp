@@ -34,11 +34,14 @@ All rights reserved.
 
 
 #include <Catalog.h>
+#include <CheckBox.h>
 #include <ControlLook.h>
 #include <InterfaceDefs.h>
 #include <LayoutBuilder.h>
 #include <Locale.h>
+#include <RadioButton.h>
 #include <ScrollView.h>
+#include <String.h>
 
 #include "TrackerSettings.h"
 #include "TrackerSettingsWindow.h"
@@ -205,6 +208,61 @@ void
 TrackerSettingsWindow::ShowPage(SettingsPage page)
 {
 	fSettingsTypeListView->Select(page);
+}
+
+
+static void
+add_setting_controls(BView* view, BMessage* reply)
+{
+	BControl* control = dynamic_cast<BControl*>(view);
+	if (control != NULL && control->Name() != NULL
+		&& control->Name()[0] != '\0'
+		&& (dynamic_cast<BCheckBox*>(control) != NULL
+			|| dynamic_cast<BRadioButton*>(control) != NULL)) {
+		reply->AddInt32(control->Name(), control->Value());
+		BString enabled(control->Name());
+		enabled << ":enabled";
+		reply->AddBool(enabled.String(), control->IsEnabled());
+	}
+	for (int32 i = 0; i < view->CountChildren(); i++)
+		add_setting_controls(view->ChildAt(i), reply);
+}
+
+
+void
+TrackerSettingsWindow::AddSettingControls(BMessage* reply)
+{
+	for (int32 i = 0; i < fSettingsTypeListView->CountItems(); i++) {
+		SettingsItem* item = dynamic_cast<SettingsItem*>(
+			fSettingsTypeListView->ItemAt(i));
+		if (item != NULL && item->View() != NULL)
+			add_setting_controls(item->View(), reply);
+	}
+}
+
+
+status_t
+TrackerSettingsWindow::SetSettingControl(const char* name, int32 value)
+{
+	for (int32 i = 0; i < fSettingsTypeListView->CountItems(); i++) {
+		SettingsItem* item = dynamic_cast<SettingsItem*>(
+			fSettingsTypeListView->ItemAt(i));
+		if (item == NULL || item->View() == NULL)
+			continue;
+		BControl* control = dynamic_cast<BControl*>(
+			item->View()->FindView(name));
+		if (control == NULL)
+			continue;
+		if (fSettingsTypeListView->CurrentSelection() != i) {
+			fSettingsTypeListView->Select(i);
+			_HandleChangedSettingsView();
+		}
+		if (!control->IsEnabled())
+			return B_NOT_ALLOWED;
+		control->SetValue(value);
+		return control->Invoke();
+	}
+	return B_NAME_NOT_FOUND;
 }
 
 
