@@ -42,6 +42,7 @@
 #include <ColumnListView.h>
 #include <ColumnTypes.h>
 #include <ControlLook.h>
+#include <Deskbar.h>
 #include <Directory.h>
 #include <File.h>
 #include <FindDirectory.h>
@@ -89,6 +90,7 @@
 #include <vector>
 
 #include <AppServerLink.h>
+#include <DeskbarPrivate.h>
 #include <MountServer.h>
 // (the media private headers have a Notifications.h of their own)
 #include <../notification/Notifications.h>
@@ -155,6 +157,10 @@ static const uint32 kMsgFocusMode = 'msFm';
 // piece 11: Notifications
 static const uint32 kMsgNotificationSetting = 'ntSt';
 static const uint32 kMsgSessionBus = 'ntBs';
+// piece 11: Deskbar
+static const uint32 kMsgDeskbarSwitch = 'dbSw';
+static const uint32 kMsgDeskbarLocation = 'dbLc';
+static const uint32 kMsgStartDeskbar = 'dbSt';
 static const uint32 kMsgXWaylandSwitch = 'xwsw';
 static const uint32 kMsgBootDefault = 'bmdf';
 static const uint32 kMsgBootSystems = 'bmsy';
@@ -2471,6 +2477,229 @@ private:
 };
 
 
+/*!	Control Panel audit piece 11 (decision 13: Deskbar after
+	Notifications): the Deskbar's options, set in the running Deskbar with
+	the messages its preferences window sends (each with its new value,
+	"be:value"; the Deskbar honours it since this piece) and read with
+	kMsgGetDeskbarSettings. Where the Deskbar is: BDeskbar's location.
+	The recent items' counts and the icon size stay in the Deskbar's own
+	window (its button).
+*/
+class DeskbarPage : public BGroupView {
+public:
+	DeskbarPage()
+		:
+		BGroupView("deskbar", B_VERTICAL)
+	{
+		// (its name shows while no place is marked: the Deskbar is not up)
+		fLocationMenu = new BPopUpMenu(B_TRANSLATE("Unavailable"));
+		const struct {
+			const char*			label;
+			deskbar_location	location;
+		} kLocations[] = {
+			{ B_TRANSLATE("Along the top"), B_DESKBAR_TOP },
+			{ B_TRANSLATE("Along the bottom"), B_DESKBAR_BOTTOM },
+			{ B_TRANSLATE("Top right corner"), B_DESKBAR_RIGHT_TOP },
+			{ B_TRANSLATE("Top left corner"), B_DESKBAR_LEFT_TOP },
+			{ B_TRANSLATE("Bottom right corner"), B_DESKBAR_RIGHT_BOTTOM },
+			{ B_TRANSLATE("Bottom left corner"), B_DESKBAR_LEFT_BOTTOM },
+		};
+		for (size_t i = 0; i < B_COUNT_OF(kLocations); i++) {
+			BMessage* message = new BMessage(kMsgDeskbarLocation);
+			message->AddInt32("location", kLocations[i].location);
+			fLocationMenu->AddItem(new BMenuItem(kLocations[i].label,
+				message));
+		}
+		fLocationField = new BMenuField("deskbarLocation", NULL,
+			fLocationMenu);
+
+		BLayoutBuilder::Group<> layout(this);
+		layout.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("deskbar")))
+			.Add(new BSeparatorView(B_HORIZONTAL));
+		fNote = new BPrivate::WrappingNote("deskbarNote", "");
+		fStartButton = new BButton("startDeskbar", B_TRANSLATE(
+			"Start the Deskbar"), new BMessage(kMsgStartDeskbar));
+		layout.AddGroup(B_HORIZONTAL)
+				.Add(fNote, 1.0f)
+				.Add(fStartButton)
+			.End()
+			.Add(BPrivate::labeled_flow("deskbarLocationRow", B_TRANSLATE(
+				"Where it is:"), fLocationField));
+		_Add(layout, "alwaysOnTop", B_TRANSLATE("Always on top"), 'TTop');
+		_Add(layout, "autoRaise", B_TRANSLATE(
+			"Come to the front when the pointer touches it"), 'AtRs');
+		_Add(layout, "autoHide", B_TRANSLATE(
+			"Hide it until the pointer touches its edge"), 'AtHd');
+		layout.Add(new BSeparatorView(B_HORIZONTAL));
+		_Add(layout, "showSearch", B_TRANSLATE("Search at the top of the "
+			"menu"), 'DStS');
+		_Add(layout, "searchCalculator", B_TRANSLATE("Calculator and unit "
+			"conversion in the search"), 'DStC', true);
+		_Add(layout, "searchFiles", B_TRANSLATE("Find files by name in the "
+			"search"), 'DStF', true);
+		_Add(layout, "showRestartInto", B_TRANSLATE("\"Restart into\" in "
+			"the Shutdown menu"), 'DStR');
+		_Add(layout, "rengaStartButton", B_TRANSLATE("Renga start button "
+			"(off: the classic leaf)"), 'DStB');
+		layout.Add(new BSeparatorView(B_HORIZONTAL));
+		_Add(layout, "sortRunningApps", B_TRANSLATE(
+			"Sort running programs by name"), 'SAps');
+		_Add(layout, "trackerAlwaysFirst", B_TRANSLATE("Tracker always "
+			"first"), 'TkFt');
+		_Add(layout, "superExpando", B_TRANSLATE("Show each program's "
+			"windows under it (expanders)"), 'SprE');
+		_Add(layout, "expandNewTeams", B_TRANSLATE("Expand new programs"),
+			'ExTm', true);
+		_Add(layout, "hideLabels", B_TRANSLATE("Hide program names"),
+			'hLbs');
+		_Add(layout, "appRecentDocuments", B_TRANSLATE("Recent documents "
+			"in each program's menu"), 'DStJ');
+		_Add(layout, "switcherLinuxPrograms", B_TRANSLATE("Window switcher "
+			"lists Linux programs"), 'DStW');
+		layout.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("deskbar"), B_TRANSLATE(
+					"Recent items and icon size" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fLocationMenu->SetTargetForItems(this);
+		fStartButton->SetTarget(this);
+		for (size_t i = 0; i < fSwitches.size(); i++)
+			fSwitches[i]->SetTarget(this);
+		_Show();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgDeskbarSwitch:
+			{
+				BControl* source = NULL;
+				message->FindPointer("source", (void**)&source);
+				if (source == NULL)
+					break;
+				// the Deskbar's own message, with the new value
+				BMessage set(message->GetInt32("deskbar", 0));
+				set.AddInt32("be:value", source->Value());
+				status_t status = BMessenger(kDeskbarSignature).SendMessage(
+					&set);
+				printf("ControlPanel: Deskbar %s %s: %s\n", source->Name(),
+					source->Value() == B_CONTROL_ON ? "on" : "off",
+					strerror(status));
+				snooze(100000);
+				_Show();
+				break;
+			}
+			case kMsgStartDeskbar:
+			{
+				status_t status = be_roster->Launch(kDeskbarSignature);
+				printf("ControlPanel: start the Deskbar: %s\n",
+					strerror(status));
+				for (int i = 0; i < 40; i++) {
+					BMessage request(kMsgGetDeskbarSettings);
+					BMessage reply;
+					if (BMessenger(kDeskbarSignature).SendMessage(&request,
+							&reply, 500000, 500000) == B_OK)
+						break;
+					snooze(250000);
+				}
+				_Show();
+				break;
+			}
+			case kMsgDeskbarLocation:
+			{
+				BDeskbar deskbar;
+				bool expanded = deskbar.IsExpanded();
+				deskbar.SetLocation((deskbar_location)message->GetInt32(
+					"location", B_DESKBAR_RIGHT_TOP), expanded);
+				snooze(100000);
+				_Show();
+				break;
+			}
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	void _Add(BLayoutBuilder::Group<>& layout, const char* name,
+		const char* label, uint32 deskbarWhat, bool indent = false)
+	{
+		BMessage* message = new BMessage(kMsgDeskbarSwitch);
+		message->AddInt32("deskbar", deskbarWhat);
+		BPrivate::WrappingCheckBox* box = new BPrivate::WrappingCheckBox(name,
+			label, message);
+		fSwitches.push_back(box);
+		if (indent) {
+			layout.AddGroup(B_VERTICAL)
+				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
+				.Add(box)
+			.End();
+		} else
+			layout.Add(box);
+	}
+
+	void _Show()
+	{
+		BMessage request(kMsgGetDeskbarSettings);
+		BMessage reply;
+		bool read = BMessenger(kDeskbarSignature).SendMessage(&request,
+			&reply, 2000000, 2000000) == B_OK;
+		for (size_t i = 0; i < fSwitches.size(); i++) {
+			BControl* box = fSwitches[i];
+			box->SetEnabled(read);
+			box->SetValue(reply.GetBool(box->Name(), false)
+				? B_CONTROL_ON : B_CONTROL_OFF);
+		}
+		fLocationField->SetEnabled(read);
+		fNote->SetText(read ? "" : B_TRANSLATE("The Deskbar is not running, "
+			"so its options cannot be shown or changed."));
+		if (read != fNote->IsHidden()) {
+			if (read) {
+				fNote->Hide();
+				fStartButton->Hide();
+			} else {
+				fNote->Show();
+				fStartButton->Show();
+			}
+		}
+		if (!read)
+			return;
+		// the dependent options, as in the Deskbar's window
+		_Enable("autoRaise", !reply.GetBool("alwaysOnTop", false));
+		_Enable("searchCalculator", reply.GetBool("showSearch", false));
+		_Enable("searchFiles", reply.GetBool("showSearch", false));
+		_Enable("expandNewTeams", reply.GetBool("superExpando", false));
+		deskbar_location location = BDeskbar().Location();
+		for (int32 i = 0; i < fLocationMenu->CountItems(); i++) {
+			BMenuItem* item = fLocationMenu->ItemAt(i);
+			item->SetMarked(item->Message()->GetInt32("location", -1)
+				== location);
+		}
+	}
+
+	void _Enable(const char* name, bool enabled)
+	{
+		for (size_t i = 0; i < fSwitches.size(); i++) {
+			if (strcmp(fSwitches[i]->Name(), name) == 0)
+				fSwitches[i]->SetEnabled(enabled);
+		}
+	}
+
+	BPopUpMenu*					fLocationMenu;
+	BMenuField*					fLocationField;
+	std::vector<BControl*>		fSwitches;
+	BPrivate::WrappingNote*		fNote;
+	BButton*					fStartButton;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -3387,6 +3616,11 @@ public:
 						: NULL;
 					reply.AddString("label", marked != NULL
 						&& marked->Label() != NULL ? marked->Label() : "");
+					// what the field shows (its menu's name while none is
+					// marked)
+					BMenuItem* shown = field->MenuItem();
+					reply.AddString("shown", shown != NULL
+						&& shown->Label() != NULL ? shown->Label() : "");
 				}
 				message->SendReply(&reply);
 				break;
@@ -3537,6 +3771,8 @@ private:
 			return new MousePage();
 		if (strcmp(page->id, "notifications") == 0)
 			return new NotificationsPage();
+		if (strcmp(page->id, "deskbar") == 0)
+			return new DeskbarPage();
 		return new PreferencePage(page);
 	}
 

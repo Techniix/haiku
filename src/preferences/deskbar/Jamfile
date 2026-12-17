@@ -1,6 +1,7 @@
 SubDir HAIKU_TOP src preferences deskbar ;
 
 SubDirSysHdrs $(HAIKU_TOP) src apps deskbar ;
+UsePrivateHeaders shared ;
 
 Application <preference>Deskbar
 	:

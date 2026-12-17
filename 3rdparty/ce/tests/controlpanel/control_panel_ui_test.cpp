@@ -60,6 +60,8 @@
 	  control_panel.power_screen_off the screen-off time is written where
 	                                 screen_blanker reads it (or the menu
 	                                 is off without power saving modes)
+	  control_panel.deskbar_*        the running Deskbar's options and place
+	                                 on "Deskbar"; its preferences open it
 	  control_panel.notifications_*  on/off, duration, position and D-Bus on
 	                                 "Notifications"; the app opens it
 	  control_panel.mouse_*          speeds, primary button and focus mode on
@@ -91,6 +93,7 @@
 
 #include <Application.h>
 #include <DataIO.h>
+#include <Deskbar.h>
 #include <Entry.h>
 #include <File.h>
 #include <FindDirectory.h>
@@ -709,7 +712,7 @@ actions_checks(const BString& pages)
 	// the pages with controls of their own; every other page opens programs
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
-		"mouse", "notifications" };
+		"mouse", "notifications", "deskbar" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -733,8 +736,8 @@ actions_checks(const BString& pages)
 			missing << id << " ";
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
-	// (piece 11: keyboard, mouse and notifications are built in)
-	report("actions_every_page", status == 0 && listPages == 19
+	// (piece 11: keyboard, mouse, notifications and deskbar are built in)
+	report("actions_every_page", status == 0 && listPages == 18
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -2001,6 +2004,194 @@ notifications_checks()
 }
 
 
+// #pragma mark - deskbar (audit piece 11)
+
+
+static const char* kDeskbarPrefsPath = "/boot/system/preferences/Deskbar";
+static const char* kDeskbarSig = "application/x-vnd.Be-TSKB";
+
+
+static BMessage
+deskbar_settings()
+{
+	BMessage request('gset');
+		// kMsgGetDeskbarSettings (DeskbarPrivate.h)
+	BMessage reply;
+	BMessenger(kDeskbarSig).SendMessage(&request, &reply, 2000000, 2000000);
+	return reply;
+}
+
+
+//! Whether the Deskbar shows its own preferences window.
+static bool
+deskbar_preferences_shown()
+{
+	BMessenger deskbar(kDeskbarSig);
+	for (int32 i = 0; i < 20; i++) {
+		BMessage get(B_GET_PROPERTY);
+		get.AddSpecifier("Title");
+		get.AddSpecifier("Window", i);
+		BMessage reply;
+		const char* title;
+		if (deskbar.SendMessage(&get, &reply, 1000000, 1000000) != B_OK
+			|| reply.FindString("result", &title) != B_OK)
+			break;
+		if (strstr(title, "preferences") == NULL)
+			continue;
+		BMessage hidden(B_GET_PROPERTY);
+		hidden.AddSpecifier("Hidden");
+		hidden.AddSpecifier("Window", i);
+		BMessage hiddenReply;
+		bool isHidden = true;
+		if (deskbar.SendMessage(&hidden, &hiddenReply, 1000000, 1000000)
+				== B_OK)
+			hiddenReply.FindBool("result", &isHidden);
+		if (!isHidden)
+			return true;
+	}
+	return false;
+}
+
+
+static void
+close_deskbar_preferences()
+{
+	BMessenger deskbar(kDeskbarSig);
+	for (int32 i = 0; i < 20; i++) {
+		BMessage get(B_GET_PROPERTY);
+		get.AddSpecifier("Title");
+		get.AddSpecifier("Window", i);
+		BMessage reply;
+		const char* title;
+		if (deskbar.SendMessage(&get, &reply, 1000000, 1000000) != B_OK
+			|| reply.FindString("result", &title) != B_OK)
+			break;
+		if (strstr(title, "preferences") == NULL)
+			continue;
+		// the specifier sends it on to that window
+		BMessage quit(B_QUIT_REQUESTED);
+		quit.AddSpecifier("Window", i);
+		deskbar.SendMessage(&quit);
+		break;
+	}
+}
+
+
+/*!	Control Panel audit piece 11: the Deskbar page sets the running
+	Deskbar's options; the Deskbar preferences opens it when started
+	plainly.
+*/
+static void
+deskbar_checks()
+{
+	quit_program(kSignature);
+	// No Deskbar (the renga-* images' first-login phase has none, relay
+	// A-24): the page says so and starts it
+	if (be_roster->IsRunning(kDeskbarSig)) {
+		BMessenger(kDeskbarSig).SendMessage(B_QUIT_REQUESTED);
+		for (int i = 0; i < 40 && be_roster->IsRunning(kDeskbarSig); i++)
+			snooze(250000);
+	}
+	{
+		// the Deskbar preferences opens the page (deskbar_redirect)
+		launch_path(kDeskbarPrefsPath, NULL);
+		BMessenger panel = wait_control_panel();
+		snooze(1000000);
+		BMessage sort = test_button(panel, "sortRunningApps");
+		BMessage location = test_button(panel, "deskbarLocation");
+		BMessage start = test_button(panel, "startDeskbar", true);
+		for (int i = 0; i < 40 && deskbar_settings().IsEmpty(); i++)
+			snooze(250000);
+		snooze(500000);
+		BMessage after = test_button(panel, "sortRunningApps");
+		report("deskbar_not_running", start.GetBool("found", false)
+				&& !sort.GetBool("enabled", true)
+				&& BString(location.GetString("shown", "")) == "Unavailable"
+				&& !deskbar_settings().IsEmpty()
+				&& after.GetBool("enabled", false),
+			"start button found %d; switch enabled %d before, %d after; "
+			"place \"%s\"; Deskbar answers %d", start.GetBool("found", false),
+			sort.GetBool("enabled", true), after.GetBool("enabled", false),
+			location.GetString("shown", ""), !deskbar_settings().IsEmpty());
+		quit_program(kSignature);
+	}
+	BMessage before = deskbar_settings();
+	deskbar_location locationBefore = BDeskbar().Location();
+	bool expanded = BDeskbar().IsExpanded();
+
+	launch_path(kDeskbarPrefsPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool prefsShown = deskbar_preferences_shown();
+	report("deskbar_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "deskbar"
+			&& !prefsShown,
+		"Control Panel %s, page \"%s\", the Deskbar's window %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		prefsShown ? "shown" : "not shown");
+
+	bool sortBefore = before.GetBool("sortRunningApps", false);
+	BMessage sort = test_button(messenger, "sortRunningApps", true,
+		sortBefore ? 0 : 1);
+	snooze(500000);
+	bool sortNow = deskbar_settings().GetBool("sortRunningApps", sortBefore);
+	BMessage restart = test_button(messenger, "showRestartInto", true, 0);
+	snooze(500000);
+	bool restartOff = !deskbar_settings().GetBool("showRestartInto", true);
+	test_button(messenger, "showRestartInto", true, 1);
+	snooze(500000);
+	bool restartOn = deskbar_settings().GetBool("showRestartInto", false);
+	report("deskbar_switches", !before.IsEmpty()
+			&& sort.GetBool("found", false) && sortNow != sortBefore
+			&& restart.GetBool("found", false) && restartOff && restartOn,
+		"settings read %d; sort %d -> %d; Restart into off %d, on %d",
+		!before.IsEmpty(), sortBefore, sortNow, restartOff, restartOn);
+	test_button(messenger, "sortRunningApps", true, sortBefore ? 1 : 0);
+
+	BMessage where = test_button(messenger, "deskbarLocation", false, -1,
+		"Along the bottom");
+	snooze(1000000);
+	deskbar_location location = BDeskbar().Location();
+	report("deskbar_location", where.GetBool("found", false)
+			&& location == B_DESKBAR_BOTTOM,
+		"menu found %d, location %d (want %d)", where.GetBool("found", false),
+		(int)location, (int)B_DESKBAR_BOTTOM);
+	printf("CE-HOST screenshot control_panel_deskbar\n");
+	fflush(stdout);
+	snooze(1500000);
+	BDeskbar().SetLocation(locationBefore, expanded);
+	snooze(500000);
+
+	BMessage legacy = test_button(messenger, "openLegacy_deskbar", true);
+	bool shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = deskbar_preferences_shown();
+	}
+	report("deskbar_legacy_button", legacy.GetBool("found", false) && shown,
+		"\"%s\" found %d, the Deskbar's window shown %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false),
+		shown);
+	close_deskbar_preferences();
+	quit_program(kSignature);
+	snooze(500000);
+
+	launch_path(kDeskbarPrefsPath, "--legacy");
+	shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = deskbar_preferences_shown();
+	}
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("deskbar_legacy_flag", shown && !panel,
+		"the Deskbar's window shown %d, Control Panel running %d", shown,
+		panel);
+	close_deskbar_preferences();
+}
+
+
 int
 main()
 {
@@ -2264,6 +2455,7 @@ main()
 	keyboard_checks();
 	mouse_checks();
 	notifications_checks();
+	deskbar_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);
