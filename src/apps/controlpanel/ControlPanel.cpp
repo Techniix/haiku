@@ -70,6 +70,7 @@
 #include <Spinner.h>
 #include <SeparatorView.h>
 #include <StringItem.h>
+#include <StringList.h>
 #include <StringView.h>
 #include <TextControl.h>
 #include <TextView.h>
@@ -97,6 +98,7 @@
 
 #include <AppServerLink.h>
 #include <syscalls.h>
+#include <package/PackageRoster.h>
 #include <DeskbarPrivate.h>
 #include <tracker_private.h>
 #include <MountServer.h>
@@ -175,6 +177,11 @@ static const uint32 kMsgTrackerSwitch = 'trSw';
 static const uint32 kMsgTimeRTC = 'tmRc';
 // piece 11: Network
 static const uint32 kMsgNetworkUse = 'nwUs';
+// piece 11: Software
+static const uint32 kMsgSoftwareGuard = 'swGd';
+static const uint32 kMsgSoftwareGuardOff = 'swGo';
+static const uint32 kMsgSoftwareOpen = 'swOp';
+static const uint32 kMsgSoftwareRefresh = 'swRf';
 static const uint32 kMsgNetworkRefresh = 'nwRf';
 static const uint32 kMsgTimeSyncAtBoot = 'tmSb';
 static const uint32 kMsgTimeSyncNow = 'tmSn';
@@ -3489,6 +3496,192 @@ private:
 };
 
 
+/*!	Control Panel audit piece 11 (decision 13: Software after Network):
+	checking for updates and getting more software (buttons for
+	SoftwareUpdater and HaikuDepot), the package boundary's switch
+	("Protect Renga's packages", RengaBoundary; turning it off asks first,
+	Cancel by default, as in the Repositories window) and where software
+	comes from (the configured repositories, shown). Adding, removing or
+	turning off repositories stays in the Repositories window, behind the
+	page's button.
+*/
+class SoftwarePage : public BGroupView {
+public:
+	SoftwarePage()
+		:
+		BGroupView("software", B_VERTICAL),
+		fRefresh(NULL)
+	{
+		BMessage* updater = new BMessage(kMsgSoftwareOpen);
+		updater->AddString("path", "/boot/system/apps/SoftwareUpdater");
+		BMessage* depot = new BMessage(kMsgSoftwareOpen);
+		depot->AddString("path", "/boot/system/apps/HaikuDepot");
+		fUpdates = new BButton("checkUpdates", B_TRANSLATE(
+			"Check for updates" B_UTF8_ELLIPSIS), updater);
+		fDepot = new BButton("getSoftware", B_TRANSLATE(
+			"Get more software" B_UTF8_ELLIPSIS), depot);
+		fGuard = new BPrivate::WrappingCheckBox("rengaGuard", B_TRANSLATE(
+			"Protect Renga's packages from replacement by other sources"),
+			new BMessage(kMsgSoftwareGuard));
+		fGuardNote = new BPrivate::WrappingNote("rengaGuardNote",
+			B_TRANSLATE("Updates then keep Renga's own builds of its "
+				"packages, even where Haiku or HaikuPorts has a newer "
+				"one."));
+		fSources = new BPrivate::WrappingNote("softwareSources", "");
+
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("software")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			// (one per row: side by side they are too wide at 24 pt)
+			.AddGroup(B_HORIZONTAL)
+				.Add(fUpdates)
+				.AddGlue()
+			.End()
+			.AddGroup(B_HORIZONTAL)
+				.Add(fDepot)
+				.AddGlue()
+			.End()
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fGuard)
+			.AddGroup(B_VERTICAL)
+				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
+				.Add(fGuardNote)
+			.End()
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fSources)
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("software"), B_TRANSLATE(
+					"Change where software comes from" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fUpdates->SetTarget(this);
+		fDepot->SetTarget(this);
+		fGuard->SetTarget(this);
+		_Show();
+		// the Repositories window and Renga Depot change the same things
+		BMessage refresh(kMsgSoftwareRefresh);
+		fRefresh = new BMessageRunner(BMessenger(this), &refresh, 2000000);
+	}
+
+	virtual void DetachedFromWindow()
+	{
+		delete fRefresh;
+		fRefresh = NULL;
+		BGroupView::DetachedFromWindow();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		using BPackageKit::BPrivate::RengaBoundary;
+		switch (message->what) {
+			case kMsgSoftwareOpen:
+			{
+				entry_ref ref;
+				status_t status = get_ref_for_path(message->GetString("path",
+					""), &ref);
+				if (status == B_OK)
+					status = be_roster->Launch(&ref);
+				printf("ControlPanel: open %s: %s\n",
+					message->GetString("path", ""), strerror(status));
+				break;
+			}
+			case kMsgSoftwareGuard:
+			{
+				if (fGuard->Value() == B_CONTROL_ON) {
+					_WriteGuard(true);
+					break;
+				}
+				// asked first, Cancel by default; the switch shows "on"
+				// until the answer
+				fGuard->SetValue(B_CONTROL_ON);
+				BAlert* alert = new BAlert(B_TRANSLATE(
+						"Protect Renga's packages"),
+					B_TRANSLATE("Updates may then replace Renga's packages "
+						"with Haiku's or HaikuPorts' builds. A restore point "
+						"is still made before each such replacement."),
+					B_TRANSLATE("Turn off"), B_TRANSLATE("Cancel"), NULL,
+					B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+				alert->SetShortcut(1, B_ESCAPE);
+				alert->Go(new BInvoker(new BMessage(kMsgSoftwareGuardOff),
+					this));
+				break;
+			}
+			case kMsgSoftwareGuardOff:
+				if (message->GetInt32("which", 1) == 0)
+					_WriteGuard(false);
+				break;
+			case kMsgSoftwareRefresh:
+				_Show();
+				break;
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	void _WriteGuard(bool enabled)
+	{
+		using BPackageKit::BPrivate::RengaBoundary;
+		status_t status = RengaBoundary::WriteGuardSetting(enabled);
+		printf("ControlPanel: protect Renga's packages %d: %s\n", enabled,
+			strerror(status));
+		if (status != B_OK) {
+			BString text(B_TRANSLATE("The setting could not be saved: "
+				"%error%"));
+			text.ReplaceFirst("%error%", strerror(status));
+			BAlert* alert = new BAlert(B_TRANSLATE(
+				"Protect Renga's packages"), text.String(), B_TRANSLATE("OK"),
+				NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT);
+			alert->Go(NULL);
+		}
+		_Show();
+	}
+
+	void _Show()
+	{
+		using BPackageKit::BPrivate::RengaBoundary;
+		fGuard->SetValue(RengaBoundary::IsGuardEnabled()
+			? B_CONTROL_ON : B_CONTROL_OFF);
+
+		BPackageKit::BPackageRoster roster;
+		BStringList names;
+		BString list;
+		if (roster.GetRepositoryNames(names) == B_OK) {
+			names.Sort();
+			for (int32 i = 0; i < names.CountStrings(); i++) {
+				if (!list.IsEmpty())
+					list << ", ";
+				list << names.StringAt(i);
+			}
+		}
+		BString sources;
+		if (list.IsEmpty())
+			sources = B_TRANSLATE("No repositories are set up.");
+		else {
+			sources = B_TRANSLATE("Software comes from these repositories: "
+				"%list%.");
+			sources.ReplaceFirst("%list%", list);
+		}
+		if (sources != fSources->Text())
+			fSources->SetText(sources);
+	}
+
+	BButton*					fUpdates;
+	BButton*					fDepot;
+	BPrivate::WrappingCheckBox*	fGuard;
+	BPrivate::WrappingNote*		fGuardNote;
+	BPrivate::WrappingNote*		fSources;
+	BMessageRunner*				fRefresh;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -4575,6 +4768,8 @@ private:
 			return new TimePage();
 		if (strcmp(page->id, "network") == 0)
 			return new NetworkPage();
+		if (strcmp(page->id, "software") == 0)
+			return new SoftwarePage();
 		return new PreferencePage(page);
 	}
 

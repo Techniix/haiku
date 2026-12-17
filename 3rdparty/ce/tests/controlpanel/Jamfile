@@ -8,7 +8,7 @@ UsePrivateSystemHeaders ;
 # the desktop of the renga-* images, hence the second phase's directory.
 Application control_panel_ui_test :
 	control_panel_ui_test.cpp
-	: be bnetapi [ TargetLibstdc++ ]
+	: be bnetapi package [ TargetLibstdc++ ]
 ;
 
 if $(CE_HARNESS) {

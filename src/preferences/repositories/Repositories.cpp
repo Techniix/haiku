@@ -11,6 +11,8 @@
 
 #include <Catalog.h>
 
+#include <control_panel_redirect.h>
+
 #include "constants.h"
 
 #undef B_TRANSLATION_CONTEXT
@@ -28,8 +30,14 @@ RepositoriesApplication::RepositoriesApplication()
 
 
 int
-main()
+main(int argc, char** argv)
 {
+	// Control Panel audit piece 11: a plain start opens the Control
+	// Panel's "Software and updates" page; "--legacy" (any argument) opens
+	// this window
+	if (BPrivate::redirect_to_control_panel(argc, argv, "software"))
+		return 0;
+
 	RepositoriesApplication myApp;
 	myApp.Run();
 	return 0;
