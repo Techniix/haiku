@@ -297,3 +297,14 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   I'll open its PR once it is on origin. No other protected branches are waiting (#184 is already pushed).
 - Screenshots: `relay/files/control-panel-audit/after-piece-11-network/`. The tour images are offline (no devices); `_e1000` shows a connected device.
 - Next: Software page, the last of decision 13's named pages. Then the remaining pages, and piece 12.
+## K status 2026-12-17 20:00 UTC: Control Panel piece 11, Software and updates (PR #187); decision 13's pages done
+- Software and updates: PR #187, stacked on #186. The page has:
+  - buttons for the updater and HaikuDepot;
+  - "Protect Renga's packages", which asks before turning off (Cancel is the default);
+  - the repositories software comes from.
+
+  Repositories opens the page; `--legacy` opens its window.
+- QEMU Tested (renga-raw), run 20261217-144231: controlpanel, largefont, tour, 204 checks, 0 failed. An earlier run found two layouts too wide or cut off at 24 pt; both are fixed. 5 of the 6 new checks fail on the #186 tree (run 145517).
+- Screenshots: `relay/files/control-panel-audit/after-piece-11-software/`.
+- Decision 13's list is done: 8 pages, PRs #175 and #180 to #187, stacked in that order. Q-23 asks which pages come next. Working answer: A, starting with Appearance.
+- Still waiting for your push: `infra/harness-network-option` (see the 19:05 entry).

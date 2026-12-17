@@ -158,3 +158,24 @@ Working answer meanwhile: A.
 Options: A) fix both in a harness piece: seed the Locale settings for renga-raw with several displays, and make deskbar_on_primary fail on an empty frame / B) only 2), and document that displays_multi runs on the default profile / C) leave both.
 Recommendation: A (both are small; the gate's four-way sweep runs renga-raw). The harness core is protected, so it needs your approval to push.
 Working answer meanwhile: B's documentation in my notes; no harness change until you answer.
+
+## Q-23 (2026-12-17 20:00 UTC): which Control Panel pages to build in after decision 13's list
+Decision 13's pages are all built in now: Keyboard, Mouse, Notifications, Deskbar, Files and desktop, Date and time, Network, and Software and updates (PRs #175, #180 to #187). That makes 17 built-in pages. 14 are still list pages, whose buttons open the apps:
+- Sounds, Printers, Locale;
+- Appearance, Desktop background, Screen saver;
+- Gamepads, Bluetooth, Keyboard shortcuts, E-mail accounts, Screen recording, FileTypes;
+- Welcome, Doctor.
+
+Options:
+- **A (recommended):** build in the everyday settings of these, in this order:
+  1. Appearance (colours, fonts, scroll bars, the window decorator);
+  2. Desktop background;
+  3. Screen saver;
+  4. Locale (language, region and formats);
+  5. Sounds (the system sounds' on/off and volume).
+
+  The editors stay list pages: Gamepads, Bluetooth pairing, Keyboard shortcuts, E-mail accounts, Screen recording, FileTypes, Printers, Welcome, Doctor. Each opens its own app, like today. Then piece 12.
+- **B:** move to piece 12 now (HVIF icons, the icon sidebar, the literal-colour lint, the dark theme), and come back to these pages later.
+- **C:** build all 14 in.
+
+Working answer meanwhile: A, starting with Appearance.
