@@ -9,6 +9,10 @@
 	  control_panel.search_*         the search finds a setting by its name
 	                                 and by a synonym, on the right page
 	  control_panel.search_none      nothing for nonsense
+	  control_panel.pages_order      the audit's tree: pages in order, with
+	                                 their categories and plain titles
+	  control_panel.page_aliases     former ids (input, keymap, memory) open
+	                                 the pages they became
 	  control_panel.search_newcomer_* a newcomer's words find the page
 	                                 ("change wallpaper", "dark mode",
 	                                 batch 21)
@@ -528,7 +532,7 @@ keyboard_checks(BMessenger& app)
 	snooze(300000);
 	state = window_state(app);
 	report("sidebar_follows_page", BString(state.GetString("sidebar", ""))
-			== "Sounds" && state.GetBool("sidebar_visible", false),
+			== "System sounds" && state.GetBool("sidebar_visible", false),
 		"page sounds: %s", describe(state).String());
 
 	show_page(app, "streaming");
@@ -558,10 +562,42 @@ main()
 			&& pages.FindFirst("streaming\tPrivacy\t") >= 0
 			&& pages.FindFirst("boot\tSystem\t") >= 0
 			&& pages.FindFirst("gamepads\tHardware\t") >= 0
-			&& pages.FindFirst("notifications\tSystem\t") >= 0
+			&& pages.FindFirst("notifications\tDesktop and taskbar\t") >= 0
 			&& pages.FindFirst("renguin\tSystem\t") >= 0
 			&& pages.FindFirst("audio\tHardware\t") >= 0,
 		"%" B_PRId32 " bytes listed", pages.Length());
+
+	// Control Panel audit piece 5 (decisions 2 and 3): review 1's tree in
+	// its order, with the plain titles
+	const char* kOrder[] = { "displays", "audio", "sounds", "gamepads",
+		"printers", "bluetooth", "devices", "mouse", "keyboard", "shortcuts",
+		"network", "streaming", "screenrecording", "appearance", "workspaces",
+		"backgrounds", "screensaver", "deskbar", "tracker", "notifications",
+		"software", "boot", "time", "locale", "storage", "renguin", "welcome",
+		"doctor" };
+	BString listed, wantedOrder;
+	for (size_t i = 0; i < sizeof(kOrder) / sizeof(kOrder[0]); i++)
+		wantedOrder << kOrder[i] << " ";
+	int32 lineStart = 0;
+	while (lineStart < pages.Length()) {
+		int32 end = pages.FindFirst('\n', lineStart);
+		if (end < 0)
+			end = pages.Length();
+		int32 tab = pages.FindFirst('\t', lineStart);
+		if (tab > lineStart && tab < end) {
+			BString id;
+			pages.CopyInto(id, lineStart, tab - lineStart);
+			listed << id << " ";
+		}
+		lineStart = end + 1;
+	}
+	report("pages_order", listed == wantedOrder
+			&& pages.FindFirst("keyboard\tKeyboard and mouse\tKeyboard\n") >= 0
+			&& pages.FindFirst("boot\tSystem\tStartup and recovery\n") >= 0
+			&& pages.FindFirst("doctor\tHelp\tReport a problem\n") >= 0
+			&& pages.FindFirst("tracker\tDesktop and taskbar\t"
+				"Files and desktop\n") >= 0,
+		"%s", listed.String());
 
 	search_check("search_name", "restore points", "boot",
 		"System restore points");
@@ -688,12 +724,12 @@ main()
 	search_check("search_newcomer_dark_mode", "dark mode", "appearance",
 		"Appearance");
 	search_check("search_newcomer_file_manager", "file manager", "tracker",
-		"Tracker");
+		"Files and desktop");
 	search_check("search_newcomer_sound_off", "turn off sound", "sounds",
-		"Sounds");
-	search_check("search_shortcut_key_page", "shortcut key", "keymap",
+		"System sounds");
+	search_check("search_shortcut_key_page", "shortcut key", "keyboard",
 		"Shortcut key");
-	first_check("search_ranked", "keyboard layout", "keymap");
+	first_check("search_ranked", "keyboard layout", "keyboard");
 	not_check("search_word_start", "date", "boot\t", "software\t");
 	search_check("search_workspace_names", "workspace names", "workspaces",
 		"Workspace names");
@@ -734,6 +770,19 @@ main()
 	shown = show_page(messenger, "gamepads");
 	report("window_page_preference", shown == "gamepads",
 		"page \"%s\"", shown.String());
+
+	// piece 5: the ids before the audit's tree open the pages they became
+	BString aliases;
+	bool aliasesOk = true;
+	const char* kAliasPairs[][2] = { { "input", "mouse" },
+		{ "keymap", "keyboard" }, { "memory", "storage" } };
+	for (size_t i = 0; i < 3; i++) {
+		shown = show_page(messenger, kAliasPairs[i][0]);
+		aliases << kAliasPairs[i][0] << " -> " << shown << "; ";
+		if (shown != kAliasPairs[i][1])
+			aliasesOk = false;
+	}
+	report("page_aliases", aliasesOk, "%s", aliases.String());
 
 	messenger.SendMessage(B_QUIT_REQUESTED);
 	snooze(500000);

@@ -209,13 +209,13 @@ without_side_insets(BView* view)
 static BView*
 page_heading(const PageInfo* page)
 {
-	BStringView* title = new BStringView("pageTitle", page->title);
+	BStringView* title = new BStringView("pageTitle", tr(page->title));
 	BFont font(be_bold_font);
 	font.SetSize(font.Size() * 1.4f);
 	title->SetFont(&font);
 	// batch 12: the description wraps (large-font audit)
 	BView* description = new BPrivate::WrappingNote("pageDescription",
-		page->description);
+		tr(page->description));
 	BGroupView* group = new BGroupView(B_VERTICAL, 2);
 	BLayoutBuilder::Group<>(group)
 		.Add(title)
@@ -1056,14 +1056,14 @@ class PageItem : public BStringItem {
 public:
 	PageItem(const PageInfo* page, uint32 level)
 		:
-		BStringItem(page != NULL ? page->title : "", level),
+		BStringItem(page != NULL ? tr(page->title) : "", level),
 		fPage(page)
 	{
 	}
 
 	PageItem(const char* category)
 		:
-		BStringItem(category, 0),
+		BStringItem(tr(category), 0),
 		fPage(NULL)
 	{
 	}
@@ -1161,14 +1161,14 @@ public:
 		fSidebar = new BOutlineListView("sidebar");
 		fSidebar->SetSelectionMessage(new BMessage(kMsgPageSelected));
 		std::map<std::string, PageItem*> categories;
-		const char* order[] = { "Hardware", "Network", "Privacy", "System",
-			"Appearance" };
-		for (size_t c = 0; c < 5; c++) {
-			PageItem* category = new PageItem(order[c]);
+		// the audit's tree (decision 2): kCategories in order
+		for (size_t c = 0; c < sizeof(kCategories) / sizeof(kCategories[0]);
+				c++) {
+			PageItem* category = new PageItem(kCategories[c]);
 			fSidebar->AddItem(category);
 			// AddUnder() puts an item first: add them last to first
 			for (size_t i = sizeof(kPages) / sizeof(kPages[0]); i-- > 0;) {
-				if (strcmp(kPages[i].category, order[c]) == 0)
+				if (strcmp(kPages[i].category, kCategories[c]) == 0)
 					fSidebar->AddUnder(new PageItem(&kPages[i], 1), category);
 			}
 		}
@@ -1503,6 +1503,9 @@ private:
 
 	void _ShowPage(const char* id, bool selectInSidebar = true)
 	{
+		// a former id (kAliases) opens the page it became
+		if (const PageInfo* page = find_page(id))
+			id = page->id;
 		for (size_t i = 0; i < sizeof(kPages) / sizeof(kPages[0]); i++) {
 			if (strcmp(kPages[i].id, id) != 0)
 				continue;
@@ -1542,7 +1545,7 @@ private:
 		for (size_t i = 0; i < results.size(); i++) {
 			BString label;
 			label << results[i].second.c_str() << "  —  "
-				<< results[i].first->title;
+				<< tr(results[i].first->title);
 			fResults->AddItem(new BStringItem(label));
 			fResultPages.push_back(results[i].first->id);
 		}
