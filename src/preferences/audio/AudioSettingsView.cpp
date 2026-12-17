@@ -15,6 +15,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
+
 #include <Box.h>
 #include <Button.h>
 #include <CardLayout.h>
@@ -1457,11 +1459,11 @@ DevicesPage::DevicesPage(AudioDeviceList& devices)
 		message->AddInt32("input", i);
 		inputMenu->AddItem(new BMenuItem(policyLabels[i], message));
 	}
-	fOutputPolicy = new BMenuField("devicePolicyOutput",
-		B_TRANSLATE("When connected, as output:"), outputMenu);
-	fInputPolicy = new BMenuField("devicePolicyInput",
-		B_TRANSLATE("When connected, as input:"), inputMenu);
-	fSwitchBack = new BCheckBox("deviceSwitchBack",
+	// batch 21 (Control Panel audit): the labels apart, so that the menus
+	// go under them when the page is narrow
+	fOutputPolicy = new BMenuField("devicePolicyOutput", NULL, outputMenu);
+	fInputPolicy = new BMenuField("devicePolicyInput", NULL, inputMenu);
+	fSwitchBack = new BPrivate::WrappingCheckBox("deviceSwitchBack",
 		B_TRANSLATE("Switch back when it is disconnected"),
 		new BMessage(kMsgDevicePolicy));
 	fPolicyDefaults = new BButton("devicePolicyDefaults",
@@ -1504,10 +1506,10 @@ DevicesPage::DevicesPage(AudioDeviceList& devices)
 	BLayoutBuilder::Group<>(group)
 		.SetInsets(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING,
 			B_USE_DEFAULT_SPACING, B_USE_DEFAULT_SPACING)
-		.AddGrid(B_USE_SMALL_SPACING, B_USE_SMALL_SPACING)
-			.AddMenuField(fOutputPolicy, 0, 0)
-			.AddMenuField(fInputPolicy, 0, 1)
-		.End()
+		.Add(BPrivate::labeled_flow("devicePolicyOutputRow", B_TRANSLATE(
+			"When connected, as output:"), fOutputPolicy))
+		.Add(BPrivate::labeled_flow("devicePolicyInputRow", B_TRANSLATE(
+			"When connected, as input:"), fInputPolicy))
 		.Add(fSwitchBack)
 		.AddGroup(B_HORIZONTAL)
 			.AddGlue()
@@ -1651,6 +1653,23 @@ DevicesPage::Refresh()
 		}
 		if (fList->CountItems() > 0)
 			fList->Select(select);
+		// batch 21: the list as wide as its widest device, so that no
+		// name is cut when the window is narrow (the page no longer sits
+		// beside a sidebar that made the window wide)
+		float widest = 0;
+		for (int32 i = 0; BStringItem* item
+				= dynamic_cast<BStringItem*>(fList->ItemAt(i)); i++) {
+			widest = std::max(widest,
+				be_plain_font->StringWidth(item->Text()));
+		}
+		if (BView* scroll = fList->Parent()) {
+			scroll->SetExplicitMinSize(BSize(ceilf(widest
+				+ 2 * be_control_look->DefaultLabelSpacing()
+				+ be_control_look->GetScrollBarWidth(B_VERTICAL) + 4),
+				scroll->ExplicitMinSize().height));
+			if (Window() != NULL)
+				BPrivate::invalidate_ancestors(scroll);
+		}
 	}
 	_ShowDetails();
 }
@@ -1736,25 +1755,29 @@ DevicesPage::_ChangePolicy(BMessage* message)
 // #pragma mark - AudioSettingsView
 
 
-class PageItem : public BStringItem {
-public:
-	PageItem(const char* title, int32 index)
-		:
-		BStringItem(title),
-		fIndex(index)
-	{
-	}
+//! A page in the page menu.
+static BMenuItem*
+page_item(const char* title, int32 index)
+{
+	BMessage* message = new BMessage(kMsgPageSelected);
+	message->AddInt32("index", index);
+	return new BMenuItem(title, message);
+}
 
-	int32 Index() const { return fIndex; }
 
-private:
-	int32 fIndex;
-};
+static int32
+page_index(BMenuItem* item)
+{
+	int32 index = -1;
+	if (item != NULL && item->Message() != NULL)
+		item->Message()->FindInt32("index", &index);
+	return index;
+}
 
 
 AudioSettingsView::AudioSettingsView()
 	:
-	BGroupView("audioSettings", B_HORIZONTAL, B_USE_DEFAULT_SPACING),
+	BGroupView("audioSettings", B_VERTICAL, B_USE_DEFAULT_SPACING),
 	fPages(4),
 	fRunner(NULL),
 	fDevicesRunner(NULL),
@@ -1782,14 +1805,10 @@ AudioSettingsView::AudioSettingsView()
 		new BMessage(kMsgSearch));
 	fSearch->SetModificationMessage(new BMessage(kMsgSearch));
 	fSearch->TextView()->SetToolTip(B_TRANSLATE("Search the audio settings"));
-	fSidebar = new BListView("sidebar");
-	fSidebar->SetSelectionMessage(new BMessage(kMsgPageSelected));
-	BScrollView* sidebarScroll = new BScrollView("sidebarScroll", fSidebar,
-		0, false, false);
-	float width = be_plain_font->StringWidth("Applications") * 1.6f + 20;
-	sidebarScroll->SetExplicitMinSize(BSize(width, B_SIZE_UNSET));
-	sidebarScroll->SetExplicitMaxSize(BSize(width, B_SIZE_UNLIMITED));
-	fSearch->SetExplicitMaxSize(BSize(width, B_SIZE_UNSET));
+	BPopUpMenu* pageMenu = new BPopUpMenu("pages");
+	pageMenu->SetRadioMode(true);
+	pageMenu->SetLabelFromMarked(true);
+	fPageField = new BMenuField("sidebar", B_TRANSLATE("Page:"), pageMenu);
 
 	fTitle = new BStringView("pageTitle", "");
 	BFont font(be_bold_font);
@@ -1803,25 +1822,21 @@ AudioSettingsView::AudioSettingsView()
 	cards->SetLayout(fCards);
 	for (int32 i = 0; i < fPages.CountItems(); i++) {
 		fCards->AddView(fPages.ItemAt(i));
-		fSidebar->AddItem(new PageItem(fPages.ItemAt(i)->Title(), i));
+		pageMenu->AddItem(page_item(fPages.ItemAt(i)->Title(), i));
 	}
 
 	fAdvanced = new BCheckBox("advanced",
 		B_TRANSLATE("Show advanced settings"), new BMessage(kMsgAdvanced));
 
 	BLayoutBuilder::Group<>(this)
-		.AddGroup(B_VERTICAL, B_USE_SMALL_SPACING)
-			.Add(fSearch)
-			.Add(sidebarScroll)
-		.End()
-		.AddGroup(B_VERTICAL, B_USE_DEFAULT_SPACING)
-			.Add(fTitle)
-			.Add(fSearchNote)
-			.Add(cards)
-			.AddGroup(B_HORIZONTAL)
-				.Add(fAdvanced)
-				.AddGlue()
-			.End()
+		.Add((new BPrivate::FlowRow("navigation"))->Add(fPageField)
+			->Add(fSearch))
+		.Add(fTitle)
+		.Add(fSearchNote)
+		.Add(cards)
+		.AddGroup(B_HORIZONTAL)
+			.Add(fAdvanced)
+			.AddGlue()
 		.End();
 	fSearchNote->Hide();
 }
@@ -1839,7 +1854,7 @@ AudioSettingsView::AttachedToWindow()
 {
 	BGroupView::AttachedToWindow();
 	fSearch->SetTarget(this);
-	fSidebar->SetTarget(this);
+	fPageField->Menu()->SetTargetForItems(this);
 	fAdvanced->SetTarget(this);
 
 	BMessage refresh(kMsgRefresh);
@@ -1881,10 +1896,9 @@ AudioSettingsView::MessageReceived(BMessage* message)
 	switch (message->what) {
 		case kMsgPageSelected:
 		{
-			PageItem* item = dynamic_cast<PageItem*>(
-				fSidebar->ItemAt(fSidebar->CurrentSelection()));
-			if (item != NULL)
-				_ShowPage(item->Index());
+			int32 index;
+			if (message->FindInt32("index", &index) == B_OK)
+				_ShowPage(index);
 			break;
 		}
 
@@ -1993,14 +2007,18 @@ AudioSettingsView::_ShowPage(int32 index)
 			fPages.ItemAt(fCurrent)->PageShown(false);
 		fCurrent = index;
 		fCards->SetVisibleItem(index);
+		// batch 21: pages differ in height, and the change did not reach
+		// the scroll view around this view (the page was cut off)
+		if (Window() != NULL)
+			BPrivate::invalidate_ancestors(this);
 		fTitle->SetText(fPages.ItemAt(index)->Title());
 		fPages.ItemAt(index)->PageShown(true);
 	}
-	for (int32 i = 0; i < fSidebar->CountItems(); i++) {
-		PageItem* item = dynamic_cast<PageItem*>(fSidebar->ItemAt(i));
-		if (item != NULL && item->Index() == index) {
-			if (fSidebar->CurrentSelection() != i)
-				fSidebar->Select(i);
+	BMenu* menu = fPageField->Menu();
+	for (int32 i = 0; BMenuItem* item = menu->ItemAt(i); i++) {
+		if (page_index(item) == index) {
+			if (!item->IsMarked())
+				item->SetMarked(true);
 			break;
 		}
 	}
@@ -2018,7 +2036,7 @@ AudioSettingsView::SetAdvanced(bool advanced)
 }
 
 
-/*!	The search narrows the sidebar to the pages whose settings match and
+/*!	The search narrows the page menu to the pages whose settings match and
 	shows the first; a match among advanced settings shows those (as the
 	Control Panel's global search will, F-28).
 */
@@ -2029,7 +2047,8 @@ AudioSettingsView::Search(const char* text)
 		fSearch->SetText(text);
 	BString query = lower(text).Trim();
 
-	while (BListItem* item = fSidebar->RemoveItem((int32)0))
+	BMenu* menu = fPageField->Menu();
+	while (BMenuItem* item = menu->RemoveItem((int32)0))
 		delete item;
 	int32 first = -1;
 	bool firstAdvanced = false;
@@ -2039,13 +2058,15 @@ AudioSettingsView::Search(const char* text)
 				&advanced)) {
 			continue;
 		}
-		fSidebar->AddItem(new PageItem(fPages.ItemAt(i)->Title(), i));
+		menu->AddItem(page_item(fPages.ItemAt(i)->Title(), i));
 		if (first < 0) {
 			first = i;
 			firstAdvanced = advanced;
 		}
 	}
 
+	if (Window() != NULL)
+		menu->SetTargetForItems(this);
 	if (query.Length() == 0) {
 		if (!fSearchNote->IsHidden(fSearchNote))
 			fSearchNote->Hide();
@@ -2057,7 +2078,7 @@ AudioSettingsView::Search(const char* text)
 	} else {
 		BString note(B_TRANSLATE("%count% page(s) match the search."));
 		BString count;
-		count << fSidebar->CountItems();
+		count << menu->CountItems();
 		note.ReplaceFirst("%count%", count);
 		if (firstAdvanced) {
 			SetAdvanced(true);
@@ -2077,10 +2098,11 @@ AudioSettingsView::GetState(BMessage* state)
 	if (fCurrent >= 0)
 		state->AddString("page", fPages.ItemAt(fCurrent)->Name());
 	state->AddBool("advanced", fAdvanced->Value() == B_CONTROL_ON);
-	for (int32 i = 0; i < fSidebar->CountItems(); i++) {
-		PageItem* item = dynamic_cast<PageItem*>(fSidebar->ItemAt(i));
-		if (item != NULL)
-			state->AddString("sidebar", fPages.ItemAt(item->Index())->Name());
+	BMenu* menu = fPageField->Menu();
+	for (int32 i = 0; BMenuItem* item = menu->ItemAt(i); i++) {
+		int32 index = page_index(item);
+		if (index >= 0)
+			state->AddString("sidebar", fPages.ItemAt(index)->Name());
 	}
 	for (int32 i = 0; i < fDevices.CountDevices(); i++) {
 		const AudioDevice* device = fDevices.DeviceAt(i);
