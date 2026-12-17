@@ -60,6 +60,9 @@
 	  control_panel.power_screen_off the screen-off time is written where
 	                                 screen_blanker reads it (or the menu
 	                                 is off without power saving modes)
+	  control_panel.tracker_*        Tracker's options through Tracker on
+	                                 "Files and desktop"; its preferences
+	                                 open it
 	  control_panel.deskbar_*        the running Deskbar's options and place
 	                                 on "Deskbar"; its preferences open it
 	  control_panel.notifications_*  on/off, duration, position and D-Bus on
@@ -712,7 +715,7 @@ actions_checks(const BString& pages)
 	// the pages with controls of their own; every other page opens programs
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
-		"mouse", "notifications", "deskbar" };
+		"mouse", "notifications", "deskbar", "tracker" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -736,8 +739,9 @@ actions_checks(const BString& pages)
 			missing << id << " ";
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
-	// (piece 11: keyboard, mouse, notifications and deskbar are built in)
-	report("actions_every_page", status == 0 && listPages == 18
+	// (piece 11: keyboard, mouse, notifications, deskbar and tracker are
+	// built in)
+	report("actions_every_page", status == 0 && listPages == 17
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -2022,29 +2026,28 @@ deskbar_settings()
 }
 
 
-//! Whether the Deskbar shows its own preferences window.
+//! Whether \a signature shows a window whose title has \a title in it.
 static bool
-deskbar_preferences_shown()
+app_window_shown(const char* signature, const char* title)
 {
-	BMessenger deskbar(kDeskbarSig);
-	for (int32 i = 0; i < 20; i++) {
+	BMessenger app(signature);
+	for (int32 i = 0; i < 30; i++) {
 		BMessage get(B_GET_PROPERTY);
 		get.AddSpecifier("Title");
 		get.AddSpecifier("Window", i);
 		BMessage reply;
-		const char* title;
-		if (deskbar.SendMessage(&get, &reply, 1000000, 1000000) != B_OK
-			|| reply.FindString("result", &title) != B_OK)
+		const char* windowTitle;
+		if (app.SendMessage(&get, &reply, 1000000, 1000000) != B_OK
+			|| reply.FindString("result", &windowTitle) != B_OK)
 			break;
-		if (strstr(title, "preferences") == NULL)
+		if (strstr(windowTitle, title) == NULL)
 			continue;
 		BMessage hidden(B_GET_PROPERTY);
 		hidden.AddSpecifier("Hidden");
 		hidden.AddSpecifier("Window", i);
 		BMessage hiddenReply;
 		bool isHidden = true;
-		if (deskbar.SendMessage(&hidden, &hiddenReply, 1000000, 1000000)
-				== B_OK)
+		if (app.SendMessage(&hidden, &hiddenReply, 1000000, 1000000) == B_OK)
 			hiddenReply.FindBool("result", &isHidden);
 		if (!isHidden)
 			return true;
@@ -2054,26 +2057,40 @@ deskbar_preferences_shown()
 
 
 static void
-close_deskbar_preferences()
+close_app_window(const char* signature, const char* title)
 {
-	BMessenger deskbar(kDeskbarSig);
-	for (int32 i = 0; i < 20; i++) {
+	BMessenger app(signature);
+	for (int32 i = 0; i < 30; i++) {
 		BMessage get(B_GET_PROPERTY);
 		get.AddSpecifier("Title");
 		get.AddSpecifier("Window", i);
 		BMessage reply;
-		const char* title;
-		if (deskbar.SendMessage(&get, &reply, 1000000, 1000000) != B_OK
-			|| reply.FindString("result", &title) != B_OK)
+		const char* windowTitle;
+		if (app.SendMessage(&get, &reply, 1000000, 1000000) != B_OK
+			|| reply.FindString("result", &windowTitle) != B_OK)
 			break;
-		if (strstr(title, "preferences") == NULL)
+		if (strstr(windowTitle, title) == NULL)
 			continue;
 		// the specifier sends it on to that window
 		BMessage quit(B_QUIT_REQUESTED);
 		quit.AddSpecifier("Window", i);
-		deskbar.SendMessage(&quit);
+		app.SendMessage(&quit);
 		break;
 	}
+}
+
+
+static bool
+deskbar_preferences_shown()
+{
+	return app_window_shown(kDeskbarSig, "preferences");
+}
+
+
+static void
+close_deskbar_preferences()
+{
+	close_app_window(kDeskbarSig, "preferences");
 }
 
 
@@ -2189,6 +2206,145 @@ deskbar_checks()
 		"the Deskbar's window shown %d, Control Panel running %d", shown,
 		panel);
 	close_deskbar_preferences();
+}
+
+
+// #pragma mark - tracker (audit piece 11)
+
+
+static const char* kTrackerPrefsPath = "/boot/system/preferences/Tracker";
+static const char* kTrackerSig = "application/x-vnd.Be-TRAK";
+
+
+static BMessage
+tracker_settings()
+{
+	BMessage request('Tcpg');
+		// BPrivate::kGetTrackerSettings (tracker_private.h)
+	BMessage reply;
+	BMessenger(kTrackerSig).SendMessage(&request, &reply, 2000000, 2000000);
+	return reply;
+}
+
+
+/*!	Control Panel audit piece 11: the "Files and desktop" page sets
+	Tracker's options through Tracker; the Tracker preferences opens it.
+*/
+static void
+tracker_checks()
+{
+	quit_program(kSignature);
+	// No Tracker (the renga-* images' first-login phase has none, relay
+	// A-24): the page says so and starts it
+	if (be_roster->IsRunning(kTrackerSig)) {
+		BMessenger(kTrackerSig).SendMessage(B_QUIT_REQUESTED);
+		for (int i = 0; i < 40 && be_roster->IsRunning(kTrackerSig); i++)
+			snooze(250000);
+	}
+	{
+		// the Tracker preferences opens the page (tracker_redirect)
+		launch_path(kTrackerPrefsPath, NULL);
+		BMessenger panel = wait_control_panel();
+		snooze(1000000);
+		BMessage first = test_button(panel, "foldersFirst");
+		BMessage volumes = test_button(panel, "desktopVolumes");
+		BMessage start = test_button(panel, "startTracker", true);
+		for (int i = 0; i < 40 && tracker_settings().IsEmpty(); i++)
+			snooze(250000);
+		snooze(500000);
+		BMessage after = test_button(panel, "foldersFirst");
+		report("tracker_not_running", start.GetBool("found", false)
+				&& !first.GetBool("enabled", true)
+				&& BString(volumes.GetString("shown", "")) == "Unavailable"
+				&& !tracker_settings().IsEmpty()
+				&& after.GetBool("enabled", false),
+			"start button found %d; switch enabled %d before, %d after; "
+			"disks \"%s\"; Tracker answers %d", start.GetBool("found", false),
+			first.GetBool("enabled", true), after.GetBool("enabled", false),
+			volumes.GetString("shown", ""), !tracker_settings().IsEmpty());
+		quit_program(kSignature);
+	}
+	BMessage before = tracker_settings();
+
+	launch_path(kTrackerPrefsPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool prefsShown = app_window_shown(kTrackerSig, "Tracker preferences");
+	report("tracker_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "tracker"
+			&& !prefsShown,
+		"Control Panel %s, page \"%s\", Tracker's window %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		prefsShown ? "shown" : "not shown");
+
+	// a plain switch, and one that greys another
+	int32 firstBefore = before.GetInt32("foldersFirst", -1);
+	BMessage first = test_button(messenger, "foldersFirst", true,
+		firstBefore == 0 ? 1 : 0);
+	snooze(500000);
+	int32 firstNow = tracker_settings().GetInt32("foldersFirst", -1);
+	int32 singleBefore = before.GetInt32("singleWindowBrowse", -1);
+	test_button(messenger, "singleWindowBrowse", true, 0);
+	snooze(500000);
+	BMessage navigatorOff = test_button(messenger, "showNavigator");
+	test_button(messenger, "singleWindowBrowse", true, 1);
+	snooze(500000);
+	BMessage navigatorOn = test_button(messenger, "showNavigator");
+	report("tracker_switches", first.GetBool("found", false)
+			&& firstBefore >= 0 && firstNow == (firstBefore == 0 ? 1 : 0)
+			&& !navigatorOff.GetBool("enabled", true)
+			&& navigatorOn.GetBool("enabled", false),
+		"folders first %d -> %d; navigator enabled %d with single window "
+		"off, %d on", (int)firstBefore, (int)firstNow,
+		navigatorOff.GetBool("enabled", true),
+		navigatorOn.GetBool("enabled", false));
+	test_button(messenger, "foldersFirst", true, firstBefore);
+	test_button(messenger, "singleWindowBrowse", true, singleBefore);
+
+	bool volumesBefore = before.GetInt32("volumesOnDesktop", 0) != 0;
+	BMessage volumes = test_button(messenger, "desktopVolumes", false, -1,
+		volumesBefore ? "One Disks icon" : "An icon for each volume");
+	snooze(1000000);
+	BMessage after = tracker_settings();
+	bool volumesNow = after.GetInt32("volumesOnDesktop", 0) != 0;
+	BMessage shared = test_button(messenger, "sharedVolumesOnDesktop");
+	report("tracker_desktop_volumes", volumes.GetBool("found", false)
+			&& volumesNow != volumesBefore
+			&& shared.GetBool("enabled", !volumesNow) == volumesNow,
+		"volumes on the desktop %d -> %d; shared volumes enabled %d",
+		volumesBefore, volumesNow, shared.GetBool("enabled", false));
+	printf("CE-HOST screenshot control_panel_tracker\n");
+	fflush(stdout);
+	snooze(1500000);
+	test_button(messenger, "desktopVolumes", false, -1,
+		volumesBefore ? "An icon for each volume" : "One Disks icon");
+	snooze(500000);
+
+	BMessage legacy = test_button(messenger, "openLegacy_tracker", true);
+	bool shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kTrackerSig, "Tracker preferences");
+	}
+	report("tracker_legacy_button", legacy.GetBool("found", false) && shown,
+		"\"%s\" found %d, Tracker's window shown %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false), shown);
+	close_app_window(kTrackerSig, "Tracker preferences");
+	quit_program(kSignature);
+	snooze(1000000);
+
+	launch_path(kTrackerPrefsPath, "--legacy");
+	shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kTrackerSig, "Tracker preferences");
+	}
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("tracker_legacy_flag", shown && !panel,
+		"Tracker's window shown %d, Control Panel running %d", shown, panel);
+	close_app_window(kTrackerSig, "Tracker preferences");
 }
 
 
@@ -2456,6 +2612,7 @@ main()
 	mouse_checks();
 	notifications_checks();
 	deskbar_checks();
+	tracker_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);

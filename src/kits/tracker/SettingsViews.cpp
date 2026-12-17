@@ -181,15 +181,16 @@ DesktopSettingsView::DesktopSettingsView()
 	fEjectWhenUnmounting(kDefaultEjectWhenUnmounting),
 	fPrefetchFolderMenus(kDefaultPrefetchFolderMenus)
 {
-	fShowDisksIconRadioButton = new BRadioButton("",
+	fShowDisksIconRadioButton = new BRadioButton("showDisksIcon",
 		B_TRANSLATE("Show Disks icon"),
 		new BMessage(kShowDisksIconChanged));
 
-	fMountVolumesOntoDesktopRadioButton = new BRadioButton("",
+	fMountVolumesOntoDesktopRadioButton = new BRadioButton("volumesOnDesktop",
 		B_TRANSLATE("Show volumes on Desktop"),
 		new BMessage(kVolumesOnDesktopChanged));
 
-	fMountSharedVolumesOntoDesktopCheckBox = new BCheckBox("",
+	fMountSharedVolumesOntoDesktopCheckBox = new BCheckBox(
+		"sharedVolumesOnDesktop",
 		B_TRANSLATE("Show shared volumes on Desktop"),
 		new BMessage(kVolumesOnDesktopChanged));
 
@@ -469,35 +470,35 @@ WindowsSettingsView::WindowsSettingsView()
 	fQuickLook(kDefaultQuickLook),
 	fBatchRename(kDefaultBatchRename)
 {
-	fShowFullPathInTitleBarCheckBox = new BCheckBox("",
+	fShowFullPathInTitleBarCheckBox = new BCheckBox("fullPathInTitle",
 		B_TRANSLATE("Show folder location in title tab"),
 		new BMessage(kWindowsShowFullPathChanged));
 
-	fSingleWindowBrowseCheckBox = new BCheckBox("",
+	fSingleWindowBrowseCheckBox = new BCheckBox("singleWindowBrowse",
 		B_TRANSLATE("Single window navigation"),
 		new BMessage(kSingleWindowBrowseChanged));
 
-	fShowNavigatorCheckBox = new BCheckBox("",
+	fShowNavigatorCheckBox = new BCheckBox("showNavigator",
 		B_TRANSLATE("Show navigator"),
 		new BMessage(kShowNavigatorChanged));
 
-	fOutlineSelectionCheckBox = new BCheckBox("",
+	fOutlineSelectionCheckBox = new BCheckBox("outlineSelection",
 		B_TRANSLATE("Outline selection rectangle only"),
 		new BMessage(kTransparentSelectionChanged));
 
-	fSortFolderNamesFirstCheckBox = new BCheckBox("",
+	fSortFolderNamesFirstCheckBox = new BCheckBox("foldersFirst",
 		B_TRANSLATE("List folders first"),
 		new BMessage(kSortFolderNamesFirstChanged));
 
-	fHideDotFilesCheckBox = new BCheckBox("",
+	fHideDotFilesCheckBox = new BCheckBox("hideDotFiles",
 		B_TRANSLATE("Hide dotfiles"),
 		new BMessage(kHideDotFilesChanged));
 
-	fTypeAheadFilteringCheckBox = new BCheckBox("",
+	fTypeAheadFilteringCheckBox = new BCheckBox("typeAheadFiltering",
 		B_TRANSLATE("Enable type-ahead filtering"),
 		new BMessage(kTypeAheadFilteringChanged));
 
-	fGenerateImageThumbnailsCheckBox = new BCheckBox("",
+	fGenerateImageThumbnailsCheckBox = new BCheckBox("imageThumbnails",
 		B_TRANSLATE("Generate image thumbnails"),
 		new BMessage(kGenerateImageThumbnailsChanged));
 
@@ -958,7 +959,7 @@ SpaceBarSettingsView::SpaceBarSettingsView()
 	:
 	SettingsView("SpaceBarSettingsView")
 {
-	fSpaceBarShowCheckBox = new BCheckBox("",
+	fSpaceBarShowCheckBox = new BCheckBox("spaceBars",
 		B_TRANSLATE("Show space bars on volumes"),
 		new BMessage(kUpdateVolumeSpaceBar));
 

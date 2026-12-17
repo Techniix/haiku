@@ -73,6 +73,16 @@ const uint32 kRestoreFromTrash = 'Tres';
 const uint32 kSelect = 'Tsel';
 	// Used by Open Target Folder tracker add-on to select files
 
+// Renga (Control Panel audit piece 11): the Control Panel's "Files and
+// desktop" page sets Tracker's options through its settings window's own
+// controls, so Tracker applies them as when they are clicked
+const uint32 kGetTrackerSettings = 'Tcpg';
+	// reply: each named switch of the settings window as an int32 (its
+	// value) and a bool "<name>:enabled"
+const uint32 kSetTrackerSetting = 'Tcps';
+	// "name" (string), "value" (int32): sets that switch and invokes it;
+	// replies with "status" (int32)
+
 } // namespace BPrivate
 
 

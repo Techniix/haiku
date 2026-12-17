@@ -91,6 +91,7 @@
 
 #include <AppServerLink.h>
 #include <DeskbarPrivate.h>
+#include <tracker_private.h>
 #include <MountServer.h>
 // (the media private headers have a Notifications.h of their own)
 #include <../notification/Notifications.h>
@@ -161,6 +162,10 @@ static const uint32 kMsgSessionBus = 'ntBs';
 static const uint32 kMsgDeskbarSwitch = 'dbSw';
 static const uint32 kMsgDeskbarLocation = 'dbLc';
 static const uint32 kMsgStartDeskbar = 'dbSt';
+// piece 11: Tracker
+static const uint32 kMsgTrackerSwitch = 'trSw';
+static const uint32 kMsgTrackerVolumes = 'trVo';
+static const uint32 kMsgStartTracker = 'trSt';
 static const uint32 kMsgXWaylandSwitch = 'xwsw';
 static const uint32 kMsgBootDefault = 'bmdf';
 static const uint32 kMsgBootSystems = 'bmsy';
@@ -2700,6 +2705,209 @@ private:
 };
 
 
+/*!	Control Panel audit piece 11 (decision 13: Tracker after Deskbar):
+	Tracker's options. Tracker keeps them in its own process, so the page
+	asks it (kGetTrackerSettings) and sets each through its settings
+	window's own control (kSetTrackerSetting), which applies it as a click
+	does. The page's switches are named after those controls. The space
+	bar colours stay in Tracker's window (its button); disk mounting is on
+	"Storage".
+*/
+class TrackerPage : public BGroupView {
+public:
+	TrackerPage()
+		:
+		BGroupView("tracker", B_VERTICAL)
+	{
+		fVolumesMenu = new BPopUpMenu(B_TRANSLATE("Unavailable"));
+		BMessage* disks = new BMessage(kMsgTrackerVolumes);
+		disks->AddString("control", "showDisksIcon");
+		fVolumesMenu->AddItem(new BMenuItem(B_TRANSLATE("One Disks icon"),
+			disks));
+		BMessage* volumes = new BMessage(kMsgTrackerVolumes);
+		volumes->AddString("control", "volumesOnDesktop");
+		fVolumesMenu->AddItem(new BMenuItem(B_TRANSLATE("An icon for each "
+			"volume"), volumes));
+		fVolumesField = new BMenuField("desktopVolumes", NULL, fVolumesMenu);
+
+		fNote = new BPrivate::WrappingNote("trackerNote", "");
+		fStartButton = new BButton("startTracker", B_TRANSLATE(
+			"Start Tracker"), new BMessage(kMsgStartTracker));
+
+		BLayoutBuilder::Group<> layout(this);
+		layout.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("tracker")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.AddGroup(B_HORIZONTAL)
+				.Add(fNote, 1.0f)
+				.Add(fStartButton)
+			.End()
+			.Add(BPrivate::labeled_flow("desktopVolumesRow", B_TRANSLATE(
+				"Disks on the desktop:"), fVolumesField));
+		_Add(layout, "sharedVolumesOnDesktop", B_TRANSLATE(
+			"Show shared volumes on the desktop too"), true);
+		_Add(layout, "spaceBars", B_TRANSLATE("Show how full each volume "
+			"is under its icon"));
+		_Add(layout, "prefetch", B_TRANSLATE("Prepare folder menus in the "
+			"background"));
+		layout.Add(new BSeparatorView(B_HORIZONTAL));
+		_Add(layout, "singleWindowBrowse", B_TRANSLATE("Open folders in "
+			"the same window"));
+		_Add(layout, "showNavigator", B_TRANSLATE("Show the navigator "
+			"(back, forward and the path)"), true);
+		_Add(layout, "fullPathInTitle", B_TRANSLATE("Show the folder's "
+			"location in the title"));
+		_Add(layout, "foldersFirst", B_TRANSLATE("List folders first"));
+		_Add(layout, "hideDotFiles", B_TRANSLATE("Hide files whose names "
+			"start with a dot"));
+		_Add(layout, "typeAheadFiltering", B_TRANSLATE("Typing a name "
+			"filters the window"));
+		_Add(layout, "imageThumbnails", B_TRANSLATE("Show pictures as "
+			"thumbnails"));
+		_Add(layout, "folderSizes", B_TRANSLATE("Show folder sizes"));
+		_Add(layout, "outlineSelection", B_TRANSLATE("Outline the "
+			"selection rectangle only"));
+		layout.Add(new BSeparatorView(B_HORIZONTAL));
+		_Add(layout, "keepBoth", B_TRANSLATE("Offer \"Keep both\" when "
+			"names collide"));
+		_Add(layout, "openTerminal", B_TRANSLATE("\"Open Terminal here\" "
+			"in folder menus"));
+		_Add(layout, "quickLook", B_TRANSLATE("Quick Look with the space "
+			"bar"));
+		_Add(layout, "batchRename", B_TRANSLATE("Rename several items at "
+			"once"));
+		layout.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("tracker"), B_TRANSLATE(
+					"Space bar colours" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fVolumesMenu->SetTargetForItems(this);
+		fStartButton->SetTarget(this);
+		for (size_t i = 0; i < fSwitches.size(); i++)
+			fSwitches[i]->SetTarget(this);
+		_Show();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgTrackerSwitch:
+			{
+				BControl* source = NULL;
+				message->FindPointer("source", (void**)&source);
+				if (source != NULL)
+					_Set(source->Name(), source->Value());
+				break;
+			}
+			case kMsgTrackerVolumes:
+				_Set(message->GetString("control", ""), B_CONTROL_ON);
+				break;
+			case kMsgStartTracker:
+			{
+				status_t status = be_roster->Launch(kTrackerSignature);
+				printf("ControlPanel: start Tracker: %s\n",
+					strerror(status));
+				for (int i = 0; i < 40 && !_Read(NULL); i++)
+					snooze(250000);
+				_Show();
+				break;
+			}
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	void _Add(BLayoutBuilder::Group<>& layout, const char* name,
+		const char* label, bool indent = false)
+	{
+		BPrivate::WrappingCheckBox* box = new BPrivate::WrappingCheckBox(name,
+			label, new BMessage(kMsgTrackerSwitch));
+		fSwitches.push_back(box);
+		if (indent) {
+			layout.AddGroup(B_VERTICAL)
+				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
+				.Add(box)
+			.End();
+		} else
+			layout.Add(box);
+	}
+
+	void _Set(const char* control, int32 value)
+	{
+		BMessage set(BPrivate::kSetTrackerSetting);
+		set.AddString("name", control);
+		set.AddInt32("value", value);
+		BMessage reply;
+		status_t status = BMessenger(kTrackerSignature).SendMessage(&set,
+			&reply, 2000000, 2000000);
+		if (status == B_OK)
+			status = reply.GetInt32("status", B_ERROR);
+		printf("ControlPanel: Tracker %s %" B_PRId32 ": %s\n", control,
+			value, strerror(status));
+		snooze(100000);
+		_Show();
+	}
+
+	bool _Read(BMessage* settings)
+	{
+		BMessage request(BPrivate::kGetTrackerSettings);
+		BMessage reply;
+		if (BMessenger(kTrackerSignature).SendMessage(&request, &reply,
+				2000000, 2000000) != B_OK
+			|| reply.GetInt32("status", B_ERROR) != B_OK) {
+			return false;
+		}
+		if (settings != NULL)
+			*settings = reply;
+		return true;
+	}
+
+	void _Show()
+	{
+		BMessage settings;
+		bool read = _Read(&settings);
+		for (size_t i = 0; i < fSwitches.size(); i++) {
+			BControl* box = fSwitches[i];
+			BString enabled(box->Name());
+			enabled << ":enabled";
+			box->SetEnabled(read && settings.GetBool(enabled.String(),
+				false));
+			box->SetValue(settings.GetInt32(box->Name(), B_CONTROL_OFF));
+		}
+		fVolumesField->SetEnabled(read);
+		for (int32 i = 0; i < fVolumesMenu->CountItems(); i++) {
+			BMenuItem* item = fVolumesMenu->ItemAt(i);
+			item->SetMarked(read && settings.GetInt32(
+				item->Message()->GetString("control", ""), 0) != 0);
+		}
+		fNote->SetText(read ? "" : B_TRANSLATE("Tracker is not running, so "
+			"its options cannot be shown or changed."));
+		if (read != fNote->IsHidden()) {
+			if (read) {
+				fNote->Hide();
+				fStartButton->Hide();
+			} else {
+				fNote->Show();
+				fStartButton->Show();
+			}
+		}
+	}
+
+	BPopUpMenu*					fVolumesMenu;
+	BMenuField*					fVolumesField;
+	std::vector<BControl*>		fSwitches;
+	BPrivate::WrappingNote*		fNote;
+	BButton*					fStartButton;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -3773,6 +3981,8 @@ private:
 			return new NotificationsPage();
 		if (strcmp(page->id, "deskbar") == 0)
 			return new DeskbarPage();
+		if (strcmp(page->id, "tracker") == 0)
+			return new TrackerPage();
 		return new PreferencePage(page);
 	}
 
