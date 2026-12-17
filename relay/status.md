@@ -367,3 +367,14 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   - New: harness option `--no-hpet` (a VirtualBox-like machine) and the test `efi_spin_clock_test`.
 
   It touches protected paths (boot loader, kernel, harness core), so it will be another branch for you to push. Next: the before/after runs and the four-way sweep, then the PR, which names the fix for the next image's build.txt.
+## K status 2026-12-18 00:00 UTC: M-32 fix committed; sweep running; push list
+- **Fix:** `fix/efi-hpet-zero-period`, commit 1840a14c25, on ce/main.
+  - The EFI loader picks its CPU start-up clock before ExitBootServices: the HPET only if its period is valid and its counter moves, else the TSC calibrated against Stall, else a long pause loop with a warning. The choice goes in the syslog.
+  - The kernel's HPET timer refuses an invalid period.
+  - New: harness `--no-hpet` and test `efi_spin_clock_test`.
+- **QEMU Tested** (UEFI, 2 CPUs, minimum-anyboot):
+  - no HPET: boots, using the TSC, and both CPUs run (run 20261217-175559);
+  - with an HPET: still uses it, and both CPUs run (run 175448);
+  - the old loader on the no-HPET machine: `#DE - Divide Error` after "So long, EFI!" (run 174912).
+- **Sweep running now:** the four-way sweep plus a full UEFI + 2 CPUs + no-HPET run. Result to follow.
+- **For you to push (protected: boot loader, kernel, harness core), in one go:** `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin fix/efi-hpet-zero-period:fix/efi-hpet-zero-period docs/decisions-a25:docs/decisions-a25`. Ideally after the sweep result; the fix's PR will carry it. It goes in the next image's build.txt as "EFI: fixed the boot stopping with a divide error on machines without an HPET (VirtualBox), relay M-32".
