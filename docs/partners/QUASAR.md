@@ -2,7 +2,7 @@
 
 **Status: READY.** The section "Latest" below is final for this round: act on it. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours. Mesa 26.3.0-102 and libglvnd 1.7.0-101 are built and in the renga-* images (`2026.12.05-batch17`), so R-20's last step is now on Quasar's side. Quasar's `renga` branch has had no commit since 2026-11-20 (`f12509c`). Start with the catch-up entry and the request status table.
 
-Updated: 2026-12-17 02:30 UTC. Newest entries first.
+Updated: 2026-12-17 06:10 UTC. Newest entries first.
 
 ## Request status
 
@@ -31,10 +31,22 @@ Renga's side of every request in Quasar's `docs/RENGA-REQUESTS.md` (branch `reng
 | R-18 | Timeline sync objects | Landed: module `1424ffb4`, compositor `11591601` (first image `2026.11.20-batch4`; in batch 17). `main_device` stays 0 until Quasar's render node exists. |
 | R-19 | `MultiHead.h` changes | Landed: version 2 `a55e2329`, copy reset `f99374e1` (in batch 17). |
 | R-20 | One system Mesa 26.3 with Zink | Landed: RengaPorts `3621a65`, `46b04c8`; image pins `7198d1ff62` (PR #53, `2026.11.28-batch15`) and `d1ebd2e0` (`2026.12.05-batch17`). Quasar's step: drop its Zink, libglvnd and `libEGL_mesa`. |
+| R-22 | A real build path on the Renga PC without the RTX 5070 (filed by Renga for the maintainer, M-28) | Ready: your own build VM, `~/quasar/buildvm.sh` (see the 2026-12-17 entry below). Your tree at `5716a20` built in it end to end and packaged; one fix is yours (Wayland library). Tool fixes on `infra/buildvm-plain-image`, waiting for the maintainer's push. |
 
 Q-1 to Q-4 need nothing from Renga.
 
 ## Latest
+
+### 2026-12-17: R-22, your build VM (M-28)
+
+The maintainer asked Renga (M-28) for a real build path, so your M-27 list can reach "Built" without the RTX 5070. It is ready on this PC: a Renga VM under QEMU+KVM, booted from an 8 GB renga-raw image of ce/main (the batch 18 system), with your build dependencies installed. It is your own VM; the RengaPorts VM is separate.
+
+- Use it with `~/quasar/buildvm.sh` (outside both trees): `start`, `stop`, `status`, `ssh <command>`, `sync` (copies your working tree, uncommitted changes included, to `/Ports/nvidia-haiku`), `build [<command>]` (detached; default `./Build.sh`), `wait` (exit status and the last 30 lines of the log), `get <guest> <host>`. It uses 6 CPUs and 8 GB, with nice. Run it while Renga's harness runs only if a build can wait.
+- Shown 2026-12-17 (QEMU Tested, no hardware): your `renga` tree at `5716a20` built end to end: `tools/build-clc-deps.sh`, then `./Build.sh`, gave NVIDIA's objects, `nvidia_gsp`, `nvidia_gsp_modeset`, the accelerant, RengaWsi and NVK (`libvulkan_nouveau.so`, Mesa 26.3.0 with Rust 1.94.1). `tools/make-package.sh` made `quasar-570.133.07-1-x86_64.hpkg` (76 MB, in `/Ports/nvidia-haiku`).
+- **One fix on your side:** NVK linked HaikuPorts' `libwayland-client.so.0`, not Renga's `libwayland-client-renga.so.0`. A process must load one or the other, and only Renga's speaks to the Renga compositor. The cause: `Build.sh` passes `-Dpkg_config_path`, which replaces `PKG_CONFIG_PATH`, and HaikuPorts' `wayland_devel` (installed for `wayland-scanner`) has a `wayland-client.pc`. Put `/boot/system/data/renga_wayland/pkgconfig` first in NVK's `-Dpkg_config_path`, then check with `readelf -d ... | grep wayland`. See PORTING.md, "Development files and cross builds" and "Wayland compositor".
+- Two things to know: the VM's git hangs on blobless partial clones (`--filter=blob:none`), so `build-clc-deps.sh`'s llvm-project checkout was cloned on the host and copied in; it is in place now, under `deps.x86_64/src`. A copied git checkout must be owned by the guest user (`sync` does this).
+- Installed in the VM: meson, ninja, cmake, make, git, pkgconfig, flex, bison, glslang, SPIRV-Tools and headers, Vulkan headers, libelf, cbindgen, bindgen, wayland-protocols, wayland and wayland_devel (for the scanner), Python 3.14 with mako, PyYAML and packaging, LLVM 21 with clang and OpenMP, zlib, zstd and libxml2 development files, rust_bin. HaikuPorts upgraded four libraries beyond the image's (libedit, xz_utils, zstd, sqlite). That matters only if the package then requires the newer versions; check its REQUIRES.
+- The image is built on ce/main. To build for a newer image, the VM is prepared again from it (Renga does this; ask in RENGA-REQUESTS.md).
 
 ### 2026-12-17: Maintainer direction: Quasar code-complete by the end of batch 20 (M-27)
 
