@@ -90,6 +90,8 @@
 
 #include <AppServerLink.h>
 #include <MountServer.h>
+// (the media private headers have a Notifications.h of their own)
+#include <../notification/Notifications.h>
 #include <Keymap.h>
 #include <ShortcutKeyStyle.h>
 #include <input_globals.h>
@@ -150,6 +152,9 @@ static const uint32 kMsgMouseAcceleration = 'msAc';
 static const uint32 kMsgClickSpeed = 'msCk';
 static const uint32 kMsgPrimaryButton = 'msPb';
 static const uint32 kMsgFocusMode = 'msFm';
+// piece 11: Notifications
+static const uint32 kMsgNotificationSetting = 'ntSt';
+static const uint32 kMsgSessionBus = 'ntBs';
 static const uint32 kMsgXWaylandSwitch = 'xwsw';
 static const uint32 kMsgBootDefault = 'bmdf';
 static const uint32 kMsgBootSystems = 'bmsy';
@@ -2214,6 +2219,258 @@ private:
 };
 
 
+/*!	Control Panel audit piece 11 (decision 13: Notifications, with its
+	D-Bus part): the General tab of the Notifications preferences.
+	- On/off, duration, width and position: the general keys of the
+	  notification_server's settings file (kSettingsFile, a flattened
+	  message the server watches); the file is read whole and the
+	  per-application entries ("app_usage") are kept.
+	- D-Bus: the session bus and its notifications, ~/config/settings/
+	  Renga/dbus, written and applied as GeneralView.cpp does (the bus is
+	  started or asked to quit at once).
+	Per-application muting stays in the Notifications app (its button).
+*/
+class NotificationsPage : public BGroupView {
+public:
+	NotificationsPage()
+		:
+		BGroupView("notifications", B_VERTICAL)
+	{
+		fEnabled = new BPrivate::WrappingCheckBox("notificationsEnabled",
+			B_TRANSLATE("Show notifications"),
+			new BMessage(kMsgNotificationSetting));
+		fDuration = new BSlider("notificationDuration", B_TRANSLATE(
+			"How long they stay (seconds)"),
+			new BMessage(kMsgNotificationSetting), kMinimumTimeout,
+			kMaximumTimeout, B_HORIZONTAL);
+		fDuration->SetHashMarks(B_HASH_MARKS_BOTTOM);
+		fDuration->SetHashMarkCount(10);
+		BString low, high;
+		low << kMinimumTimeout;
+		high << kMaximumTimeout;
+		fDuration->SetLimitLabels(low.String(), high.String());
+		fWidth = new BSlider("notificationWidth", B_TRANSLATE("Width"),
+			new BMessage(kMsgNotificationSetting),
+			(int32)(kMinimumWidth / kWidthStep),
+			(int32)(kMaximumWidth / kWidthStep), B_HORIZONTAL);
+		fWidth->SetHashMarks(B_HASH_MARKS_BOTTOM);
+		fWidth->SetHashMarkCount(15);
+		fWidth->SetLimitLabels(B_TRANSLATE("Narrow"), B_TRANSLATE("Wide"));
+
+		fPositionMenu = new BPopUpMenu("notificationPosition");
+		const struct {
+			const char*	label;
+			uint32		position;
+		} kPositions[] = {
+			{ B_TRANSLATE("Next to the Deskbar"), B_FOLLOW_DESKBAR },
+			{ B_TRANSLATE("Lower right"), B_FOLLOW_BOTTOM | B_FOLLOW_RIGHT },
+			{ B_TRANSLATE("Lower left"), B_FOLLOW_BOTTOM | B_FOLLOW_LEFT },
+			{ B_TRANSLATE("Upper right"), B_FOLLOW_TOP | B_FOLLOW_RIGHT },
+			{ B_TRANSLATE("Upper left"), B_FOLLOW_TOP | B_FOLLOW_LEFT },
+		};
+		for (size_t i = 0; i < B_COUNT_OF(kPositions); i++) {
+			BMessage* message = new BMessage(kMsgNotificationSetting);
+			message->AddInt32("position", (int32)kPositions[i].position);
+			fPositionMenu->AddItem(new BMenuItem(kPositions[i].label,
+				message));
+		}
+		fPositionField = new BMenuField("notificationPosition", NULL,
+			fPositionMenu);
+
+		fBus = new BPrivate::WrappingCheckBox("sessionBus", B_TRANSLATE(
+			"Desktop services for Linux and ported programs (D-Bus)"),
+			new BMessage(kMsgSessionBus));
+		fBusNotifications = new BPrivate::WrappingCheckBox(
+			"sessionBusNotifications", B_TRANSLATE("Show their notifications"),
+			new BMessage(kMsgSessionBus));
+
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("notifications")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fEnabled)
+			.Add(fDuration)
+			.Add(fWidth)
+			.Add(BPrivate::labeled_flow("notificationPositionRow",
+				B_TRANSLATE("Where they appear:"), fPositionField))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fBus)
+			.AddGroup(B_VERTICAL)
+				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
+				.Add(fBusNotifications)
+			.End()
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("notifications"), B_TRANSLATE(
+					"Choose which programs may notify" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fEnabled->SetTarget(this);
+		fDuration->SetTarget(this);
+		fWidth->SetTarget(this);
+		fPositionMenu->SetTargetForItems(this);
+		fBus->SetTarget(this);
+		fBusNotifications->SetTarget(this);
+		_Show();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgNotificationSetting:
+				_Save();
+				_Show();
+				break;
+			case kMsgSessionBus:
+			{
+				bool enabled = fBus->Value() == B_CONTROL_ON;
+				bool wasEnabled = !_BusSetting("disabled", false);
+				_WriteBus(enabled,
+					fBusNotifications->Value() == B_CONTROL_ON);
+				if (enabled != wasEnabled) {
+					if (enabled)
+						be_roster->Launch(kBusSignature);
+					else {
+						BMessenger(kBusSignature).SendMessage(
+							B_QUIT_REQUESTED);
+					}
+				}
+				_Show();
+				break;
+			}
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	static constexpr const char* kBusSignature
+		= "application/x-vnd.Renga-SessionBus";
+
+	static BPath _Path()
+	{
+		BPath path;
+		find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+		path.Append(kSettingsFile);
+		return path;
+	}
+
+	static void _Load(BMessage& settings)
+	{
+		BFile file(_Path().Path(), B_READ_ONLY);
+		if (file.InitCheck() != B_OK || settings.Unflatten(&file) != B_OK)
+			settings.MakeEmpty();
+	}
+
+	void _Save()
+	{
+		BMessage settings;
+		_Load(settings);
+		settings.RemoveName(kAutoStartName);
+		settings.RemoveName(kTimeoutName);
+		settings.RemoveName(kWidthName);
+		settings.RemoveName(kNotificationPositionName);
+		settings.AddBool(kAutoStartName, fEnabled->Value() == B_CONTROL_ON);
+		settings.AddInt32(kTimeoutName, fDuration->Value());
+		settings.AddFloat(kWidthName, (float)(fWidth->Value() * kWidthStep));
+		BMenuItem* item = fPositionMenu->FindMarked();
+		settings.AddInt32(kNotificationPositionName, item != NULL
+			? item->Message()->GetInt32("position", B_FOLLOW_DESKBAR)
+			: (int32)kDefaultNotificationPosition);
+		if (!settings.HasInt32(kIconSizeName))
+			settings.AddInt32(kIconSizeName, (int32)kDefaultIconSize);
+		BPath path = _Path();
+		BPath directory;
+		if (path.GetParent(&directory) == B_OK)
+			create_directory(directory.Path(), 0755);
+		BFile file(path.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+		status_t status = file.InitCheck();
+		if (status == B_OK)
+			status = settings.Flatten(&file);
+		printf("ControlPanel: notification settings saved: %s\n",
+			strerror(status));
+	}
+
+	//! GeneralView.cpp's bus_setting() and write_bus_settings()
+	static bool _BusSetting(const char* name, bool defaultValue)
+	{
+		BPath path;
+		if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
+			|| path.Append("Renga/dbus") != B_OK)
+			return defaultValue;
+		FILE* file = fopen(path.Path(), "r");
+		if (file == NULL)
+			return defaultValue;
+		char line[128];
+		bool value = defaultValue;
+		size_t length = strlen(name);
+		while (fgets(line, sizeof(line), file) != NULL) {
+			if (strncmp(line, name, length) == 0 && line[length] == ' ')
+				value = strstr(line + length, "true") != NULL;
+		}
+		fclose(file);
+		return value;
+	}
+
+	static void _WriteBus(bool enabled, bool notifications)
+	{
+		BPath path;
+		if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
+			|| path.Append("Renga") != B_OK)
+			return;
+		create_directory(path.Path(), 0755);
+		path.Append("dbus");
+		FILE* file = fopen(path.Path(), "w");
+		if (file == NULL)
+			return;
+		fprintf(file, "# Notifications preferences: the D-Bus session bus\n"
+			"disabled %s\nnotifications %s\n", enabled ? "false" : "true",
+			notifications ? "true" : "false");
+		fclose(file);
+	}
+
+	void _Show()
+	{
+		BMessage settings;
+		_Load(settings);
+		bool enabled = settings.GetBool(kAutoStartName, kDefaultAutoStart);
+		fEnabled->SetValue(enabled ? B_CONTROL_ON : B_CONTROL_OFF);
+		fDuration->SetValue(settings.GetInt32(kTimeoutName, kDefaultTimeout));
+		fWidth->SetValue((int32)(settings.GetFloat(kWidthName, kDefaultWidth)
+			/ kWidthStep));
+		int32 position = settings.GetInt32(kNotificationPositionName,
+			(int32)kDefaultNotificationPosition);
+		for (int32 i = 0; i < fPositionMenu->CountItems(); i++) {
+			BMenuItem* item = fPositionMenu->ItemAt(i);
+			item->SetMarked(item->Message()->GetInt32("position", -1)
+				== position);
+		}
+		fDuration->SetEnabled(enabled);
+		fWidth->SetEnabled(enabled);
+		fPositionField->SetEnabled(enabled);
+
+		bool bus = !_BusSetting("disabled", false);
+		fBus->SetValue(bus ? B_CONTROL_ON : B_CONTROL_OFF);
+		fBusNotifications->SetValue(_BusSetting("notifications", true)
+			? B_CONTROL_ON : B_CONTROL_OFF);
+		fBusNotifications->SetEnabled(bus);
+	}
+
+	BPrivate::WrappingCheckBox*	fEnabled;
+	BSlider*					fDuration;
+	BSlider*					fWidth;
+	BPopUpMenu*					fPositionMenu;
+	BMenuField*					fPositionField;
+	BPrivate::WrappingCheckBox*	fBus;
+	BPrivate::WrappingCheckBox*	fBusNotifications;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -3278,6 +3535,8 @@ private:
 			return new KeyboardPage();
 		if (strcmp(page->id, "mouse") == 0)
 			return new MousePage();
+		if (strcmp(page->id, "notifications") == 0)
+			return new NotificationsPage();
 		return new PreferencePage(page);
 	}
 
