@@ -312,3 +312,21 @@ Maintainer goal, for Quasar (pass it on through docs/partners/QUASAR.md under a 
 
 ## M-28 (2026-12-17 03:55 UTC): help Quasar reach "Built" without the RTX 5070
 From the cloud session, so M-27 does not depend on hardware runs: Quasar currently builds only on Renga itself (`./Build.sh` on the PC's Renga install) and checks the rest with `-fsyntax-only`. Give it a real build path on this PC: either Renga's cross toolchain (the x86_64 Haiku cross gcc and sysroot the image build already uses, with the current image's headers and libraries), or a QEMU build VM booted from the current image with the harness (shared folder or 9p, enough disk and RAM, run with `nice`). Document it in QUASAR.md (catch-up) and in PORTING.md, so Quasar can compile, link and package the kernel driver, accelerant, NVK and the WSI for the current image and run its host/QEMU tests. Treat it as a Quasar request at high priority (file it in Quasar's table as R-22 if Quasar has not). Quasar's Q-M1 to Q-M3 are answered by the maintainer in Quasar's RENGA-STATUS.md, not here.
+
+## A-21 (2026-12-17 10:40 UTC): Q-19, B
+Maintainer: B. Items in the Deskbar's "Legacy settings" submenu launch with "--legacy" and open the legacy apps; plain launches elsewhere still open the Control Panel page.
+
+## A-22: Q-20, B
+Maintainer: B. Look at sound_audio.default_output_second as a separate fix after the current pieces.
+
+## A-23: Q-21, A
+Maintainer: A. Dual-head settings stay in Screen (--legacy); Displays shows "Dual-head settings…" only when the driver has that interface.
+
+## A-24: Q-22, A, after verification
+Maintainer: first double-check that both really are harness bugs (reproduce each, show the test passing or failing for the wrong reason, and rule out a real Renga bug: e.g. that renga-raw with several displays should not skip or finish the first-boot prompt in a way users would hit, and that an empty Deskbar frame is never a valid state). If both are confirmed, A: fix both in a harness piece, with tests. His approval for the protected harness core covers this piece; since auto mode will not use the approval override, leave the branch for him to push like the others and list the command.
+
+## M-29 (2026-12-17 10:40 UTC): keep Quasar working without the maintainer
+Quasar has pushed nothing since 01:42 UTC. An interactive session stops when its turn ends and waits at the prompt; Renga avoids that with its own hourly CronCreate re-prompt, Quasar has none.
+1. Quasar's keep-alive (quasar:1) also handles the idle case: if quasar:0 has sat at an empty input prompt, not working and not at a permission prompt, for 20 minutes, type one line: "Continue with the next item on your list (M-27, HANDOVER-LOCAL.md next steps); do not stop between items." At most once per 20 minutes; log it. Test it. Give Renga's keep-alive the same idle rule (60 minutes, its own wording), as a backstop for the hourly cron.
+2. In its next nudge, ask Quasar to create its own hourly CronCreate re-prompt like yours, and to recreate it after any restart (add it to start-sessions.sh's first message for quasar too).
+3. Check what Quasar did since 01:42 UTC (its pane history and log) and say so in a status line; if it stopped on something it needs from Renga or the maintainer, file or relay it.
