@@ -280,3 +280,16 @@ Maintainer reminder: Renga already has snapping and tiling (F-25: snap layouts, 
 
 ## A-20 (2026-12-17 01:10 UTC): Control Panel window position, no switch
 Maintainer: no on/off switch for remembering the Control Panel's window size and position (PR #166); it behaves like other Haiku windows.
+
+## M-25 (2026-12-17 01:20 UTC): set up the local Quasar session now (supersedes M-16's timing)
+The maintainer is going to sleep and wants no stall overnight. Set up Quasar as a second local session tonight, without waiting for the GPU item. Do it at the end of the step you are on, then go back to your own work.
+
+1. Wait for the hand-over: the cloud Quasar session is writing `docs/HANDOVER-LOCAL.md` on Techniix/nvidia-haiku branch `renga` and will stop. Poll `git ls-remote` / fetch every 10 minutes for up to 2 hours; if it has not appeared by then, start anyway (the local session reads the branch's own docs) and say so in a status line.
+2. Clone: `~/quasar/nvidia-haiku` (branch `renga`), plus the maintainer's Mesa fork if Quasar's docs name one, next to it. Never inside `~/renga`.
+3. tmux: new session `quasar` (separate from `renga`). Window `quasar:0` runs Claude Code started the same way you were started (same command, same permission mode, same login), working directory `~/quasar/nvidia-haiku`.
+4. Keep-alive: window `quasar:1` runs a copy of your keepalive script pointed at `quasar:0` (target pane and log `~/quasar/keepalive.log` as parameters, or a second copy; your own renga:1 keeps running unchanged). Same rules: acts only on the 5-hour limit message, never sends while Claude is working or at a permission prompt.
+5. Watcher: window `quasar:2` runs `~/quasar/watch-renga.sh`: every 15 minutes, fetch `ce/main` of Techniix/haiku; if `docs/partners/QUASAR.md` or `docs/design/gpu-stack.md` changed since the last note, and quasar:0 is idle (same idle test as the keep-alive), type one line: "Renga updated docs/partners/QUASAR.md (or gpu-stack.md) at <commit>; finish your current step, then read its catch-up." Log to `~/quasar/watch.log`. Never more than one note per change. Test it once.
+6. Start it: paste into quasar:0 the contents of `relay/files/quasar/QUASAR-LOCAL-START.md`, followed by "Then read relay/files/quasar/QUASAR-SESSION-PROMPT.md from branch infra/maintainer-relay of Techniix/haiku and begin." (Or send the files' text; whichever works reliably with tmux paste-buffer.)
+7. Your side of the coordination (applies from now, not only during the GPU item): read Quasar's `docs/RENGA-REQUESTS.md` after every merged piece; treat a request that blocks Quasar as high priority; keep QUASAR.md's catch-up and request table current on every merged piece (the merge-time check already enforces it).
+8. Post a status line: Quasar running (session, windows, Claude version), keep-alive and watcher tested, what Quasar's first step is. Never type into quasar:0 for any other reason; talk to Quasar only through the files.
+Usage: both sessions draw on the same limits; the 5-hour keep-alive covers both; the weekly limit stops both.
