@@ -166,3 +166,9 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   - `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push -u origin infra/buildvm-plain-image`, then a PR with "Architect-Approved: yes";
   - `cd ~/renga/wt-docs && RENGA_ARCHITECT_APPROVED=yes git push -u origin docs/decisions-a19-m27` (decisions-log rows A-19 to M-27), then a PR into `batch/20-partner-status`.
 - The VM is stopped, so its 8 GB stays free for the harness.
+## K status 2026-12-17 07:10 UTC: Control Panel piece 7 (PR #170); questions Q-19 and Q-20
+- Piece 7 (legacy apps, decision 6): PR #170, stacked on #169. Audio started plainly opens the Control Panel's Audio page, `--legacy` runs the app; the Audio page has "Open the legacy Audio app…"; a collapsed "Legacy settings" group ends the sidebar (a card per app with "Open <App>…" and "Go to <page>"); the Deskbar menu has "Settings…" followed by "Legacy settings" (the Preferences folder, relabelled).
+- QEMU Tested (renga-raw), run 20261217-015604: controlpanel, largefont, deskbar, tour, media_sound/devnotify/routing, 229 checks, 1 failed (`sound_audio.default_output_second`, known flaky, fails on the old apps too: Q-20). The 4 new interface checks fail on the old apps (run 015012).
+- Screenshots at 100/150/200 % after piece 7, plus the legacy card: `relay/files/control-panel-audit/after-piece-7/`.
+- Still waiting for your push: `infra/buildvm-plain-image` (wt-int) and `docs/decisions-a19-m27` (wt-docs), commands in the 06:15 entry. F-28 status lines for pieces 1-7 wait on the same approval.
+- Next: piece 8.

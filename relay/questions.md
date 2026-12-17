@@ -134,3 +134,15 @@ M-15 item 4 asks for the F-61 responsiveness suite plus idle CPU and memory "com
 Options: A) every desktop PR must show no regression against its base (ce/main), measured in the same run setup, beyond a noise margin (idle CPU +0.5 points absolute, memory +2%, responsiveness p95 +10%; margins set from 5 baseline runs). Stock Haiku is measured once per upstream sync, and the gap is reported in every gate summary with a budget you set after the first numbers / B) every desktop PR is measured against stock Haiku directly and may not be worse than stock on any number (this blocks any desktop feature that costs memory) / C) both A and B, with B applied only to idle CPU and to the desktop processes' own memory (app_server, Deskbar, Tracker, input_server).
 Recommendation: C (no PR makes Renga slower than it was, and the desktop itself never idles worse than stock Haiku; the extra services stay outside the comparison).
 Working answer meanwhile: A while the gate is built; the stock measurement is added once the gate runs.
+
+## Q-19 (2026-12-17 07:10 UTC): Control Panel piece 7: Audio from the Deskbar's "Legacy settings" submenu
+Piece 7 (PR #170) makes Audio started with no arguments open the Control Panel's Audio page; "--legacy" runs the app. The Deskbar's "Legacy settings" submenu (the old Preferences folder) launches with no arguments, so picking Audio there opens the Control Panel page, not the app.
+Options: A) keep it: the page has "Open the legacy Audio app…", and the Control Panel's own "Legacy settings" group opens the app directly / B) Tracker-launched entries in that submenu add "--legacy" (a Deskbar-only change: the submenu's items get their own launch message) / C) redirect only when the Control Panel's setting "Open settings in the Control Panel" is on (a new switch, default on).
+Recommendation: B (the submenu is named "Legacy settings", so it should open the legacy apps; plain launches elsewhere, Tracker and the command line, still go to the page).
+Working answer meanwhile: A, as merged in #170; B is a small follow-up in piece 8 if chosen.
+
+## Q-20 (2026-12-17 07:10 UTC): sound_audio.default_output_second fails in every renga-raw run today
+It is in KNOWN_FLAKY ("the host-paced SDL card records short under load"). In wt-cpa it failed in 5 of 5 renga-raw runs on 2026-12-17 (013149, 014224, 014635, 015012 on the old apps, 015604); over all saved runs it is 22 pass and 5 fail. The phase before it (output_device_menu) passes, so the device switch works; the host recording misses the tone.
+Options: A) leave it flaky / B) I look at it as a separate fix (likely the recording window: the 1.6 s tone after the switch) after piece 7 / C) look now, before piece 8.
+Recommendation: B.
+Working answer meanwhile: B.
