@@ -184,3 +184,8 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - QEMU Tested: renga-raw 20261217-032739, 247 checks, 0 failed; default profile with two displays 032543, 32 checks, 0 failed. The 8 new checks fail on the #171 tree (034201).
 - Screenshots after piece 9: `relay/files/control-panel-audit/after-piece-9/`.
 - Next: piece 10 (Storage and memory, File types and translators, E-mail accounts, Power pages).
+## K status 2026-12-17 10:15 UTC: Control Panel piece 10a (PR #173)
+- Piece 10a: PR #173, stacked on #172. New pages "Power and screen off" (the screen-off time, moved from Screen saver; written where ScreenSaver and screen_blanker read it; disabled with a note when the screen saver is off or the driver cannot turn the screen off), "E-mail accounts" and "File types and translators" (list and launch). 31 pages, review 1's tree.
+- QEMU Tested (renga-raw), run 20261217-035950: controlpanel, largefont, tour, 151 checks, 0 failed; the new checks fail on the #172 tree (041012).
+- Screenshots at 100/150/200 % of all 31 pages: `relay/files/control-panel-audit/after-piece-10a/`.
+- Next: piece 10b, Storage and memory with swap and auto-mount built in.
