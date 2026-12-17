@@ -17,6 +17,10 @@ class BMenuField;
 class BMessageRunner;
 class BStringView;
 class BTabView;
+class BTextView;
+namespace BPrivate {
+	class WrappingNote;
+}
 class BTextControl;
 
 
@@ -70,10 +74,13 @@ private:
 			void				_MarkDisplayScale();
 
 			BTabView*			fTabs;
-			BStringView*		fLayer;
-			BStringView*		fRoot;
-			BStringView*		fRelease;
-			BStringView*		fPackages;
+			BPrivate::WrappingNote*	fLayer;
+				// batch 21: these status lines wrap (BPrivate::WrappingNote);
+				// set after the window is laid out, they made the Control
+				// Panel page wider than the screen at large fonts
+			BPrivate::WrappingNote*	fRoot;
+			BPrivate::WrappingNote*	fRelease;
+			BPrivate::WrappingNote*	fPackages;
 			BButton*			fShell;
 			BButton*			fSetup;
 			BButton*			fUpgrade;
@@ -100,9 +107,9 @@ private:
 			BCheckBox*			fSwitches[24];
 				// batch 11: 16 (10 switches then; 8 overflowed); R5: 24
 			int32				fSwitchCount;
-			BStringView*		fChromiumSandbox;
+			BPrivate::WrappingNote*	fChromiumSandbox;
 				// batch 17 (R6): whether Linux Chromium runs sandboxed
-			BStringView*		fFlatpakSandbox;
+			BPrivate::WrappingNote*	fFlatpakSandbox;
 				// R5 PR B: whether Flatpak programs run sandboxed
 };
 

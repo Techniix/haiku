@@ -90,7 +90,8 @@ public:
 		limit.height -= 2 * inset;
 		BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
 			.SetInsets(B_USE_WINDOW_SPACING)
-			.Add(BPrivate::fit_to_screen(fView, limit));
+			.Add(BPrivate::fit_to_screen(fView, limit, true));
+			// batch 21: its pages wrap, and a narrow window makes them taller
 		if (!savedFrame)
 			BPrivate::size_window_to_screen(this);
 		else

@@ -156,13 +156,14 @@ MicrophonePage::MicrophonePage(AudioDeviceList& devices)
 		.Add(note);
 	BBox* processing = make_box("micBox", B_TRANSLATE("Processing"), group);
 
-	fPushToTalk = new BCheckBox("pushToTalk",
+	fPushToTalk = new BPrivate::WrappingCheckBox("pushToTalk",
 		B_TRANSLATE("Push-to-talk: the microphones record only while the "
 			"key is held"), new BMessage(kMsgMicKeys));
 	fPushToTalkKey = new BMenuField("pushToTalkKey", B_TRANSLATE("Key:"),
 		new BPopUpMenu(B_TRANSLATE("F9")));
-	fMuteKey = new BMenuField("muteKey",
-		B_TRANSLATE("Mute or unmute all microphones with:"),
+	// batch 21 (Control Panel audit): long labels apart from their menu,
+	// which goes under them when the page is narrow
+	fMuteKey = new BMenuField("muteKey", NULL,
 		new BPopUpMenu(B_TRANSLATE("No key")));
 	_FillKeyMenu(fPushToTalkKey, kMsgMicKeys);
 	_FillKeyMenu(fMuteKey, kMsgMicKeys);
@@ -175,7 +176,8 @@ MicrophonePage::MicrophonePage(AudioDeviceList& devices)
 			B_USE_DEFAULT_SPACING, B_USE_DEFAULT_SPACING)
 		.Add(fPushToTalk)
 		.Add(fPushToTalkKey)
-		.Add(fMuteKey);
+		.Add(BPrivate::labeled_flow("muteKeyRow", B_TRANSLATE(
+			"Mute or unmute all microphones with:"), fMuteKey));
 	fKeysBox = make_box("micKeysBox", B_TRANSLATE("Keys"), group);
 
 	BLayoutBuilder::Group<>(this)
@@ -437,11 +439,8 @@ MixingPage::MixingPage(AudioDeviceList& devices)
 			"into a virtual device (choose it as their output); recording "
 			"programs record it like a microphone.")))
 		.Add(scroll)
-		.AddGroup(B_HORIZONTAL)
-			.Add(fVirtualName)
-			.Add(add)
-			.Add(fVirtualRemove)
-		.End();
+		.Add((new BPrivate::FlowRow("virtualControls"))->Add(fVirtualName)
+			->Add(add)->Add(fVirtualRemove));
 	BBox* virtualBox = make_box("virtualBox", B_TRANSLATE("Virtual devices"),
 		group);
 
@@ -462,7 +461,7 @@ MixingPage::MixingPage(AudioDeviceList& devices)
 		B_TRANSLATE("Several inputs at once"), group);
 
 	// ducking
-	fDucking = new BCheckBox("ducking", B_TRANSLATE("Lower other sounds "
+	fDucking = new BPrivate::WrappingCheckBox("ducking", B_TRANSLATE("Lower other sounds "
 		"while these applications play (ducking)"),
 		new BMessage(kMsgDucking));
 	fDuckAmount = new BSlider("duckAmount", B_TRANSLATE("Lower by:"),
@@ -1019,15 +1018,9 @@ PresetsPage::PresetsPage(AudioDeviceList& devices)
 			"the default input's microphone processing, push-to-talk and "
 			"the default devices at once.")))
 		.Add(scroll)
-		.AddGroup(B_HORIZONTAL)
-			.Add(fApply)
-			.Add(fDelete)
-			.AddGlue()
-		.End()
-		.AddGroup(B_HORIZONTAL)
-			.Add(fName)
-			.Add(save)
-		.End()
+		.Add((new BPrivate::FlowRow("presetButtons"))->Add(fApply)
+			->Add(fDelete))
+		.Add((new BPrivate::FlowRow("presetSaveRow"))->Add(fName)->Add(save))
 		.Add(fStatus);
 	BLayoutBuilder::Group<>(this)
 		.Add(make_box("presetBox", B_TRANSLATE("Presets"), group))

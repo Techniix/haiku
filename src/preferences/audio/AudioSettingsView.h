@@ -231,7 +231,10 @@ private:
 			AudioDeviceList		fDevices;
 			BObjectList<AudioPage> fPages;
 			BTextControl*		fSearch;
-			BListView*			fSidebar;
+			BMenuField*			fPageField;
+				// the pages (those the search matches): a menu above the
+				// page, not a list beside it (batch 21, Control Panel
+				// audit: the Audio page scrolled sideways from 15 pt)
 			BStringView*		fTitle;
 			BPrivate::WrappingNote*	fSearchNote;
 			BCardLayout*		fCards;
