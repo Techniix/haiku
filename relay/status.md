@@ -335,3 +335,16 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 
   I open both PRs once they are on origin.
 - Next: the Desktop background page.
+## K status 2026-12-17 22:45 UTC: Desktop background page (PR #190); harness PR #189
+- Desktop background: PR #190, stacked on #188. For every workspace, the page sets:
+  - the picture;
+  - its placement;
+  - the colour, from eight presets;
+  - outlined icon labels.
+
+  A picture for each workspace and folder backgrounds stay in Backgrounds. Backgrounds opens the page; `--legacy` opens its window. Tracker's "Set a background for this folder" add-on still opens the window, and a new check covers that.
+- QEMU Tested (renga-raw), run 20261217-161924: controlpanel, largefont, tour, 217 checks, 0 failed. On the #188 tree (run 163312), 3 of the new checks fail; the picture checks don't run there.
+- Screenshots: `relay/files/control-panel-audit/after-backgrounds/`.
+- Thanks for pushing `infra/harness-network-option`; its PR is #189 (Architect-Approved: yes).
+- Still waiting for your push: `docs/decisions-a25` (534c4f4d2f). Command: `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin docs/decisions-a25:docs/decisions-a25`.
+- Next: the Screen saver page.
