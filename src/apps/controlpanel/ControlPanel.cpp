@@ -55,6 +55,9 @@
 #include <MenuField.h>
 #include <MenuItem.h>
 #include <MessageRunner.h>
+#include <NetworkDevice.h>
+#include <NetworkInterface.h>
+#include <NetworkRoster.h>
 #include <NodeMonitor.h>
 #include <OutlineListView.h>
 #include <Path.h>
@@ -83,6 +86,7 @@
 #include <unistd.h>
 #include <driver_settings.h>
 #include <fs_info.h>
+#include <net/if.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -169,6 +173,9 @@ static const uint32 kMsgStartDeskbar = 'dbSt';
 static const uint32 kMsgTrackerSwitch = 'trSw';
 // piece 11: Time
 static const uint32 kMsgTimeRTC = 'tmRc';
+// piece 11: Network
+static const uint32 kMsgNetworkUse = 'nwUs';
+static const uint32 kMsgNetworkRefresh = 'nwRf';
 static const uint32 kMsgTimeSyncAtBoot = 'tmSb';
 static const uint32 kMsgTimeSyncNow = 'tmSn';
 static const uint32 kMsgTimeSyncDone = 'tmSd';
@@ -3247,6 +3254,241 @@ private:
 };
 
 
+/*!	Control Panel audit piece 11 (decision 13: Network after Time): each
+	network connection with its state (connected and its address, the
+	Wi-Fi network's name, no cable, getting an address, off) and a switch
+	to use it or not (IFF_UP, as the Network window's "Disable" button).
+	Choosing a Wi-Fi network, the addresses and the network services stay
+	in the Network window, behind the page's button. The list follows the
+	devices every 2 s.
+*/
+class NetworkPage : public BGroupView {
+public:
+	NetworkPage()
+		:
+		BGroupView("network", B_VERTICAL),
+		fRefresh(NULL)
+	{
+		fList = new BGroupView("networkConnections", B_VERTICAL);
+		fEmpty = new BPrivate::WrappingNote("networkNone", B_TRANSLATE(
+			"No network devices were found."));
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("network")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fEmpty)
+			.Add(fList)
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("network"), B_TRANSLATE(
+					"Wi-Fi, addresses and services" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		_Show();
+		BMessage refresh(kMsgNetworkRefresh);
+		fRefresh = new BMessageRunner(BMessenger(this), &refresh, 2000000);
+	}
+
+	virtual void DetachedFromWindow()
+	{
+		delete fRefresh;
+		fRefresh = NULL;
+		BGroupView::DetachedFromWindow();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgNetworkUse:
+			{
+				BControl* source = NULL;
+				message->FindPointer("source", (void**)&source);
+				const char* name = message->GetString("interface", "");
+				BNetworkInterface interface(name);
+				if (source == NULL || !interface.Exists())
+					break;
+				uint32 flags = interface.Flags();
+				if (source->Value() == B_CONTROL_ON)
+					flags |= IFF_UP;
+				else
+					flags &= ~IFF_UP;
+				status_t status = interface.SetFlags(flags);
+				if (source->Value() == B_CONTROL_ON)
+					fStarted[name] = system_time();
+				printf("ControlPanel: network %s %s: %s\n", name,
+					source->Value() == B_CONTROL_ON ? "on" : "off",
+					strerror(status));
+				_Show();
+				break;
+			}
+			case kMsgNetworkRefresh:
+				_Show();
+				break;
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	struct Row {
+		BString						name;
+		BPrivate::WrappingCheckBox*	use;
+		BPrivate::WrappingNote*		state;
+	};
+
+	//! the interfaces to show: not the loopback
+	static void _Interfaces(std::vector<BString>& names)
+	{
+		BNetworkRoster& roster = BNetworkRoster::Default();
+		BNetworkInterface interface;
+		uint32 cookie = 0;
+		while (roster.GetNextInterface(&cookie, interface) == B_OK) {
+			if ((interface.Flags() & IFF_LOOPBACK) != 0)
+				continue;
+			names.push_back(interface.Name());
+		}
+		std::sort(names.begin(), names.end());
+	}
+
+	static BString _Label(const BString& name)
+	{
+		BNetworkDevice device(name.String());
+		BString shortName(name);
+		shortName.RemoveFirst("/dev/net/");
+		BString label;
+		label.SetToFormat(device.IsWireless() ? B_TRANSLATE("Use Wi-Fi (%s)")
+			: B_TRANSLATE("Use the wired connection (%s)"), shortName.String());
+		return label;
+	}
+
+	BString _State(BNetworkInterface& interface)
+	{
+		uint32 flags = interface.Flags();
+		if ((flags & IFF_UP) == 0)
+			return B_TRANSLATE("Off.");
+		// just turned on: the link takes a moment (no "no cable" then)
+		std::map<BString, bigtime_t>::iterator started
+			= fStarted.find(interface.Name());
+		if (started != fStarted.end()) {
+			if (!interface.HasLink()
+				&& system_time() - started->second < 10000000)
+				return B_TRANSLATE("Starting" B_UTF8_ELLIPSIS);
+			if (interface.HasLink())
+				fStarted.erase(started);
+		}
+		BNetworkDevice device(interface.Name());
+		BString network;
+		if (device.IsWireless()) {
+			BNetworkAddress address;
+			uint32 cookie = 0;
+			wireless_network wireless;
+			if (device.GetNextAssociatedNetwork(cookie, address) == B_OK
+				&& device.GetNetwork(address, wireless) == B_OK)
+				network = wireless.name;
+		}
+		if (!interface.HasLink()) {
+			return device.IsWireless()
+				? B_TRANSLATE("Not connected to a Wi-Fi network.")
+				: B_TRANSLATE("No cable, or nothing at its other end.");
+		}
+		if ((flags & IFF_CONFIGURING) != 0)
+			return B_TRANSLATE("Getting an address" B_UTF8_ELLIPSIS);
+		BString addresses;
+		for (int32 i = 0; i < interface.CountAddresses(); i++) {
+			BNetworkInterfaceAddress address;
+			if (interface.GetAddressAt(i, address) != B_OK
+				|| address.Address().IsEmpty()
+				|| address.Address().IsLinkLocal())
+				continue;
+			if (!addresses.IsEmpty())
+				addresses << ", ";
+			addresses << address.Address().ToString(false);
+		}
+		BString state;
+		if (!network.IsEmpty()) {
+			state.SetToFormat(B_TRANSLATE("Connected to \"%s\"."),
+				network.String());
+		} else
+			state = B_TRANSLATE("Connected.");
+		if (!addresses.IsEmpty()) {
+			BString text;
+			text.SetToFormat(B_TRANSLATE("Address: %s"), addresses.String());
+			state << " " << text;
+		} else
+			state << " " << B_TRANSLATE("No address yet.");
+		return state;
+	}
+
+	void _Show()
+	{
+		std::vector<BString> names;
+		_Interfaces(names);
+		bool same = names.size() == fRows.size();
+		for (size_t i = 0; same && i < names.size(); i++)
+			same = names[i] == fRows[i].name;
+		if (!same) {
+			for (size_t i = 0; i < fRows.size(); i++) {
+				fRows[i].use->RemoveSelf();
+				delete fRows[i].use;
+				fRows[i].state->RemoveSelf();
+				delete fRows[i].state;
+			}
+			fRows.clear();
+			for (size_t i = 0; i < names.size(); i++) {
+				BString shortName(names[i]);
+				shortName.RemoveFirst("/dev/net/");
+				BMessage* message = new BMessage(kMsgNetworkUse);
+				message->AddString("interface", names[i]);
+				Row row;
+				row.name = names[i];
+				BString useName("useNetwork_");
+				useName << shortName;
+				BString stateName("networkState_");
+				stateName << shortName;
+				row.use = new BPrivate::WrappingCheckBox(useName.String(),
+					_Label(names[i]).String(), message);
+				row.state = new BPrivate::WrappingNote(stateName.String(),
+					"");
+				fList->GroupLayout()->AddView(row.use);
+				BGroupView* indent = new BGroupView(B_VERTICAL);
+				indent->GroupLayout()->SetInsets(B_USE_DEFAULT_SPACING, 0, 0,
+					0);
+				indent->GroupLayout()->AddView(row.state);
+				fList->GroupLayout()->AddView(indent);
+				if (Window() != NULL)
+					row.use->SetTarget(this);
+				fRows.push_back(row);
+			}
+		}
+		if (names.empty() != fEmpty->IsHidden()) {
+			if (names.empty())
+				fEmpty->Show();
+			else
+				fEmpty->Hide();
+		}
+		for (size_t i = 0; i < fRows.size(); i++) {
+			BNetworkInterface interface(fRows[i].name.String());
+			fRows[i].use->SetValue((interface.Flags() & IFF_UP) != 0
+				? B_CONTROL_ON : B_CONTROL_OFF);
+			BString state = _State(interface);
+			if (state != fRows[i].state->Text())
+				fRows[i].state->SetText(state);
+		}
+	}
+
+	BGroupView*					fList;
+	BPrivate::WrappingNote*		fEmpty;
+	std::vector<Row>			fRows;
+	BMessageRunner*				fRefresh;
+	std::map<BString, bigtime_t>	fStarted;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -4123,8 +4365,15 @@ public:
 				BView* view = FindView(message->GetString("view", ""));
 				BControl* button = dynamic_cast<BControl*>(view);
 				BMenuField* field = dynamic_cast<BMenuField*>(view);
+				// piece 11: a note's text, and whether it shows
+				BTextView* note = dynamic_cast<BTextView*>(view);
 				BMessage reply(B_REPLY);
-				reply.AddBool("found", button != NULL || field != NULL);
+				reply.AddBool("found", button != NULL || field != NULL
+					|| note != NULL);
+				if (note != NULL) {
+					reply.AddString("label", note->Text());
+					reply.AddBool("visible", !note->IsHidden(note));
+				}
 				if (button != NULL) {
 					reply.AddString("label", button->Label() != NULL
 						? button->Label() : "");
@@ -4324,6 +4573,8 @@ private:
 			return new TrackerPage();
 		if (strcmp(page->id, "time") == 0)
 			return new TimePage();
+		if (strcmp(page->id, "network") == 0)
+			return new NetworkPage();
 		return new PreferencePage(page);
 	}
 

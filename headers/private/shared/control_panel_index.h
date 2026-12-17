@@ -339,11 +339,16 @@ static const SettingInfo kSettings[] = {
 	{ "keyboard", CP_MARK("Key repeat"), CP_MARK("delay rate") },
 	{ "keyboard", CP_MARK("Edit single keys and modifier keys"),
 		CP_MARK("keymap caps lock dead keys option") },
-	{ "network", CP_MARK("Wi-Fi networks"), CP_MARK("ssid wireless"),
-		CP_MARK("Connect to a Wi-Fi network" B_UTF8_ELLIPSIS) },
+	// (piece 11: the Network page shows each connection and turns it on or
+	// off; Wi-Fi networks, addresses and services stay in the Network
+	// window, behind its button)
+	{ "network", CP_MARK("Wi-Fi networks"), CP_MARK("ssid wireless") },
 	{ "network", CP_MARK("Addresses and network services"),
-		CP_MARK("ip dhcp dns ethernet wired"),
-		CP_MARK("Change addresses and services" B_UTF8_ELLIPSIS) },
+		CP_MARK("ip dhcp dns ethernet wired") },
+	{ "network", CP_MARK("Turn a network connection on or off"),
+		CP_MARK("disable enable ethernet wifi offline airplane") },
+	{ "network", CP_MARK("Connection status and address"),
+		CP_MARK("connected ip cable link") },
 	{ "streaming", CP_MARK("Streamer mode"), CP_MARK("streaming obs") },
 	{ "streaming", CP_MARK("Hide notification content while streaming"),
 		CP_MARK("notifications private") },
