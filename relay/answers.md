@@ -277,3 +277,6 @@ Addition from the cloud session, accepted with it: guard against slow drift. Mar
 
 ## M-24 (2026-12-16 22:10 UTC): Kasen builds on Renga's existing window management
 Maintainer reminder: Renga already has snapping and tiling (F-25: snap layouts, window menu and visible workspaces in app_server, afec25b4, QEMU Tested 2026-11-20). Batch 21's Kasen work expands, improves and integrates that code; it does not start over. Same rule as M-23: Renga's implementation is the base; imports from Renku's compositor (M-22) and from MIT/BSD desktops (M-15 item 4) are compared with it and ported onto it only where they add something (per-monitor snap zones, tiling layouts, animation curves, overview, damage tracking). Finish what is open on it too: the S1-S8 acceptance checklist and the known limitations (Stack & Tile not notified of moves, polling panel), and fold snapping and tiling into the Control Panel pages from the audit.
+
+## A-20 (2026-12-17 01:10 UTC): Control Panel window position, no switch
+Maintainer: no on/off switch for remembering the Control Panel's window size and position (PR #166); it behaves like other Haiku windows.
