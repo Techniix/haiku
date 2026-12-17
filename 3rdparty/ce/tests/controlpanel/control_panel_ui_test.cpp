@@ -60,6 +60,10 @@
 	  control_panel.power_screen_off the screen-off time is written where
 	                                 screen_blanker reads it (or the menu
 	                                 is off without power saving modes)
+	  control_panel.software_*       updates, HaikuDepot, protecting Renga's
+	                                 packages and the repositories on
+	                                 "Software and updates"; Repositories
+	                                 opens it
 	  control_panel.network_*        connections and their switches on
 	                                 "Network" (the switch only with a
 	                                 network device); Network opens it
@@ -117,6 +121,8 @@
 #include <NetworkInterface.h>
 #include <NetworkRoster.h>
 #include <Path.h>
+#include <StringList.h>
+#include <package/PackageRoster.h>
 #include <Roster.h>
 #include <Screen.h>
 #include <String.h>
@@ -726,7 +732,8 @@ actions_checks(const BString& pages)
 	// the pages with controls of their own; every other page opens programs
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
-		"mouse", "notifications", "deskbar", "tracker", "time", "network" };
+		"mouse", "notifications", "deskbar", "tracker", "time", "network",
+		"software" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -750,9 +757,9 @@ actions_checks(const BString& pages)
 			missing << id << " ";
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
-	// (piece 11: keyboard, mouse, notifications, deskbar, tracker, time
-	// and network are built in)
-	report("actions_every_page", status == 0 && listPages == 15
+	// (piece 11: keyboard, mouse, notifications, deskbar, tracker, time,
+	// network and software are built in)
+	report("actions_every_page", status == 0 && listPages == 14
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -2697,6 +2704,178 @@ network_checks()
 }
 
 
+// #pragma mark - software (audit piece 11)
+
+
+static const char* kRepositoriesPath = "/boot/system/preferences/Repositories";
+static const char* kRepositoriesSig = "application/x-vnd.Haiku-Repositories";
+static const char* kHaikuDepotSig = "application/x-vnd.Haiku-HaikuDepot";
+static const char* kGuardPath = "/boot/system/settings/package-boundary";
+
+
+static BString
+guard_file()
+{
+	bool exists;
+	std::vector<char> bytes = read_bytes(kGuardPath, &exists);
+	return BString(bytes.data(), bytes.size());
+}
+
+
+//! Sends Escape to the window of \a signature whose title has \a title.
+static bool
+press_escape_in(const char* signature, const char* title)
+{
+	BMessenger app(signature);
+	for (int32 i = 0; i < 30; i++) {
+		BMessage get(B_GET_PROPERTY);
+		get.AddSpecifier("Title");
+		get.AddSpecifier("Window", i);
+		BMessage reply;
+		const char* windowTitle;
+		if (app.SendMessage(&get, &reply, 1000000, 1000000) != B_OK
+			|| reply.FindString("result", &windowTitle) != B_OK)
+			break;
+		if (strstr(windowTitle, title) == NULL)
+			continue;
+		BMessage key(B_KEY_DOWN);
+		key.AddInt8("byte", B_ESCAPE);
+		key.AddString("bytes", "\x1b");
+		key.AddInt32("raw_char", B_ESCAPE);
+		key.AddInt32("key", 0x01);
+		key.AddInt32("modifiers", 0);
+		key.AddSpecifier("Window", i);
+		return app.SendMessage(&key) == B_OK;
+	}
+	return false;
+}
+
+
+/*!	Control Panel audit piece 11: the "Software and updates" page opens
+	the updater and HaikuDepot, has the package boundary's switch (turning
+	it off asks, Cancel by default) and shows the repositories;
+	Repositories opens it when started plainly.
+*/
+static void
+software_checks()
+{
+	quit_program(kRepositoriesSig);
+	quit_program(kSignature);
+	bool guardExisted;
+	std::vector<char> guardBefore = read_bytes(kGuardPath, &guardExisted);
+
+	launch_path(kRepositoriesPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool reposRunning = be_roster->IsRunning(kRepositoriesSig);
+	report("software_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "software"
+			&& !reposRunning,
+		"Control Panel %s, page \"%s\", Repositories %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		reposRunning ? "running" : "not running");
+
+	// the switch follows the file (planted "off"), turns on, and asks
+	// before turning off (Escape: Cancel, it stays on)
+	{
+		BFile file(kGuardPath, B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+		file.Write("guard off\n", 10);
+	}
+	snooze(2500000);
+	BMessage shownOff = test_button(messenger, "rengaGuard");
+	test_button(messenger, "rengaGuard", true, 1);
+	snooze(500000);
+	bool fileOn = guard_file().FindFirst("guard on") >= 0;
+	test_button(messenger, "rengaGuard", true, 0);
+	bool asked = false;
+	for (int i = 0; i < 20 && !asked; i++) {
+		snooze(250000);
+		asked = app_window_shown(kSignature, "Protect Renga's packages");
+	}
+	printf("CE-HOST screenshot control_panel_software_guard\n");
+	fflush(stdout);
+	snooze(1500000);
+	press_escape_in(kSignature, "Protect Renga's packages");
+	snooze(1000000);
+	bool alertGone = !app_window_shown(kSignature, "Protect Renga's packages");
+	bool stillOn = guard_file().FindFirst("guard on") >= 0
+		&& test_button(messenger, "rengaGuard").GetInt32("value", 0) == 1;
+	report("software_guard", shownOff.GetBool("found", false)
+			&& shownOff.GetInt32("value", 1) == 0 && fileOn && asked
+			&& alertGone && stillOn,
+		"planted off shown %d; on written %d; turning off asks %d, Escape "
+		"closes %d and keeps it on %d",
+		shownOff.GetInt32("value", 1) == 0, fileOn, asked, alertGone,
+		stillOn);
+	put_bytes_back(kGuardPath, guardExisted, guardBefore);
+
+	// where software comes from: the configured repositories
+	BPackageKit::BPackageRoster roster;
+	BStringList names;
+	roster.GetRepositoryNames(names);
+	names.Sort();
+	BString wanted;
+	for (int32 i = 0; i < names.CountStrings(); i++) {
+		if (!wanted.IsEmpty())
+			wanted << ", ";
+		wanted << names.StringAt(i);
+	}
+	BString shown = test_button(messenger, "softwareSources")
+		.GetString("label", "");
+	report("software_sources", !wanted.IsEmpty()
+			&& shown.FindFirst(BString(": ") << wanted << ".") >= 0,
+		"%" B_PRId32 " repositories; shown \"%s\"", names.CountStrings(),
+		shown.String());
+	printf("CE-HOST screenshot control_panel_software\n");
+	fflush(stdout);
+	snooze(1500000);
+
+	BMessage updates = test_button(messenger, "checkUpdates");
+	BMessage depot = test_button(messenger, "getSoftware", true);
+	bool depotUp = false;
+	for (int i = 0; i < 40 && !depotUp; i++) {
+		snooze(250000);
+		depotUp = be_roster->IsRunning(kHaikuDepotSig);
+	}
+	report("software_buttons", updates.GetBool("found", false)
+			&& depot.GetBool("found", false) && depotUp,
+		"\"%s\" found %d; \"%s\" found %d, HaikuDepot running %d",
+		updates.GetString("label", ""), updates.GetBool("found", false),
+		depot.GetString("label", ""), depot.GetBool("found", false),
+		depotUp);
+	quit_program(kHaikuDepotSig);
+
+	BMessage legacy = test_button(messenger, "openLegacy_software", true);
+	bool shownWindow = false;
+	for (int i = 0; i < 20 && !shownWindow; i++) {
+		snooze(250000);
+		shownWindow = app_window_shown(kRepositoriesSig, "Repositories");
+	}
+	report("software_legacy_button", legacy.GetBool("found", false)
+			&& shownWindow,
+		"\"%s\" found %d, Repositories' window shown %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false),
+		shownWindow);
+	quit_program(kRepositoriesSig);
+	quit_program(kSignature);
+	snooze(500000);
+
+	launch_path(kRepositoriesPath, "--legacy");
+	shownWindow = false;
+	for (int i = 0; i < 20 && !shownWindow; i++) {
+		snooze(250000);
+		shownWindow = app_window_shown(kRepositoriesSig, "Repositories");
+	}
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("software_legacy_flag", shownWindow && !panel,
+		"Repositories' window shown %d, Control Panel running %d",
+		shownWindow, panel);
+	quit_program(kRepositoriesSig);
+}
+
+
 int
 main()
 {
@@ -2964,6 +3143,7 @@ main()
 	tracker_checks();
 	time_checks();
 	network_checks();
+	software_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);
