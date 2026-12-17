@@ -154,3 +154,15 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Screenshots at 100/150/200 % of all 28 pages after pieces 1-6: `relay/files/control-panel-audit/after-piece-6/`.
 - Decisions-log rows for A-19, M-24, A-20, M-25, M-26 and M-27: commit `d65e95f2b0` on local branch `docs/decisions-a19-m27`, based on #154. The roadmap is protected, and auto mode refused my push with the architect-approval override, so the branch is **not pushed**. To push it yourself: `cd ~/renga/wt-docs && RENGA_ARCHITECT_APPROVED=yes git push -u origin docs/decisions-a19-m27`. The F-28 status lines for pieces 1-6 wait for the same approval.
 - M-28 read: starting the Quasar build path now (cross toolchain first), as R-22 at high priority.
+
+## K status 2026-12-17 06:15 UTC: M-28 done (Quasar's build VM, R-22); two branches wait for your push
+- **M-28:** Quasar has its own Renga VM on this PC (QEMU+KVM, an 8 GB renga-raw image of ce/main, separate from the RengaPorts VM), driven by `~/quasar/buildvm.sh`. I chose the existing build VM over the cross toolchain, because Quasar's `Build.sh` is a native build. Quasar's tree at `5716a20` built in it end to end (QEMU Tested): NVIDIA's objects, `nvidia_gsp`, `nvidia_gsp_modeset`, the accelerant, RengaWsi and NVK (Mesa 26.3.0, Rust 1.94.1). `make-package.sh` made `quasar-570.133.07-1-x86_64.hpkg` (76 MB). There is one fix on Quasar's side: NVK linked HaikuPorts' libwayland-client instead of Renga's, because its `-Dpkg_config_path` replaces `PKG_CONFIG_PATH`.
+- Passed on in QUASAR.md (R-22 row and a Latest entry), PR #168. Quasar's watcher sees it once #168 merges into ce/main.
+- Found and fixed in `tools/renga/renga-buildvm`, each with its proof:
+  1. `prepare` failed on an image built without the harness. New selftest case 9 fails on the old script and passes now; the whole selftest is 8/8.
+  2. `start` gave up after an image's first boot, because sshd started before the openssh package had created its user. It now boots once more; tested on the host with KVM.
+  The PORTING.md section is on the same branch, `infra/buildvm-plain-image` (commits `d4d2634869`, `db919d0f40`, `8b024ec3af`, in `~/renga/wt-int/haiku`).
+- **Waiting for your push** (protected paths; auto mode will not let me use the architect-approval override):
+  - `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push -u origin infra/buildvm-plain-image`, then a PR with "Architect-Approved: yes";
+  - `cd ~/renga/wt-docs && RENGA_ARCHITECT_APPROVED=yes git push -u origin docs/decisions-a19-m27` (decisions-log rows A-19 to M-27), then a PR into `batch/20-partner-status`.
+- The VM is stopped, so its 8 GB stays free for the harness.
