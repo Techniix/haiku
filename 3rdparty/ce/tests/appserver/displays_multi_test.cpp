@@ -26,7 +26,12 @@
 	                       the screen is 1024x768 (screenshots
 	                       multi_mirror0 and multi_mirror1; the harness
 	                       compares them)
-	  multi.deskbar_on_primary  Deskbar is on the primary output
+	  multi.first_boot_prompt  on an image without Locale settings
+	                       (renga-raw), the first-login window is on the
+	                       primary output; the test then starts Deskbar
+	                       itself, as deskbar_test does (relay A-24)
+	  multi.deskbar_on_primary  Deskbar runs (a frame, not 0,0-0,0) and is
+	                       on the primary output
 	  multi.primary        the page makes output 1 primary; Deskbar moves
 	                       there
 	  multi.left_of        output 1 placed left of the primary output
@@ -51,6 +56,7 @@
 
 #include <Application.h>
 #include <Deskbar.h>
+#include <Roster.h>
 #include <GroupLayout.h>
 #include <Screen.h>
 #include <View.h>
@@ -192,8 +198,46 @@ main()
 		(int)screenFrame.IntegerWidth() + 1,
 		(int)screenFrame.IntegerHeight() + 1);
 
+	// relay A-24: a renga-* image without Locale settings starts in the
+	// first-login phase (data/launch/user: FirstBootPrompt, no Deskbar),
+	// with one display or several. Its window must be on the primary
+	// output; then Deskbar is started here, as deskbar_test does.
+	const char* kPromptSignature = "application/x-vnd.Haiku-FirstBootPrompt";
+	const char* kDeskbarSignature = "application/x-vnd.Be-TSKB";
+	if (be_roster->IsRunning(kPromptSignature)) {
+		BMessage get(B_GET_PROPERTY);
+		get.AddSpecifier("Frame");
+		get.AddSpecifier("Window", (int32)0);
+		BMessage reply;
+		BRect prompt;
+		bool asked = BMessenger(kPromptSignature).SendMessage(&get, &reply,
+				2000000, 2000000) == B_OK
+			&& reply.FindRect("result", &prompt) == B_OK;
+		report("first_boot_prompt", asked && prompt.IsValid()
+				&& list[0].frame.Contains(prompt),
+			"first-login window at %d,%d-%d,%d (output 0 is %d,%d-%d,%d)",
+			(int)prompt.left, (int)prompt.top, (int)prompt.right,
+			(int)prompt.bottom, (int)list[0].frame.left,
+			(int)list[0].frame.top, (int)list[0].frame.right,
+			(int)list[0].frame.bottom);
+		if (!be_roster->IsRunning(kDeskbarSignature)) {
+			be_roster->Launch(kDeskbarSignature);
+			// the session's first notifications (e.g. "Generating ssh
+			// keys") come up with Deskbar and go away a few seconds
+			// later; one between the two mirror screenshots made them
+			// differ (20261217-064502)
+			snooze(12000000);
+		}
+	}
+	for (int i = 0; i < 40 && BDeskbar().Frame().Width() <= 0; i++)
+		snooze(250000);
+	snooze(1000000);
+
+	// a Deskbar that does not run has the frame 0,0-0,0, which output 0
+	// "contains": that is no pass (relay A-24)
 	BRect deskbar = BDeskbar().Frame();
-	report("deskbar_on_primary", list[0].frame.Contains(deskbar),
+	report("deskbar_on_primary", deskbar.IsValid()
+			&& deskbar.Width() > 0 && list[0].frame.Contains(deskbar),
 		"Deskbar at %d,%d-%d,%d", (int)deskbar.left, (int)deskbar.top,
 		(int)deskbar.right, (int)deskbar.bottom);
 
