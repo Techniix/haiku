@@ -60,6 +60,8 @@
 	  control_panel.power_screen_off the screen-off time is written where
 	                                 screen_blanker reads it (or the menu
 	                                 is off without power saving modes)
+	  control_panel.keyboard_*       layout, shortcut key and key repeat on
+	                                 "Keyboard"; Keymap opens it (piece 11)
 	  control_panel.storage_*        the swap file and mounting on "Storage
 	                                 and memory"; VirtualMemory opens it
 	                                 (piece 10b)
@@ -89,8 +91,10 @@
 #include <File.h>
 #include <FindDirectory.h>
 #include <Font.h>
+#include <InterfaceDefs.h>
 #include <Menu.h>
 #include <Messenger.h>
+#include <Node.h>
 #include <OS.h>
 #include <Path.h>
 #include <Roster.h>
@@ -109,7 +113,11 @@
 #include <algorithm>
 #include <vector>
 
+#include <ShortcutKeyStyle.h>
 #include <streamer_mode.h>
+
+// libbe (input_globals.h)
+status_t _restore_key_map_();
 
 
 // libbe (headers/private/interface/InterfacePrivate.h)
@@ -693,7 +701,7 @@ actions_checks(const BString& pages)
 
 	// the pages with controls of their own; every other page opens programs
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
-		"streaming", "devices", "boot", "power", "storage" };
+		"streaming", "devices", "boot", "power", "storage", "keyboard" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -717,23 +725,25 @@ actions_checks(const BString& pages)
 			missing << id << " ";
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
-	report("actions_every_page", status == 0 && listPages == 22
+	// (piece 11: keyboard is built in)
+	report("actions_every_page", status == 0 && listPages == 21
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
 		missing.IsEmpty() ? "-" : missing.String());
 
-	// review 2, finding 2, fix 2: the pages that had no bullets
+	// review 2, finding 2, fix 2: the pages that had no bullets (piece 11:
+	// the Keyboard page has its own controls, and so no buttons)
 	int32 keyboard = count_actions(actions, "keyboard");
 	int32 printers = count_actions(actions, "printers");
 	int32 screensaver = count_actions(actions, "screensaver");
 	int32 sounds = count_actions(actions, "sounds");
-	report("actions_empty_pages", keyboard >= 3 && printers >= 3
+	report("actions_empty_pages", keyboard == 0 && printers >= 3
 			&& screensaver >= 3 && sounds >= 2,
 				// (piece 10: "Turn the screen off" moved to Power)
-		"keyboard %" B_PRId32 ", printers %" B_PRId32 ", screen saver %"
-		B_PRId32 ", sounds %" B_PRId32, keyboard, printers, screensaver,
-		sounds);
+		"keyboard %" B_PRId32 " (built in), printers %" B_PRId32
+		", screen saver %" B_PRId32 ", sounds %" B_PRId32, keyboard, printers,
+		screensaver, sounds);
 
 	// labelled with the setting, not "Open <program>…"; the program is there
 	BString badLabels;
@@ -762,21 +772,15 @@ actions_checks(const BString& pages)
 			: badPrograms.IsEmpty() ? "every program is installed"
 			: badPrograms.String());
 
-	// decision 3: Keyboard holds key repeat (kept by Input)
-	bool onKeyboard = false;
+	// decision 3: Keyboard holds key repeat (piece 11: as sliders of its
+	// own, keyboard_repeat), not Mouse
 	bool onMouse = false;
 	for (size_t i = 0; i < actions.size(); i++) {
-		if (actions[i].setting != "Key repeat")
-			continue;
-		if (actions[i].page == "keyboard"
-			&& actions[i].program == "/boot/system/preferences/Input") {
-			onKeyboard = true;
-		}
-		if (actions[i].page == "mouse")
+		if (actions[i].setting == "Key repeat" && actions[i].page == "mouse")
 			onMouse = true;
 	}
-	report("actions_key_repeat", onKeyboard && !onMouse,
-		"on Keyboard (Input) %d, on Mouse %d", onKeyboard, onMouse);
+	report("actions_key_repeat", !onMouse, "a Key repeat button on Mouse %d",
+		onMouse);
 }
 
 
@@ -854,17 +858,18 @@ button_checks(BMessenger& messenger)
 		const char*	check;
 		const char*	setting;
 		const char*	signature;
+		const char*	page;
 	} kLaunches[] = {
-		{ "buttons_open_keymap", "Keyboard layout",
-			"application/x-vnd.Haiku-Keymap" },
-		{ "buttons_open_input", "Key repeat",
-			"application/x-vnd.Haiku-Input" },
+		// (piece 11: the Keyboard page's settings are its own; two other
+		// pages' buttons instead)
+		{ "buttons_open_shortcuts", "Keyboard shortcuts",
+			"application/x-vnd.Haiku-Shortcuts", "shortcuts" },
+		{ "buttons_open_input", "Pointer speed",
+			"application/x-vnd.Haiku-Input", "mouse" },
 	};
-	show_page(messenger, "keyboard");
-	printf("CE-HOST screenshot control_panel_keyboard\n");
-	fflush(stdout);
-	snooze(1500000);
 	for (size_t i = 0; i < sizeof(kLaunches) / sizeof(kLaunches[0]); i++) {
+		show_page(messenger, kLaunches[i].page);
+		snooze(500000);
 		bool before = be_roster->IsRunning(kLaunches[i].signature);
 		BMessage button = test_button(messenger, kLaunches[i].setting, true);
 		bool running = wait_running(kLaunches[i].signature);
@@ -1551,6 +1556,172 @@ storage_checks()
 }
 
 
+// #pragma mark - keyboard (audit piece 11)
+
+
+static const char* kKeymapPath = "/boot/system/preferences/Keymap";
+static const char* kKeymapSignature = "application/x-vnd.Haiku-Keymap";
+
+
+//! The keymap in use as input_server has it.
+static BPrivate::shortcut_key_style
+shortcut_style_in_use()
+{
+	key_map* keys = NULL;
+	char* chars = NULL;
+	get_key_map(&keys, &chars);
+	BPrivate::shortcut_key_style style = keys != NULL
+		? BPrivate::get_shortcut_key_style(*keys) : BPrivate::SHORTCUT_KEYS_OTHER;
+	free(keys);
+	free(chars);
+	return style;
+}
+
+
+//! A file's bytes (the keymap is binary: BString would stop at a 0).
+static std::vector<char>
+read_bytes(const char* path, bool* _exists)
+{
+	std::vector<char> bytes;
+	BFile file(path, B_READ_ONLY);
+	off_t size = 0;
+	*_exists = file.InitCheck() == B_OK && file.GetSize(&size) == B_OK;
+	if (*_exists && size > 0) {
+		bytes.resize(size);
+		if (file.ReadAt(0, bytes.data(), size) != size)
+			bytes.clear();
+	}
+	return bytes;
+}
+
+
+static BString
+keymap_name()
+{
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("Key_map");
+	BString name;
+	BNode(path.Path()).ReadAttrString("keymap:name", &name);
+	return name;
+}
+
+
+/*!	Control Panel audit piece 11: the Keyboard page has the layout, the
+	shortcut key and key repeat; Keymap opens it when started plainly.
+*/
+static void
+keyboard_checks()
+{
+	quit_program(kKeymapSignature);
+	quit_program(kSignature);
+	BPath keymapPath;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &keymapPath);
+	keymapPath.Append("Key_map");
+	bool keymapExisted;
+	std::vector<char> keymapBefore = read_bytes(keymapPath.Path(),
+		&keymapExisted);
+	BString nameBefore = keymap_name();
+	int32 rateBefore = 0;
+	bigtime_t delayBefore = 0;
+	get_key_repeat_rate(&rateBefore);
+	get_key_repeat_delay(&delayBefore);
+
+	launch_path(kKeymapPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool windowRuns = be_roster->IsRunning(kKeymapSignature);
+	report("keyboard_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "keyboard"
+			&& !windowRuns,
+		"Control Panel %s, page \"%s\", Keymap %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		windowRuns ? "running" : "not running");
+
+	// German, keeping the shortcut key in use (Ctrl first)
+	test_button(messenger, "shortcutKey", false, -1,
+		"Ctrl (as on Windows and Linux)");
+	snooze(500000);
+	BMessage layout = test_button(messenger, "keyboardLayout", false, -1,
+		"German");
+	snooze(1000000);
+	BString name = keymap_name();
+	BPrivate::shortcut_key_style style = shortcut_style_in_use();
+	report("keyboard_layout", layout.GetBool("found", false)
+			&& BString(layout.GetString("label", "")) == "German"
+			&& name == "German" && style == BPrivate::SHORTCUT_KEYS_CTRL,
+		"menu found %d, marked \"%s\"; Key_map \"%s\", shortcut key %s",
+		layout.GetBool("found", false), layout.GetString("label", ""),
+		name.String(), style == BPrivate::SHORTCUT_KEYS_CTRL ? "Ctrl"
+			: style == BPrivate::SHORTCUT_KEYS_ALT ? "Alt" : "other");
+
+	BMessage alt = test_button(messenger, "shortcutKey", false, -1,
+		"Alt (as on Haiku and BeOS)");
+	snooze(1000000);
+	BPrivate::shortcut_key_style altStyle = shortcut_style_in_use();
+	BString altName = keymap_name();
+	test_button(messenger, "shortcutKey", false, -1,
+		"Ctrl (as on Windows and Linux)");
+	snooze(1000000);
+	BPrivate::shortcut_key_style ctrlStyle = shortcut_style_in_use();
+	report("keyboard_shortcut_key", alt.GetBool("found", false)
+			&& altStyle == BPrivate::SHORTCUT_KEYS_ALT
+			&& ctrlStyle == BPrivate::SHORTCUT_KEYS_CTRL
+			&& altName == "German",
+		"Alt: in use %d (want %d), layout \"%s\"; Ctrl: in use %d (want %d)",
+		altStyle, BPrivate::SHORTCUT_KEYS_ALT, altName.String(), ctrlStyle,
+		BPrivate::SHORTCUT_KEYS_CTRL);
+
+	BMessage rate = test_button(messenger, "repeatRate", true, 150);
+	BMessage delay = test_button(messenger, "repeatDelay", true, 700000);
+	snooze(500000);
+	int32 rateNow = 0;
+	bigtime_t delayNow = 0;
+	get_key_repeat_rate(&rateNow);
+	get_key_repeat_delay(&delayNow);
+	report("keyboard_repeat", rate.GetBool("found", false)
+			&& delay.GetBool("found", false) && rateNow == 150
+			&& delayNow == 750000,
+		"rate %" B_PRId32 " (want 150), delay %" B_PRIdBIGTIME
+		" (want 750000, Input's step)", rateNow, delayNow);
+	printf("CE-HOST screenshot control_panel_keyboard\n");
+	fflush(stdout);
+	snooze(1500000);
+
+	BMessage legacy = test_button(messenger, "openLegacy_keyboard", true);
+	bool started = wait_running(kKeymapSignature);
+	report("keyboard_legacy_button", legacy.GetBool("found", false)
+			&& started,
+		"\"%s\" found %d, Keymap running %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false),
+		started);
+	quit_program(kKeymapSignature);
+	quit_program(kSignature);
+
+	launch_path(kKeymapPath, "--legacy");
+	started = wait_running(kKeymapSignature);
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("keyboard_legacy_flag", started && !panel,
+		"Keymap running %d, Control Panel running %d", started, panel);
+	quit_program(kKeymapSignature);
+
+	// as it was
+	set_key_repeat_rate(rateBefore);
+	set_key_repeat_delay(delayBefore);
+	if (keymapExisted) {
+		BFile restore(keymapPath.Path(), B_WRITE_ONLY | B_CREATE_FILE
+			| B_ERASE_FILE);
+		restore.Write(keymapBefore.data(), keymapBefore.size());
+		if (!nameBefore.IsEmpty())
+			restore.WriteAttrString("keymap:name", &nameBefore);
+	} else
+		unlink(keymapPath.Path());
+	_restore_key_map_();
+}
+
+
 int
 main()
 {
@@ -1811,6 +1982,7 @@ main()
 	boot_checks();
 	displays_checks();
 	storage_checks();
+	keyboard_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);
