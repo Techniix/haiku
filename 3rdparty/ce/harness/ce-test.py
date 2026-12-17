@@ -2177,9 +2177,12 @@ def nic_args(args):
 	"""The QEMU network options: none, so runs are offline by design, except
 	for --mesa-upgrade and --package-integrity, which get QEMU's user-mode
 	network (NAT, DHCP, DNS) for the Renga, HaikuPorts and Haiku package
-	repositories."""
+	repositories, and --network, which gives any run that network (an
+	e1000 device: the Control Panel's Network page switch, internet
+	time)."""
 	if getattr(args, "mesa_upgrade", False) \
-			or getattr(args, "package_integrity", False):
+			or getattr(args, "package_integrity", False) \
+			or getattr(args, "network", False):
 		return ["-nic", "user,model=e1000"]
 	return ["-nic", "none"]
 
@@ -6142,6 +6145,11 @@ def main():
 			"needs a Techniix one: Renga's system and Techniix packages "
 			"must be kept (see README). Needs the network; never part of "
 			"the normal runs")
+	parser.add_argument("--network", action="store_true",
+		help="give the VM QEMU's user-mode network (an e1000 with NAT, DHCP "
+			"and DNS) for checks that need a network device, such as "
+			"control_panel.network_switch; runs are offline without it. "
+			"Never part of the normal runs or the sweep")
 	parser.add_argument("--displays", type=int, default=1, metavar="N",
 		help="N > 1: a virtio-gpu card with N outputs instead of the VGA "
 			"card, for app_server's several screens (displays_multi_test)")
