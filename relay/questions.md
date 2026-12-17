@@ -139,7 +139,7 @@ Working answer meanwhile: A while the gate is built; the stock measurement is ad
 Piece 7 (PR #170) makes Audio started with no arguments open the Control Panel's Audio page; "--legacy" runs the app. The Deskbar's "Legacy settings" submenu (the old Preferences folder) launches with no arguments, so picking Audio there opens the Control Panel page, not the app.
 Options: A) keep it: the page has "Open the legacy Audio app…", and the Control Panel's own "Legacy settings" group opens the app directly / B) Tracker-launched entries in that submenu add "--legacy" (a Deskbar-only change: the submenu's items get their own launch message) / C) redirect only when the Control Panel's setting "Open settings in the Control Panel" is on (a new switch, default on).
 Recommendation: B (the submenu is named "Legacy settings", so it should open the legacy apps; plain launches elsewhere, Tracker and the command line, still go to the page).
-Working answer meanwhile: A, as merged in #170; B is a small follow-up in piece 8 if chosen.
+Working answer meanwhile: A, as #170 does it; B is a small follow-up in piece 8 if chosen.
 
 ## Q-20 (2026-12-17 07:10 UTC): sound_audio.default_output_second fails in every renga-raw run today
 It is in KNOWN_FLAKY ("the host-paced SDL card records short under load"). In wt-cpa it failed in 5 of 5 renga-raw runs on 2026-12-17 (013149, 014224, 014635, 015012 on the old apps, 015604); over all saved runs it is 22 pass and 5 fail. The phase before it (output_device_menu) passes, so the device switch works; the host recording misses the tone.
