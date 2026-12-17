@@ -194,3 +194,9 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - QEMU Tested (renga-raw), run 20261217-043741: controlpanel, largefont, tour, 157 checks, 0 failed; 5 of the 6 new checks fail on the #173 tree (044813).
 - Screenshots of the Storage page at 100/150/200 %: `relay/files/control-panel-audit/after-piece-10b/` (the other pages are unchanged from after-piece-10a).
 - Piece 10 is complete. Next: piece 11, the remaining built-in pages with their apps' redirects.
+## K status 2026-12-17 11:45 UTC: Control Panel piece 11, Keyboard (PR #175)
+- Piece 11 goes page by page (decision 13's order: Keyboard, Mouse, Notifications, Deskbar, Tracker, Time, Network, Software, others), one PR each, stacked.
+- Keyboard: PR #175, stacked on #174. Built in: layout (keeps the shortcut key), shortcut key Ctrl/Alt, key repeat rate and delay, typing area; Keymap's window stays for single keys and modifier keys. Keymap opens the page; `--legacy` opens its window.
+- QEMU Tested (renga-raw), run 20261217-053001: controlpanel, largefont, tour, 163 checks, 0 failed; 6 checks fail on the #174 tree (054042).
+- Screenshots of the Keyboard page at 100/150/200 %: `relay/files/control-panel-audit/after-piece-11-keyboard/`.
+- Next: the Mouse page (Input's mouse and touchpad parts; Input redirects, `hw_cursor_test` then launches it with `--legacy`).
