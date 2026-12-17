@@ -189,3 +189,8 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - QEMU Tested (renga-raw), run 20261217-035950: controlpanel, largefont, tour, 151 checks, 0 failed; the new checks fail on the #172 tree (041012).
 - Screenshots at 100/150/200 % of all 31 pages: `relay/files/control-panel-audit/after-piece-10a/`.
 - Next: piece 10b, Storage and memory with swap and auto-mount built in.
+## K status 2026-12-17 10:55 UTC: Control Panel piece 10b (PR #174)
+- Piece 10b: PR #174, stacked on #173. "Storage and memory" is built in: swap file (on/off, automatic or own size, disk; VirtualMemory's file, defaults and limits; takes effect at restart) and mounting (connected disks, at start, eject; the mount_server's settings via its messages). VirtualMemory opens the page; `--legacy` opens its window.
+- QEMU Tested (renga-raw), run 20261217-043741: controlpanel, largefont, tour, 157 checks, 0 failed; 5 of the 6 new checks fail on the #173 tree (044813).
+- Screenshots of the Storage page at 100/150/200 %: `relay/files/control-panel-audit/after-piece-10b/` (the other pages are unchanged from after-piece-10a).
+- Piece 10 is complete. Next: piece 11, the remaining built-in pages with their apps' redirects.
