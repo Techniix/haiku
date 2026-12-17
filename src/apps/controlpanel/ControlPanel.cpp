@@ -120,6 +120,9 @@ static const uint32 kMsgTestState = 'cpSt';
 	// "result_selected"
 static const uint32 kMsgTestKey = 'cpKy';
 	// "byte": a key for the focused view, as typed
+static const uint32 kMsgTestButton = 'cpBt';
+	// "view": a button's name; reply: "found", "label", "enabled",
+	// "target". With "invoke" true, the button is pressed as well.
 
 
 // #pragma mark - pages and settings
@@ -859,8 +862,25 @@ private:
 };
 
 
-/*!	A page whose settings are still in their own preference: what it holds
-	and a button that opens it.
+//! The program the button of \a setting opens: its own, or else its page's.
+static const char*
+setting_target(const SettingInfo& setting)
+{
+	if (setting.program != NULL)
+		return setting.program;
+	const PageInfo* page = find_page(setting.page);
+	return page != NULL ? page->program : NULL;
+}
+
+
+/*!	A page whose settings are kept by another program. Control Panel audit
+	piece 6 (decision 5, review 2 finding 2): one button per listed setting,
+	labelled with the setting ("Change the keyboard layout…"), opening the
+	program that holds it. Before, the settings were plain bullets that
+	looked clickable, and the one button was named after the program file
+	("Open Keymap…"). A button whose program is missing says so instead of
+	only being greyed out. Each button is named after its setting, so that
+	tests find it.
 */
 class PreferencePage : public BGroupView {
 public:
@@ -872,30 +892,36 @@ public:
 		builder
 			.SetInsets(B_USE_WINDOW_SPACING)
 			.Add(page_heading(page))
-			.Add(new BSeparatorView(B_HORIZONTAL));
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(new BPrivate::WrappingNote("ownWindow", B_TRANSLATE(
+				"These settings open in their own window.")));
 		for (size_t s = 0; s < sizeof(kSettings) / sizeof(kSettings[0]);
 				s++) {
-			if (strcmp(kSettings[s].page, page->id) == 0) {
-				BString text("• ");
-				text << kSettings[s].name;
-				builder.Add(new BStringView(kSettings[s].name, text));
+			const SettingInfo& setting = kSettings[s];
+			if (strcmp(setting.page, page->id) != 0 || setting.action == NULL)
+				continue;
+			const char* target = setting_target(setting);
+			BMessage* open = new BMessage(kMsgOpenPreference);
+			open->AddString("id", page->id);
+			if (target != NULL)
+				open->AddString("target", target);
+			BButton* button = new BButton(setting.name, tr(setting.action),
+				open);
+			bool available = target != NULL && access(target, X_OK) == 0;
+			button->SetEnabled(available);
+			builder
+				.AddGroup(B_HORIZONTAL)
+					.Add(button)
+					.AddGlue()
+				.End();
+			if (!available) {
+				BString name(setting.name);
+				name << " missing";
+				builder.Add(new BPrivate::WrappingNote(name.String(),
+					B_TRANSLATE("Not installed on this system.")));
 			}
 		}
-		BMessage* open = new BMessage(kMsgOpenPreference);
-		open->AddString("id", page->id);
-		BString label;
-		BPath program(page->program);
-		label.SetToFormat(B_TRANSLATE("Open %s" B_UTF8_ELLIPSIS),
-			program.Leaf());
-		BButton* button = new BButton("open", label, open);
-		button->SetEnabled(page->program != NULL
-			&& access(page->program, X_OK) == 0);
-		builder
-			.AddGroup(B_HORIZONTAL)
-				.Add(button)
-				.AddGlue()
-			.End()
-			.AddGlue();
+		builder.AddGlue();
 	}
 };
 
@@ -1269,6 +1295,22 @@ public:
 		PostMessage(kMsgScrollSidebar);
 	}
 
+	/*!	The layout's minimum size can grow after the window is shown
+		(wrapping notes measure themselves in their first layout, and
+		B_AUTO_UPDATE_SIZE_LIMITS widens the window to it), so a window
+		placed from a small saved frame could grow past the screen's
+		edge. Move it back, as little as needed. Found when the tour left
+		a frame saved at 12 pt and the large-font test opened the window
+		at 24 pt.
+	*/
+	virtual void FrameResized(float width, float height)
+	{
+		BWindow::FrameResized(width, height);
+		if (!sFitScreen.IsValid())
+			MoveOnScreen(B_DO_NOT_RESIZE_TO_FIT
+				| B_MOVE_IF_PARTIALLY_OFFSCREEN);
+	}
+
 	virtual bool QuitRequested()
 	{
 		if (!sFitScreen.IsValid())
@@ -1382,6 +1424,26 @@ public:
 				message->SendReply(&reply);
 				break;
 			}
+			case kMsgTestButton:
+			{
+				BButton* button = dynamic_cast<BButton*>(
+					FindView(message->GetString("view", "")));
+				BMessage reply(B_REPLY);
+				reply.AddBool("found", button != NULL);
+				if (button != NULL) {
+					reply.AddString("label", button->Label());
+					reply.AddBool("enabled", button->IsEnabled());
+					BMessage* open = button->Message();
+					reply.AddString("target", open != NULL
+						? open->GetString("target", "") : "");
+					if (message->GetBool("invoke", false)
+						&& button->IsEnabled()) {
+						button->Invoke();
+					}
+				}
+				message->SendReply(&reply);
+				break;
+			}
 			case kMsgTestKey:
 			{
 				// as if typed: to the view with the focus, or to "view"
@@ -1405,13 +1467,16 @@ public:
 			}
 			case kMsgOpenPreference:
 			{
+				// "target" (piece 6): the program of a setting's button;
+				// without it, the program of the page "id"
 				const PageInfo* page = find_page(message->GetString("id", ""));
-				if (page != NULL && page->program != NULL) {
-					const char* path = page->program;
-					entry_ref ref;
-					if (get_ref_for_path(path, &ref) == B_OK)
-						be_roster->Launch(&ref);
-				}
+				const char* path = message->GetString("target",
+					page != NULL ? page->program : NULL);
+				if (path == NULL)
+					break;
+				entry_ref ref;
+				if (get_ref_for_path(path, &ref) == B_OK)
+					be_roster->Launch(&ref);
 				break;
 			}
 			case kMsgSearch:
@@ -1601,6 +1666,7 @@ public:
 			case kMsgShowPage:
 			case kMsgTestState:
 			case kMsgTestKey:
+			case kMsgTestButton:
 				fWindow->PostMessage(message);
 				break;
 			default:
@@ -1633,6 +1699,19 @@ main(int argc, char** argv)
 		}
 		return 0;
 	}
+	if (argc == 2 && strcmp(argv[1], "--actions") == 0) {
+		// piece 6: every button of the pages that open other programs,
+		// as "page, setting, label, target"
+		for (size_t i = 0; i < sizeof(kSettings) / sizeof(kSettings[0]);
+				i++) {
+			if (kSettings[i].action == NULL)
+				continue;
+			const char* target = setting_target(kSettings[i]);
+			printf("%s\t%s\t%s\t%s\n", kSettings[i].page, kSettings[i].name,
+				tr(kSettings[i].action), target != NULL ? target : "");
+		}
+		return 0;
+	}
 	int fitWidth, fitHeight;
 	if (argc == 3 && strcmp(argv[1], "--fit") == 0
 		&& sscanf(argv[2], "%dx%d", &fitWidth, &fitHeight) == 2) {
@@ -1656,7 +1735,7 @@ main(int argc, char** argv)
 		page = argv[2];
 	else if (argc != 1) {
 		fprintf(stderr, "usage: ControlPanel [--page <id> | --search <text> "
-			"| --pages | --fit <width>x<height>]\n");
+			"| --pages | --actions | --fit <width>x<height>]\n");
 		return 1;
 	}
 
