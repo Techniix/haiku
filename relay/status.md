@@ -246,3 +246,14 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - Screenshots: `relay/files/control-panel-audit/after-piece-11-deskbar/`. The tour images show the page without a running Deskbar (renga-raw's first-login phase); `screen-control_panel_deskbar.png` shows it with the Deskbar running.
 - Waiting on you: push of `docs/decisions-m28-m30` (M-30), see the 14:20 entry.
 - Next: Tracker page.
+## K status 2026-12-17 16:10 UTC: Control Panel piece 11, Files and desktop (Tracker) (PR #183)
+- Tracker: PR #183, stacked on #182. The "Files and desktop" page has all of Tracker's options:
+  - disks on the desktop, how full volumes are, and prefetching;
+  - how windows behave, and which files they show;
+  - "Keep both", "Open Terminal here", Quick Look and batch renaming.
+
+  Tracker applies them itself: the page sets its settings window's own controls through two private messages. If Tracker isn't running, the page offers "Start Tracker". The space bar colours stay in Tracker's window.
+- QEMU Tested (renga-raw), runs 20261217-103019 and 104414: 0 failed after one test fix (the test had not started Tracker in the first-login phase). 5 of the 6 new checks fail on the #182 tree (run 105158). The batch's four-way sweep is still to run (shared headers changed).
+- Screenshots: `relay/files/control-panel-audit/after-piece-11-tracker/`.
+- Waiting on you: push of `docs/decisions-m28-m30` (M-30).
+- Next: Time page.
