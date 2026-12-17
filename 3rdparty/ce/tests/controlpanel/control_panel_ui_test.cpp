@@ -44,6 +44,15 @@
 	                                 it was left at
 	  control_panel.frame_fitted     a saved frame too large for the screen
 	                                 is fitted to it
+	  control_panel.actions_*        a page that opens other programs has
+	                                 one button per listed setting,
+	                                 labelled with the setting; the four
+	                                 empty pages have theirs; Key repeat is
+	                                 on Keyboard (Control Panel audit
+	                                 piece 6)
+	  control_panel.buttons_*        each such button is in the window with
+	                                 its label and program, and pressing
+	                                 one starts that program
 
 	The old preferences are unchanged; their own tests still run.
 */
@@ -71,6 +80,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <vector>
 
 #include <streamer_mode.h>
 
@@ -83,6 +93,7 @@ static const uint32 kMsgSearch = 'cpSr';
 static const uint32 kMsgShowPage = 'cpPg';
 static const uint32 kMsgTestState = 'cpSt';
 static const uint32 kMsgTestKey = 'cpKy';
+static const uint32 kMsgTestButton = 'cpBt';
 static int sFailures = 0;
 
 extern void _set_system_font_(const char* which, font_family family,
@@ -545,6 +556,252 @@ keyboard_checks(BMessenger& app)
 }
 
 
+// #pragma mark - one button per setting (audit piece 6)
+
+
+struct Action {
+	BString	page;
+	BString	setting;
+	BString	label;
+	BString	program;
+};
+
+
+//! "ControlPanel --actions": page, setting, button label and program.
+static std::vector<Action>
+list_actions(int* _status)
+{
+	BString output = run("/boot/system/apps/ControlPanel --actions",
+		_status);
+	std::vector<Action> actions;
+	int32 start = 0;
+	while (start < output.Length()) {
+		int32 end = output.FindFirst('\n', start);
+		if (end < 0)
+			end = output.Length();
+		BString line;
+		output.CopyInto(line, start, end - start);
+		start = end + 1;
+		Action action;
+		BString* fields[] = { &action.page, &action.setting, &action.label,
+			&action.program };
+		int32 from = 0;
+		for (int32 field = 0; field < 4; field++) {
+			int32 tab = line.FindFirst('\t', from);
+			if (tab < 0)
+				tab = line.Length();
+			line.CopyInto(*fields[field], from, tab - from);
+			from = tab + 1;
+		}
+		if (!action.page.IsEmpty())
+			actions.push_back(action);
+	}
+	return actions;
+}
+
+
+static int32
+count_actions(const std::vector<Action>& actions, const char* page)
+{
+	int32 count = 0;
+	for (size_t i = 0; i < actions.size(); i++) {
+		if (actions[i].page == page)
+			count++;
+	}
+	return count;
+}
+
+
+/*!	Control Panel audit decision 5 (review 2 finding 2): the 21 pages that
+	only list settings get a button per setting, labelled with the setting,
+	where they had plain bullets and one "Open <program>…" button; Keymap,
+	Printers, Screen saver and Sounds had no bullets at all.
+*/
+static void
+actions_checks(const BString& pages)
+{
+	int status;
+	std::vector<Action> actions = list_actions(&status);
+
+	// the pages with controls of their own; every other page opens programs
+	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
+		"streaming", "devices", "boot" };
+	BString missing;
+	int32 listPages = 0;
+	int32 start = 0;
+	while (start < pages.Length()) {
+		int32 tab = pages.FindFirst('\t', start);
+		int32 next = pages.FindFirst('\n', start);
+		if (tab < 0 || next < 0)
+			break;
+		BString id;
+		pages.CopyInto(id, start, tab - start);
+		start = next + 1;
+		bool builtIn = false;
+		for (size_t i = 0; i < sizeof(kBuiltIn) / sizeof(kBuiltIn[0]); i++) {
+			if (id == kBuiltIn[i])
+				builtIn = true;
+		}
+		if (builtIn)
+			continue;
+		listPages++;
+		if (count_actions(actions, id.String()) == 0)
+			missing << id << " ";
+	}
+	report("actions_every_page", status == 0 && listPages == 21
+			&& missing.IsEmpty(),
+		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
+		"none on: %s", status, listPages, actions.size(),
+		missing.IsEmpty() ? "-" : missing.String());
+
+	// review 2, finding 2, fix 2: the pages that had no bullets
+	int32 keyboard = count_actions(actions, "keyboard");
+	int32 printers = count_actions(actions, "printers");
+	int32 screensaver = count_actions(actions, "screensaver");
+	int32 sounds = count_actions(actions, "sounds");
+	report("actions_empty_pages", keyboard >= 3 && printers >= 3
+			&& screensaver >= 4 && sounds >= 2,
+		"keyboard %" B_PRId32 ", printers %" B_PRId32 ", screen saver %"
+		B_PRId32 ", sounds %" B_PRId32, keyboard, printers, screensaver,
+		sounds);
+
+	// labelled with the setting, not "Open <program>…"; the program is there
+	BString badLabels;
+	BString badPrograms;
+	for (size_t i = 0; i < actions.size(); i++) {
+		const Action& action = actions[i];
+		BPath program(action.program.String());
+		BString named;
+		named << "Open " << program.Leaf();
+		if (action.label.IsEmpty() || action.label.StartsWith(named)
+			|| !action.label.EndsWith("…")) {
+			badLabels << action.page << ": \"" << action.label << "\"; ";
+		}
+		if (action.program.IsEmpty()
+			|| access(action.program.String(), X_OK) != 0) {
+			badPrograms << action.page << "/" << action.setting << ": \""
+				<< action.program << "\"; ";
+		}
+	}
+	report("actions_labels", !actions.empty() && badLabels.IsEmpty(), "%s",
+		badLabels.IsEmpty() ? "every label names its setting"
+			: badLabels.String());
+	report("actions_programs", !actions.empty() && badPrograms.IsEmpty(),
+		"%s", badPrograms.IsEmpty() ? "every program is installed"
+			: badPrograms.String());
+
+	// decision 3: Keyboard holds key repeat (kept by Input)
+	bool onKeyboard = false;
+	bool onMouse = false;
+	for (size_t i = 0; i < actions.size(); i++) {
+		if (actions[i].setting != "Key repeat")
+			continue;
+		if (actions[i].page == "keyboard"
+			&& actions[i].program == "/boot/system/preferences/Input") {
+			onKeyboard = true;
+		}
+		if (actions[i].page == "mouse")
+			onMouse = true;
+	}
+	report("actions_key_repeat", onKeyboard && !onMouse,
+		"on Keyboard (Input) %d, on Mouse %d", onKeyboard, onMouse);
+}
+
+
+//! The window's button \a view; with \a invoke, it is pressed as well.
+static BMessage
+test_button(BMessenger& app, const char* view, bool invoke = false)
+{
+	BMessage request(kMsgTestButton);
+	request.AddString("view", view);
+	request.AddBool("invoke", invoke);
+	BMessage reply;
+	if (app.SendMessage(&request, &reply, 5000000, 5000000) != B_OK)
+		reply.MakeEmpty();
+	return reply;
+}
+
+
+//! Waits up to 10 s for \a signature to run.
+static bool
+wait_running(const char* signature)
+{
+	for (int i = 0; i < 50; i++) {
+		if (be_roster->IsRunning(signature))
+			return true;
+		snooze(200000);
+	}
+	return false;
+}
+
+
+static void
+quit_program(const char* signature)
+{
+	BMessenger(signature).SendMessage(B_QUIT_REQUESTED);
+	for (int i = 0; i < 25 && be_roster->IsRunning(signature); i++)
+		snooze(200000);
+}
+
+
+/*!	Every button that --actions lists is on its page in the window, with
+	that label and program; pressing "Keyboard layout" and "Key repeat" on
+	the Keyboard page starts Keymap and Input.
+*/
+static void
+button_checks(BMessenger& messenger)
+{
+	int status;
+	std::vector<Action> actions = list_actions(&status);
+	BString wrong;
+	for (size_t i = 0; i < actions.size(); i++) {
+		const Action& action = actions[i];
+		BString shown = show_page(messenger, action.page.String());
+		BMessage button = test_button(messenger, action.setting.String());
+		bool found = button.GetBool("found", false);
+		if (shown != action.page || !found
+			|| !button.GetBool("enabled", false)
+			|| action.label != button.GetString("label", "")
+			|| action.program != button.GetString("target", "")) {
+			wrong << action.page << "/" << action.setting << ": page \""
+				<< shown << "\", found " << (found ? 1 : 0) << ", label \""
+				<< button.GetString("label", "") << "\", program \""
+				<< button.GetString("target", "") << "\"; ";
+		}
+	}
+	report("buttons_in_window", !actions.empty() && wrong.IsEmpty(),
+		"%zu buttons; %s", actions.size(),
+		wrong.IsEmpty() ? "each on its page" : wrong.String());
+
+	const struct {
+		const char*	check;
+		const char*	setting;
+		const char*	signature;
+	} kLaunches[] = {
+		{ "buttons_open_keymap", "Keyboard layout",
+			"application/x-vnd.Haiku-Keymap" },
+		{ "buttons_open_input", "Key repeat",
+			"application/x-vnd.Haiku-Input" },
+	};
+	show_page(messenger, "keyboard");
+	printf("CE-HOST screenshot control_panel_keyboard\n");
+	fflush(stdout);
+	snooze(1500000);
+	for (size_t i = 0; i < sizeof(kLaunches) / sizeof(kLaunches[0]); i++) {
+		bool before = be_roster->IsRunning(kLaunches[i].signature);
+		BMessage button = test_button(messenger, kLaunches[i].setting, true);
+		bool running = wait_running(kLaunches[i].signature);
+		report(kLaunches[i].check, button.GetBool("found", false) && running
+				&& !before,
+			"\"%s\" found %d, %s running %d (before %d)",
+			button.GetString("label", ""), button.GetBool("found", false),
+			kLaunches[i].signature, running, before);
+		if (!before)
+			quit_program(kLaunches[i].signature);
+	}
+}
+
+
 int
 main()
 {
@@ -783,6 +1040,10 @@ main()
 			aliasesOk = false;
 	}
 	report("page_aliases", aliasesOk, "%s", aliases.String());
+
+	// piece 6: one button per listed setting
+	actions_checks(pages);
+	button_checks(messenger);
 
 	messenger.SendMessage(B_QUIT_REQUESTED);
 	snooze(500000);
