@@ -470,6 +470,25 @@ TBarApp::InitSettings()
 }
 
 
+/*!	Renga: the new value of a switch. A check box sends it ("be:value"),
+	and so does BDeskbar (\a boolName, e.g. "always on top" from
+	BDeskbar::SetAlwaysOnTop()); without either it is toggled, as before.
+	Before, every one of these was toggled, so SetAlwaysOnTop(true) turned
+	"always on top" off when it was on.
+*/
+static bool
+setting_value(BMessage* message, const char* boolName, bool current)
+{
+	int32 value;
+	if (message->FindInt32("be:value", &value) == B_OK)
+		return value != B_CONTROL_OFF;
+	bool flag;
+	if (boolName != NULL && message->FindBool(boolName, &flag) == B_OK)
+		return flag;
+	return !current;
+}
+
+
 void
 TBarApp::MessageReceived(BMessage* message)
 {
@@ -516,6 +535,30 @@ TBarApp::MessageReceived(BMessage* message)
 		case kConfigShow:
 			ShowPreferencesWindow();
 			break;
+
+		case kMsgGetDeskbarSettings:
+		{
+			// Control Panel audit piece 11: the Deskbar page reads these
+			BMessage reply(B_REPLY);
+			reply.AddBool("alwaysOnTop", fSettings.alwaysOnTop);
+			reply.AddBool("autoRaise", fSettings.autoRaise);
+			reply.AddBool("autoHide", fSettings.autoHide);
+			reply.AddBool("trackerAlwaysFirst", fSettings.trackerAlwaysFirst);
+			reply.AddBool("sortRunningApps", fSettings.sortRunningApps);
+			reply.AddBool("superExpando", fSettings.superExpando);
+			reply.AddBool("expandNewTeams", fSettings.expandNewTeams);
+			reply.AddBool("hideLabels", fSettings.hideLabels);
+			reply.AddBool("showSearch", fSettings.showSearch);
+			reply.AddBool("searchCalculator", fSettings.searchCalculator);
+			reply.AddBool("searchFiles", fSettings.searchFiles);
+			reply.AddBool("showRestartInto", fSettings.showRestartInto);
+			reply.AddBool("appRecentDocuments", fSettings.appRecentDocuments);
+			reply.AddBool("switcherLinuxPrograms",
+				fSettings.switcherLinuxPrograms);
+			reply.AddBool("rengaStartButton", fSettings.rengaStartButton);
+			message->SendReply(&reply);
+			break;
+		}
 
 		case kOpenControlPanel:
 			// Control Panel audit piece 7: the menu's "Settings…"
@@ -659,7 +702,8 @@ TBarApp::MessageReceived(BMessage* message)
 
 		case kMsgAlwaysOnTop: // from BDeskbar
 		case kAlwaysTop:
-			fSettings.alwaysOnTop = !fSettings.alwaysOnTop;
+			fSettings.alwaysOnTop = setting_value(message, "always on top",
+				fSettings.alwaysOnTop);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -672,7 +716,7 @@ TBarApp::MessageReceived(BMessage* message)
 		case kMsgAutoRaise: // from BDeskbar
 		case kAutoRaise:
 			fSettings.autoRaise = fSettings.alwaysOnTop ? false
-				: !fSettings.autoRaise;
+				: setting_value(message, "auto raise", fSettings.autoRaise);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -680,7 +724,8 @@ TBarApp::MessageReceived(BMessage* message)
 
 		case kMsgAutoHide: // from BDeskbar
 		case kAutoHide:
-			fSettings.autoHide = !fSettings.autoHide;
+			fSettings.autoHide = setting_value(message, "auto hide",
+				fSettings.autoHide);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -691,7 +736,8 @@ TBarApp::MessageReceived(BMessage* message)
 			break;
 
 		case kTrackerFirst:
-			fSettings.trackerAlwaysFirst = !fSettings.trackerAlwaysFirst;
+			fSettings.trackerAlwaysFirst = setting_value(message, NULL,
+				fSettings.trackerAlwaysFirst);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -706,7 +752,8 @@ TBarApp::MessageReceived(BMessage* message)
 			break;
 
 		case kSortRunningApps:
-			fSettings.sortRunningApps = !fSettings.sortRunningApps;
+			fSettings.sortRunningApps = setting_value(message, NULL,
+				fSettings.sortRunningApps);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -729,7 +776,8 @@ TBarApp::MessageReceived(BMessage* message)
 		}
 
 		case kSuperExpando:
-			fSettings.superExpando = !fSettings.superExpando;
+			fSettings.superExpando = setting_value(message, NULL,
+				fSettings.superExpando);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -744,7 +792,8 @@ TBarApp::MessageReceived(BMessage* message)
 			break;
 
 		case kExpandNewTeams:
-			fSettings.expandNewTeams = !fSettings.expandNewTeams;
+			fSettings.expandNewTeams = setting_value(message, NULL,
+				fSettings.expandNewTeams);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -759,7 +808,8 @@ TBarApp::MessageReceived(BMessage* message)
 			break;
 
 		case kHideLabels:
-			fSettings.hideLabels = !fSettings.hideLabels;
+			fSettings.hideLabels = setting_value(message, NULL,
+				fSettings.hideLabels);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);

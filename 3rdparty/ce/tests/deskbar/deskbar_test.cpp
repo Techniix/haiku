@@ -14,6 +14,8 @@
 	choice without restarting.
 
 	  deskbar.menu_search_item     "Search..." heads the Deskbar menu
+	  deskbar.set_always_on_top    BDeskbar::SetAlwaysOnTop(true) twice
+	                               leaves it on (it toggled before)
 	  deskbar.legacy_items_to_deskbar  "Legacy settings" items go to the
 	                               Deskbar (relay A-21)
 	  deskbar.legacy_item_opens_app    such an item opens the app's own
@@ -61,6 +63,7 @@
 
 
 #include <Application.h>
+#include <Deskbar.h>
 #include <Directory.h>
 #include <Entry.h>
 #include <File.h>
@@ -319,6 +322,24 @@ main(int argc, char** argv)
 		"\"Settings\xE2\x80\xA6\" at %" B_PRId32 ", \"Legacy settings\" at %"
 		B_PRId32 ", \"Preferences\" %s", settingsIndex, legacyIndex,
 		preferences ? "still there" : "gone");
+
+	// BDeskbar::SetAlwaysOnTop(true) when it is on already: the Deskbar
+	// toggled it off before (Control Panel audit piece 11 needs set values)
+	{
+		BDeskbar deskbar;
+		bool before = deskbar.IsAlwaysOnTop();
+		deskbar.SetAlwaysOnTop(true);
+		deskbar.SetAlwaysOnTop(true);
+		snooze(300000);
+		bool on = deskbar.IsAlwaysOnTop();
+		deskbar.SetAlwaysOnTop(false);
+		deskbar.SetAlwaysOnTop(false);
+		snooze(300000);
+		bool off = !deskbar.IsAlwaysOnTop();
+		deskbar.SetAlwaysOnTop(before);
+		report("set_always_on_top", on && off,
+			"true twice: on %d; false twice: off %d", on, off);
+	}
 
 	// relay A-21: the "Legacy settings" items open the apps' own windows
 	// ("--legacy"); a plain start would open their Control Panel page.

@@ -36,5 +36,9 @@ static const uint32 kMsgIsExpanded = 'gexp';
 static const uint32 kMsgSetLocation = 'sloc';
 static const uint32 kMsgExpand = 'sexp';
 
+// Renga (Control Panel audit piece 11): the Deskbar's settings, as bools
+// named after its desk_settings fields (BarSettings.h)
+static const uint32 kMsgGetDeskbarSettings = 'gset';
+
 
 #endif	/* _DESKBAR_PRIVATE_H */
