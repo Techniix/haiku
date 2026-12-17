@@ -168,6 +168,53 @@ find_bfs_shell() {
 
 cmd=${1:-}
 [ $# -gt 0 ] && shift
+# boot_vm: QEMU in the background (KVM, the boot and data disks, SSH
+# forwarded to $SSH_PORT)
+boot_vm() {
+	rm -f "$dir/monitor.sock"
+	qemu-system-x86_64 -enable-kvm -cpu host -smp "$CPUS" -m "$MEMORY" \
+		-display none -vga std \
+		-drive "file=$dir/system.image,if=none,id=boot,format=raw,cache=writeback" \
+		-device virtio-blk-pci,drive=boot,bootindex=0 \
+		-drive "file=$dir/data.qcow2,if=none,id=data,format=qcow2,cache=writeback,discard=unmap" \
+		-device virtio-blk-pci,drive=data \
+		-netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+		-device virtio-net-pci,netdev=net0 \
+		-audiodev "wav,id=snd0,path=$dir/audio.wav" \
+		-device virtio-sound-pci,audiodev=snd0 \
+		-device qemu-xhci -device usb-tablet \
+		-serial "file:$dir/serial.log" \
+		-monitor "unix:$dir/monitor.sock,server=on,wait=off" \
+		-pidfile "$dir/qemu.pid" -daemonize
+	renga_note "booting (pid $(cat "$dir/qemu.pid")); waiting for SSH on port $SSH_PORT"
+}
+
+# wait_ssh: up to 5 minutes for SSH; 1 when it does not answer
+wait_ssh() {
+	i=0
+	until guest_n true 2>/dev/null; do
+		i=$((i + 1))
+		[ $i -lt 60 ] || return 1
+		running || renga_die "QEMU exited; see $dir/serial.log"
+		sleep 5
+	done
+	renga_note "up after about $((i * 5)) s"
+}
+
+# power_off: shut the guest down (SSH, else the monitor's power button),
+# and quit QEMU when it has not exited after 60 s
+power_off() {
+	guest_n 'shutdown' 2>/dev/null || monitor system_powerdown >/dev/null ||
+		renga_note "neither SSH nor the monitor answered; waiting for QEMU to exit"
+	i=0
+	while running && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+	if running; then
+		monitor quit >/dev/null ||
+			renga_die "QEMU (pid $(cat "$dir/qemu.pid")) is still running and its monitor does not answer"
+		sleep 1
+	fi
+}
+
 case $cmd in
 start|setup|ssh|put|get|stop) host_keys ;;
 esac
@@ -210,8 +257,10 @@ prepare)
 	EOF
 	"$bfs_shell_path" "$dir/system.image" > "$work/log" 2>&1 <<-EOF || true
 	rm /myfs/system/settings/launch/ce-harness
+	mkdir -p /myfs/system/settings/launch
 	cp -f :$work/job /myfs/system/settings/launch/renga-buildvm
-	mkdir /myfs/home/config/settings/ssh
+	mkdir -p /myfs/home/config/settings/ssh
+	mkdir -p /myfs/system/settings/ssh
 	cp -f :$work/authorized_keys /myfs/home/config/settings/ssh/authorized_keys
 	chmod 600 /myfs/home/config/settings/ssh/authorized_keys
 	cp -f :$work/ssh_host_ed25519_key /myfs/system/settings/ssh/ssh_host_ed25519_key
@@ -269,30 +318,20 @@ prepare)
 start)
 	running && renga_die "already running (pid $(cat "$dir/qemu.pid"))"
 	[ -f "$dir/system.image" ] || renga_die "no $dir/system.image; run prepare"
-	rm -f "$dir/monitor.sock"
-	qemu-system-x86_64 -enable-kvm -cpu host -smp "$CPUS" -m "$MEMORY" \
-		-display none -vga std \
-		-drive "file=$dir/system.image,if=none,id=boot,format=raw,cache=writeback" \
-		-device virtio-blk-pci,drive=boot,bootindex=0 \
-		-drive "file=$dir/data.qcow2,if=none,id=data,format=qcow2,cache=writeback,discard=unmap" \
-		-device virtio-blk-pci,drive=data \
-		-netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
-		-device virtio-net-pci,netdev=net0 \
-		-audiodev "wav,id=snd0,path=$dir/audio.wav" \
-		-device virtio-sound-pci,audiodev=snd0 \
-		-device qemu-xhci -device usb-tablet \
-		-serial "file:$dir/serial.log" \
-		-monitor "unix:$dir/monitor.sock,server=on,wait=off" \
-		-pidfile "$dir/qemu.pid" -daemonize
-	renga_note "booting (pid $(cat "$dir/qemu.pid")); waiting for SSH on port $SSH_PORT"
-	i=0
-	until guest_n true 2>/dev/null; do
-		i=$((i + 1))
-		[ $i -lt 60 ] || renga_die "no SSH after 5 minutes; see $dir/serial.log"
-		running || renga_die "QEMU exited; see $dir/serial.log"
-		sleep 5
-	done
-	renga_note "up after about $((i * 5)) s"
+	boot_vm
+	if ! wait_ssh; then
+		# the first boot of an image built without the harness: net_server
+		# starts sshd before the openssh package's first-boot script has
+		# made the "sshd" user, sshd exits and is not started again; on the
+		# next boot the user is there (found preparing Quasar's build VM,
+		# M-28). Boot once more, then give up.
+		grep -q "first boot processing.*openssh" "$dir/serial.log" 2>/dev/null ||
+			renga_die "no SSH after 5 minutes; see $dir/serial.log"
+		renga_note "no SSH on the first boot (sshd started before its user existed); booting again"
+		power_off
+		boot_vm
+		wait_ssh || renga_die "no SSH after 5 minutes, twice; see $dir/serial.log"
+	fi
 	;;
 
 setup)
@@ -403,15 +442,7 @@ monitor) monitor "$@" ;;
 
 stop)
 	running || { renga_note "not running"; exit 0; }
-	guest_n 'shutdown' 2>/dev/null || monitor system_powerdown >/dev/null ||
-		renga_note "neither SSH nor the monitor answered; waiting for QEMU to exit"
-	i=0
-	while running && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
-	if running; then
-		monitor quit >/dev/null ||
-			renga_die "QEMU (pid $(cat "$dir/qemu.pid")) is still running and its monitor does not answer"
-		sleep 1
-	fi
+	power_off
 	renga_note "stopped"
 	;;
 

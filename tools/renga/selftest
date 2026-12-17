@@ -43,6 +43,12 @@
 # 7. port-visible: renga-guard warns when a commit changes a port-visible
 #    interface (tools/renga/port-visible-paths) without PORTING.md and a
 #    partner note, and stops warning once both change (M-10).
+# 9. buildvm-prepare: renga-buildvm prepare puts its boot job, the SSH keys
+#    and host keys into a stand-in image both with and without the
+#    harness's launch job. Before, an image built without the harness (no
+#    /system/settings/launch) failed: "bfs_shell did not put these into the
+#    image: renga-buildvm" (found preparing Quasar's build VM, M-28).
+#    Skipped when no bfs_shell is built.
 #
 # Creates a temporary detached worktree of HEAD (or of RENGA_SELFTEST_REV,
 # to show a check failing on older scripts) and removes it again.
@@ -278,5 +284,38 @@ out=$(cd "$dir/wt" && tools/renga/renga-guard --committed-only "$base" 2>&1) || 
 case $out in *"port-visible interfaces: 1 changed, PORTING.md and a partner note too"*) ;;
 *) pv_fail="${pv_fail:+$pv_fail; }still a warning with PORTING.md and a partner note" ;; esac
 check port-visible "$([ -z "$pv_fail" ] && echo 0 || echo 1)" "$pv_fail"
+
+
+# 9. buildvm-prepare: two small BFS images made with bfs_shell, one like a
+# harness image (with system/settings/launch/ce-harness), one without the
+# launch directory, each prepared into its own VM directory
+bvp_fail=
+bvp_shell=
+for f in "$RENGA_OUTPUT"/objects/*/*/release/tools/bfs_shell/bfs_shell \
+	"$(git worktree list --porcelain | sed -n '1s/^worktree //p')"/generated.x86_64/objects/*/*/release/tools/bfs_shell/bfs_shell; do
+	[ -x "$f" ] && { bvp_shell=$f; break; }
+done
+if [ -z "$bvp_shell" ]; then
+	echo "SKIP buildvm-prepare: no bfs_shell built (jam -q '<build>bfs_shell')"
+else
+	for kind in harness plain; do
+		image=$dir/bvp-$kind.image
+		truncate -s 32M "$image"
+		"$bvp_shell" --initialize "$image" Selftest >/dev/null 2>&1
+		{
+			echo "mkdir -p /myfs/system/settings/ssh"
+			echo "mkdir -p /myfs/home/config/settings"
+			if [ $kind = harness ]; then
+				echo "mkdir -p /myfs/system/settings/launch"
+				echo "cp -f :$dir/wt/tools/renga/selftest /myfs/system/settings/launch/ce-harness"
+			fi
+			echo "quit"
+		} | "$bvp_shell" "$image" >/dev/null 2>&1
+		out=$(cd "$dir/wt" && RENGA_BUILDVM_DIR=$dir/bvp-$kind DATA_SIZE=64M \
+			tools/renga/renga-buildvm prepare "$image" 2>&1) || \
+			bvp_fail="${bvp_fail:+$bvp_fail; }$kind: $(echo "$out" | tail -n 1)"
+	done
+fi
+[ -z "$bvp_shell" ] || check buildvm-prepare "$([ -z "$bvp_fail" ] && echo 0 || echo 1)" "$bvp_fail"
 
 [ $failures = 0 ]
