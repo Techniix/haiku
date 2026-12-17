@@ -40,6 +40,7 @@ All rights reserved.
 #include <unistd.h>
 
 #include <locale.h>
+#include <string.h>
 #include <strings.h>
 
 #include <AppFileInfo.h>
@@ -50,6 +51,7 @@ All rights reserved.
 #include <Debug.h>
 #include <Directory.h>
 #include <Dragger.h>
+#include <Entry.h>
 #include <File.h>
 #include <FindDirectory.h>
 #include <IconUtils.h>
@@ -61,6 +63,7 @@ All rights reserved.
 #include <NodeInfo.h>
 #include <Path.h>
 #include <Roster.h>
+#include <String.h>
 #include <WindowInfo.h>
 
 #include <map>
@@ -1035,6 +1038,25 @@ TBarApp::RefsReceived(BMessage* refs)
 {
 	entry_ref ref;
 	for (int32 i = 0; refs->FindRef("refs", i, &ref) == B_OK; i++) {
+		// relay A-21: an item of "Legacy settings" (the menu's Preferences
+		// folder) opens the preference app's own window
+		BPath path(&ref);
+		BPath parent;
+		if (path.InitCheck() == B_OK && path.GetParent(&parent) == B_OK
+			&& BString(parent.Path()).EndsWith("/deskbar/menu/Preferences")) {
+			BEntry app(&ref, true);
+			entry_ref appRef;
+			const char* argv[] = { "--legacy", NULL };
+			if (app.GetRef(&appRef) == B_OK && !app.IsDirectory()) {
+				status_t status = be_roster->Launch(&appRef, 1, argv);
+				if (status != B_OK && status != B_ALREADY_RUNNING) {
+					fprintf(stderr, "Deskbar: %s --legacy: %s\n",
+						appRef.name, strerror(status));
+				}
+				continue;
+			}
+		}
+
 		BMessage refsReceived(B_REFS_RECEIVED);
 		refsReceived.AddRef("refs", &ref);
 
