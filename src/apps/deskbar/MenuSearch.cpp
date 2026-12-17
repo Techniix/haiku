@@ -529,7 +529,7 @@ MenuSearch::SearchQuick(const char* text, SearchResultList& results)
 		result->kind = kResultSetting;
 		result->title = settings[i].second.c_str();
 		result->detail.SetToFormat("%s: %s", B_TRANSLATE("Control Panel"),
-			settings[i].first->title);
+			ControlPanelIndex::tr(settings[i].first->title));
 		result->page = settings[i].first->id;
 		result->rank = 0;
 		results.AddItem(result);

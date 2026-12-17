@@ -11,6 +11,8 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include <algorithm>
 
@@ -32,6 +34,8 @@
 #include <Screen.h>
 #include <ScreenOutputs.h>
 
+#include "AlertWindow.h"
+#include "Constants.h"
 #include "WaylandSwitch.h"
 
 
@@ -144,7 +148,10 @@ private:
 DisplaysView::DisplaysView()
 	:
 	BView("Displays", 0),
-	fCurrent(0)
+	fCurrent(0),
+	fRevertToMode(false),
+	fRevertScreen(B_MAIN_SCREEN_ID),
+	fRevertToSettings(false)
 {
 	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 
@@ -194,8 +201,9 @@ DisplaysView::DisplaysView()
 		fPositionMenu->AddItem(new BMenuItem(positions[i], message));
 	}
 	fPositionMenu->ItemAt(0)->SetMarked(true);
-	fPositionField = new BMenuField("position", B_TRANSLATE("Position:"),
-		fPositionMenu);
+	// batch 21: out of the grid, with its label apart: its items are the
+	// longest, and they made the menu column too wide at 24 pt on 1024x600
+	fPositionField = new BMenuField("position", NULL, fPositionMenu);
 	fVrrBox = new BCheckBox("vrr", B_TRANSLATE("Variable refresh rate"),
 		NULL);
 	fHdrBox = new BCheckBox("hdr", B_TRANSLATE("HDR"), NULL);
@@ -207,10 +215,10 @@ DisplaysView::DisplaysView()
 	fColorField = new BMenuField("color", B_TRANSLATE("Colour profile:"),
 		colorMenu);
 
-	fWaylandBox = new BCheckBox("wayland",
+	fWaylandBox = new BPrivate::WrappingCheckBox("wayland",
 		B_TRANSLATE("Show Wayland programs"), new BMessage(kMsgWayland));
 	// batch 18 (R12)
-	fXWaylandBox = new BCheckBox("xwayland",
+	fXWaylandBox = new BPrivate::WrappingCheckBox("xwayland",
 		B_TRANSLATE("Run X11 programs (from the next login)"),
 		new BMessage(kMsgXWayland));
 	fWorkspaces = new BSpinner("workspaces", B_TRANSLATE("Workspaces:"),
@@ -235,20 +243,24 @@ DisplaysView::DisplaysView()
 	BLayoutBuilder::Group<>(this, B_VERTICAL)
 		.SetInsets(B_USE_WINDOW_SPACING)
 		.Add(fArrangement, 2)
+		// batch 21 (Control Panel audit): the notes under their menu, not
+		// in a third column beside it (the page scrolled sideways from
+		// 18 pt on a 1024x600 screen)
 		.AddGrid(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING)
 			.AddMenuField(fDisplayField, 0, 0)
 			.AddMenuField(fResolutionField, 0, 1)
 			.AddMenuField(fRefreshField, 0, 2)
 			.AddMenuField(fScaleField, 0, 3)
 			.Add(new BPrivate::WrappingNote("scale_note", B_TRANSLATE(
-				"Follows the system font size (Appearance)")), 2, 3)
-			.AddMenuField(fRotationField, 0, 4)
-			.Add(new BPrivate::WrappingNote("rotation_note", driver), 2, 4)
-			.AddMenuField(fColorField, 0, 5)
+				"Follows the system font size (Appearance)")), 1, 4)
+			.AddMenuField(fRotationField, 0, 5)
+			.Add(new BPrivate::WrappingNote("rotation_note", driver), 1, 6)
+			.AddMenuField(fColorField, 0, 7)
 			.Add(new BPrivate::WrappingNote("color_note", B_TRANSLATE(
-				"Colour management is not available yet")), 2, 5)
-			.AddMenuField(fPositionField, 0, 6)
+				"Colour management is not available yet")), 1, 8)
 		.End()
+		.Add(BPrivate::labeled_flow("positionRow", B_TRANSLATE("Position:"),
+			fPositionField))
 		.Add(_Feature("enabled", fEnabledBox, oneDisplay))
 		.Add(_Feature("primary", fPrimaryBox, oneDisplay))
 		.Add(_Feature("mirror", fMirrorBox, oneDisplay))
@@ -289,11 +301,8 @@ DisplaysView::_Feature(const char* name, BView* control, const char* note)
 	// batch 12: notes wrap (large-font audit)
 	BView* noteView = new BPrivate::WrappingNote(noteName.String(), note,
 		B_DARKEN_2_TINT);
-	return BLayoutBuilder::Group<>(B_HORIZONTAL)
-		.Add(control)
-		.Add(noteView)
-		.AddGlue()
-		.View();
+	// batch 21: the note goes under the control when the page is narrow
+	return (new BPrivate::FlowRow(name))->Add(control)->Add(noteView);
 }
 
 
@@ -583,25 +592,124 @@ DisplaysView::_Apply()
 	BMenuItem* refresh = fRefreshMenu->FindMarked();
 	if (refresh == NULL)
 		return;
-	int32 index = refresh->Message()->GetInt32("mode", -1);
+	ApplyMode(refresh->Message()->GetInt32("mode", -1));
+}
+
+
+/*!	Sets mode \a index (of the selected display's list) and asks whether to
+	keep it: a mode the monitor cannot show leaves a black screen, and the
+	countdown brings the old mode back without anyone seeing the page
+	(Control Panel audit, docs/design/control-panel-audit.md, decision 7;
+	before, the page set the mode and kept it).
+*/
+status_t
+DisplaysView::ApplyMode(int32 index)
+{
 	if (index < 0 || index >= (int32)fModes.size())
-		return;
+		return B_BAD_INDEX;
+	if (fRevertAlert.IsValid())
+		return B_BUSY;
+	fRevertToMode = false;
+	fRevertToSettings = false;
+
 	if (fDisplays.size() > 1) {
 		// several outputs: the arrangement and the primary output's mode
-		// go through the displays settings
+		// go through the displays settings; the arrangement from before is
+		// what a revert writes (removing a settings file that was not
+		// there before is not enough: app_server keeps what it has)
+		fRevertDisplays = fDisplays;
 		if (fDisplays[fCurrent].primary) {
 			fDisplays[fCurrent].width = fModes[index].virtual_width;
 			fDisplays[fCurrent].height = fModes[index].virtual_height;
 		}
-		if (_WriteSettings() == B_OK)
+		status_t status = _WriteSettings();
+		if (status == B_OK) {
 			BPrivate::reload_display_settings();
+			fRevertToSettings = true;
+		}
 		_ScanDisplays();
 		_SelectDisplay(fCurrent);
-		return;
+		if (status == B_OK)
+			_AskToKeep();
+		return status;
 	}
+
 	BScreen screen(fDisplays[fCurrent].id);
-	screen.SetMode(&fModes[index], false);
+	display_mode current;
+	status_t status = screen.GetMode(&current);
+	if (status == B_OK && memcmp(&current, &fModes[index],
+			sizeof(display_mode)) == 0)
+		return B_OK;
+	status = screen.SetMode(&fModes[index], false);
+	if (status == B_OK) {
+		fRevertToMode = true;
+		fRevertScreen = fDisplays[fCurrent].id;
+		fRevertMode = current;
+		fAppliedMode = fModes[index];
+		_AskToKeep();
+	}
 	_ScanDisplays();
+	return status;
+}
+
+
+bool
+DisplaysView::ModeAt(int32 index, display_mode* mode) const
+{
+	if (index < 0 || index >= (int32)fModes.size())
+		return false;
+	*mode = fModes[index];
+	return true;
+}
+
+
+bool
+DisplaysView::RevertPending() const
+{
+	return fRevertAlert.IsValid();
+}
+
+
+void
+DisplaysView::_AskToKeep()
+{
+	AlertWindow* alert = new AlertWindow(BMessenger(this));
+	fRevertAlert = BMessenger(alert);
+	alert->Go(NULL);
+}
+
+
+/*!	"Keep": the mode becomes the screen's default (kept over a restart),
+	as Screen does; settings with several outputs are already written.
+*/
+void
+DisplaysView::_Keep()
+{
+	if (fRevertToMode) {
+		BScreen screen(fRevertScreen);
+		screen.SetMode(&fAppliedMode, true);
+	}
+	fRevertToMode = false;
+	fRevertToSettings = false;
+}
+
+
+//! "Undo" or the end of the countdown: the mode or settings from before.
+void
+DisplaysView::_Revert()
+{
+	if (fRevertToMode) {
+		BScreen screen(fRevertScreen);
+		screen.SetMode(&fRevertMode, false);
+	} else if (fRevertToSettings) {
+		fDisplays = fRevertDisplays;
+		if (_WriteSettings() == B_OK)
+			BPrivate::reload_display_settings();
+	}
+	fRevertToMode = false;
+	fRevertToSettings = false;
+	_ScanDisplays();
+	_SelectDisplay(fCurrent);
 }
 
 
@@ -757,6 +865,12 @@ DisplaysView::MessageReceived(BMessage* message)
 			break;
 		case kMsgApply:
 			_Apply();
+			break;
+		case BUTTON_UNDO_MSG:
+			_Revert();
+			break;
+		case MAKE_INITIAL_MSG:
+			_Keep();
 			break;
 		case kMsgPrimary:
 			if (fPrimaryBox->Value() == B_CONTROL_ON)

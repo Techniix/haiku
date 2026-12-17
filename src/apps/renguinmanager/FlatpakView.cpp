@@ -22,6 +22,8 @@
 #include <TextControl.h>
 #include <TextView.h>
 
+#include <ScreenFit.h>
+
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "FlatpakView"
@@ -73,7 +75,7 @@ FlatpakView::FlatpakView()
 	fBusy(false),
 	fListPending(false)
 {
-	fState = new BStringView("flatpakSandbox", "");
+	fState = new BPrivate::WrappingNote("flatpakSandbox", "");
 	fSearchText = new BTextControl("flatpakSearch", NULL, "",
 		new BMessage(kMsgSearch));
 	fSearchButton = new BButton("flatpakSearchButton", B_TRANSLATE("Search"),

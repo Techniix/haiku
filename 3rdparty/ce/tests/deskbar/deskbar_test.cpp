@@ -28,7 +28,7 @@
 	  deskbar.no_false_expression  "terminal" and "5" give no calculation;
 	                               "terminal" finds the Terminal
 	  deskbar.settings             "wallpaper" finds the Control Panel's
-	                               Backgrounds page
+	                               Desktop background page
 	  deskbar.files                a file is found by part of its name
 	  deskbar.recent               a recent document is found by name
 	  deskbar.jump_list            StyledEdit's window menu gets a "Recent
@@ -380,11 +380,13 @@ main(int argc, char** argv)
 	int32 kind;
 	for (int32 i = 0; wallpaper.FindInt32("kind", i, &kind) == B_OK; i++) {
 		if (kind == kResultSetting && strstr(wallpaper.GetString("detail",
-				i, ""), "Backgrounds") != NULL) {
+				i, ""), "Desktop background") != NULL) {
 			backgrounds = true;
 		}
 	}
-	report("settings", backgrounds, "\"wallpaper\": Backgrounds page %s",
+	// the page's title since the Control Panel audit's piece 5
+	report("settings", backgrounds,
+		"\"wallpaper\": Desktop background page %s",
 		backgrounds ? "found" : "not found");
 
 	// Files and recent documents.

@@ -41,10 +41,12 @@
 #include <ColumnListView.h>
 #include <ColumnTypes.h>
 #include <ControlLook.h>
+#include <File.h>
 #include <FindDirectory.h>
 #include <GroupView.h>
 #include <LayoutBuilder.h>
 #include <ListView.h>
+#include <MessageFilter.h>
 #include <MessageRunner.h>
 #include <OutlineListView.h>
 #include <Path.h>
@@ -100,6 +102,9 @@ static const char* kSignature = "application/x-vnd.Renga-ControlPanel";
 static const uint32 kMsgSearchChanged = 'srch';
 static const uint32 kMsgPageSelected = 'psel';
 static const uint32 kMsgResultInvoked = 'rinv';
+static const uint32 kMsgResultSelected = 'rsel';
+static const uint32 kMsgFocusSearch = 'fsrc';
+static const uint32 kMsgScrollSidebar = 'scsb';
 static const uint32 kMsgOpenPreference = 'opnp';
 static const uint32 kMsgStreamerOption = 'stro';
 static const uint32 kMsgRecoveryOption = 'rcvo';
@@ -110,6 +115,11 @@ static const uint32 kMsgKeepRengaRestorePointsWrite = 'rpkw';
 // from other programs (tests)
 static const uint32 kMsgSearch = 'cpSr';
 static const uint32 kMsgShowPage = 'cpPg';
+static const uint32 kMsgTestState = 'cpSt';
+	// reply: "focus", "page", "sidebar", "sidebar_visible", "results",
+	// "result_selected"
+static const uint32 kMsgTestKey = 'cpKy';
+	// "byte": a key for the focused view, as typed
 
 
 // #pragma mark - pages and settings
@@ -177,17 +187,35 @@ run_argv(const char* const* argv, std::string* output = NULL)
 // #pragma mark - built-in pages
 
 
+/*!	An embedded preference view without the window insets of its own
+	sides: the page around it has them already (batch 21, Control Panel
+	audit: doubled insets made Displays wider than a 1024x600 screen
+	allows at 24 pt).
+*/
+static BView*
+without_side_insets(BView* view)
+{
+	if (BGroupLayout* layout = dynamic_cast<BGroupLayout*>(
+			view->GetLayout())) {
+		float left, top, right, bottom;
+		layout->GetInsets(&left, &top, &right, &bottom);
+		layout->SetInsets(0, top, 0, bottom);
+	}
+	return view;
+}
+
+
 //!	The heading every page starts with.
 static BView*
 page_heading(const PageInfo* page)
 {
-	BStringView* title = new BStringView("pageTitle", page->title);
+	BStringView* title = new BStringView("pageTitle", tr(page->title));
 	BFont font(be_bold_font);
 	font.SetSize(font.Size() * 1.4f);
 	title->SetFont(&font);
 	// batch 12: the description wraps (large-font audit)
 	BView* description = new BPrivate::WrappingNote("pageDescription",
-		page->description);
+		tr(page->description));
 	BGroupView* group = new BGroupView(B_VERTICAL, 2);
 	BLayoutBuilder::Group<>(group)
 		.Add(title)
@@ -205,18 +233,18 @@ public:
 		:
 		BGroupView("streaming", B_VERTICAL)
 	{
-		fStreamer = new BCheckBox("streamerMode", B_TRANSLATE(
+		fStreamer = new BPrivate::WrappingCheckBox("streamerMode", B_TRANSLATE(
 			"Streamer mode"), new BMessage(kMsgStreamerOption));
-		fContent = new BCheckBox("streamerContent", B_TRANSLATE(
+		fContent = new BPrivate::WrappingCheckBox("streamerContent", B_TRANSLATE(
 			"Notifications show only the application's name"),
 			new BMessage(kMsgStreamerOption));
-		fPause = new BCheckBox("streamerPause", B_TRANSLATE(
+		fPause = new BPrivate::WrappingCheckBox("streamerPause", B_TRANSLATE(
 			"Hold notifications until streamer mode ends"),
 			new BMessage(kMsgStreamerOption));
-		fWindows = new BCheckBox("streamerWindows", B_TRANSLATE(
+		fWindows = new BPrivate::WrappingCheckBox("streamerWindows", B_TRANSLATE(
 			"Keep windows hidden from captures while streaming"),
 			new BMessage(kMsgStreamerOption));
-		fPrivacy = new BCheckBox("hideFromCapture", B_TRANSLATE(
+		fPrivacy = new BPrivate::WrappingCheckBox("hideFromCapture", B_TRANSLATE(
 			"Hide marked windows from captures, recordings and screenshots"),
 			new BMessage(kMsgStreamerOption));
 		BMessage* open = new BMessage(kMsgOpenPreference);
@@ -301,11 +329,12 @@ private:
 	(<FrontCopyInfo.h>): on is "changed" (the default), off is "stream".
 	Saved in ~/config/settings/Renga/framebuffer and sent to app_server.
 */
-class FrontCopySwitch : public BCheckBox {
+class FrontCopySwitch : public BPrivate::WrappingCheckBox {
 public:
 	FrontCopySwitch()
 		:
-		BCheckBox("frontCopy", B_TRANSLATE("Write only changed pixels to the "
+		BPrivate::WrappingCheckBox("frontCopy", B_TRANSLATE("Write only "
+			"changed pixels to the "
 			"screen (faster with the default display driver)"),
 			new BMessage('fcSw'))
 	{
@@ -313,7 +342,7 @@ public:
 
 	virtual void AttachedToWindow()
 	{
-		BCheckBox::AttachedToWindow();
+		BPrivate::WrappingCheckBox::AttachedToWindow();
 		SetTarget(this);
 		BPrivate::AppServerLink link;
 		link.StartMessage(AS_GET_FRONT_COPY_STATS);
@@ -328,7 +357,7 @@ public:
 	virtual void MessageReceived(BMessage* message)
 	{
 		if (message->what != 'fcSw') {
-			BCheckBox::MessageReceived(message);
+			BPrivate::WrappingCheckBox::MessageReceived(message);
 			return;
 		}
 		int32 mode = Value() != 0 ? B_FRONT_COPY_CHANGED : B_FRONT_COPY_STREAM;
@@ -459,13 +488,13 @@ public:
 		BGroupView("boot", B_VERTICAL)
 	{
 		// batch 6: the switch for every boot loader write
-		fBootState = new BCheckBox("bootState", B_TRANSLATE(
+		fBootState = new BPrivate::WrappingCheckBox("bootState", B_TRANSLATE(
 			"Count starts and keep restore choices in the boot loader"),
 			new BMessage(kMsgRecoveryOption));
-		fRecovery = new BCheckBox("autoRecovery", B_TRANSLATE(
+		fRecovery = new BPrivate::WrappingCheckBox("autoRecovery", B_TRANSLATE(
 			"After two failed starts, open the boot menu with the last "
 			"working system selected"), new BMessage(kMsgRecoveryOption));
-		fNativeMode = new BCheckBox("nativeMode", B_TRANSLATE(
+		fNativeMode = new BPrivate::WrappingCheckBox("nativeMode", B_TRANSLATE(
 			"Start in the monitor's native resolution (off: the largest "
 			"mode the firmware offers)"), new BMessage(kMsgRecoveryOption));
 		fPoints = new BListView("restorePoints");
@@ -476,9 +505,14 @@ public:
 		fRemove = new BButton("removeRestorePoint", B_TRANSLATE(
 			"Remove" B_UTF8_ELLIPSIS), new BMessage(kMsgRemoveRestorePoint));
 		fRemove->SetEnabled(false);
-		fKeepRenga = new BSpinner("keepRengaRestorePoints", B_TRANSLATE(
-			"Keep at most this many restore points made before replacing "
-			"Renga packages:"), new BMessage(kMsgKeepRengaRestorePoints));
+		// batch 21 (Control Panel audit): the spinner's long label as a
+		// note that wraps above it (a BSpinner's label is one line, and
+		// this one made the page scroll sideways from 15 pt)
+		fKeepRenga = new BSpinner("keepRengaRestorePoints", NULL,
+			new BMessage(kMsgKeepRengaRestorePoints));
+		BPrivate::WrappingNote* keepLabel = new BPrivate::WrappingNote(
+			"keepRengaRestorePointsLabel", B_TRANSLATE("Keep at most this "
+				"many restore points made before replacing Renga packages:"));
 		fKeepRenga->SetRange(0,
 			BPackageKit::BPrivate::RengaBoundary::kMaxKeepRestorePoints);
 		fKeepRenga->SetToolTip(B_TRANSLATE("The clean-up of old states "
@@ -499,7 +533,7 @@ public:
 				.Add(fRecovery)
 			.End()
 			.Add(fNativeMode)
-			.Add(new BStringView("pointsLabel", B_TRANSLATE(
+			.Add(new BPrivate::WrappingNote("pointsLabel", B_TRANSLATE(
 				"Restore points (saved before every update; start one from "
 				"the boot menu):")))
 			.Add(scroll)
@@ -507,7 +541,11 @@ public:
 				.Add(fRemove)
 				.AddGlue()
 			.End()
-			.Add(fKeepRenga)
+			.Add(keepLabel)
+			.AddGroup(B_HORIZONTAL)
+				.Add(fKeepRenga)
+				.AddGlue()
+			.End()
 			.AddGroup(B_HORIZONTAL)
 				.Add(new BButton("bootMenu", B_TRANSLATE(
 					"Boot menu and Restart into" B_UTF8_ELLIPSIS), open))
@@ -699,6 +737,10 @@ private:
 using namespace LKPI;
 
 
+/*!	The screen "--fit WxH" lays the window out for (invalid otherwise). */
+static BRect sFitScreen;
+
+
 class DriversPage : public BGroupView {
 public:
 	DriversPage()
@@ -706,14 +748,22 @@ public:
 		BGroupView("devices", B_VERTICAL)
 	{
 		fList = new BColumnListView("deviceList", 0, B_FANCY_BORDER, true);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("Device"), 220, 60,
-			500, B_TRUNCATE_END), 0);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("ID"), 80, 40, 120,
-			B_TRUNCATE_END), 1);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("Driver"), 130, 60,
-			300, B_TRUNCATE_END), 2);
-		fList->AddColumn(new BStringColumn(B_TRANSLATE("State"), 170, 60,
-			400, B_TRUNCATE_END), 3);
+		// widths in ems (the former pixels at 12 pt), so that they grow
+		// with the font (batch 21, audit piece 4)
+		fList->AddColumn(_Column(B_TRANSLATE("Device"), 18.3f, 5, 42), 0);
+		fList->AddColumn(_Column(B_TRANSLATE("ID"), 6.7f, 3.3f, 10), 1);
+		fList->AddColumn(_Column(B_TRANSLATE("Driver"), 10.8f, 5, 25), 2);
+		fList->AddColumn(_Column(B_TRANSLATE("State"), 14.2f, 5, 33), 3);
+		if (sFitScreen.IsValid()) {
+			// "--fit": the columns against their titles
+			for (int32 i = 0; i < fList->CountColumns(); i++) {
+				BString title;
+				fList->ColumnAt(i)->GetColumnName(&title);
+				printf("ControlPanel: column %" B_PRId32 " %.0f %.0f\n", i,
+					fList->ColumnAt(i)->Width(),
+					ceilf(be_plain_font->StringWidth(title.String())));
+			}
+		}
 		fList->SetExplicitMinSize(BSize(400, 220));
 		fSummary = new BStringView("devicesSummary", "");
 		BMessage* open = new BMessage(kMsgOpenPreference);
@@ -788,6 +838,22 @@ private:
 		fSummary->SetText(summary);
 	}
 
+	/*!	A column \a ems wide at the plain font, and never narrower than its
+		title (the title's margins and the sort mark take about two ems).
+	*/
+	static BStringColumn* _Column(const char* title, float ems,
+		float minEms, float maxEms)
+	{
+		float em = be_plain_font->Size();
+		float titleWidth = ceilf(be_plain_font->StringWidth(title) + 2 * em);
+		float width = std::max(ceilf(ems * em), titleWidth);
+		float minimum = std::min(width, std::max(ceilf(minEms * em),
+			titleWidth));
+		float maximum = std::max(width, ceilf(maxEms * em));
+		return new BStringColumn(title, width, minimum, maximum,
+			B_TRUNCATE_END);
+	}
+
 	BColumnListView*	fList;
 	BStringView*		fSummary;
 };
@@ -853,13 +919,27 @@ public:
 	wider than a 1024-pixel screen at a 20-point font, which is why it was
 	reverted.
 */
+/*!	The screen the window is laid out for: the real one, or the size given
+	to --fit (a test of the layout at screen sizes the machine does not
+	have).
+*/
+static BRect
+screen_frame()
+{
+	if (sFitScreen.IsValid())
+		return sFitScreen;
+	return BScreen().Frame();
+}
+
+
 class PageScroller : public BView {
 public:
-	PageScroller(BView* page, float maxWidth)
+	PageScroller(BView* page, float maxWidth, bool horizontal)
 		:
 		BView(page->Name(), B_WILL_DRAW | B_FRAME_EVENTS),
 		fPage(page),
-		fMaxWidth(maxWidth)
+		fMaxWidth(maxWidth),
+		fHorizontal(horizontal)
 	{
 		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 		AddChild(page);
@@ -868,12 +948,29 @@ public:
 	virtual void AttachedToWindow()
 	{
 		BView::AttachedToWindow();
+		// the page's width as laid out in the window (a tab view, for
+		// one, measures its tabs only once attached): the Control Panel
+		// audit's check that no page scrolls sideways or is cut off
+		float width = fPage->MinSize().width;
+		bool wide = width > fMaxWidth;
+		if (sFitScreen.IsValid() || (wide && !fHorizontal)) {
+			printf("ControlPanel: %s %s %.0f %.0f\n",
+				!wide ? "fits" : fHorizontal ? "hscroll" : "clipped",
+				fPage->Name(), width, fMaxWidth);
+		}
 		_Layout();
 	}
 
 	virtual void FrameResized(float width, float height)
 	{
 		BView::FrameResized(width, height);
+		_Layout();
+	}
+
+	virtual void DoLayout()
+	{
+		// the page's size can change after it is laid out (rows that wrap
+		// get taller): lay it out again whenever its layout changed
 		_Layout();
 	}
 
@@ -887,7 +984,7 @@ public:
 	virtual BSize PreferredSize()
 	{
 		BSize size = fPage->PreferredSize();
-		BRect screen = BScreen().Frame();
+		BRect screen = screen_frame();
 		return BSize(std::min(size.width, fMaxWidth),
 			std::min(size.height, floorf(screen.Height() * 0.75f)));
 	}
@@ -907,6 +1004,9 @@ private:
 			std::max(preferred.height, minimum.height));
 		fPage->MoveTo(0, 0);
 		fPage->ResizeTo(width, height);
+		// its views at that size now (as ScreenFitScroller, batch 21)
+		fPage->Layout(true);
+		height = BPrivate::fit_children(fPage, width, height);
 		float step = ceilf(be_plain_font->Size() * 1.6f);
 		if (BScrollBar* bar = ScrollBar(B_VERTICAL)) {
 			float range = std::max(0.0f, height - Bounds().Height());
@@ -926,6 +1026,7 @@ private:
 
 	BView*	fPage;
 	float	fMaxWidth;
+	bool	fHorizontal;
 };
 
 
@@ -935,9 +1036,15 @@ private:
 static BView*
 scrolling(BView* page, float maxWidth)
 {
-	bool horizontal = page->MinSize().width > maxWidth;
+	float width = page->MinSize().width;
+	bool horizontal = width > maxWidth;
+	if (horizontal && !sFitScreen.IsValid()) {
+		printf("ControlPanel: hscroll %s %.0f %.0f\n", page->Name(), width,
+			maxWidth);
+	}
 	BScrollView* scroll = new BScrollView(page->Name(),
-		new PageScroller(page, maxWidth), 0, horizontal, true, B_NO_BORDER);
+		new PageScroller(page, maxWidth, horizontal), 0, horizontal, true,
+		B_NO_BORDER);
 	return scroll;
 }
 
@@ -949,14 +1056,14 @@ class PageItem : public BStringItem {
 public:
 	PageItem(const PageInfo* page, uint32 level)
 		:
-		BStringItem(page != NULL ? page->title : "", level),
+		BStringItem(page != NULL ? tr(page->title) : "", level),
 		fPage(page)
 	{
 	}
 
 	PageItem(const char* category)
 		:
-		BStringItem(category, 0),
+		BStringItem(tr(category), 0),
 		fPage(NULL)
 	{
 	}
@@ -965,6 +1072,75 @@ public:
 
 private:
 	const PageInfo*	fPage;
+};
+
+
+/*!	The Control Panel's own settings (batch 21): the window frame, as a
+	flattened BMessage in ~/config/settings/Renga/ControlPanel.
+*/
+static bool
+control_panel_settings_path(BPath& path, bool create)
+{
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path, create) != B_OK)
+		return false;
+	path.Append("Renga");
+	if (create)
+		mkdir(path.Path(), 0755);
+	return path.Append("ControlPanel") == B_OK;
+}
+
+
+/*!	Keys of the search field and the results list (Control Panel audit,
+	decision 8, review 2 and 3): Escape clears the search (or goes back
+	to the field from the results), Down goes from the field to the
+	results, Return opens the selected (or first) result. Arrow keys in
+	the results only select; a click still opens at once.
+*/
+class SearchKeysFilter : public BMessageFilter {
+public:
+	SearchKeysFilter(BHandler* target, bool results)
+		:
+		BMessageFilter(B_ANY_DELIVERY, B_ANY_SOURCE),
+		fTarget(target),
+		fResults(results)
+	{
+	}
+
+	virtual filter_result Filter(BMessage* message, BHandler** target)
+	{
+		if (message->what == B_MOUSE_DOWN) {
+			if (fResults)
+				KeyboardSelection() = false;
+			return B_DISPATCH_MESSAGE;
+		}
+		if (message->what != B_KEY_DOWN)
+			return B_DISPATCH_MESSAGE;
+		int8 byte = 0;
+		message->FindInt8("byte", &byte);
+		if (fResults)
+			KeyboardSelection() = true;
+		uint32 what = 0;
+		if (byte == B_ESCAPE)
+			what = fResults ? kMsgFocusSearch : 'escs';
+		else if (!fResults && byte == B_DOWN_ARROW)
+			what = 'srdn';
+		else if (!fResults && byte == B_ENTER)
+			what = 'sren';
+		if (what == 0)
+			return B_DISPATCH_MESSAGE;
+		BMessenger(fTarget).SendMessage(what);
+		return B_SKIP_MESSAGE;
+	}
+
+	static bool& KeyboardSelection()
+	{
+		static bool sKeyboard = false;
+		return sKeyboard;
+	}
+
+private:
+	BHandler*	fTarget;
+	bool		fResults;
 };
 
 
@@ -979,18 +1155,20 @@ public:
 		fSearch = new BTextControl("search", NULL, "",
 			new BMessage(kMsgSearchChanged));
 		fSearch->SetModificationMessage(new BMessage(kMsgSearchChanged));
+		fSearch->SetToolTip(B_TRANSLATE("Search every setting (Command+F)"));
+		fSearch->TextView()->AddFilter(new SearchKeysFilter(this, false));
 
 		fSidebar = new BOutlineListView("sidebar");
 		fSidebar->SetSelectionMessage(new BMessage(kMsgPageSelected));
 		std::map<std::string, PageItem*> categories;
-		const char* order[] = { "Hardware", "Network", "Privacy", "System",
-			"Appearance" };
-		for (size_t c = 0; c < 5; c++) {
-			PageItem* category = new PageItem(order[c]);
+		// the audit's tree (decision 2): kCategories in order
+		for (size_t c = 0; c < sizeof(kCategories) / sizeof(kCategories[0]);
+				c++) {
+			PageItem* category = new PageItem(kCategories[c]);
 			fSidebar->AddItem(category);
 			// AddUnder() puts an item first: add them last to first
 			for (size_t i = sizeof(kPages) / sizeof(kPages[0]); i-- > 0;) {
-				if (strcmp(kPages[i].category, order[c]) == 0)
+				if (strcmp(kPages[i].category, kCategories[c]) == 0)
 					fSidebar->AddUnder(new PageItem(&kPages[i], 1), category);
 			}
 		}
@@ -1024,7 +1202,7 @@ public:
 		fSearch->SetExplicitMaxSize(BSize(sidebarWidth, B_SIZE_UNSET));
 
 		// what the screen leaves for a page beside the sidebar
-		BRect screen = BScreen().Frame();
+		BRect screen = screen_frame();
 		float inset = be_control_look->ComposeSpacing(B_USE_WINDOW_SPACING);
 		float pageMaxWidth = std::max(ceilf(plain * 24),
 			screen.Width() - sidebarWidth - 3 * inset
@@ -1033,7 +1211,8 @@ public:
 
 		fResults = new BListView("results");
 		fResults->SetInvocationMessage(new BMessage(kMsgResultInvoked));
-		fResults->SetSelectionMessage(new BMessage(kMsgResultInvoked));
+		fResults->SetSelectionMessage(new BMessage(kMsgResultSelected));
+		fResults->AddFilter(new SearchKeysFilter(this, true));
 
 		fCards = new BCardLayout();
 		BView* cards = new BView("pages", 0, fCards);
@@ -1061,9 +1240,40 @@ public:
 		float width = std::min(preferred.width, screen.Width() - 2 * inset);
 		float height = std::min(preferred.height,
 			screen.Height() - 2 * inset - 30);
+		// batch 21 (audit piece 4): the size the user left it at, still
+		// within the screen and the layout's minimum; the place too, when
+		// the whole window is on the screen there
+		BRect saved;
+		bool remembered = !sFitScreen.IsValid() && _LoadFrame(saved);
+		if (remembered) {
+			width = std::min(saved.Width(), screen.Width() - 2 * inset);
+			height = std::min(saved.Height(),
+				screen.Height() - 2 * inset - 30);
+		}
 		ResizeTo(std::max(width, minimum.width),
 			std::max(height, minimum.height));
-		CenterOnScreen();
+		BRect placed = Frame().OffsetToCopy(saved.LeftTop());
+		if (remembered && placed.top >= screen.top + 30
+			&& screen.Contains(placed)) {
+			MoveTo(saved.LeftTop());
+		} else
+			CenterOnScreen();
+
+		// typing goes to the search at once (review 3: nothing had focus)
+		AddShortcut('F', B_COMMAND_KEY, new BMessage(kMsgFocusSearch));
+		fSearch->MakeFocus(true);
+
+		// the sidebar is laid out when the window is shown: scroll to
+		// the open page then (scrolling now, in a list still a few pixels
+		// high, hid the "Hardware" heading)
+		PostMessage(kMsgScrollSidebar);
+	}
+
+	virtual bool QuitRequested()
+	{
+		if (!sFitScreen.IsValid())
+			_SaveFrame();
+		return true;
 	}
 
 	virtual void MessageReceived(BMessage* message)
@@ -1074,17 +1284,123 @@ public:
 				break;
 			case kMsgPageSelected:
 			{
+				int32 index = fSidebar->CurrentSelection();
 				PageItem* item = dynamic_cast<PageItem*>(fSidebar->ItemAt(
-					fSidebar->CurrentSelection()));
-				if (item != NULL && item->Page() != NULL)
+					index));
+				if (item != NULL && item->Page() == NULL) {
+					// a category is a heading, not a stop (review 3): go on
+					// to the page in the direction the selection moved, or
+					// its first page for a click
+					int32 step = index < fSidebarIndex ? -1 : 1;
+					int32 next = index + step;
+					if (next < 0)
+						next = index + 1;
+					if (!item->IsExpanded())
+						fSidebar->Expand(item);
+					if (next >= 0 && next < fSidebar->CountItems()) {
+						fSidebar->Select(next);
+						fSidebar->ScrollToSelection();
+					}
+					break;
+				}
+				fSidebarIndex = index;
+				if (item != NULL)
 					_ShowPage(item->Page()->id, false);
 				break;
 			}
+			case kMsgResultSelected:
+				// a click opens at once; arrow keys only move (review 2)
+				if (SearchKeysFilter::KeyboardSelection())
+					break;
+				// fall through
 			case kMsgResultInvoked:
 			{
 				int32 index = fResults->CurrentSelection();
 				if (index >= 0 && index < (int32)fResultPages.size())
 					_ShowPage(fResultPages[index].c_str());
+				break;
+			}
+			case kMsgScrollSidebar:
+				fSidebar->ScrollTo(0, 0);
+				fSidebar->ScrollToSelection();
+				break;
+			case kMsgFocusSearch:
+				fSearch->MakeFocus(true);
+				fSearch->TextView()->SelectAll();
+				break;
+			case 'escs':
+				// Escape in the search: clear it (back to the page)
+				if (fSearch->Text()[0] != '\0') {
+					fSearch->SetText("");
+					_Search("");
+				}
+				break;
+			case 'srdn':
+				// Down from the search: into the results
+				if (!fResultPages.empty()) {
+					SearchKeysFilter::KeyboardSelection() = true;
+					fResults->MakeFocus(true);
+					if (fResults->CurrentSelection() < 0)
+						fResults->Select(0);
+				}
+				break;
+			case 'sren':
+			{
+				// Return in the search: the first result
+				if (!fResultPages.empty())
+					_ShowPage(fResultPages[0].c_str());
+				break;
+			}
+			case kMsgTestState:
+			{
+				BMessage reply(B_REPLY);
+				BView* focus = CurrentFocus();
+				reply.AddString("focus", focus == NULL ? ""
+					: focus == fSearch->TextView() ? "search"
+					: focus->Name());
+				reply.AddString("page", fCurrent.c_str());
+				int32 selected = fSidebar->CurrentSelection();
+				BStringItem* item = dynamic_cast<BStringItem*>(
+					fSidebar->ItemAt(selected));
+				reply.AddString("sidebar", item != NULL ? item->Text() : "");
+				// visible: its middle is in view (BListView's scroll range
+				// stops a pixel short of the last item's bottom)
+				BRect frame = fSidebar->ItemFrame(selected);
+				reply.AddBool("sidebar_visible", selected >= 0
+					&& fSidebar->Bounds().Contains(BPoint(frame.left,
+						(frame.top + frame.bottom) / 2)));
+				reply.AddFloat("sidebar_top", fSidebar->Bounds().top);
+				BRect itemFrame = fSidebar->ItemFrame(selected);
+				BRect bounds = fSidebar->Bounds();
+				BString geometry;
+				geometry.SetToFormat("item %g-%g in %g-%g", itemFrame.top,
+					itemFrame.bottom, bounds.top, bounds.bottom);
+				reply.AddString("sidebar_geometry", geometry);
+				reply.AddInt32("results", fResultPages.size());
+				reply.AddInt32("result_selected",
+					fResults->CurrentSelection());
+				message->SendReply(&reply);
+				break;
+			}
+			case kMsgTestKey:
+			{
+				// as if typed: to the view with the focus, or to "view"
+				const char* name;
+				if (message->FindString("view", &name) == B_OK) {
+					if (BView* view = FindView(name))
+						view->MakeFocus(true);
+				}
+				int8 byte = message->GetInt8("byte", 0);
+				BMessage key(B_KEY_DOWN);
+				char bytes[2] = { (char)byte, '\0' };
+				key.AddString("bytes", bytes);
+				key.AddInt8("byte", byte);
+				key.AddInt32("raw_char", byte);
+				key.AddInt32("modifiers", message->GetInt32("modifiers", 0));
+				key.AddInt32("key", 0);
+				key.AddInt64("when", system_time());
+				if (BView* focus = CurrentFocus())
+					PostMessage(&key, focus);
 				break;
 			}
 			case kMsgOpenPreference:
@@ -1124,6 +1440,29 @@ public:
 	}
 
 private:
+	static bool _LoadFrame(BRect& frame)
+	{
+		BPath path;
+		if (!control_panel_settings_path(path, false))
+			return false;
+		BFile file(path.Path(), B_READ_ONLY);
+		BMessage settings;
+		return file.InitCheck() == B_OK && settings.Unflatten(&file) == B_OK
+			&& settings.FindRect("frame", &frame) == B_OK && frame.IsValid();
+	}
+
+	void _SaveFrame()
+	{
+		BPath path;
+		if (!control_panel_settings_path(path, true))
+			return;
+		BMessage settings;
+		settings.AddRect("frame", Frame());
+		BFile file(path.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+		if (file.InitCheck() == B_OK)
+			settings.Flatten(&file);
+	}
+
 	BView* _MakePage(const PageInfo* page)
 	{
 		if (strcmp(page->id, "displays") == 0) {
@@ -1131,7 +1470,7 @@ private:
 			BLayoutBuilder::Group<>(group)
 				.SetInsets(B_USE_WINDOW_SPACING)
 				.Add(page_heading(page))
-				.Add(new DisplaysView())
+				.Add(without_side_insets(new DisplaysView()))
 				.Add(new FrontCopySwitch());
 			return group;
 		}
@@ -1164,6 +1503,9 @@ private:
 
 	void _ShowPage(const char* id, bool selectInSidebar = true)
 	{
+		// a former id (kAliases) opens the page it became
+		if (const PageInfo* page = find_page(id))
+			id = page->id;
 		for (size_t i = 0; i < sizeof(kPages) / sizeof(kPages[0]); i++) {
 			if (strcmp(kPages[i].id, id) != 0)
 				continue;
@@ -1176,6 +1518,11 @@ private:
 						fSidebar->FullListItemAt(j));
 					if (item != NULL && item->Page() == &kPages[i]) {
 						fSidebar->Select(fSidebar->IndexOf(item));
+						// review 3: the open page was off the sidebar's
+						// visible part at larger sizes
+						if (!IsHidden())
+							fSidebar->ScrollToSelection();
+						fSidebarIndex = fSidebar->CurrentSelection();
 						break;
 					}
 				}
@@ -1198,7 +1545,7 @@ private:
 		for (size_t i = 0; i < results.size(); i++) {
 			BString label;
 			label << results[i].second.c_str() << "  —  "
-				<< results[i].first->title;
+				<< tr(results[i].first->title);
 			fResults->AddItem(new BStringItem(label));
 			fResultPages.push_back(results[i].first->id);
 		}
@@ -1213,6 +1560,7 @@ private:
 	std::vector<std::string> fResultPages;
 	BCardLayout*		fCards;
 	std::string			fCurrent;
+	int32				fSidebarIndex = -1;
 };
 
 
@@ -1251,6 +1599,8 @@ public:
 		switch (message->what) {
 			case kMsgSearch:
 			case kMsgShowPage:
+			case kMsgTestState:
+			case kMsgTestKey:
 				fWindow->PostMessage(message);
 				break;
 			default:
@@ -1283,12 +1633,30 @@ main(int argc, char** argv)
 		}
 		return 0;
 	}
+	int fitWidth, fitHeight;
+	if (argc == 3 && strcmp(argv[1], "--fit") == 0
+		&& sscanf(argv[2], "%dx%d", &fitWidth, &fitHeight) == 2) {
+		// lay the window out for a screen of that size, at the current
+		// system font, and print each page's minimum width against the
+		// width it has ("fits" or "hscroll"); the window is not shown
+		BApplication fitApp("application/x-vnd.Renga-ControlPanel-fit");
+		sFitScreen.Set(0, 0, fitWidth - 1, fitHeight - 1);
+		printf("ControlPanel: fit %dx%d at %.0f pt\n", fitWidth, fitHeight,
+			be_plain_font->Size());
+		ControlPanelWindow* window = new ControlPanelWindow(NULL);
+		BRect frame = window->Frame();
+		printf("ControlPanel: window %.0fx%.0f\n", frame.Width() + 1,
+			frame.Height() + 1);
+		window->Lock();
+		window->Quit();
+		return 0;
+	}
 	const char* page = NULL;
 	if (argc == 3 && strcmp(argv[1], "--page") == 0)
 		page = argv[2];
 	else if (argc != 1) {
 		fprintf(stderr, "usage: ControlPanel [--page <id> | --search <text> "
-			"| --pages]\n");
+			"| --pages | --fit <width>x<height>]\n");
 		return 1;
 	}
 
