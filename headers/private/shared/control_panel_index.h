@@ -224,9 +224,11 @@ static const PageInfo kPages[] = {
 		"/boot/system/preferences/Locale",
 		CP_MARK("language region country format translation") },
 	{ "storage", CP_MARK("System"), CP_MARK("Storage and memory"),
-		CP_MARK("Disk space used as extra memory (the swap file)."),
+		CP_MARK("Disk space used as extra memory (the swap file), and "
+			"which disks are mounted."),
 		"/boot/system/preferences/VirtualMemory",
-		CP_MARK("swap memory virtual storage") },
+		CP_MARK("swap memory virtual storage mount disk usb drive volume "
+			"eject") },
 	// audit piece 10
 	{ "filetypes", CP_MARK("System"), CP_MARK("File types and translators"),
 		CP_MARK("Which program opens each kind of file, and the translators "
@@ -437,8 +439,11 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("Change the desktop background" B_UTF8_ELLIPSIS) },
 	{ "shortcuts", CP_MARK("Keyboard shortcuts"), CP_MARK("hotkeys"),
 		CP_MARK("Add or change keyboard shortcuts" B_UTF8_ELLIPSIS) },
-	{ "storage", CP_MARK("Swap file"), CP_MARK("virtual memory"),
-		CP_MARK("Change the swap file" B_UTF8_ELLIPSIS) },
+	{ "storage", CP_MARK("Swap file"), CP_MARK("virtual memory size") },
+	{ "storage", CP_MARK("Mount disks when they are connected"),
+		CP_MARK("automount usb removable") },
+	{ "storage", CP_MARK("Disks mounted when Renga starts"),
+		CP_MARK("automount boot startup volumes") },
 	{ "sounds", CP_MARK("Sound for each event"),
 		CP_MARK("alert beep event start-up"),
 		CP_MARK("Choose a sound for each event" B_UTF8_ELLIPSIS) },

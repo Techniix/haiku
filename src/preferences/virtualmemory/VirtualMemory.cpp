@@ -11,6 +11,8 @@
 #include <Catalog.h>
 #include <TextView.h>
 
+#include <control_panel_redirect.h>
+
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "VirtualMemoryApp"
@@ -59,6 +61,11 @@ VirtualMemory::AboutRequested()
 int
 main(int argc, char** argv)
 {
+	// Control Panel audit piece 10b: the settings are on the Control
+	// Panel's "Storage and memory" page; "--legacy" opens this window
+	if (BPrivate::redirect_to_control_panel(argc, argv, "storage"))
+		return 0;
+
 	VirtualMemory app;
 	app.Run();
 

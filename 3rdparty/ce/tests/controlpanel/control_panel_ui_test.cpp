@@ -60,6 +60,9 @@
 	  control_panel.power_screen_off the screen-off time is written where
 	                                 screen_blanker reads it (or the menu
 	                                 is off without power saving modes)
+	  control_panel.storage_*        the swap file and mounting on "Storage
+	                                 and memory"; VirtualMemory opens it
+	                                 (piece 10b)
 	  control_panel.new_pages_buttons E-mail accounts and File types and
 	                                 translators open their apps (piece 10)
 	  control_panel.workspace_grid   columns and rows on "Windows and
@@ -690,7 +693,7 @@ actions_checks(const BString& pages)
 
 	// the pages with controls of their own; every other page opens programs
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
-		"streaming", "devices", "boot", "power" };
+		"streaming", "devices", "boot", "power", "storage" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -713,8 +716,8 @@ actions_checks(const BString& pages)
 		if (count_actions(actions, id.String()) == 0)
 			missing << id << " ";
 	}
-	// (piece 10: + mail and filetypes)
-	report("actions_every_page", status == 0 && listPages == 23
+	// (piece 10: + mail and filetypes; storage is built in)
+	report("actions_every_page", status == 0 && listPages == 22
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -1413,6 +1416,141 @@ new_page_checks(BMessenger& messenger)
 }
 
 
+// #pragma mark - storage and memory (audit piece 10b)
+
+
+static const char* kVirtualMemoryPath
+	= "/boot/system/preferences/VirtualMemory";
+static const char* kVirtualMemorySignature
+	= "application/x-vnd.Haiku-VirtualMemory";
+// MountServer.h
+static const uint32 kGetMountParams = 'gpms';
+static const uint32 kSetMountParams = 'pmst';
+static const char* kMountServer = "application/x-vnd.Haiku-mount_server";
+
+
+static BMessage
+mount_params()
+{
+	BMessage request(kGetMountParams);
+	BMessage reply;
+	BMessenger(kMountServer).SendMessage(&request, &reply, 2000000, 2000000);
+	return reply;
+}
+
+
+/*!	Control Panel audit piece 10b: "Storage and memory" has the swap file
+	(VirtualMemory's settings file) and the mount_server's settings;
+	VirtualMemory opens the page when started plainly.
+*/
+static void
+storage_checks()
+{
+	quit_program(kVirtualMemorySignature);
+	quit_program(kSignature);
+	BPath swapPath;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &swapPath);
+	swapPath.Append("kernel/drivers/virtual_memory");
+	bool swapExisted;
+	BString swapBefore = read_text_file(swapPath.Path(), &swapExisted);
+	BMessage mountBefore = mount_params();
+
+	launch_path(kVirtualMemoryPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool windowRuns = be_roster->IsRunning(kVirtualMemorySignature);
+	report("storage_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "storage"
+			&& !windowRuns,
+		"Control Panel %s, page \"%s\", VirtualMemory %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		windowRuns ? "running" : "not running");
+
+	// swap on, a size of its own: 128 MiB (the size is limited to 85 % of
+	// the disk's free space, 393 MiB on the test image)
+	test_button(messenger, "swapEnabled", true, 1);
+	BMessage automatic = test_button(messenger, "swapAutomatic", true, 0);
+	BMessage size = test_button(messenger, "swapSize", true, 128);
+	snooze(500000);
+	BString written = read_text_file(swapPath.Path());
+	report("storage_swap_size", automatic.GetBool("found", false)
+			&& size.GetBool("enabled", false)
+			&& written.FindFirst("vm on\n") >= 0
+			&& written.FindFirst("swap_auto no\n") >= 0
+			&& written.FindFirst("swap_size 134217728\n") >= 0
+			&& written.FindFirst("swap_volume_name ") >= 0,
+		"automatic found %d, size enabled %d value %" B_PRId32 "; file: %s",
+		automatic.GetBool("found", false), size.GetBool("enabled", false),
+		size.GetInt32("value", -1), written.String());
+	BMessage automaticOn = test_button(messenger, "swapAutomatic", true, 1);
+	snooze(500000);
+	written = read_text_file(swapPath.Path());
+	BMessage sizeOff = test_button(messenger, "swapSize");
+	report("storage_swap_automatic", written.FindFirst("swap_auto yes\n") >= 0
+			&& !sizeOff.GetBool("enabled", true),
+		"size enabled %d; file: %s", sizeOff.GetBool("enabled", true),
+		written.String());
+
+	// mounting: the mount_server's own settings
+	BMessage inserted = test_button(messenger, "mountInserted", false, -1,
+		"Don't mount");
+	BMessage start = test_button(messenger, "mountAtStart", false, -1,
+		"All disks");
+	snooze(500000);
+	BMessage params = mount_params();
+	report("storage_automount", inserted.GetBool("found", false)
+			&& inserted.GetBool("enabled", false)
+			&& !params.GetBool("autoMountAll", true)
+			&& !params.GetBool("autoMountAllBFS", true)
+			&& params.GetBool("initialMountAll", false)
+			&& !params.GetBool("initialMountRestore", true),
+		"menus found %d/%d enabled %d, marked \"%s\"/\"%s\"; mount_server: "
+		"autoMountAll %d autoMountAllBFS %d initialMountAll %d "
+		"initialMountRestore %d", inserted.GetBool("found", false),
+		start.GetBool("found", false), inserted.GetBool("enabled", false),
+		inserted.GetString("label", ""), start.GetString("label", ""),
+		params.GetBool("autoMountAll", true),
+		params.GetBool("autoMountAllBFS", true),
+		params.GetBool("initialMountAll", false),
+		params.GetBool("initialMountRestore", true));
+	printf("CE-HOST screenshot control_panel_storage\n");
+	fflush(stdout);
+	snooze(1500000);
+
+	BMessage legacy = test_button(messenger, "openLegacy_storage", true);
+	bool started = wait_running(kVirtualMemorySignature);
+	report("storage_legacy_button", legacy.GetBool("found", false)
+			&& started,
+		"\"%s\" found %d, VirtualMemory running %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false),
+		started);
+	quit_program(kVirtualMemorySignature);
+	quit_program(kSignature);
+
+	launch_path(kVirtualMemoryPath, "--legacy");
+	started = wait_running(kVirtualMemorySignature);
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("storage_legacy_flag", started && !panel,
+		"VirtualMemory running %d, Control Panel running %d", started,
+		panel);
+	quit_program(kVirtualMemorySignature);
+
+	// the settings as they were
+	if (swapExisted) {
+		BFile restore(swapPath.Path(), B_WRITE_ONLY | B_CREATE_FILE
+			| B_ERASE_FILE);
+		restore.Write(swapBefore.String(), swapBefore.Length());
+	} else
+		unlink(swapPath.Path());
+	if (!mountBefore.IsEmpty()) {
+		mountBefore.what = kSetMountParams;
+		BMessenger(kMountServer).SendMessage(&mountBefore);
+	}
+}
+
+
 int
 main()
 {
@@ -1672,6 +1810,7 @@ main()
 	legacy_checks();
 	boot_checks();
 	displays_checks();
+	storage_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);

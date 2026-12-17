@@ -65,6 +65,8 @@
 #include <StringView.h>
 #include <TextControl.h>
 #include <TextView.h>
+#include <Volume.h>
+#include <VolumeRoster.h>
 #include <Window.h>
 
 #include <math.h>
@@ -73,6 +75,8 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <driver_settings.h>
+#include <fs_info.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -82,6 +86,8 @@
 #include <vector>
 
 #include <AppServerLink.h>
+#include <MountServer.h>
+#include <StringForSize.h>
 #include <RosterPrivate.h>
 #include <FrontCopyInfo.h>
 #include <ServerProtocol.h>
@@ -125,6 +131,8 @@ static const uint32 kMsgBootMenuOption = 'bmop';
 static const uint32 kMsgWaylandSwitch = 'wlsw';
 // piece 10
 static const uint32 kMsgScreenOff = 'pwso';
+static const uint32 kMsgSwap = 'stSw';
+static const uint32 kMsgMount = 'stMt';
 static const uint32 kMsgXWaylandSwitch = 'xwsw';
 static const uint32 kMsgBootDefault = 'bmdf';
 static const uint32 kMsgBootSystems = 'bmsy';
@@ -1355,6 +1363,374 @@ private:
 };
 
 
+/*!	Audit piece 10b: Storage and memory, the settings of VirtualMemory and
+	of the mount_server (also in Tracker's "Mount settings" window).
+	- The swap file: the driver settings file "virtual_memory" that
+	  VirtualMemory writes and the kernel reads at start (Settings.cpp,
+	  same keys and format); the size limits are VirtualMemory's (85 % of
+	  the volume's free space and the current swap file).
+	- Mounting: mount_server's kGetAutomounterParams/kSetAutomounterParams
+	  (MountServer.h); the server writes its own settings file.
+*/
+class StoragePage : public BGroupView {
+public:
+	StoragePage()
+		:
+		BGroupView("storage", B_VERTICAL)
+	{
+		fUsage = new BPrivate::WrappingNote("swapUsage", "");
+		fEnabled = new BPrivate::WrappingCheckBox("swapEnabled",
+			B_TRANSLATE("Use part of the disk as extra memory (a swap file)"),
+			new BMessage(kMsgSwap));
+		fAutomatic = new BPrivate::WrappingCheckBox("swapAutomatic",
+			B_TRANSLATE("Choose its size automatically"),
+			new BMessage(kMsgSwap));
+		fSize = new BSpinner("swapSize", NULL, new BMessage(kMsgSwap));
+		// room for six digits beside the arrows at every font size (at
+		// 24 pt the spinner's own minimum clipped its text)
+		fSize->SetExplicitMinSize(BSize(be_plain_font->StringWidth(
+			"888888888888888888"), B_SIZE_UNSET));
+		fVolumeMenu = new BPopUpMenu("swapVolume");
+		fVolumeField = new BMenuField("swapVolume", NULL, fVolumeMenu);
+		fSwapNote = new BPrivate::WrappingNote("swapNote", B_TRANSLATE(
+			"Changes to the swap file take effect when Renga restarts."));
+
+		fInsertedMenu = new BPopUpMenu("mountInserted");
+		_AddMount(fInsertedMenu, B_TRANSLATE("All disks"), "autoMountAll");
+		_AddMount(fInsertedMenu, B_TRANSLATE("Only Renga (BFS) disks"),
+			"autoMountAllBFS");
+		_AddMount(fInsertedMenu, B_TRANSLATE("Don't mount"), NULL);
+		fInsertedField = new BMenuField("mountInserted", NULL, fInsertedMenu);
+		fStartMenu = new BPopUpMenu("mountAtStart");
+		_AddMount(fStartMenu, B_TRANSLATE("All disks"), "initialMountAll");
+		_AddMount(fStartMenu, B_TRANSLATE("Only Renga (BFS) disks"),
+			"initialMountAllBFS");
+		_AddMount(fStartMenu, B_TRANSLATE("The disks mounted last time"),
+			"initialMountRestore");
+		_AddMount(fStartMenu, B_TRANSLATE("Only the system disk"), NULL);
+		fStartField = new BMenuField("mountAtStart", NULL, fStartMenu);
+		fEject = new BPrivate::WrappingCheckBox("ejectWhenUnmounting",
+			B_TRANSLATE("Eject a disk's medium when it is unmounted"),
+			new BMessage(kMsgMount));
+		fMountNote = new BPrivate::WrappingNote("mountNote", "");
+
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("storage")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fEnabled)
+			.AddGroup(B_VERTICAL)
+				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
+				.Add(fAutomatic)
+				.Add(BPrivate::labeled_flow("swapSizeRow", B_TRANSLATE(
+					"Size (MiB):"), fSize))
+				.Add(BPrivate::labeled_flow("swapVolumeRow", B_TRANSLATE(
+					"On the disk:"), fVolumeField))
+			.End()
+			.Add(fUsage)
+			.Add(fSwapNote)
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(BPrivate::labeled_flow("mountInsertedRow", B_TRANSLATE(
+				"When a disk is connected, mount:"), fInsertedField))
+			.Add(BPrivate::labeled_flow("mountAtStartRow", B_TRANSLATE(
+				"When Renga starts, mount:"), fStartField))
+			.Add(fEject)
+			.Add(fMountNote)
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("storage"), B_TRANSLATE(
+					"Open the legacy Virtual memory app" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fEnabled->SetTarget(this);
+		fAutomatic->SetTarget(this);
+		fSize->SetTarget(this);
+		fEject->SetTarget(this);
+		fInsertedMenu->SetTargetForItems(this);
+		fStartMenu->SetTargetForItems(this);
+		_ReadSwap();
+		_ShowSwap();
+		_ReadMount();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgSwap:
+			{
+				fSwapEnabled = fEnabled->Value() == B_CONTROL_ON;
+				fSwapAutomatic = fAutomatic->Value() == B_CONTROL_ON;
+				fSwapSize = (off_t)fSize->Value() * kMiB;
+				BMenuItem* item = fVolumeMenu->FindMarked();
+				if (item != NULL)
+					fSwapVolume = item->Message()->GetInt32("device", -1);
+				_ShowSwap();
+				_WriteSwap();
+				break;
+			}
+			case kMsgMount:
+				_WriteMount();
+				break;
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	static const off_t kMiB = 1024 * 1024;
+
+	static void _AddMount(BPopUpMenu* menu, const char* label,
+		const char* key)
+	{
+		BMessage* message = new BMessage(kMsgMount);
+		if (key != NULL)
+			message->AddString("key", key);
+		menu->AddItem(new BMenuItem(label, message));
+	}
+
+	static BString _Path()
+	{
+		BPath path;
+		find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+		path.Append("kernel/drivers/virtual_memory");
+		return path.Path();
+	}
+
+	//! VirtualMemory's Settings::ReadSwapSettings() and its defaults
+	void _ReadSwap()
+	{
+		system_info info;
+		get_system_info(&info);
+		fSwapEnabled = true;
+		fSwapAutomatic = true;
+		fSwapSize = (off_t)info.max_pages * B_PAGE_SIZE;
+		if (fSwapSize <= 1024 * kMiB)
+			fSwapSize *= 2;
+		fSwapVolume = dev_for_path("/boot");
+
+		void* handle = load_driver_settings("virtual_memory");
+		if (handle == NULL)
+			return;
+		const driver_settings* settings = get_driver_settings(handle);
+		if (settings != NULL) {
+			fSwapEnabled = get_driver_boolean_parameter(handle, "vm", true,
+				false);
+			fSwapAutomatic = get_driver_boolean_parameter(handle,
+				"swap_auto", true, false);
+			const char* size = get_driver_parameter(handle, "swap_size",
+				NULL, NULL);
+			if (size != NULL && atoll(size) > 0)
+				fSwapSize = atoll(size);
+			const char* name = get_driver_parameter(handle,
+				"swap_volume_name", "", "");
+			const char* device = get_driver_parameter(handle,
+				"swap_volume_device", "", "");
+			// the volume with the name, or else the device (score >= 4 in
+			// VirtualMemory)
+			BVolumeRoster roster;
+			BVolume volume;
+			while (roster.GetNextVolume(&volume) == B_OK) {
+				fs_info fsInfo;
+				if (!_Eligible(volume)
+					|| fs_stat_dev(volume.Device(), &fsInfo) != 0)
+					continue;
+				if (strcmp(name, fsInfo.volume_name) == 0
+					|| strcmp(device, fsInfo.device_name) == 0) {
+					fSwapVolume = volume.Device();
+					break;
+				}
+			}
+		}
+		unload_driver_settings(handle);
+	}
+
+	static bool _Eligible(BVolume& volume)
+	{
+		return volume.IsPersistent() && !volume.IsReadOnly()
+			&& !volume.IsRemovable() && !volume.IsShared();
+	}
+
+	void _ShowSwap()
+	{
+		// the disks a swap file can go on
+		while (BMenuItem* item = fVolumeMenu->RemoveItem((int32)0))
+			delete item;
+		BVolumeRoster roster;
+		BVolume volume;
+		while (roster.GetNextVolume(&volume) == B_OK) {
+			if (!_Eligible(volume))
+				continue;
+			char name[B_FILE_NAME_LENGTH];
+			if (volume.GetName(name) != B_OK || name[0] == '\0')
+				strlcpy(name, B_TRANSLATE("Unnamed disk"), sizeof(name));
+			BMessage* message = new BMessage(kMsgSwap);
+			message->AddInt32("device", volume.Device());
+			BMenuItem* item = new BMenuItem(name, message);
+			item->SetTarget(this);
+			item->SetMarked(volume.Device() == fSwapVolume);
+			fVolumeMenu->AddItem(item);
+		}
+
+		// VirtualMemory's limits: up to 85 % of the free space, counting
+		// the swap file there now
+		BVolume swapVolume(fSwapVolume);
+		BEntry swapFile;
+		if (fSwapVolume == dev_for_path("/boot"))
+			swapFile.SetTo("/var/swap");
+		else {
+			BDirectory root;
+			swapVolume.GetRootDirectory(&root);
+			swapFile.SetTo(&root, "swap");
+		}
+		off_t swapFileSize = 0;
+		swapFile.GetSize(&swapFileSize);
+		off_t freeSpace = swapVolume.FreeBytes() + swapFileSize;
+		off_t safeSpace = freeSpace - (off_t)(0.15 * freeSpace);
+		int32 maximum = (int32)std::max((off_t)2, safeSpace / kMiB);
+		fSize->SetRange(1, maximum);
+		fSize->SetValue((int32)std::min((off_t)maximum,
+			std::max((off_t)1, fSwapSize / kMiB)));
+
+		fEnabled->SetValue(fSwapEnabled ? B_CONTROL_ON : B_CONTROL_OFF);
+		fAutomatic->SetValue(fSwapAutomatic ? B_CONTROL_ON : B_CONTROL_OFF);
+		fAutomatic->SetEnabled(fSwapEnabled);
+		fSize->SetEnabled(fSwapEnabled && !fSwapAutomatic);
+		fVolumeField->SetEnabled(fSwapEnabled && !fSwapAutomatic);
+
+		system_info info;
+		get_system_info(&info);
+		char used[64], size[64];
+		string_for_size((info.max_swap_pages - info.free_swap_pages)
+			* B_PAGE_SIZE, used, sizeof(used));
+		string_for_size(info.max_swap_pages * B_PAGE_SIZE, size,
+			sizeof(size));
+		BString text;
+		if (info.max_swap_pages == 0)
+			text = B_TRANSLATE("No swap file is in use now.");
+		else {
+			text.SetToFormat(B_TRANSLATE("In use now: %s of %s."), used,
+				size);
+		}
+		fUsage->SetText(text);
+	}
+
+	void _WriteSwap()
+	{
+		fs_info info;
+		if (fs_stat_dev(fSwapVolume, &info) != 0) {
+			fprintf(stderr, "ControlPanel: no volume for the swap file\n");
+			return;
+		}
+		BPath directory;
+		find_directory(B_USER_SETTINGS_DIRECTORY, &directory);
+		directory.Append("kernel/drivers");
+		create_directory(directory.Path(), 0755);
+		BString text;
+		text.SetToFormat("vm %s\nswap_auto %s\nswap_size %" B_PRIdOFF
+			"\nswap_volume_name %s\nswap_volume_device %s\n"
+			"swap_volume_filesystem %s\nswap_volume_capacity %" B_PRIdOFF
+			"\n", fSwapEnabled ? "on" : "off", fSwapAutomatic ? "yes" : "no",
+			fSwapSize, info.volume_name, info.device_name, info.fsh_name,
+			info.total_blocks * info.block_size);
+		BFile file(_Path().String(), B_WRITE_ONLY | B_CREATE_FILE
+			| B_ERASE_FILE);
+		if (file.InitCheck() != B_OK
+			|| file.Write(text.String(), text.Length()) != text.Length()) {
+			fprintf(stderr, "ControlPanel: the swap settings could not be "
+				"saved\n");
+			return;
+		}
+		printf("ControlPanel: swap %s, %s, %" B_PRIdOFF " MiB on %s\n",
+			fSwapEnabled ? "on" : "off", fSwapAutomatic ? "automatic"
+				: "manual", fSwapSize / kMiB, info.volume_name);
+	}
+
+	static void _Mark(BPopUpMenu* menu, const BMessage& settings)
+	{
+		BMenuItem* marked = menu->ItemAt(menu->CountItems() - 1);
+		for (int32 i = 0; i < menu->CountItems(); i++) {
+			const char* key = menu->ItemAt(i)->Message()->GetString("key",
+				NULL);
+			if (key != NULL && settings.GetBool(key, false)) {
+				marked = menu->ItemAt(i);
+				break;
+			}
+		}
+		marked->SetMarked(true);
+	}
+
+	void _ReadMount()
+	{
+		BMessenger server(kMountServerSignature);
+		BMessage request(kGetAutomounterParams);
+		BMessage reply;
+		bool read = server.IsValid()
+			&& server.SendMessage(&request, &reply, 2000000, 2000000) == B_OK;
+		fInsertedField->SetEnabled(read);
+		fStartField->SetEnabled(read);
+		fEject->SetEnabled(read);
+		if (!read) {
+			fMountNote->SetText(B_TRANSLATE("The mount server is not "
+				"running, so these settings cannot be read now."));
+			return;
+		}
+		fMountNote->SetText(B_TRANSLATE("The system disk is always "
+			"mounted. Tracker's \"Mount settings\" window has the same "
+			"settings."));
+		_Mark(fInsertedMenu, reply);
+		_Mark(fStartMenu, reply);
+		fEject->SetValue(reply.GetBool("ejectWhenUnmounting", false)
+			? B_CONTROL_ON : B_CONTROL_OFF);
+	}
+
+	void _WriteMount()
+	{
+		BMessage message(kSetAutomounterParams);
+		const char* kKeys[] = { "autoMountAll", "autoMountAllBFS",
+			"initialMountAll", "initialMountAllBFS", "initialMountRestore" };
+		for (size_t i = 0; i < B_COUNT_OF(kKeys); i++)
+			message.AddBool(kKeys[i], false);
+		BPopUpMenu* menus[] = { fInsertedMenu, fStartMenu };
+		for (size_t i = 0; i < B_COUNT_OF(menus); i++) {
+			BMenuItem* item = menus[i]->FindMarked();
+			const char* key = item != NULL
+				? item->Message()->GetString("key", NULL) : NULL;
+			if (key != NULL)
+				message.ReplaceBool(key, true);
+		}
+		message.AddBool("ejectWhenUnmounting",
+			fEject->Value() == B_CONTROL_ON);
+		status_t status = BMessenger(kMountServerSignature).SendMessage(
+			&message);
+		printf("ControlPanel: mount settings sent: %s\n", strerror(status));
+	}
+
+	BPrivate::WrappingNote*		fUsage;
+	BPrivate::WrappingCheckBox*	fEnabled;
+	BPrivate::WrappingCheckBox*	fAutomatic;
+	BSpinner*					fSize;
+	BPopUpMenu*					fVolumeMenu;
+	BMenuField*					fVolumeField;
+	BPrivate::WrappingNote*		fSwapNote;
+	BPopUpMenu*					fInsertedMenu;
+	BMenuField*					fInsertedField;
+	BPopUpMenu*					fStartMenu;
+	BMenuField*					fStartField;
+	BPrivate::WrappingCheckBox*	fEject;
+	BPrivate::WrappingNote*		fMountNote;
+
+	bool						fSwapEnabled;
+	bool						fSwapAutomatic;
+	off_t						fSwapSize;
+	dev_t						fSwapVolume;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -2413,6 +2789,8 @@ private:
 			return new BootPage();
 		if (strcmp(page->id, "power") == 0)
 			return new PowerPage();
+		if (strcmp(page->id, "storage") == 0)
+			return new StoragePage();
 		return new PreferencePage(page);
 	}
 

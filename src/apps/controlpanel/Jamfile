@@ -4,7 +4,7 @@ SubDir HAIKU_TOP src apps controlpanel ;
 # from their preferences' sources (Displays from the Screen preferences,
 # Audio from the Audio preferences), which still build those preferences.
 
-UsePrivateHeaders app interface media preferences shared system linuxkpi ;
+UsePrivateHeaders app interface media preferences shared system linuxkpi mount ;
 UsePrivateSystemHeaders ;
 UsePrivateHeaders [ FDirName graphics common ] ;
 UsePrivateHeaders [ FDirName graphics radeon ] ;
@@ -43,7 +43,7 @@ Application ControlPanel :
 	FlatpakView.cpp
 	WindowsPage.cpp
 	: liblinuxkpi_manage.a
-		libcolumnlistview.a be media bnetapi network package localestub
+		libcolumnlistview.a <$(TARGET_PACKAGING_ARCH)>libshared.a be media bnetapi network package localestub
 		[ TargetLibstdc++ ] [ TargetLibsupc++ ]
 	: ControlPanel.rdef ControlPanelIcon.rdef
 ;
