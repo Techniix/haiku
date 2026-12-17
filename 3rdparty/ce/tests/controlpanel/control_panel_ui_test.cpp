@@ -57,6 +57,11 @@
 	                                 video decoding writes the setting;
 	                                 brightness follows the driver; links
 	                                 to the moved settings (audit piece 9)
+	  control_panel.power_screen_off the screen-off time is written where
+	                                 screen_blanker reads it (or the menu
+	                                 is off without power saving modes)
+	  control_panel.new_pages_buttons E-mail accounts and File types and
+	                                 translators open their apps (piece 10)
 	  control_panel.workspace_grid   columns and rows on "Windows and
 	                                 workspaces"
 	  control_panel.boot_*           BootMenu started plainly opens the
@@ -608,9 +613,10 @@ keyboard_checks(BMessenger& app)
 	show_page(app, "streaming");
 	press(app, B_UP_ARROW, "sidebar");
 	state = window_state(app);
+	// (piece 10: E-mail accounts is now the Network group's last page)
 	report("sidebar_skips_category", BString(state.GetString("page", ""))
-			== "network" && BString(state.GetString("sidebar", ""))
-			== "Network",
+			== "mail" && BString(state.GetString("sidebar", ""))
+			== "E-mail accounts",
 		"Up from Streaming and privacy: %s", describe(state).String());
 }
 
@@ -684,7 +690,7 @@ actions_checks(const BString& pages)
 
 	// the pages with controls of their own; every other page opens programs
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
-		"streaming", "devices", "boot" };
+		"streaming", "devices", "boot", "power" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -707,7 +713,8 @@ actions_checks(const BString& pages)
 		if (count_actions(actions, id.String()) == 0)
 			missing << id << " ";
 	}
-	report("actions_every_page", status == 0 && listPages == 21
+	// (piece 10: + mail and filetypes)
+	report("actions_every_page", status == 0 && listPages == 23
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -719,7 +726,8 @@ actions_checks(const BString& pages)
 	int32 screensaver = count_actions(actions, "screensaver");
 	int32 sounds = count_actions(actions, "sounds");
 	report("actions_empty_pages", keyboard >= 3 && printers >= 3
-			&& screensaver >= 4 && sounds >= 2,
+			&& screensaver >= 3 && sounds >= 2,
+				// (piece 10: "Turn the screen off" moved to Power)
 		"keyboard %" B_PRId32 ", printers %" B_PRId32 ", screen saver %"
 		B_PRId32 ", sounds %" B_PRId32, keyboard, printers, screensaver,
 		sounds);
@@ -1312,6 +1320,99 @@ displays_checks()
 }
 
 
+// #pragma mark - new pages (audit piece 10)
+
+
+/*!	Control Panel audit piece 10: Power and screen off (the screen-off
+	time in ScreenSaver_settings), E-mail accounts, File types and
+	translators.
+*/
+static void
+new_page_checks(BMessenger& messenger)
+{
+	BPath saverPath;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &saverPath);
+	saverPath.Append("ScreenSaver_settings");
+	bool saverExisted;
+	BString saverBefore = read_text_file(saverPath.Path(), &saverExisted);
+
+	// the screen saver on (the harness turns it off), as a user would on
+	// its page; the Power page follows the file
+	{
+		BMessage settings;
+		BFile in(saverPath.Path(), B_READ_ONLY);
+		if (in.InitCheck() != B_OK || settings.Unflatten(&in) != B_OK)
+			settings.MakeEmpty();
+		int32 flags = settings.GetInt32("timeflags", 0x0f) | 0x01;
+		if (settings.ReplaceInt32("timeflags", flags) != B_OK)
+			settings.AddInt32("timeflags", flags);
+		BFile out(saverPath.Path(), B_READ_WRITE | B_CREATE_FILE
+			| B_ERASE_FILE);
+		settings.Flatten(&out);
+	}
+	BString shown = show_page(messenger, "power");
+	snooze(1000000);
+	bool capable = BScreen().DPMSCapabilites() != 0;
+	BMessage field = test_button(messenger, "screenOff", false, -1,
+		"After 10 minutes");
+	snooze(500000);
+	BMessage saved;
+	BFile file(saverPath.Path(), B_READ_ONLY);
+	bool read = file.InitCheck() == B_OK && saved.Unflatten(&file) == B_OK;
+	int32 flags = saved.GetInt32("timeflags", 0);
+	int32 total = saved.GetInt32("timefade", 0) + saved.GetInt32("timeoff", 0);
+	bool written = read && (flags & 0x0e) != 0 && total == 600;
+	BMessage never = test_button(messenger, "screenOff", false, -1, "Never");
+	snooze(500000);
+	BMessage savedNever;
+	BFile neverFile(saverPath.Path(), B_READ_ONLY);
+	bool neverWritten = neverFile.InitCheck() == B_OK
+		&& savedNever.Unflatten(&neverFile) == B_OK
+		&& (savedNever.GetInt32("timeflags", 0x0e) & 0x0e) == 0;
+	// with no power saving modes (QEMU's driver may have none) the menu is
+	// disabled and writes nothing
+	report("power_screen_off", shown == "power" && field.GetBool("found", false)
+			&& (capable ? field.GetBool("enabled", false) && written
+				&& neverWritten && BString(never.GetString("label", ""))
+					== "Never"
+				: !field.GetBool("enabled", true)),
+		"page \"%s\", menu found %d enabled %d, display %s; 10 minutes: "
+		"flags 0x%" B_PRIx32 ", fade+off %" B_PRId32 " s (want 600); Never: "
+		"DPMS flags %s", shown.String(), field.GetBool("found", false),
+		field.GetBool("enabled", false), capable ? "can turn off"
+			: "has no power saving modes", flags, total,
+		neverWritten ? "cleared" : "not cleared");
+	printf("CE-HOST screenshot control_panel_power\n");
+	fflush(stdout);
+	snooze(1500000);
+	if (saverExisted) {
+		BFile restore(saverPath.Path(), B_WRITE_ONLY | B_CREATE_FILE
+			| B_ERASE_FILE);
+		restore.Write(saverBefore.String(), saverBefore.Length());
+	} else
+		unlink(saverPath.Path());
+
+	shown = show_page(messenger, "mail");
+	snooze(500000);
+	BMessage accounts = test_button(messenger, "E-mail accounts");
+	BString mailShown = shown;
+	shown = show_page(messenger, "filetypes");
+	snooze(500000);
+	BMessage types = test_button(messenger, "What opens each kind of file");
+	BMessage translators = test_button(messenger, "Translators");
+	report("new_pages_buttons", mailShown == "mail" && shown == "filetypes"
+			&& BString(accounts.GetString("target", ""))
+				== "/boot/system/preferences/E-mail"
+			&& BString(types.GetString("target", ""))
+				== "/boot/system/preferences/FileTypes"
+			&& BString(translators.GetString("target", ""))
+				== "/boot/system/preferences/DataTranslations",
+		"pages \"%s\" and \"%s\"; buttons open %s, %s, %s",
+		mailShown.String(), shown.String(), accounts.GetString("target", "?"),
+		types.GetString("target", "?"), translators.GetString("target", "?"));
+}
+
+
 int
 main()
 {
@@ -1336,12 +1437,13 @@ main()
 
 	// Control Panel audit piece 5 (decisions 2 and 3): review 1's tree in
 	// its order, with the plain titles
+	// (piece 10: power, mail and filetypes in their places)
 	const char* kOrder[] = { "displays", "audio", "sounds", "gamepads",
-		"printers", "bluetooth", "devices", "mouse", "keyboard", "shortcuts",
-		"network", "streaming", "screenrecording", "appearance", "workspaces",
-		"backgrounds", "screensaver", "deskbar", "tracker", "notifications",
-		"software", "boot", "time", "locale", "storage", "renguin", "welcome",
-		"doctor" };
+		"printers", "bluetooth", "devices", "power", "mouse", "keyboard",
+		"shortcuts", "network", "mail", "streaming", "screenrecording",
+		"appearance", "workspaces", "backgrounds", "screensaver", "deskbar",
+		"tracker", "notifications", "software", "boot", "time", "locale",
+		"storage", "filetypes", "renguin", "welcome", "doctor" };
 	BString listed, wantedOrder;
 	for (size_t i = 0; i < sizeof(kOrder) / sizeof(kOrder[0]); i++)
 		wantedOrder << kOrder[i] << " ";
@@ -1558,6 +1660,8 @@ main()
 	// piece 6: one button per listed setting
 	actions_checks(pages);
 	button_checks(messenger);
+	// piece 10: the new pages
+	new_page_checks(messenger);
 
 	messenger.SendMessage(B_QUIT_REQUESTED);
 	snooze(500000);

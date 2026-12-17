@@ -116,6 +116,11 @@ static const PageInfo kPages[] = {
 		"/boot/system/apps/LinuxKPIManager",
 		CP_MARK("linuxkpi driver wifi wireless hardware device") },
 	// Keyboard and mouse
+	// audit piece 10: the screen-off time's home (from Screen saver)
+	{ "power", CP_MARK("Hardware"), CP_MARK("Power and screen off"),
+		CP_MARK("When the screen turns off."),
+		NULL,
+		CP_MARK("power energy screen off monitor sleep dpms blank battery") },
 	{ "mouse", CP_MARK("Keyboard and mouse"), CP_MARK("Mouse and touchpad"),
 		CP_MARK("Pointer speed, clicking and scrolling."),
 		"/boot/system/preferences/Input",
@@ -138,6 +143,12 @@ static const PageInfo kPages[] = {
 		"/boot/system/preferences/Network",
 		CP_MARK("wifi wireless ethernet ip dns internet") },
 	// Privacy
+	// audit piece 10
+	{ "mail", CP_MARK("Network"), CP_MARK("E-mail accounts"),
+		CP_MARK("The accounts the mail daemon checks, how often, and its "
+			"filters."),
+		"/boot/system/preferences/E-mail",
+		CP_MARK("email e-mail mail account imap pop smtp inbox") },
 	{ "streaming", CP_MARK("Privacy"), CP_MARK("Streaming and privacy"),
 		CP_MARK("Hide private things while you stream or record the "
 			"screen."),
@@ -167,11 +178,10 @@ static const PageInfo kPages[] = {
 		CP_MARK("wallpaper desktop image background backgrounds picture "
 			"photo") },
 	{ "screensaver", CP_MARK("Appearance"), CP_MARK("Screen saver"),
-		CP_MARK("When the screen saver starts, turning the screen off, and "
+		CP_MARK("When the screen saver starts, its password and corners, and "
 			"asking for a password."),
 		"/boot/system/preferences/ScreenSaver",
-		CP_MARK("blank lock screensaver password idle sleep monitor off "
-			"energy timeout") },
+		CP_MARK("blank lock screensaver password idle timeout") },
 	// Desktop and taskbar
 	{ "deskbar", CP_MARK("Desktop and taskbar"), CP_MARK("Deskbar"),
 		CP_MARK("Deskbar is Renga's taskbar: the main menu, running programs "
@@ -217,6 +227,12 @@ static const PageInfo kPages[] = {
 		CP_MARK("Disk space used as extra memory (the swap file)."),
 		"/boot/system/preferences/VirtualMemory",
 		CP_MARK("swap memory virtual storage") },
+	// audit piece 10
+	{ "filetypes", CP_MARK("System"), CP_MARK("File types and translators"),
+		CP_MARK("Which program opens each kind of file, and the translators "
+			"that read and write image and other formats."),
+		"/boot/system/preferences/FileTypes",
+		CP_MARK("file type mime extension open with translator format") },
 	{ "renguin", CP_MARK("System"), CP_MARK("Linux programs (Renguin)"),
 		CP_MARK("Run Linux programs on Renga: install, update and "
 			"troubleshoot them."),
@@ -437,9 +453,20 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("Print a test page" B_UTF8_ELLIPSIS) },
 	{ "screensaver", CP_MARK("Start after"), CP_MARK("idle minutes"),
 		CP_MARK("Choose when the screen saver starts" B_UTF8_ELLIPSIS) },
-	{ "screensaver", CP_MARK("Turn the screen off"),
-		CP_MARK("monitor off energy blank"),
-		CP_MARK("Choose when the screen turns off" B_UTF8_ELLIPSIS) },
+	{ "power", CP_MARK("Turn the screen off"),
+		CP_MARK("monitor off energy blank dpms sleep") },
+	{ "mail", CP_MARK("E-mail accounts"), CP_MARK("add account imap pop"),
+		CP_MARK("Add or change e-mail accounts" B_UTF8_ELLIPSIS) },
+	{ "mail", CP_MARK("How often to check for new mail"),
+		CP_MARK("interval check fetch"),
+		CP_MARK("Change how often mail is checked" B_UTF8_ELLIPSIS) },
+	{ "filetypes", CP_MARK("What opens each kind of file"),
+		CP_MARK("mime type open with application"),
+		CP_MARK("Change file types" B_UTF8_ELLIPSIS) },
+	{ "filetypes", CP_MARK("Translators"),
+		CP_MARK("image formats datatranslations convert"),
+		CP_MARK("Change the translators' settings" B_UTF8_ELLIPSIS),
+		"/boot/system/preferences/DataTranslations" },
 	{ "screensaver", CP_MARK("Ask for a password"), CP_MARK("lock"),
 		CP_MARK("Ask for a password" B_UTF8_ELLIPSIS) },
 	{ "screensaver", CP_MARK("Screen corners"), CP_MARK("hot corner"),
