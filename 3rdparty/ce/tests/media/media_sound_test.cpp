@@ -644,6 +644,10 @@ start(const char* path, const char* const* args)
 	const char* argv[8];
 	int count = 0;
 	argv[count++] = path;
+	// Control Panel audit piece 7: a plain start of Audio opens the
+	// Control Panel's Audio page; "--legacy" starts the app itself
+	if (strcmp(path, kAudio) == 0)
+		argv[count++] = "--legacy";
 	while (args != NULL && *args != NULL && count < 7)
 		argv[count++] = *args++;
 	argv[count] = NULL;

@@ -14,6 +14,9 @@
 	choice without restarting.
 
 	  deskbar.menu_search_item     "Search..." heads the Deskbar menu
+	  deskbar.menu_settings        "Settings..." opens the Control Panel,
+	                               followed by "Legacy settings" (the
+	                               preference apps); no "Preferences"
 	  deskbar.menu_time            the menu builds in under 2 s (the time is
 	                               printed as INFO, F-60)
 	  deskbar.restart_into_menu    Shutdown has "Restart into" with "Boot
@@ -291,6 +294,26 @@ main(int argc, char** argv)
 	printf("CE-INFO deskbar: menu build %.2f ms cold, %.2f ms warm, %d "
 		"top-level items\n", first.GetInt64("time", -1) / 1000.0,
 		warm / 1000.0, (int)count_strings(second, "item"));
+
+	// Control Panel audit piece 7: "Settings…" (the Control Panel) right
+	// before the preference apps, which are now "Legacy settings"
+	int32 settingsIndex = -1;
+	int32 legacyIndex = -1;
+	bool preferences = false;
+	for (int32 i = 0; i < count_strings(first, "item"); i++) {
+		const char* label = first.GetString("item", i, "");
+		if (strcmp(label, "Settings\xE2\x80\xA6") == 0)
+			settingsIndex = i;
+		else if (strcmp(label, "Legacy settings") == 0)
+			legacyIndex = i;
+		else if (strcmp(label, "Preferences") == 0)
+			preferences = true;
+	}
+	report("menu_settings", settingsIndex >= 0
+			&& legacyIndex == settingsIndex + 1 && !preferences,
+		"\"Settings\xE2\x80\xA6\" at %" B_PRId32 ", \"Legacy settings\" at %"
+		B_PRId32 ", \"Preferences\" %s", settingsIndex, legacyIndex,
+		preferences ? "still there" : "gone");
 
 	// Restart into.
 	char statePath[B_PATH_NAME_LENGTH];

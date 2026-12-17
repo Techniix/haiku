@@ -117,6 +117,9 @@ class TDeskbarMenu : public BNavMenu {
 		static void		BuildForTest(TBarView* bar, BMessage* reply);
 
 	private:
+		static bool		_IsPreferencesFolder(BMenuItem* item);
+
+	private:
 		enum State {
 			kStart,
 			kAddingRecents,
@@ -137,6 +140,8 @@ class TDeskbarMenu : public BNavMenu {
 
 		// to keep track of the menu building state
 		State 			fAddState;
+		bool			fSettingsAdded;
+			// Control Panel audit piece 7: "Settings…" is in the menu
 		TBarView*		fBarView;
 };
 

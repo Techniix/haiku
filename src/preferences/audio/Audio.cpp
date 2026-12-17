@@ -49,6 +49,7 @@
 #include <string.h>
 
 #include <ScreenFit.h>
+#include <control_panel_redirect.h>
 
 #include "AudioSettingsView.h"
 
@@ -309,8 +310,14 @@ private:
 
 
 int
-main()
+main(int argc, char** argv)
 {
+	// Control Panel audit piece 7 (decision 6): a plain start opens the
+	// Control Panel's Audio page, which holds every setting of this app;
+	// "--legacy" or any of the options above starts the app itself
+	if (BPrivate::redirect_to_control_panel(argc, argv, "audio"))
+		return 0;
+
 	AudioApp app;
 	app.Run();
 	return 0;

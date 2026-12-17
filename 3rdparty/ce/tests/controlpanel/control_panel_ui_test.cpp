@@ -53,6 +53,10 @@
 	                                 empty pages have theirs; Key repeat is
 	                                 on Keyboard (Control Panel audit
 	                                 piece 6)
+	  control_panel.legacy_*         Audio started plainly opens the Audio
+	                                 page; "--legacy" starts the app; the
+	                                 page's button and "Legacy settings"
+	                                 open it (audit piece 7)
 	  control_panel.buttons_*        each such button is in the window with
 	                                 its label and program, and pressing
 	                                 one starts that program
@@ -63,6 +67,7 @@
 
 #include <Application.h>
 #include <DataIO.h>
+#include <Entry.h>
 #include <File.h>
 #include <FindDirectory.h>
 #include <Font.h>
@@ -840,6 +845,108 @@ button_checks(BMessenger& messenger)
 }
 
 
+// #pragma mark - legacy apps (audit piece 7)
+
+
+static const char* kAudioPath = "/boot/system/preferences/Audio";
+static const char* kAudioSignature = "application/x-vnd.Renga-Audio";
+
+
+static status_t
+launch_path(const char* path, const char* argument)
+{
+	entry_ref ref;
+	status_t status = get_ref_for_path(path, &ref);
+	if (status != B_OK)
+		return status;
+	const char* arguments[] = { argument, NULL };
+	return be_roster->Launch(&ref, argument != NULL ? 1 : 0,
+		argument != NULL ? arguments : NULL);
+}
+
+
+static BMessenger
+wait_control_panel()
+{
+	BMessenger messenger;
+	for (int i = 0; i < 100 && !messenger.IsValid(); i++) {
+		snooze(100000);
+		messenger = BMessenger(kSignature);
+	}
+	snooze(2000000);
+	return messenger;
+}
+
+
+/*!	Control Panel audit decision 6: Audio, whose settings the Audio page
+	holds, opens that page when started plainly and runs as itself with
+	"--legacy"; the page and the "Legacy settings" group open the app.
+*/
+static void
+legacy_checks()
+{
+	quit_program(kAudioSignature);
+	quit_program(kSignature);
+
+	// a plain start: the Control Panel at the Audio page, Audio gone
+	launch_path(kAudioPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool audioRuns = be_roster->IsRunning(kAudioSignature);
+	report("legacy_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "audio" && !audioRuns,
+		"Control Panel %s, page \"%s\", Audio %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		audioRuns ? "still running" : "not running");
+
+	// the page's button starts the app itself
+	BMessage button = test_button(messenger, "openLegacy", true);
+	bool started = wait_running(kAudioSignature);
+	report("legacy_page_button", button.GetBool("found", false) && started,
+		"\"%s\" found %d, Audio running %d", button.GetString("label", ""),
+		button.GetBool("found", false), started);
+	quit_program(kAudioSignature);
+
+	// "Legacy settings": the app's card, without starting it
+	BString shown = show_page(messenger, "legacy:Audio");
+	state = window_state(messenger);
+	BMessage open = test_button(messenger, "openLegacyApp");
+	BMessage goTo = test_button(messenger, "goToPage");
+	bool notStarted = !be_roster->IsRunning(kAudioSignature);
+	report("legacy_group", shown == "legacy:Audio"
+			&& BString(state.GetString("sidebar", "")) == "Audio"
+			&& BString(open.GetString("label", "")) == "Open Audio\xE2\x80\xA6"
+			&& open.GetBool("enabled", false)
+			&& BString(goTo.GetString("label", "")).FindFirst("Audio") >= 0
+			&& notStarted,
+		"page \"%s\", sidebar \"%s\", buttons \"%s\" and \"%s\", Audio %s",
+		shown.String(), state.GetString("sidebar", ""),
+		open.GetString("label", ""), goTo.GetString("label", ""),
+		notStarted ? "not started" : "started");
+	printf("CE-HOST screenshot control_panel_legacy\n");
+	fflush(stdout);
+	snooze(1500000);
+	quit_program(kSignature);
+
+	// "--legacy": the app itself, no Control Panel
+	launch_path(kAudioPath, "--legacy");
+	started = wait_running(kAudioSignature);
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("legacy_flag", started && !panel,
+		"Audio running %d, Control Panel running %d", started, panel);
+	quit_program(kAudioSignature);
+
+	// the frame the Control Panel saved when it quit (main() puts back
+	// the user's own afterwards)
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("Renga/ControlPanel");
+	unlink(path.Path());
+}
+
+
 int
 main()
 {
@@ -1089,6 +1196,7 @@ main()
 		kill(team, SIGKILL);
 
 	frame_checks();
+	legacy_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);
