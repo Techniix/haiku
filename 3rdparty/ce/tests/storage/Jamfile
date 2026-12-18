@@ -46,3 +46,16 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests
 		: drivesetup_queue_test ;
 }
+
+# BFS's journal (RenkuOS import, relay M-22 a: Renku #981): log entries
+# that fill the log or end at its end, and a zero-length log, on a BFS
+# image file.
+Application bfs_journal_test :
+	bfs_journal_test.cpp
+	: be [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: bfs_journal_test ;
+}

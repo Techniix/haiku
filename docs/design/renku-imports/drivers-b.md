@@ -100,7 +100,7 @@ Columns:
 | #968 `1d252e8c0a` | ext2, exfat, ufs2 | checks on-disk values instead of panicking | absent; applies to both | take | a | – | none | MIT |
 | `a25473a1ad` | iso9660, udf | checks lengths and positions read from disk | absent; applies to both | take | a | – | none | MIT |
 | #715 `39a0bfc699` | bfs | keeps index keys shorter than the key type out of trees; checkfs rebuild | upstream `78ec2c46f2` (rejects wrong-size index values) + `3f0168315b` | upstream; port only the checkfs/_ValidateChildren part if wanted | a | – | bfs_index_key_size_test (runs in guest) | MIT |
-| #981 `b21e125dc3`, `03c0d4e944` | bfs | log entries that fill the log or end at its end; refuses a zero-length log | absent; whole unit applies | take | a | – | none | MIT |
+| #981 `b21e125dc3`, `03c0d4e944` | bfs | log entries that fill the log or end at its end; refuses a zero-length log | absent; whole unit applies | taken (batch 21, M-22 a) | a | – | bfs_journal_test (storage) | MIT |
 | #553 `b37d5e6d5d`, `2b6f77ded5` | bfs | a write no longer zeroes data another write put into its gap (concurrent grow) | absent; conflicts in `Inode.cpp` | port | a | – | bfs_concurrent_grow_test (runs in guest) | MIT |
 | #800 `a4de0b3166` | cdda | saves CD names when they change, not only at unmount | absent; applies | take | a | – | none | MIT |
 | #1161 (7 commits) | bindfs | include/exclude name filters on mounts | absent; applies | option (new feature; Renguin namespaces do not use it) | d | – | none | MIT |
