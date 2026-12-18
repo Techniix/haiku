@@ -360,6 +360,9 @@ protected:
 								const char* inputName, const char* name,
 								Vector<multi_mix_control>& Controls);
 			bool			_InitGainLimits(multi_mix_control& Control);
+			void			_CheckRawVolume(multi_mix_control& Control,
+								int16 min, int16 max, int16 resolution);
+			float			_VolumeScale(uint32 controlID) const;
 
 			size_t			fInterface;
 			uint8			fInterfaceNumber;
@@ -377,6 +380,8 @@ protected:
 			AudioControlsMap	fOutputTerminals;
 			// map to store output terminal and lookup them by control ID
 			AudioControlsMap	fInputTerminals;
+			// RenkuOS #714: volume controls whose range is in plain steps
+			Vector<uint32>		fRawVolumeControls;
 };
 
 

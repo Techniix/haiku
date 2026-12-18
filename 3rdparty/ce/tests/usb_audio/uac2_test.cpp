@@ -544,6 +544,13 @@ mock_send_request(usb_device device, uint8 requestType, uint8 request,
 			uint16 count = 1;
 			int16 low = -100 * 256, high = 0;
 			uint16 step = 128;
+			if (unit == 1) {
+				// the capture volume in plain steps, as the AUKEY PC-LM1E
+				// webcam microphone answers it (RenkuOS #714)
+				low = 0;
+				high = 63;
+				step = 1;
+			}
 			memcpy(bytes, &count, 2);
 			memcpy(bytes + 2, &low, 2);
 			memcpy(bytes + 4, &high, 2);
@@ -1308,9 +1315,20 @@ main()
 	mixInfo.controls = controls;
 	status = control(B_MULTI_LIST_MIX_CONTROLS, &mixInfo, sizeof(mixInfo));
 	int32 gains = 0, mutes = 0, firstGain = -1, firstMute = -1;
-	bool rangeOk = true;
+	int32 stepGain = -1, stepGains = 0;
+	bool rangeOk = true, stepRangeOk = true;
 	for (int32 i = 0; i < mixInfo.control_count; i++) {
 		if ((controls[i].flags & B_MULTI_MIX_GAIN) != 0) {
+			// the unit is in bits 8-15 of the driver's control id
+			if (((controls[i].id >> 8) & 0xff) == kRecordFeature) {
+				if (stepGain < 0)
+					stepGain = i;
+				stepGains++;
+				stepRangeOk &= controls[i].gain.min_gain == 0
+					&& controls[i].gain.max_gain == 63
+					&& controls[i].gain.granularity == 1;
+				continue;
+			}
 			if (firstGain < 0)
 				firstGain = i;
 			gains++;
@@ -1325,11 +1343,44 @@ main()
 			mutes++;
 		}
 	}
-	report("mix_controls", status == B_OK && gains >= 4 && mutes == 2
-			&& rangeOk,
+	report("mix_controls", status == B_OK && gains + stepGains >= 4
+			&& mutes == 2 && rangeOk,
 		"%d controls: %d gains, %d mutes, ranges %s", (int)mixInfo.control_count,
 		(int)gains, (int)mutes, rangeOk ? "-100..0 dB step 0.5 (RANGE)"
 			: "wrong");
+	// RenkuOS #714: a range under a decibel is the device's plain steps
+	report("volume_plain_steps_range", stepGains > 0 && stepRangeOk,
+		"%d capture gain(s), RANGE 0..63 step 1 offered as %s",
+		(int)stepGains, stepGains == 0 ? "nothing"
+			: stepRangeOk ? "0..63 step 1" : "a 1/256 dB range (0..0.25 dB)");
+	if (stepGain >= 0) {
+		multi_mix_value value;
+		memset(&value, 0, sizeof(value));
+		value.id = controls[stepGain].id;
+		value.gain = 31.9999f;
+		multi_mix_value_info valueInfo;
+		memset(&valueInfo, 0, sizeof(valueInfo));
+		valueInfo.info_size = sizeof(valueInfo);
+		valueInfo.item_count = 1;
+		valueInfo.values = &value;
+		status_t setStatus = control(B_MULTI_SET_MIX, &valueInfo,
+			sizeof(valueInfo));
+		int16 device = 0;
+		for (int c = 0; c < 3; c++) {
+			if (sVolume[1][c] != 0)
+				device = sVolume[1][c];
+		}
+		value.gain = 0;
+		status_t getStatus = control(B_MULTI_GET_MIX, &valueInfo,
+			sizeof(valueInfo));
+		report("volume_plain_steps_set_get", setStatus == B_OK
+				&& getStatus == B_OK && device == 32 && value.gain == 32,
+			"set 31.9999: device value %d (want step 32); read back %.4f",
+			(int)device, value.gain);
+		value.gain = 0;
+		control(B_MULTI_SET_MIX, &valueInfo, sizeof(valueInfo));
+	}
+
 	report("uac2_requests_only", sUAC1Requests == 0, "%d request(s) in UAC1 "
 		"form", (int)sUAC1Requests);
 
