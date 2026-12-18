@@ -29,6 +29,22 @@
 	                               trace (the shadow mirrors the pointer's
 	                               pixels too)
 	  front_copy.mode_switch       AS_SET_FRONT_COPY_MODE changes the mode
+
+	Tear-free drawing (M-30, Kasen phase 1): the copies are made once per
+	frame of the screen. In a burst, one 64x64 rectangle is filled in a new
+	colour 200 times as fast as app_server takes it (each fill a round
+	trip); before M-30 every fill was copied to the screen on its own.
+	  front_copy.tearfree_default  on by default (stats.pacing)
+	  front_copy.tearfree_coalesced  the burst reaches the screen in at most
+	                               half as many copies as fills, and in no
+	                               more frames than its time allows (plus 4)
+	  front_copy.tearfree_last     the last colour is drawn (read back)
+	  front_copy.tearfree_latency  a single fill after an idle moment is on
+	                               the screen within 50 ms
+	  front_copy.tearfree_idle     no frames while nothing is drawn (1 s,
+	                               at most 5 for the Deskbar clock)
+	  front_copy.tearfree_switch   AS_SET_TEAR_FREE turns it off (each fill
+	                               copied at once again) and back on
 */
 
 
@@ -133,6 +149,119 @@ public:
 
 
 static const char* kModeNames[] = { "plain", "stream", "changed" };
+
+
+static bool
+set_tear_free(bool enabled)
+{
+	BPrivate::AppServerLink link;
+	link.StartMessage(AS_SET_TEAR_FREE);
+	link.Attach<bool>(enabled);
+	int32 code;
+	return link.FlushWithReply(code) == B_OK && code == B_OK;
+}
+
+
+/*!	Fills the same 64x64 rectangle \a count times, each in a new colour and
+	each a round trip, as fast as app_server takes them. Returns the time it
+	took; \a last is the last colour.
+*/
+static bigtime_t
+fill_burst(BWindow* window, FillView* view, int count, rgb_color& last)
+{
+	bigtime_t start = system_time();
+	for (int i = 0; i < count; i++) {
+		if (!window->Lock())
+			break;
+		last = make_color((i * 7) & 0xff, 255 - ((i * 3) & 0xff),
+			(i * 37) & 0xff);
+		view->SetHighColor(last);
+		view->FillRect(BRect(200, 200, 263, 263));
+		view->Sync();
+		window->Unlock();
+	}
+	return system_time() - start;
+}
+
+
+static void
+tear_free_checks(BWindow* window, FillView* view)
+{
+	front_copy_stats stats;
+	bool got = get_stats(stats, true);
+	result("tearfree_default", got && stats.pacing != B_TEAR_FREE_OFF,
+		"pacing %u (0 off, 1 timer, 2 retrace)", got ? stats.pacing : 0);
+
+	const int kFills = 200;
+	snooze(300000);
+	get_stats(stats, true);
+	rgb_color last;
+	bigtime_t took = fill_burst(window, view, kFills, last);
+	snooze(100000);
+	got = get_stats(stats, false);
+	// the fastest real refresh rate taken is 240 Hz
+	uint64 frameLimit = took / 4166 + 4;
+	result("tearfree_coalesced", got && stats.rects * 2 <= (uint64)kFills
+		&& stats.frames <= frameLimit,
+		"%d fills in %.1f ms: %" B_PRIu64 " rects copied, %u frames (at most %"
+		B_PRIu64 ")", kFills, took / 1000.0, got ? stats.rects : 0,
+		got ? stats.frames : 0, frameLimit);
+	printf("CE-INFO front_copy QEMU: tear-free burst, %d fills in %.1f ms, %"
+		B_PRIu64 " rects, %u frames, %.1f ms copying\n", kFills, took / 1000.0,
+		stats.rects, stats.frames, stats.copy_time / 1000.0);
+	fflush(stdout);
+
+	BPoint where(230, 230);
+	if (window->Lock()) {
+		where = view->ConvertToScreen(where);
+		window->Unlock();
+	}
+	rgb_color shown;
+	bool read = read_pixel(where, shown);
+	result("tearfree_last", read && shown.red == last.red
+		&& shown.green == last.green && shown.blue == last.blue,
+		"%d,%d,%d, expected %d,%d,%d", shown.red, shown.green, shown.blue,
+		last.red, last.green, last.blue);
+
+	// one fill after an idle moment
+	snooze(500000);
+	get_stats(stats, true);
+	bigtime_t start = system_time();
+	fill_burst(window, view, 1, last);
+	bigtime_t shownAfter = -1;
+	while (system_time() - start < 500000) {
+		if (get_stats(stats, false) && stats.rects > 0) {
+			shownAfter = system_time() - start;
+			break;
+		}
+		snooze(1000);
+	}
+	result("tearfree_latency", shownAfter >= 0 && shownAfter <= 50000,
+		"on the screen after %.1f ms", shownAfter / 1000.0);
+
+	snooze(300000);
+	get_stats(stats, true);
+	snooze(1000000);
+	got = get_stats(stats, false);
+	result("tearfree_idle", got && stats.frames <= 5, "%u frames in 1 s",
+		got ? stats.frames : 0);
+
+	bool off = set_tear_free(false);
+	got = get_stats(stats, true);
+	bool isOff = got && stats.pacing == B_TEAR_FREE_OFF;
+	fill_burst(window, view, 50, last);
+	snooze(100000);
+	get_stats(stats, false);
+	uint64 offRects = stats.rects;
+	bool on = set_tear_free(true);
+	snooze(100000);
+	got = get_stats(stats, false);
+	result("tearfree_switch", off && isOff && offRects >= 50 && on && got
+		&& stats.pacing != B_TEAR_FREE_OFF,
+		"off: %s, %" B_PRIu64 " rects for 50 fills; on again: %s, pacing %u",
+		off && isOff ? "yes" : "no", offRects, on ? "yes" : "no",
+		got ? stats.pacing : 0);
+}
 
 
 int
@@ -259,6 +388,8 @@ main()
 	}
 	result("cursor_no_trail", traces == 0, "%d pixels differ from the view",
 		traces);
+
+	tear_free_checks(window, view);
 
 	set_mode(B_FRONT_COPY_STREAM);
 	get_stats(stats, false);

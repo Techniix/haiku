@@ -15,14 +15,19 @@
 
 #include <FindDirectory.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include <Debug.h>
+#include <driver_settings.h>
+#include <safemode_defs.h>
+#include <syscalls.h>
 #include <vesa/vesa_info.h>
 
 #include "drawing_support.h"
 
 #include "DrawingEngine.h"
+#include "FramePacer.h"
 #include "RenderingBuffer.h"
 #include "SystemPalette.h"
 
@@ -57,8 +62,12 @@ HWInterface::HWInterface()
 	fCursorLocation(0, 0),
 	fVGADevice(-1),
 	fListeners(20),
-	fDamageListener(NULL)
+	fDamageListener(NULL),
+	fFramePacer(NULL),
+	fTearFreeSetting(true)
 {
+	memset(&fPacingMode, 0, sizeof(fPacingMode));
+
 	fCursorMoves = 0;
 	fCursorWaitTotal = 0;
 	fCursorWaitMax = 0;
@@ -79,6 +88,11 @@ HWInterface::HWInterface()
 					fFrontCopy.SetMode(B_FRONT_COPY_STREAM);
 				else if (strncmp(line, "copy changed", 12) == 0)
 					fFrontCopy.SetMode(B_FRONT_COPY_CHANGED);
+				// Renga (M-30): tear-free drawing, on by default
+				else if (strncmp(line, "tearfree off", 12) == 0)
+					fTearFreeSetting = false;
+				else if (strncmp(line, "tearfree on", 11) == 0)
+					fTearFreeSetting = true;
 			}
 			fclose(file);
 		}
@@ -89,6 +103,7 @@ HWInterface::HWInterface()
 
 HWInterface::~HWInterface()
 {
+	delete fFramePacer;
 }
 
 
@@ -398,10 +413,187 @@ HWInterface::Invalidate(const BRect& frame)
 	if (fDamageListener != NULL)
 		fDamageListener->ScreenDamaged(frame);
 
-	if (IsDoubleBuffered())
-		return CopyBackToFront(frame);
+	if (!IsDoubleBuffered())
+		return B_OK;
 
+	// Renga (M-30): tear-free drawing notes the damage, and the frame pacer
+	// copies it with the next frame. While a client writes the frame buffer
+	// itself, what is pending goes first and this follows at once, as
+	// before, so nothing of ours lands on top of what it draws later.
+	if (fFramePacer != NULL) {
+		if (!fFrontCopy.IsDirectlyAccessed()) {
+			fFramePacer->AddDamage(frame);
+			return B_OK;
+		}
+		PresentPendingFrame();
+	}
+
+	return CopyBackToFront(frame);
+}
+
+
+// #pragma mark - Renga (M-30): tear-free drawing
+
+
+/*!	Starts or stops the frame pacer. Must be called without the interface
+	locked: stopping waits for the pacer's thread, which may be waiting for
+	the lock. What is pending is copied before the pacer goes.
+*/
+status_t
+HWInterface::SetTearFree(bool enabled)
+{
+	if (enabled) {
+		if (!CanPaceFrames())
+			return B_UNSUPPORTED;
+
+		FramePacer* pacer = new(std::nothrow) FramePacer(this);
+		if (pacer == NULL)
+			return B_NO_MEMORY;
+		status_t status = pacer->InitCheck();
+		if (status != B_OK) {
+			delete pacer;
+			return status;
+		}
+
+		if (!LockExclusiveAccess()) {
+			delete pacer;
+			return B_ERROR;
+		}
+		FramePacer* old = fFramePacer;
+		if (old == NULL) {
+			pacer->SetMode(fPacingMode);
+			fFramePacer = pacer;
+			pacer = NULL;
+		}
+		UnlockExclusiveAccess();
+		// it was on already
+		delete pacer;
+		return B_OK;
+	}
+
+	if (!LockExclusiveAccess())
+		return B_ERROR;
+	PresentPendingFrame();
+	FramePacer* old = fFramePacer;
+	fFramePacer = NULL;
+	UnlockExclusiveAccess();
+
+	delete old;
 	return B_OK;
+}
+
+
+status_t
+HWInterface::StartTearFree()
+{
+	if (!fTearFreeSetting || IsSafeMode() || !IsDoubleBuffered())
+		return B_OK;
+	return SetTearFree(true);
+}
+
+
+/*static*/ bool
+HWInterface::IsSafeMode()
+{
+	char parameter[32];
+	size_t length = sizeof(parameter);
+	if (_kern_get_safemode_option(B_SAFEMODE_SAFE_MODE, parameter, &length)
+			!= B_OK) {
+		return false;
+	}
+	return !strcasecmp(parameter, "enabled") || !strcasecmp(parameter, "on")
+		|| !strcasecmp(parameter, "true") || !strcasecmp(parameter, "yes")
+		|| !strcasecmp(parameter, "enable") || !strcmp(parameter, "1");
+}
+
+
+void
+HWInterface::GetFrontCopyStats(front_copy_stats& stats, bool reset)
+{
+	fFrontCopy.GetStats(stats, reset);
+	stats.pacing = B_TEAR_FREE_OFF;
+	stats.frames = 0;
+	// SetTearFree() changes the pacer with the lock held for writing
+	if (!LockParallelAccess())
+		return;
+	if (fFramePacer != NULL) {
+		stats.pacing = fFramePacer->Pacing();
+		stats.frames = fFramePacer->Frames();
+		if (reset)
+			fFramePacer->ResetFrames();
+	}
+	UnlockParallelAccess();
+}
+
+
+/*!	The interface must be locked. Returns whether anything was copied.
+*/
+bool
+HWInterface::PresentPendingFrame()
+{
+	if (fFramePacer == NULL)
+		return false;
+
+	BRegion damage;
+	if (!fFramePacer->TakeDamage(damage))
+		return false;
+
+	_PresentRegion(damage);
+	return true;
+}
+
+
+/*!	For a client about to write the frame buffer itself (BDirectWindow,
+	BWindowScreen): what is pending reaches the screen first.
+*/
+void
+HWInterface::FlushPendingFrame()
+{
+	if (fFramePacer == NULL)
+		return;
+
+	if (LockParallelAccess()) {
+		PresentPendingFrame();
+		UnlockParallelAccess();
+	}
+}
+
+
+void
+HWInterface::_SetPacingMode(const display_mode& mode)
+{
+	fPacingMode = mode;
+	if (fFramePacer != NULL)
+		fFramePacer->SetMode(mode);
+}
+
+
+/*!	As CopyBackToFront(), for a whole region: the software cursor is drawn
+	once. The interface must be locked.
+*/
+void
+HWInterface::_PresentRegion(BRegion& region)
+{
+	RenderingBuffer* frontBuffer = FrontBuffer();
+	RenderingBuffer* backBuffer = BackBuffer();
+	if (backBuffer == NULL || frontBuffer == NULL)
+		return;
+
+	BRegion bounds((BRect)backBuffer->Bounds());
+	region.IntersectWith(&bounds);
+	if (region.CountRects() == 0)
+		return;
+
+	IntRect area(region.Frame());
+
+	bool cursorLocked = fFloatingOverlaysLock.Lock();
+
+	region.Exclude((clipping_rect)_CursorFrame());
+	_CopyBackToFront(region);
+	_DrawCursor(area);
+
+	if (cursorLocked)
+		fFloatingOverlaysLock.Unlock();
 }
 
 
