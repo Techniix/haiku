@@ -245,7 +245,7 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
 - posix_compat default, with a boot of the kernel changes, 20261218-105515: 748 checks, 0 failed.
 - Push command, extending the earlier one: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork batch/21-renku-malloc:batch/21-renku-malloc batch/21-renku-udp:batch/21-renku-udp batch/21-renku-tty:batch/21-renku-tty batch/21-kernel-upstream:batch/21-kernel-upstream`
 
-## Status (2026-12-18 19:10 UTC): env lock and BFS index-key imports; M-22 a queue done
+## Status (2026-12-18 17:10 UTC): env lock and BFS index-key imports; M-22 a queue done
 - `batch/21-renku-env` (libroot):
   - upstream de8ccdbaa9, plus Renku #673 (b6b848651c, 4cd3400d39), with harness test `fork_env_test`;
   - old code fails all three checks (111706): environ 94/2000, a signal-handler fork deadlock, a hung spawn. New passes (111533).
