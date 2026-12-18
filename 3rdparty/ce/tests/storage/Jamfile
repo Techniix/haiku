@@ -47,6 +47,19 @@ if $(CE_HARNESS) {
 		: drivesetup_queue_test ;
 }
 
+# BFS's journal (RenkuOS import, relay M-22 a: Renku #981): log entries
+# that fill the log or end at its end, and a zero-length log, on a BFS
+# image file.
+Application bfs_journal_test :
+	bfs_journal_test.cpp
+	: be [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: bfs_journal_test ;
+}
+
 # Concurrent writes to one growing BFS file (RenkuOS import, relay M-22 a:
 # Renku #553). bfs_concurrent_grow_test is the test imported with the fix
 # (src/tests); bfs_grow_test runs it and reports.
