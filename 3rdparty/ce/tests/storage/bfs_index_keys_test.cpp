@@ -18,6 +18,8 @@
 	                    returned files twice)
 	  bfs_index_keys.checkfs  checkfs --check-only on the volume afterwards
 	                    finds nothing to repair, its index trees included
+	  bfs_index_keys.cleanup  the volume unmounted and the image removed,
+	                    /boot has its space back for the tests after it
 */
 
 
@@ -32,6 +34,7 @@
 #include <unistd.h>
 
 #include <OS.h>
+#include <fs_info.h>
 #include <String.h>
 
 
@@ -39,7 +42,7 @@
 
 static const char* kImage = "/boot/home/bfs-index-keys-test.img";
 static const char* kMountPoint = "/boot/home/bfs-index-keys-test-mnt";
-static const off_t kImageSize = 32 * 1024 * 1024;
+static const off_t kImageSize = 16 * 1024 * 1024;
 
 static int sFailures = 0;
 
@@ -102,6 +105,17 @@ shown(const BString& output)
 }
 
 
+//!	The free space of /boot in MiB (-1: unknown).
+static long long
+boot_free_mib()
+{
+	fs_info info;
+	if (fs_stat_dev(dev_for_path("/boot"), &info) != 0)
+		return -1;
+	return (long long)(info.free_blocks * info.block_size / (1024 * 1024));
+}
+
+
 //!	Retries for up to 5 s: right after a mount something may still hold
 //!	the volume's root for a moment ("inode ... is still referenced").
 static bool
@@ -123,6 +137,7 @@ main()
 
 	run("unmount '%s' > /dev/null 2>&1", kMountPoint);
 	unlink(kImage);
+	long long freeBefore = boot_free_mib();
 	mkdir(kMountPoint, 0755);
 	int fd = open(kImage, O_CREAT | O_TRUNC | O_WRONLY, 0644);
 	bool created = fd >= 0 && ftruncate(fd, kImageSize) == 0;
@@ -165,11 +180,25 @@ main()
 		"checkfs --check-only exit %d (want 0, no errors): %s", checkCode,
 		shown(checkOutput).String());
 
+	// the image's blocks must be free again for the tests after this one
+	// (disk_engine_test needs 64 MiB on /boot)
 	bool unmounted = unmount_image();
+	// mounting the image registered a file disk for it, which keeps the
+	// file, and its blocks, after the unmount and unlink
+	int unregistered = run("diskimage unregister '%s' > /dev/null 2>&1",
+		kImage);
 	if (unmounted)
 		unlink(kImage);
-	else
-		printf("could not unmount %s; the image stays\n", kMountPoint);
+	long long freeAfter = boot_free_mib();
+	for (int i = 0; i < 50 && freeAfter >= 0 && freeAfter < freeBefore - 1;
+			i++) {
+		snooze(100000);
+		freeAfter = boot_free_mib();
+	}
+	report("cleanup", unmounted && freeAfter >= freeBefore - 1,
+		"unmounted %s, file disk unregistered: exit %d, image removed; /boot "
+		"%lld MiB free before, %lld MiB after", unmounted ? "yes" : "no",
+		unregistered, freeBefore, freeAfter);
 
 	printf("CE-SUITE %s DONE failures=%d\n", SUITE, sFailures);
 	return sFailures == 0 ? 0 : 1;
