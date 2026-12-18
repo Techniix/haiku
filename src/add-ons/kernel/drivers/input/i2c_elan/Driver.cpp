@@ -18,7 +18,6 @@
 #include "DeviceList.h"
 #include "Driver.h"
 #include "ELANDevice.h"
-#include "InputReadyLine.h"
 
 #include <lock.h>
 #include <util/AutoLock.h>
@@ -298,26 +297,15 @@ i2c_elan_init_driver(device_node *node, void **driverCookie)
 	sDeviceManager->get_driver(parent, (driver_module_info **)&i2c,
 		(void **)&i2c_cookie);
 
-	// The input ready line is optional: without it, the driver reads the
-	// touchpad at a fixed rate.
-	InputReadyLine* inputReady = NULL;
-	uint64 handlePointer;
-	if (sDeviceManager->get_attr_uint64(parent, ACPI_DEVICE_HANDLE_ITEM,
-			&handlePointer, false) == B_OK) {
-		inputReady = new(std::nothrow) InputReadyLine;
-		if (inputReady != NULL
-			&& inputReady->Init(sACPI, (acpi_handle)handlePointer) != B_OK) {
-			delete inputReady;
-			inputReady = NULL;
-		}
-	}
+	// Renga: the touchpad is read at a fixed rate. Renku also reads its
+	// GPIO input ready line (InputReadyLine, Renku's i2c_hid series), which
+	// Renga does not take: the ledger chose upstream's interrupt path for
+	// i2c_hid (8f5b65a505, i2c intr_establish), and the Elan driver can move
+	// to that once it is tested on hardware.
 	sDeviceManager->put_node(parent);
 
 	mutex_lock(&sDriverLock);
-	ELANDevice *elanDevice = new(std::nothrow) ELANDevice(node, i2c, i2c_cookie,
-		inputReady);
-	if (elanDevice == NULL)
-		delete inputReady;
+	ELANDevice *elanDevice = new(std::nothrow) ELANDevice(node, i2c, i2c_cookie);
 
 	if (elanDevice != NULL && elanDevice->InitCheck() == B_OK) {
 		device->elanDevice = elanDevice;

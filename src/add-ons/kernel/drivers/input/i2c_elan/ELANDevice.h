@@ -15,14 +15,12 @@
 #define ELAN_MAX_REPORT_LENGTH	39
 
 
-class InputReadyLine;
 
 class ELANDevice {
 public:
 								ELANDevice(device_node* parent,
 									i2c_device_interface* i2c,
-									i2c_device i2cCookie,
-									InputReadyLine* inputReady);
+									i2c_device i2cCookie);
 								~ELANDevice();
 
 			status_t			InitCheck() const { return fStatus; }
@@ -73,7 +71,6 @@ private:
 
 			i2c_device_interface* fI2C;
 			i2c_device			fI2CCookie;
-			InputReadyLine*		fInputReady;
 
 			mutex				fReadLock;
 

@@ -17,5 +17,4 @@ KernelAddon i2c_elan :
 	DeviceList.cpp
 	Driver.cpp
 	ELANDevice.cpp
-	InputReadyLine.cpp
 ;

@@ -14,7 +14,6 @@
 
 #include "Driver.h"
 #include "ELANDevice.h"
-#include "InputReadyLine.h"
 
 #include <keyboard_mouse_driver.h>
 #include <kernel.h>
@@ -63,9 +62,7 @@
 
 #define ETP_RETRY_COUNT			3
 
-// How often the input ready line is checked, and how often the touchpad is
-// read when there is no such line.
-static const bigtime_t kInputReadyPollInterval = 1000;
+// How often the touchpad is read (Renga: there is no input ready line).
 static const bigtime_t kBlindPollInterval = 8000;
 
 // A touch of two or more fingers that ends within this time, without moving
@@ -78,7 +75,7 @@ static const bigtime_t kMultiFingerTapTimeout = 250000;
 
 
 ELANDevice::ELANDevice(device_node* parent, i2c_device_interface* i2c,
-	i2c_device i2cCookie, InputReadyLine* inputReady)
+	i2c_device i2cCookie)
 	:	fStatus(B_NO_INIT),
 		fOpenCount(0),
 		fRemoved(false),
@@ -86,7 +83,6 @@ ELANDevice::ELANDevice(device_node* parent, i2c_device_interface* i2c,
 		fParent(parent),
 		fI2C(i2c),
 		fI2CCookie(i2cCookie),
-		fInputReady(inputReady),
 		fPattern(0),
 		fReportLength(ETP_I2C_REPORT_LEN),
 		fMaxX(0),
@@ -124,7 +120,7 @@ ELANDevice::ELANDevice(device_node* parent, i2c_device_interface* i2c,
 
 	TRACE_ALWAYS("touchpad %ux%u, pattern %u, report length %" B_PRIuSIZE
 		", %s\n", fMaxX, fMaxY, fPattern, fReportLength,
-		fInputReady != NULL ? "input ready line" : "polling");
+		"polling");
 
 	// Stay quiet until someone opens the device.
 	_Sleep();
@@ -134,7 +130,6 @@ ELANDevice::ELANDevice(device_node* parent, i2c_device_interface* i2c,
 
 ELANDevice::~ELANDevice()
 {
-	delete fInputReady;
 	free(fPublishPath);
 	mutex_destroy(&fReadLock);
 }
@@ -331,8 +326,6 @@ ELANDevice::_Wake()
 	// Drop any report left over from before the touchpad slept.
 	memset(fLastReport, 0, sizeof(fLastReport));
 	_ResetContact();
-	if (fInputReady != NULL && fInputReady->IsAsserted())
-		_Receive(fReport, fReportLength);
 
 	return B_OK;
 }
@@ -351,8 +344,8 @@ ELANDevice::_ReadReport(touchpad_movement* movement, bigtime_t timeout)
 	bigtime_t deadline = timeout < 0
 		? B_INFINITE_TIMEOUT : system_time() + timeout;
 
-	// Without an input ready line the touchpad is read at a fixed rate.
-	bool mustWait = fInputReady == NULL;
+	// The touchpad is read at a fixed rate (no input ready line).
+	bool mustWait = true;
 
 	while (true) {
 		if (fRemoved)
@@ -366,15 +359,13 @@ ELANDevice::_ReadReport(touchpad_movement* movement, bigtime_t timeout)
 			return B_OK;
 		}
 
-		bool ready = !mustWait
-			&& (fInputReady == NULL || fInputReady->IsAsserted());
+		bool ready = !mustWait;
 		if (!ready) {
 			bigtime_t now = system_time();
 			if (now >= deadline)
 				return B_TIMED_OUT;
 
-			bigtime_t interval = fInputReady != NULL
-				? kInputReadyPollInterval : kBlindPollInterval;
+			bigtime_t interval = kBlindPollInterval;
 			if (deadline - now < interval)
 				interval = deadline - now;
 
@@ -387,7 +378,7 @@ ELANDevice::_ReadReport(touchpad_movement* movement, bigtime_t timeout)
 			continue;
 		}
 
-		mustWait = fInputReady == NULL;
+		mustWait = true;
 
 		status_t status = _Receive(fReport, fReportLength);
 		if (status != B_OK) {
@@ -414,8 +405,7 @@ ELANDevice::_ReadReport(touchpad_movement* movement, bigtime_t timeout)
 
 		// Some touchpads repeat their last report when read without one
 		// pending; only pass on changes then.
-		if (fInputReady == NULL
-			&& memcmp(fReport, fLastReport, fReportLength) == 0) {
+		if (memcmp(fReport, fLastReport, fReportLength) == 0) {
 			continue;
 		}
 		memcpy(fLastReport, fReport, fReportLength);
