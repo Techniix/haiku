@@ -6,6 +6,7 @@
 #define _BLUETOOTH_HID_DEVICE_H_
 
 
+#include <bluetooth_hid.h>
 #include "HIDParser.h"
 
 
@@ -19,7 +20,9 @@ class ProtocolHandler;
 class HIDDevice {
 public:
 								HIDDevice(const uint8* descriptor,
-									size_t descriptorLength);
+									size_t descriptorLength,
+									const bluetooth_hid_identity* identity
+										= NULL);
 								~HIDDevice();
 
 			status_t			InitCheck() const { return fStatus; }
@@ -47,6 +50,10 @@ public:
 
 			void				InputReport(const uint8* report, size_t length);
 
+			// Renga: what BLUETOOTH_HID_SET_IDENTITY gave, zeroed otherwise
+			const bluetooth_hid_identity& Identity() const
+									{ return fIdentity; }
+
 private:
 			status_t			fStatus;
 			int32				fOpenCount;
@@ -60,6 +67,8 @@ private:
 			// the handlers read the last report from here after
 			// InputReport() returns
 			uint8*				fReport;
+
+			bluetooth_hid_identity fIdentity;
 };
 
 

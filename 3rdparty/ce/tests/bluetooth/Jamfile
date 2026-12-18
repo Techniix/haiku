@@ -2,14 +2,21 @@ SubDir HAIKU_TOP 3rdparty ce tests bluetooth ;
 
 # The Bluetooth kit and drivers without a radio: QEMU emulates no
 # Bluetooth controller (RenkuOS imports, relay M-22 b).
-UsePrivateHeaders bluetooth ;
+UsePrivateHeaders bluetooth drivers ;
+# <linux/input.h> for the gamepad's evdev node
+SubDirSysHdrs $(HAIKU_TOP) headers compatibility gnu ;
 
 Application bluetooth_sdp_test :
 	bluetooth_sdp_test.cpp
 	: be [ TargetLibstdc++ ]
 ;
 
+Application bluetooth_hid_test :
+	bluetooth_hid_test.cpp
+	: [ TargetLibstdc++ ]
+;
+
 if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests
-		: bluetooth_sdp_test ;
+		: bluetooth_sdp_test bluetooth_hid_test ;
 }

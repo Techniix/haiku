@@ -29,7 +29,12 @@
 
 
 enum {
-	BLUETOOTH_HID_CREATE = B_DEVICE_OP_CODES_END + 0x4248
+	BLUETOOTH_HID_CREATE = B_DEVICE_OP_CODES_END + 0x4248,
+	// Renga (F-42, relay M-23): optional, before BLUETOOTH_HID_CREATE. The
+	// identity of the device (from its SDP Device ID record and its name),
+	// so that a gamepad's /dev/input/event node has its vendor and product,
+	// as SDL's mapping database needs.
+	BLUETOOTH_HID_SET_IDENTITY
 };
 
 
@@ -37,6 +42,15 @@ typedef struct bluetooth_hid_create_info {
 	uint32	descriptor_length;
 	uint8	descriptor[BLUETOOTH_HID_MAX_DESCRIPTOR];
 } bluetooth_hid_create_info;
+
+
+typedef struct bluetooth_hid_identity {
+	uint16	vendor;
+	uint16	product;
+	uint16	version;
+	char	name[80];		// the remote device's name
+	char	uniq[64];		// its address, "aa:bb:cc:dd:ee:ff"
+} bluetooth_hid_identity;
 
 
 #endif	// _BLUETOOTH_HID_H_

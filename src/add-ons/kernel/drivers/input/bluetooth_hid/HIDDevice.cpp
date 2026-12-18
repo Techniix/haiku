@@ -16,7 +16,8 @@
 #include "ProtocolHandler.h"
 
 
-HIDDevice::HIDDevice(const uint8* descriptor, size_t descriptorLength)
+HIDDevice::HIDDevice(const uint8* descriptor, size_t descriptorLength,
+	const bluetooth_hid_identity* identity)
 	:
 	fStatus(B_NO_INIT),
 	fOpenCount(0),
@@ -27,6 +28,14 @@ HIDDevice::HIDDevice(const uint8* descriptor, size_t descriptorLength)
 	fProtocolHandlerList(NULL),
 	fReport(NULL)
 {
+	// before the handlers: a gamepad's evdev node reads it as it is made
+	memset(&fIdentity, 0, sizeof(fIdentity));
+	if (identity != NULL) {
+		fIdentity = *identity;
+		fIdentity.name[sizeof(fIdentity.name) - 1] = '\0';
+		fIdentity.uniq[sizeof(fIdentity.uniq) - 1] = '\0';
+	}
+
 	fReport = (uint8*)malloc(BLUETOOTH_HID_MAX_REPORT);
 	if (fReport == NULL) {
 		fStatus = B_NO_MEMORY;
@@ -93,6 +102,13 @@ HIDDevice::Removed()
 
 	// wake up the readers, they find the device removed
 	fParser.SetReport(B_DEV_NOT_READY, NULL, 0);
+
+	// Renga (F-42), as usb_hid: handlers with nodes outside this driver
+	// (a gamepad's /dev/input/event node) remove them now, not when the
+	// last cookie is freed
+	for (ProtocolHandler* handler = fProtocolHandlerList; handler != NULL;
+			handler = handler->NextHandler())
+		handler->DeviceRemoved();
 }
 
 

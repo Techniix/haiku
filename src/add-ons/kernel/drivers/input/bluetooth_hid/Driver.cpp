@@ -34,6 +34,9 @@ struct device_cookie {
 // one for every open of the control device, that is one Bluetooth device
 struct control_cookie {
 	HIDDevice*			device;
+	// Renga: from BLUETOOTH_HID_SET_IDENTITY
+	bluetooth_hid_identity identity;
+	bool				hasIdentity;
 };
 
 
@@ -64,6 +67,8 @@ bluetooth_hid_control_open(const char* name, uint32 flags, void** _cookie)
 		return B_NO_MEMORY;
 
 	cookie->device = NULL;
+	memset(&cookie->identity, 0, sizeof(cookie->identity));
+	cookie->hasIdentity = false;
 	*_cookie = cookie;
 	return B_OK;
 }
@@ -95,9 +100,13 @@ bluetooth_hid_control_free(void* _cookie)
 		if (device->HasCookies()) {
 			// a published device is still open, or closed with a read()
 			// still running in it: deleted when its last cookie is freed
+			TRACE_ALWAYS("device gone, still open: freed with its last "
+				"cookie\n");
 			device->Removed();
-		} else
+		} else {
+			TRACE_ALWAYS("device gone\n");
 			delete device;
+		}
 
 		locker.Unlock();
 		republish_devices();
@@ -114,6 +123,19 @@ bluetooth_hid_control_control(void* _cookie, uint32 op, void* buffer,
 {
 	control_cookie* cookie = (control_cookie*)_cookie;
 
+	if (op == BLUETOOTH_HID_SET_IDENTITY) {
+		// Renga: only before the device is made
+		if (cookie->device != NULL)
+			return B_BUSY;
+		if (buffer == NULL || length < sizeof(bluetooth_hid_identity))
+			return B_BAD_VALUE;
+		if (user_memcpy(&cookie->identity, buffer,
+				sizeof(bluetooth_hid_identity)) != B_OK) {
+			return B_BAD_ADDRESS;
+		}
+		cookie->hasIdentity = true;
+		return B_OK;
+	}
 	if (op != BLUETOOTH_HID_CREATE)
 		return B_DEV_INVALID_IOCTL;
 	if (cookie->device != NULL)
@@ -136,7 +158,8 @@ bluetooth_hid_control_control(void* _cookie, uint32 op, void* buffer,
 	MutexLocker locker(sDriverLock);
 
 	HIDDevice* device = new(std::nothrow) HIDDevice(info->descriptor,
-		info->descriptor_length);
+		info->descriptor_length,
+		cookie->hasIdentity ? &cookie->identity : NULL);
 	if (device == NULL)
 		return B_NO_MEMORY;
 	status_t status = device->InitCheck();
