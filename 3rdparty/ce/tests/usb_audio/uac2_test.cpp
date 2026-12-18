@@ -1274,7 +1274,7 @@ main()
 			&& strcmp(description.friendly_name, "Renga UAC2 Test DAC") == 0
 			&& description.output_channel_count == 2
 			&& description.input_channel_count == 2
-			&& description.output_rates == wantedRates
+			&& (description.output_rates & ~B_SR_SAME_AS_INPUT) == wantedRates
 			&& description.input_rates == wantedRates
 			&& description.output_formats == (B_FMT_24BIT | B_FMT_16BIT)
 			&& description.input_formats == B_FMT_24BIT
@@ -1287,8 +1287,17 @@ main()
 		(unsigned)description.output_rates, (unsigned)description.input_rates,
 		(unsigned)description.output_formats,
 		(unsigned)description.input_formats);
-	report("rates_from_clock_range", description.output_rates == wantedRates,
+	report("rates_from_clock_range",
+		(description.output_rates & ~B_SR_SAME_AS_INPUT) == wantedRates,
 		"the six rates of the clock's RANGE answer");
+	// RenkuOS #798: playback and capture share the device's clock, so the
+	// two directions are one "Input & Output" rate
+	report("rates_same_as_input",
+		(description.output_rates & B_SR_SAME_AS_INPUT) != 0,
+		"output rates %#x: B_SR_SAME_AS_INPUT %s (both directions on one "
+		"clock source)", (unsigned)description.output_rates,
+		(description.output_rates & B_SR_SAME_AS_INPUT) != 0 ? "set"
+			: "missing");
 
 	// Mix controls: two feature units, mute and volume in UAC2 requests.
 	multi_mix_control controls[64];

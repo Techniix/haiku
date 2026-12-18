@@ -657,6 +657,36 @@ Device::_MultiGetDescription(multi_description* multiDescription)
 
 	fAudioControl.GetBusChannelsDescription(Channels, &Description);
 
+	// RenkuOS #798: one "Input & Output" rate where the two directions
+	// cannot run at different rates. B_SR_SAME_AS_INPUT makes the hmulti
+	// add-on offer one rate and set both halves to it (MultiAudioNode); the
+	// stock ice1712 driver does the same. Without it Media offered two rate
+	// controls, and a mismatch was one click away.
+	// - UAC2, playback and capture on one clock source: both run at its
+	//   rate (_MultiSetGlobalFormat() makes the input follow the output), so
+	//   both lists are the rates both can do.
+	// - One rate, the same both ways (UAC1 has no clock descriptors): there
+	//   is nothing to mismatch whatever the clocks.
+	Stream* playback = _PlaybackStream();
+	Stream* record = _RecordStream();
+	uint32 inputRates = Description.input_rates;
+	uint32 outputRates = Description.output_rates;
+	if (playback != NULL && record != NULL && playback->ClockSourceID() != 0
+		&& playback->ClockSourceID() == record->ClockSourceID()) {
+		uint32 common = inputRates & outputRates;
+		if (common != 0) {
+			Description.input_rates = common;
+			Description.output_rates = common | B_SR_SAME_AS_INPUT;
+		} else {
+			TRACE(ERR, "Streams on clock %d have no rate in common (in %#010x,"
+				" out %#010x); leaving both lists as they are.\n",
+				playback->ClockSourceID(), inputRates, outputRates);
+		}
+	} else if (inputRates != 0 && inputRates == outputRates
+		&& (inputRates & (inputRates - 1)) == 0) {
+		Description.output_rates |= B_SR_SAME_AS_INPUT;
+	}
+
 	// Description.request_channel_count = channels + bus_channels;
 
 	TraceMultiDescription(&Description, Channels);
