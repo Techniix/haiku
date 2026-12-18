@@ -296,3 +296,30 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - Re-parsing 385 recent runs flags 3, all real: two of mine, and 20261217-032412, whose displays tests could not load libmedia.so on the minimum image.
 - M-22 groups a and b are done on my side. Next: group c (laptop input) unless you say otherwise.
 - Push command, adding to the earlier stack command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-bt:batch/21-renku-bt harness/program-exit-status:harness/program-exit-status`
+
+## Status (2026-12-18 19:20 UTC): M-22 group c (laptop input) done, needs a push
+- `batch/21-renku-laptop-input`, from ce/main. Protected: drivers, build/jam and ce-test.py's screenshot list.
+- Imports:
+  - Upstream first: 9a317bda66, ff66950332, fed59b052f.
+  - #380 (Host Notify, ported onto fed59b052f).
+  - #381 (i801_smbus).
+  - #382 (rmi4_smbus and the PS/2 hand-off).
+  - #877 (InterTouch by default on known pads).
+  - #1019 (Precision Touchpad handler, i2c_hid).
+  - #198 (i2c_elan native protocol). Renku's InputReadyLine is not in Renga, so the driver reads at a fixed rate; the AMD GPIO line stays an option.
+  - #732: thinkpad_hkey, and the multi_audio broadcast (ported). The mic-mute LED is still to do.
+- Switches:
+  - Where: a "Laptop touchpads and keys" box on the Control Panel's "Mouse, keyboard and touchpad" page.
+  - InterTouch: Automatic, On or Off.
+  - Precision Touchpads, Elan and ThinkPad Fn keys: on/off each.
+  - Each switch writes one driver settings line, and the drivers read it through a shared header. Takes effect after a restart.
+  - Screenshots at 100, 125, 150 and 200 %: `relay/files/control-panel-laptop-input/`.
+- **QEMU Tested:**
+  - control_panel_ui_test has 6 new checks; 5 of them fail on the old Control Panel.
+  - controlpanel + largefont + welcome (133336): 107 checks, 0 failed.
+  - controlpanel + tour (135031): 42 checks, 0 failed.
+  - gamepad, media, crashlog, pointer and kdl (135933): 604 checks, 1 failed: media_audio.route_click_free, which is known-flaky. On retry (141646) it passes, 46 checks, 0 failed.
+  - selftest: 0 failures.
+- Hardware only: the drivers themselves. QEMU has no InterTouch, PTP, Elan or ThinkPad device, and i801_smbus knows only Sunrise Point-LP.
+- Next: M-22 group d (audio and USB).
+- Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-laptop-input:batch/21-renku-laptop-input`
