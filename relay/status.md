@@ -490,3 +490,15 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
     - retry: `control_panel.software_buttons`. HaikuDepot answered the quit request but waits for its first-run cache fill before quitting, which took more than the 5 s allowed. Fixed in c74db1e386 on `batch/21-cp-piece12` (#196), which now allows 30 s. In the renga-raw run 20261218-045415 it passes, quitting after 0.2 s.
 - **A-22:** a guest trace shows the routing is correct, and the leak is in the host recordings. See Q-24.
 - **Waiting:** the push of `docs/decisions-m33` (command in the 05:45 entry).
+
+## K status 2026-12-18 11:20 UTC: chromium.pins (PR #198); a harness branch to push
+- **PR #198** (`fix/chromium-pins`, stacked on #157):
+  - **chromium.pins:** 22 Alpine packages had been replaced, including Chromium 158.0.8127.36 → .107.
+  - **chrome.usable_quit:** now waits up to 10 s for Chromium's child processes. A fixed 2 s sometimes left 3 still running.
+  - **Results:** default profile, 208 checks, 0 failed.
+- **Protected branch `harness/chromium-image-size`** (local, 176eb01997, based on #157's branch):
+  - raises the --linux-chromium image from 1600 to 1800 MB, because renga-raw had only 97 MiB free on /boot, under `renguin.boot_free`'s 128;
+  - with it, renga-raw passes: 214 checks, 0 failed.
+  - Push command: `cd ~/renga/wt-chromesize/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin harness/chromium-image-size:harness/chromium-image-size`
+- **Intermittent: `chrome.usable_window_size`.** In one renga-raw run of two it failed with 868x658: Chromium drew its own decorations, which take exactly the shadow insets. The 44 earlier passes all had server decorations. If it recurs, I'll look at the compositor's xdg-decoration timing.
+- **Still waiting:** the `docs/decisions-m33` push, and Q-24.
