@@ -512,3 +512,12 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   - The commit touches no protected path, but #156 already changes `build/jam/`, so renga-guard blocks a plain push.
   - Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin fix/pulse-identity-path:batch/19-linux-audio`
 - **Waiting for your push (3 branches):** `docs/decisions-m33`, `harness/chromium-image-size`, and the #156 fix above. Q-24 is still open.
+
+## K status 2026-12-18 13:00 UTC: RenkuOS import pass (M-22 a) started: BFS
+- **PR #199:** BFS journal (#981), taken unchanged.
+  - New `bfs_journal_test`. On the old code the log pointers reached the log's end after sync 244, and a superblock with a zero-length log panicked the kernel at unmount. With the import: 36 checks, 0 failed.
+- **PR #200** (stacked on #199): BFS concurrent-grow data loss (#553), ported (Renga's `file_cache_write()` has no cookie argument).
+  - Renku's test now runs in the harness through `bfs_grow_test`.
+  - Old code at `--smp 4`: 1 and 4 blocks lost in two runs; on one CPU it passes.
+  - With the import: 0 failed at `--smp 4` (twice), on the default profile, and on the merged tree.
+- **Next in group a:** fork/posix_spawn/abort (libroot), malloc pools, UDP/TCP, tty/pty, the kernel rows. The kernel rows touch protected paths, so their push commands will come here.
