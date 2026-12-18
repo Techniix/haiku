@@ -71,7 +71,7 @@ licences: Haiku MIT, except `ntfs/utils/mkntfs.c` (GPL-2, ntfs-3g; already a sep
 | #82 6057d2b04f | xhci | Bay Trail 8086:0f35 quirk: legacy IRQ, stale-TRB recovery thread, quarantine | none | take (gated by PCI ID) | b | no | none | MIT |
 | #101 1698f8fda6 | usb | After boot, a late controller's first explore runs on the explore thread (boot hang) | none | take | b | no | none | MIT |
 | #100 cb7b626c40 | ohci/xhci | Re-anchor an iso chain whose requested frame has passed | none | take | b | no | none | MIT |
-| #146 e7866ee73c | tcp | Keep sender silly-window avoidance with TCP_NODELAY | none: `TCPEndpoint::_ShouldSendSegment` sends any length when NODELAY | port (Renga TCP has its own keepalive/TCP_INFO changes) | a | no | Python model `should_send_segment_test.py` (host-side, not QEMU) | MIT |
+| #146 e7866ee73c | tcp | Keep sender silly-window avoidance with TCP_NODELAY | none: `TCPEndpoint::_ShouldSendSegment` sends any length when NODELAY | taken (batch 21, M-22 a; merge e7866ee73c applied cleanly beside Renga's keepalive/TCP_INFO changes) | a | no | Python model `should_send_segment_test.py` (host-side, not QEMU; fails on the old code) | MIT |
 | #144 8fb99d02c4 | unix | One fd-carrying send per stream read; MSG_CTRUNC not EINVAL | have: Renga fcac2cd7b9, 2f6a1eb766, 20ddccc472 (protected AF_UNIX work) | have | a | no | - | MIT |
 | #150 34d26c6b43 | tcp | Consistent errno for send() after reset; linger-0 RST | RST: have (Renga efd6464abe). errno: none (`SendData` returns ENOTCONN on CLOSED) | port (errno half only) | a | no | `tcp_reset_send_test.cpp` (runs in the harness) | MIT |
 | #172 cb10f908a2 | pch_i2c | Stop waiting for STOP_DET after a timeout (hang) | none: `pch_i2c.cpp:exec_command` loops forever | take | a | no | none | MIT |
