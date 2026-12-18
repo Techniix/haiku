@@ -8,6 +8,9 @@
 #define _AUDIO_CONTROL_INTERFACE_H_
 
 
+// <lock.h> (Device's fStreamLock) brings the kernel's ASSERT; it must come
+// before <hmulti_audio.h>, whose <Debug.h> defines one only if there is none
+#include <lock.h>
 #include <USB3.h>
 #include <hmulti_audio.h>
 #include <usb/USB_audio.h>

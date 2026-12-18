@@ -9,6 +9,7 @@
 
 #include "Device.h"
 
+#include <AutoLock.h>
 #include <kernel.h>
 #include <usb/USB_audio.h>
 
@@ -29,6 +30,10 @@ Device::Device(usb_device device)
 	fBuffersReadySem(-1),
 	fStopGeneration(0)
 {
+	// first, so that the destructor can always destroy it, whichever of the
+	// early returns below the constructor takes
+	mutex_init(&fStreamLock, DRIVER_NAME " streams");
+
 	strlcpy(fName, "USB Audio", sizeof(fName));
 
 	const usb_device_descriptor* deviceDescriptor
@@ -121,6 +126,8 @@ Device::~Device()
 
 	if (fBuffersReadySem > B_OK)
 		delete_sem(fBuffersReadySem);
+
+	mutex_destroy(&fStreamLock);
 }
 
 
@@ -188,6 +195,18 @@ Device::Control(uint32 op, void* buffer, size_t length)
 {
 	if (fRemoved)
 		return B_DEV_NOT_READY;
+
+	// RenkuOS #890: the requests that rebuild, stop or read the geometry of
+	// the streams' buffers are serialised with each other and with the
+	// buffer exchange, which takes fStreamLock itself (see fStreamLock). Mix
+	// and description requests do not touch the streams.
+	const bool lockStreams = op == B_MULTI_SET_GLOBAL_FORMAT
+		|| op == B_MULTI_GET_GLOBAL_FORMAT
+		|| op == B_MULTI_SET_ENABLED_CHANNELS
+		|| op == B_MULTI_GET_BUFFERS
+		|| op == B_MULTI_SET_BUFFERS
+		|| op == B_MULTI_BUFFER_FORCE_STOP;
+	MutexLocker streamLocker(&fStreamLock, false, lockStreams);
 
 	switch (op) {
 		case B_MULTI_GET_DESCRIPTION:
@@ -865,6 +884,10 @@ Device::_MultiBufferExchange(multi_buffer_info* multiInfo)
 	if (fRemoved)
 		return B_DEV_NOT_READY;
 
+	// RenkuOS #890: released for the wait below, and taken again for the
+	// report after it
+	MutexLocker streamLocker(&fStreamLock);
+
 	int32 generation = atomic_get(&fStopGeneration);
 	for (int i = 0; i < fStreams.Count(); i++) {
 		if (!fStreams[i]->IsRunning() && fStreams[i]->HasBuffers()) {
@@ -876,6 +899,8 @@ Device::_MultiBufferExchange(multi_buffer_info* multiInfo)
 			}
 		}
 	}
+
+	streamLocker.Unlock();
 
 	// Two seconds, like the other hmulti drivers: when a device is pulled
 	// out its transfers stop at once, but the hub notices only on its next
@@ -893,12 +918,18 @@ Device::_MultiBufferExchange(multi_buffer_info* multiInfo)
 		return status;
 	}
 
+	streamLocker.Lock();
+	if (atomic_get(&fStopGeneration) != generation)
+		return B_CANCELED;
+
 	Info.playback_buffer_cycle = 0;
 	Info.record_buffer_cycle = -1;
 	for (int i = 0; i < fStreams.Count(); i++) {
 		if (fStreams[i]->IsRunning())
 			fStreams[i]->ExchangeBuffer(&Info);
 	}
+
+	streamLocker.Unlock();
 
 	if (user_memcpy(multiInfo, &Info, sizeof(multi_buffer_info)) != B_OK)
 		return B_BAD_ADDRESS;

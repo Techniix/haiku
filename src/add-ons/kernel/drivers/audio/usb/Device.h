@@ -9,6 +9,8 @@
 #define _USB_AUDIO_DEVICE_H_
 
 
+#include <lock.h>
+
 #include "AudioControlInterface.h"
 #include "Stream.h"
 
@@ -101,6 +103,13 @@ private:
 			// counts force stops, so that an exchange waiting across one
 			// returns B_CANCELED instead of a stale buffer
 			int32			fStopGeneration;
+			// RenkuOS #890: serialises the requests that start, stop,
+			// rebuild or read the geometry of the streams' buffers with each
+			// other and with the buffer exchange (around everything but its
+			// wait for a completion). Without it, a format change rebuilt the
+			// buffers while the exchange's Stream::Start() still queued into
+			// them.
+			mutex			fStreamLock;
 };
 
 
