@@ -37,6 +37,12 @@ FramePacer::FramePacer(HWInterface* interface)
 	if (fWakeSem < 0)
 		return;
 
+	// RetraceSemaphore() takes the interface's lock: the pacer is made
+	// without it held (HWInterface::SetTearFree())
+	fRetrace = fInterface->RetraceSemaphore();
+	fRetraceChecked = true;
+	fUsesRetrace = fRetrace >= 0;
+
 	fThread = spawn_thread(&_ThreadEntry, "frame pacer",
 		B_URGENT_DISPLAY_PRIORITY, this);
 	if (fThread >= 0)
@@ -165,11 +171,22 @@ FramePacer::_WaitForFrame()
 	}
 
 	if (fRetrace >= 0) {
+		// Some drivers report the retrace at their own rate (virtio_gpu
+		// after each transfer to the host, every 20 ms), so this waits
+		// longer than a frame of the mode before it gives up and copies.
+		bigtime_t timeout = fFrameInterval * 2;
+		if (timeout < 50000)
+			timeout = 50000;
 		status_t status = acquire_sem_etc(fRetrace, 1, B_RELATIVE_TIMEOUT,
-			fFrameInterval);
-		fUsesRetrace = status == B_OK || status == B_TIMED_OUT;
-		if (fUsesRetrace)
+			timeout);
+		if (status == B_OK || status == B_TIMED_OUT
+			|| status == B_INTERRUPTED) {
+			fUsesRetrace = true;
 			return;
+		}
+		// the semaphore is gone: pace with the timer from now on
+		fRetrace = -1;
+		fUsesRetrace = false;
 	}
 
 	bigtime_t now = system_time();

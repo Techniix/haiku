@@ -928,6 +928,9 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   moment is on the screen within 50 ms; no frames while idle;
   `AS_SET_TEAR_FREE` turns it off (each fill copied at once) and on. The
   Control Panel's Displays page has the switch (`control_panel_ui_test`).
+  With `--displays 2` (virtio-gpu) `tearfree_retrace` wants the copies
+  paced by the driver's retrace semaphore, released after each transfer
+  to the host; the other QEMU drivers have none and pace by a timer.
 - **webpositive_history** (every image, `webpositive_test`; F-57, batch 8):
   WebPositive's own `BrowsingHistory.cpp` built into the test: a file of
   8000 items with 100 duplicates loads in under 1 s, in the file's order

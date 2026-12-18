@@ -45,6 +45,12 @@
 	                               at most 5 for the Deskbar clock)
 	  front_copy.tearfree_switch   AS_SET_TEAR_FREE turns it off (each fill
 	                               copied at once again) and back on
+	  front_copy.tearfree_retrace  on virtio-gpu (--displays 2) the copies
+	                               follow the driver's retrace (pacing 2):
+	                               it transfers the frame buffer to the host
+	                               every 20 ms and releases the retrace
+	                               semaphore after each transfer; other
+	                               drivers in QEMU have none (timer, noted)
 */
 
 
@@ -245,6 +251,20 @@ tear_free_checks(BWindow* window, FillView* view)
 	got = get_stats(stats, false);
 	result("tearfree_idle", got && stats.frames <= 5, "%u frames in 1 s",
 		got ? stats.frames : 0);
+
+	accelerant_device_info device;
+	memset(&device, 0, sizeof(device));
+	bool virtio = BScreen().GetDeviceInfo(&device) == B_OK
+		&& strcmp(device.chipset, "Virtio") == 0;
+	get_stats(stats, false);
+	if (virtio) {
+		result("tearfree_retrace", stats.pacing == B_TEAR_FREE_RETRACE,
+			"virtio-gpu: pacing %u (want 2, the driver's retrace)",
+			stats.pacing);
+	} else {
+		result("tearfree_retrace", true, "%s has no retrace semaphore in "
+			"QEMU, pacing %u (timer)", device.chipset, stats.pacing);
+	}
 
 	bool off = set_tear_free(false);
 	got = get_stats(stats, true);
