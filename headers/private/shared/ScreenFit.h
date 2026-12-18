@@ -258,6 +258,7 @@ public:
 		BTextView(name, be_plain_font, NULL, B_WILL_DRAW | B_FRAME_EVENTS),
 		fColor(B_PANEL_TEXT_COLOR),
 		fTint(tint),
+		fEnabled(true),
 		fHeight(-1),
 		fWidth(-1)
 	{
@@ -286,6 +287,22 @@ public:
 	{
 		fTint = tint;
 		_ApplyColor();
+	}
+
+	//!	Greyed, as a disabled control's label is (piece 12: a note that
+	//!	labels a control follows it, as the boot menu timeout's does).
+	void SetEnabled(bool enabled)
+	{
+		if (enabled == fEnabled)
+			return;
+		fEnabled = enabled;
+		_ApplyColor();
+		Invalidate();
+	}
+
+	bool IsEnabled() const
+	{
+		return fEnabled;
 	}
 
 	//!	The text's colour, a ui_color (B_FAILURE_COLOR for a warning).
@@ -351,6 +368,8 @@ private:
 		rgb_color color = ui_color(fColor);
 		if (fTint != 0)
 			color = tint_color(color, fTint);
+		if (!fEnabled)
+			color = disable_color(color, ViewColor());
 		BFont font;
 		GetFontAndColor(0, &font);
 		SetFontAndColor(&font, B_FONT_ALL, &color);
@@ -411,6 +430,7 @@ private:
 
 	color_which	fColor;
 	float	fTint;
+	bool	fEnabled;
 	float	fHeight;
 	float	fWidth;
 };

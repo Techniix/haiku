@@ -386,6 +386,8 @@ public:
 			fraction = 1;
 		BRect bar = bounds;
 		bar.right = bar.left + floorf(bounds.Width() * fraction);
+		// literal colour: the meter's red, amber and green, the same in
+		// light and dark themes
 		rgb_color color = db > -3 ? make_color(220, 60, 50)
 			: db > -12 ? make_color(230, 190, 40) : make_color(90, 180, 80);
 		if (fraction > 0) {

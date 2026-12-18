@@ -116,6 +116,7 @@
 
 
 #include <Application.h>
+#include <Bitmap.h>
 #include <ByteOrder.h>
 #include <DataIO.h>
 #include <Deskbar.h>
@@ -185,6 +186,7 @@ static const uint32 kMsgShowPage = 'cpPg';
 static const uint32 kMsgTestState = 'cpSt';
 static const uint32 kMsgTestKey = 'cpKy';
 static const uint32 kMsgTestButton = 'cpBt';
+static const uint32 kMsgTestColours = 'cpCl';
 static int sFailures = 0;
 
 extern void _set_system_font_(const char* which, font_family family,
@@ -1112,6 +1114,7 @@ boot_checks()
 
 	// the boot menu on, then its timeout
 	BMessage timeoutOff = test_button(messenger, "menuTimeout");
+	BMessage labelOff = test_button(messenger, "menuTimeoutLabel");
 	BMessage show = test_button(messenger, "showMenu", true, 1);
 	snooze(500000);
 	BString shownTimeout = boot_setting("timeout");
@@ -1127,6 +1130,15 @@ boot_checks()
 		show.GetBool("found", false), timeoutOff.GetBool("enabled", true),
 		timeoutOn.GetBool("enabled", false), shownTimeout.String(),
 		setTimeout.String());
+
+	// piece 12 (piece 8's polish item): the timeout's label greys with it
+	BMessage labelOn = test_button(messenger, "menuTimeoutLabel");
+	report("boot_timeout_label_greyed", labelOff.GetBool("found", false)
+			&& !labelOff.GetBool("enabled", true)
+			&& labelOn.GetBool("enabled", false),
+		"label found %d; enabled %d with the menu off, %d on",
+		labelOff.GetBool("found", false), labelOff.GetBool("enabled", true),
+		labelOn.GetBool("enabled", false));
 
 	// the default entry: this system first, chosen
 	BMessage entries = test_button(messenger, "defaultEntry", false, -1,
@@ -3861,6 +3873,191 @@ sounds_checks()
 }
 
 
+/*!	Piece 12: every page in the sidebar shows its program's icon, and on
+	a screen too narrow for the names and the page the sidebar shows the
+	icons alone.
+*/
+static void
+sidebar_icon_checks()
+{
+	quit_program(kSignature);
+	launch_path(kApp, NULL);
+	BMessenger messenger = wait_control_panel();
+	show_page(messenger, "displays");
+	BMessage state = window_state(messenger);
+	int32 pages = state.GetInt32("sidebar_pages", 0);
+	int32 icons = state.GetInt32("sidebar_icons", 0);
+	report("sidebar_icons", pages >= 31 && icons == pages,
+		"%d of %d pages have an icon", (int)icons, (int)pages);
+
+	// the selected page's name is drawn beside its icon (the first icon
+	// drawing filled the row with the text's colour: an icon alone)
+	snooze(1000000);
+	state = window_state(messenger);
+	BRect text = state.GetRect("sidebar_text_screen", BRect());
+	int32 inked = 0, scanned = 0;
+	BBitmap* shot = NULL;
+	if (text.IsValid() && BScreen().GetBitmap(&shot, false) == B_OK
+		&& shot != NULL) {
+		rgb_color selected = ui_color(B_LIST_SELECTED_BACKGROUND_COLOR);
+		uint8* bits = (uint8*)shot->Bits();
+		int32 bpr = shot->BytesPerRow();
+		BRect bounds = shot->Bounds();
+		text = text & bounds;
+		for (int32 y = (int32)text.top; y <= (int32)text.bottom; y++) {
+			for (int32 x = (int32)text.left; x <= (int32)text.right; x++) {
+				uint8* pixel = bits + y * bpr + x * 4;
+					// B_RGB32: blue, green, red, alpha
+				scanned++;
+				if (abs(pixel[2] - selected.red) + abs(pixel[1]
+						- selected.green) + abs(pixel[0] - selected.blue) > 60)
+					inked++;
+			}
+		}
+	}
+	delete shot;
+	report("sidebar_selected_text", scanned > 0 && inked >= 20,
+		"\"%s\" selected: %d of %d pixels of its text differ from the "
+		"selection colour", state.GetString("sidebar", ""), (int)inked,
+		(int)scanned);
+
+	quit_program(kSignature);
+
+	// a screen too narrow for the names and the page: icons only; at
+	// 1280x800 the names (--fit lays the window out for that screen)
+	BString narrow = run("/boot/system/apps/ControlPanel --fit 480x600 2>&1");
+	BString wide = run("/boot/system/apps/ControlPanel --fit 1280x800 2>&1");
+	bool narrowIcons = narrow.FindFirst("sidebar icons only") >= 0;
+	bool wideNames = wide.FindFirst("sidebar with names") >= 0;
+	BString narrowWindow, wideWindow;
+	int32 at = narrow.FindFirst("window ");
+	if (at >= 0)
+		narrow.CopyInto(narrowWindow, at, narrow.FindFirst('\n', at) - at);
+	at = wide.FindFirst("window ");
+	if (at >= 0)
+		wide.CopyInto(wideWindow, at, wide.FindFirst('\n', at) - at);
+	report("sidebar_narrows", narrowIcons && wideNames,
+		"480x600: icons only %d (%s); 1280x800: names %d (%s)", narrowIcons,
+		narrowWindow.String(), wideNames, wideWindow.String());
+}
+
+
+/*!	Piece 12, the dark theme pass: with dark ui colours, no view on any
+	page keeps a light fixed background (one that does not follow the
+	theme); each page's screenshot is taken in the dark theme. The
+	colours are put back afterwards.
+*/
+static void
+dark_theme_checks()
+{
+	quit_program(kSignature);
+	int status;
+	BString pages = run("/boot/system/apps/ControlPanel --pages", &status);
+	std::vector<BString> ids;
+	int32 start = 0;
+	while (start < pages.Length()) {
+		int32 end = pages.FindFirst('\n', start);
+		if (end < 0)
+			end = pages.Length();
+		int32 tab = pages.FindFirst('\t', start);
+		if (tab > start && tab < end) {
+			BString id;
+			pages.CopyInto(id, start, tab - start);
+			ids.push_back(id);
+		}
+		start = end + 1;
+	}
+
+	struct { color_which which; rgb_color colour; } kDark[] = {
+		{ B_PANEL_BACKGROUND_COLOR, { 43, 43, 47, 255 } },
+		{ B_PANEL_TEXT_COLOR, { 232, 232, 232, 255 } },
+		{ B_DOCUMENT_BACKGROUND_COLOR, { 30, 30, 33, 255 } },
+		{ B_DOCUMENT_TEXT_COLOR, { 232, 232, 232, 255 } },
+		{ B_CONTROL_BACKGROUND_COLOR, { 58, 58, 63, 255 } },
+		{ B_CONTROL_TEXT_COLOR, { 232, 232, 232, 255 } },
+		{ B_CONTROL_BORDER_COLOR, { 110, 110, 116, 255 } },
+		{ B_CONTROL_HIGHLIGHT_COLOR, { 96, 140, 214, 255 } },
+		{ B_CONTROL_MARK_COLOR, { 96, 140, 214, 255 } },
+		{ B_NAVIGATION_BASE_COLOR, { 96, 140, 214, 255 } },
+		{ B_MENU_BACKGROUND_COLOR, { 50, 50, 55, 255 } },
+		{ B_MENU_SELECTED_BACKGROUND_COLOR, { 70, 100, 160, 255 } },
+		{ B_MENU_ITEM_TEXT_COLOR, { 232, 232, 232, 255 } },
+		{ B_MENU_SELECTED_ITEM_TEXT_COLOR, { 255, 255, 255, 255 } },
+		{ B_LIST_BACKGROUND_COLOR, { 30, 30, 33, 255 } },
+		{ B_LIST_SELECTED_BACKGROUND_COLOR, { 70, 100, 160, 255 } },
+		{ B_LIST_ITEM_TEXT_COLOR, { 232, 232, 232, 255 } },
+		{ B_LIST_SELECTED_ITEM_TEXT_COLOR, { 255, 255, 255, 255 } },
+		{ B_TOOL_TIP_BACKGROUND_COLOR, { 58, 58, 63, 255 } },
+		{ B_TOOL_TIP_TEXT_COLOR, { 232, 232, 232, 255 } },
+		{ B_SCROLL_BAR_THUMB_COLOR, { 70, 70, 76, 255 } },
+		{ B_SHINE_COLOR, { 72, 72, 78, 255 } },
+		{ B_SHADOW_COLOR, { 0, 0, 0, 255 } },
+	};
+	BMessage saved, dark;
+	for (size_t i = 0; i < B_COUNT_OF(kDark); i++) {
+		const char* name = ui_color_name(kDark[i].which);
+		if (name == NULL)
+			continue;
+		saved.AddColor(name, ui_color(kDark[i].which));
+		dark.AddColor(name, kDark[i].colour);
+	}
+	set_ui_colors(&dark);
+	snooze(1000000);
+
+	launch_path(kApp, NULL);
+	BMessenger messenger = wait_control_panel();
+	BString fixed;
+	int32 checked = 0;
+	int32 views = 0;
+	int32 darkFixed = 0;
+	for (size_t i = 0; i < ids.size(); i++) {
+		BString shown = show_page(messenger, ids[i].String());
+		if (shown != ids[i])
+			continue;
+		snooze(400000);
+		BMessage request(kMsgTestColours), reply;
+		// a page counts as checked only when the reply names it and its
+		// views (an empty reply, from a Control Panel without the hook,
+		// checked nothing)
+		if (messenger.SendMessage(&request, &reply, 5000000, 5000000)
+				!= B_OK || reply.GetInt32("views", 0) == 0
+			|| ids[i] != reply.GetString("page", ""))
+			continue;
+		checked++;
+		views += reply.GetInt32("views", 0);
+		// a fixed background is wrong when it is light in the dark theme;
+		// the kit's text fields and spinners copy the dark ui colours when
+		// they are made, and those are counted only
+		const char* entry;
+		for (int32 j = 0; reply.FindString("fixed", j, &entry) == B_OK;
+				j++) {
+			int red, green, blue;
+			const char* colour = strrchr(entry, '(');
+			if (colour != NULL && sscanf(colour, "(%d,%d,%d)", &red, &green,
+					&blue) == 3
+				&& (red * 299 + green * 587 + blue * 114) / 1000 < 128) {
+				darkFixed++;
+				continue;
+			}
+			fixed << ids[i] << ": " << entry << "; ";
+		}
+		printf("CE-HOST screenshot control_panel_dark_%s\n", ids[i].String());
+		fflush(stdout);
+		snooze(1500000);
+	}
+	report("dark_theme_pages", ids.size() >= 31
+			&& checked == (int32)ids.size() && fixed.IsEmpty(),
+		"%d of %d pages checked, %d views (%d with a fixed dark "
+		"background); light fixed backgrounds: %s",
+		(int)checked, (int)ids.size(), (int)views, (int)darkFixed,
+		fixed.IsEmpty() ? "none" : fixed.String());
+
+	quit_program(kSignature);
+	set_ui_colors(&saved);
+	snooze(1000000);
+}
+
+
 int
 main()
 {
@@ -4138,6 +4335,8 @@ main()
 	screensaver_checks();
 	locale_checks();
 	sounds_checks();
+	sidebar_icon_checks();
+	dark_theme_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);
