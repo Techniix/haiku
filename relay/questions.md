@@ -200,3 +200,10 @@ Working answer meanwhile: C. No harness change until you answer. The earlier sta
     - media_test 095757: 50 checks, 0 failed.
   - Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-audio-guest-checks:batch/21-audio-guest-checks`
 - Still waiting for a push: `batch/21-renku-fork` (the command is in the earlier status).
+
+## Q-25 (2026-12-18 15:20 UTC): Renku #1034, keep the MALLOC_OPTIONS parser?
+Import pass M-22 a. Renku #1034 makes three changes to libroot's OpenBSD malloc: 16 pools instead of 8, pool locks padded to separate cache lines, and the MALLOC_OPTIONS environment variable read at heap init. That variable was compiled out before. A set-ID process ignores it, through a getresuid/getresgid check.
+- A: take all of it. MALLOC_OPTIONS gives users and developers OpenBSD's documented debug switches: J/JJ junk fill, G guard pages, F freecheck, S. It is ignored for set-ID processes and off by default.
+- B: take only the pool count and the padding; leave the parser compiled out.
+Recommendation: A. It is a debugging aid that costs nothing when unset, and the malloc_pools_test checks it (JJ fills a block, the default does not).
+Working answer meanwhile: A, on the local branch batch/21-renku-malloc (stacked on batch/21-renku-fork). If you answer B, I drop the parser hunk before pushing.
