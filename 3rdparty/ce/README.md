@@ -648,6 +648,17 @@ the second card left no step between two samples larger than the tone
 itself makes. The mixer's gain values follow its bent "dB" scale
 (`mixer_gain()`).
 
+QEMU's recording of the second card is not reliable enough to judge by: its
+sound sometimes also lands in `audio.wav`, and `sdl-out.raw` sometimes misses
+it (relay Q-24). So where the sound went is judged in the guest instead
+(A-26). Each card's node counts the buffers it played, and how many of them
+were audible on the left and on the right: MultiAudioNode's hidden
+read-only parameter `renga:played_buffers`, read by `PlayedBuffers.h`.
+Those counts give the checks `media.played_*` and
+`sound_settings.played_*`. The harness still lists the phases it finds in
+`sdl-out.raw`, and `media_audio.route_click_free`, but marks them INFO: they
+count neither as a pass nor as a failure.
+
 ## Crash reports and planned reboots
 
 Programs in `/boot/system/non-packaged/bin/ce-tests-final` (Jamfiles:
