@@ -15,6 +15,7 @@
 #include <Path.h>
 #include <TimeSource.h>
 #include <string.h>
+#include <syslog.h>
 
 #include "DataExchange.h"
 #include "MediaDebug.h"
