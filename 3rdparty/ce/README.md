@@ -1404,6 +1404,15 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   (answered "no") must plan the upgrade (before: "Nothing to do"). A newer
   package from another vendor must not be offered. The test packages are
   uninstalled again.
+- **pkg_autoremove** (`package_autoremove_test`; RenkuOS #241, #242 and
+  #485, batch 21): pkgman's autoremove and hold with a local repository
+  (other repositories moved aside, no network). Installing a package
+  lists its dependency in `administrative/auto_installed_packages`;
+  uninstalling removes the dependency unless it was asked for first, or
+  the switch (`on_uninstall off` in `/boot/system/settings/
+  package-autoremove`, Renga Depot's Settings) is off; `autoremove` and
+  `mark-auto`; a held package stays at its version through `update` and
+  `full-sync` until `unhold`. The test removes what it made.
 - **pkg_boundary** (`package_boundary_unit_test`; M-4,
   `docs/design/renga-package-boundary.md`): the Renga package boundary's
   rules against `RengaBoundary` in libpackage, with package infos built in

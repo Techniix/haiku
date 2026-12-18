@@ -45,6 +45,9 @@ public:
 
 	static	ProcessCoordinator*	CreateUninstallPackageActionCoordinator(Model* model,
 									const UninstallPackageAction& action);
+	static	ProcessCoordinator*	CreateAutoremoveCoordinator(Model* model);
+	static	ProcessCoordinator*	CreateHoldPackageActionCoordinator(Model* model,
+									const HoldPackageAction& action);
 
 	static	ProcessCoordinator*	CreateOpenPackageActionCoordinator(Model* model,
 									const OpenPackageAction& action);

@@ -12,6 +12,7 @@
 #include <CheckBox.h>
 #include <LayoutBuilder.h>
 #include <SeparatorView.h>
+#include <package/manager/PackageManager.h>
 #include <package/manager/RengaBoundary.h>
 
 #include "Logger.h"
@@ -49,6 +50,7 @@ SettingsWindow::SettingsWindow(BWindow* parent, Model* model)
 				B_USE_WINDOW_SPACING, B_USE_DEFAULT_SPACING)
 			.Add(fCanShareAnonymousUsageDataCheckBox)
 			.Add(fRengaGuardCheckBox)
+			.Add(fAutoremoveCheckBox)
 		.End()
 		.Add(new BSeparatorView(B_HORIZONTAL))
 			// rule off
@@ -82,6 +84,11 @@ SettingsWindow::_InitUiControls()
 		B_TRANSLATE("Protect Renga's packages from replacement by other "
 			"sources"), NULL);
 
+	// Renga (RenkuOS #241): the same switch pkgman reads
+	fAutoremoveCheckBox = new BCheckBox("autoremove",
+		B_TRANSLATE("When uninstalling, also remove the dependencies nothing "
+			"needs anymore"), NULL);
+
 	fApplyButton = new BButton("apply", B_TRANSLATE("Apply"),
 		new BMessage(MSG_APPLY));
 	fCancelButton = new BButton("cancel", B_TRANSLATE("Cancel"),
@@ -96,6 +103,9 @@ SettingsWindow::_UpdateUiFromModel()
 		fModel->CanShareAnonymousUsageData() ? 1 : 0);
 	fRengaGuardCheckBox->SetValue(
 		BPackageKit::BPrivate::RengaBoundary::IsGuardEnabled() ? 1 : 0);
+	fAutoremoveCheckBox->SetValue(
+		BPackageKit::BManager::BPrivate::BPackageManager
+			::IsAutoremoveOnUninstallEnabled() ? 1 : 0);
 }
 
 
@@ -104,6 +114,16 @@ SettingsWindow::_UpdateModelFromUi()
 {
 	fModel->SetCanShareAnonymousUsageData(
 		0 != fCanShareAnonymousUsageDataCheckBox->Value());
+
+	using BPackageKit::BManager::BPrivate::BPackageManager;
+	bool autoremove = fAutoremoveCheckBox->Value() != 0;
+	if (autoremove != BPackageManager::IsAutoremoveOnUninstallEnabled()) {
+		status_t error = BPackageManager::SetAutoremoveOnUninstall(autoremove);
+		if (error != B_OK) {
+			HDERROR("unable to write the autoremove switch: %s",
+				strerror(error));
+		}
+	}
 
 	// Renga (M-4 PR 5): turning the switch off asks first (Cancel is the
 	// default); read again for every transaction, so no restart is needed

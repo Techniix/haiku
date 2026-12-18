@@ -51,6 +51,25 @@ public:
 };
 
 
+/*!	Renga: holds an installed package at its version, or releases it
+	(RenkuOS #485, "pkgman hold" and "pkgman unhold").
+*/
+class HoldPackageAction : public PackageAction
+{
+public:
+								HoldPackageAction(const BString& packageName,
+									bool hold);
+								HoldPackageAction(const BMessage* from);
+	virtual						~HoldPackageAction();
+
+	virtual	const uint32		MessageWhat() const;
+			bool				Hold() const;
+
+private:
+			bool				fHold;
+};
+
+
 class InstallPackageAction : public PackageAction
 {
 public:

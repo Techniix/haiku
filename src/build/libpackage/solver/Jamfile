@@ -3,6 +3,9 @@ SubDir HAIKU_TOP src build libpackage solver ;
 UseHeaders [ FDirName $(HAIKU_TOP) src libs libsolv ] : true ;
 
 UsePrivateHeaders shared ;
+# Renga: LibsolvSolver.h includes <package/solver/SolverKeepInstalled.h>
+# (RenkuOS #485, a private interface beside the public BSolver)
+UseHeaders [ FDirName $(HAIKU_TOP) headers private ] : true ;
 
 SubDirC++Flags -std=gnu++11 ;
 

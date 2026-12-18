@@ -140,6 +140,7 @@ local applicationSources =
 	PackageManager.cpp
 	RengaBoundaryChoices.cpp
 	UninstallPackageProcess.cpp
+	HoldPackageProcess.cpp
 
 	#packagemodel
 	DepotInfo.cpp

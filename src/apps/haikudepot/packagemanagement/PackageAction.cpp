@@ -123,6 +123,46 @@ UninstallPackageAction::MessageWhat() const
 }
 
 
+// #pragma mark - HoldPackageAction
+
+
+HoldPackageAction::HoldPackageAction(const BString& packageName, bool hold)
+	:
+	PackageAction(hold ? "Hold" : "Unhold", packageName),
+	fHold(hold)
+{
+	fTitle = hold ? B_TRANSLATE("Keep this version")
+		: B_TRANSLATE("Allow updates");
+}
+
+
+HoldPackageAction::HoldPackageAction(const BMessage* from)
+	:
+	PackageAction(from),
+	fHold(from->what == MSG_PKG_HOLD)
+{
+}
+
+
+HoldPackageAction::~HoldPackageAction()
+{
+}
+
+
+const uint32
+HoldPackageAction::MessageWhat() const
+{
+	return fHold ? MSG_PKG_HOLD : MSG_PKG_UNHOLD;
+}
+
+
+bool
+HoldPackageAction::Hold() const
+{
+	return fHold;
+}
+
+
 // #pragma mark - InstallPackageAction
 
 

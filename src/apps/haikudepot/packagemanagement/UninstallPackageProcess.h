@@ -40,6 +40,9 @@ protected:
 	virtual	status_t			RunInternal();
 
 private:
+			status_t			_Autoremove(PackageManager* packageManager);
+
+private:
 			BString				fDescription;
 			std::set<BString>	fRemovedPackageNames;
 };
