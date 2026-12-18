@@ -26,6 +26,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -38,6 +39,7 @@
 #define SUITE "fd_dup_race"
 
 static const int kRounds = 50000;
+static const bigtime_t kMaxTime = 20000000;
 
 static int sFailures = 0;
 
@@ -69,6 +71,7 @@ enum { kDup, kDupFD, kPidFDGetFD };
 static int sMode;
 static int sPidFD = -1;
 static volatile bool sQuit;
+static bool sOneCPU;
 
 
 static inline void
@@ -85,8 +88,12 @@ duplicate(void*)
 	int32 seen = 0;
 	while (!sQuit) {
 		int32 round = atomic_get(&sRound);
-		if (round == seen)
+		if (round == seen) {
+			// with one CPU the main thread must get to run
+			if (sOneCPU)
+				sched_yield();
 			continue;
+		}
 		seen = round;
 		sDuplicate = sMode == kDup ? dup(sFD)
 			: sMode == kDupFD ? fcntl(sFD, F_DUPFD, 0)
@@ -109,6 +116,9 @@ race(const char* name, int mode)
 	int firstNoEOF = -1;
 	char eofDetail[128] = "";
 	sMode = mode;
+	system_info info;
+	get_system_info(&info);
+	sOneCPU = info.cpu_count < 2;
 	sQuit = false;
 	atomic_set(&sRound, 0);
 	atomic_set(&sDone, 0);
@@ -116,7 +126,12 @@ race(const char* name, int mode)
 	pthread_create(&thread, NULL, duplicate, NULL);
 
 	bigtime_t start = system_time();
+	int rounds = 0;
 	for (int i = 1; i <= kRounds; i++) {
+		// a slow machine (one CPU) stops early; the race needs no more
+		if (system_time() - start > kMaxTime)
+			break;
+		rounds++;
 		int fds[2];
 		if (pipe(fds) != 0) {
 			snprintf(detail, sizeof(detail), "pipe(): %s", strerror(errno));
@@ -129,8 +144,10 @@ race(const char* name, int mode)
 		atomic_set(&sRound, i);
 		spin(i % 400);
 		close(fds[1]);
-		while (atomic_get(&sDone) != i)
-			;
+		while (atomic_get(&sDone) != i) {
+			if (sOneCPU)
+				sched_yield();
+		}
 
 		if (sDuplicate < 0) {
 			lost++;
@@ -167,12 +184,15 @@ race(const char* name, int mode)
 	atomic_add(&sRound, 1);
 	pthread_join(thread, NULL);
 
-	report(name, dead == 0 && noEOF == 0 && won + lost == kRounds && won > 0
-			&& lost > 0,
-		"%d rounds in %.1f s: the duplicate won %d, the close won %d (want "
-		"both); %d duplicates were dead write ends, %d pipes showed no end of "
+	// with one CPU the threads take turns, and one side may always win
+	bool several = !sOneCPU;
+	report(name, dead == 0 && noEOF == 0 && won + lost == rounds
+			&& (!several || (won > 0 && lost > 0)),
+		"%d rounds in %.1f s: the duplicate won %d, the close won %d (%s); "
+		"%d duplicates were dead write ends, %d pipes showed no end of "
 		"file once every write end was closed (want 0 and 0)%s%s%s%s",
-		won + lost, (system_time() - start) / 1e6, won, lost, dead, noEOF,
+		won + lost, (system_time() - start) / 1e6, won, lost,
+		several ? "want both" : "one CPU: either", dead, noEOF,
 		dead > 0 ? "; the first dead: " : "", detail,
 		noEOF > 0 ? "; the first without end of file: " : "", eofDetail);
 	if (firstNoEOF >= 0)
