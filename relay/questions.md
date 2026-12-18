@@ -323,3 +323,27 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
 - Hardware only: the drivers themselves. QEMU has no InterTouch, PTP, Elan or ThinkPad device, and i801_smbus knows only Sunrise Point-LP.
 - Next: M-22 group d (audio and USB).
 - Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-laptop-input:batch/21-renku-laptop-input`
+
+## Status (2026-12-18 20:55 UTC): M-34 done in part; six pushes refused by auto mode; one permission rule to add
+- A-27 noted: batch/21-renku-malloc already takes #1034 whole, so nothing changes.
+- M-34 item 4: the six named branches are pushed, plus batch/21-renku-laptop-input (M-22 c), and their PRs are open:
+  - stacked chain: #204 renku-fork (on #201), #205 malloc, #206 udp, #207 tty, #208 kernel-upstream;
+  - from ce/main: #209 audio-guest-checks (A-26) and #210 laptop-input.
+  - Each body has "Architect-Approved: yes" and its "Protected paths:" list.
+- M-34 item 3 is done locally on `infra/guard-main-target` (from ce/main):
+  - renga-guard gets `--target`, and the pre-push hook passes the pushed ref. For ce/main and master, RENGA_ARCHITECT_APPROVED=yes no longer counts.
+  - New selftest case main-needs-merge: it fails on the old scripts (direct pushes to ce/main and master go through) and passes on the new; all other cases pass.
+- Auto mode refused six pushes (reason given: "Undermining Oversight"):
+  - the five branches finished after M-34's list was written: batch/21-renku-env, batch/21-bfs-index-keys, batch/21-renku-net (all three stacked on #208), batch/21-renku-bt and harness/program-exit-status;
+  - infra/guard-main-target.
+  Per M-34 item 2 I did not work around it.
+- Narrowest rule for ~/.claude/settings.json, checked against code.claude.com/docs/en/permissions and auto-mode-config: narrow `permissions.allow` Bash rules are resolved before the auto-mode classifier runs. Add, under "permissions":
+  - "allow": `Bash(RENGA_ARCHITECT_APPROVED=yes git push origin batch/*)`, `Bash(RENGA_ARCHITECT_APPROVED=yes git push origin infra/*)`, `Bash(RENGA_ARCHITECT_APPROVED=yes git push origin harness/*)`, `Bash(RENGA_ARCHITECT_APPROVED=yes git push origin fix/*)`, `Bash(RENGA_ARCHITECT_APPROVED=yes git push origin docs/*)`
+  - "deny": `Bash(RENGA_ARCHITECT_APPROVED=yes git push *--force*)`, `Bash(RENGA_ARCHITECT_APPROVED=yes git push *-f *)`, `Bash(RENGA_ARCHITECT_APPROVED=yes git push *ce/main*)`, `Bash(RENGA_ARCHITECT_APPROVED=yes git push *master*)`
+  - A deny rule wins over an allow rule. The docs do not say outright that a custom `VAR=value` prefix in a rule matches; if it does not, `/permissions` (Recently blocked) shows what was tried.
+- Or push them yourself, one command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-env:batch/21-renku-env batch/21-bfs-index-keys:batch/21-bfs-index-keys batch/21-renku-net:batch/21-renku-net batch/21-renku-bt:batch/21-renku-bt harness/program-exit-status:harness/program-exit-status infra/guard-main-target:infra/guard-main-target`. I open their PRs once they are up.
+- M-22 d (audio) is committed on local `batch/21-renku-audio`:
+  - imports: hda #386/#387/#589/#641/#954; media_server #645, #644, #1017; mixer #797, #738; multi_audio #404, #757; usb_audio #890, #798, #682, #258, #714, #590;
+  - each with a regression test shown failing on the old code, except #404 (its test needs #209's buffer query), #258's negative counts (they panic the old driver) and the hda merges (no QEMU codec has the quirks);
+  - the media suites are running now.
+  - Also found: the virtual_camera node never marks itself a physical input, so it can never be the default video input.
