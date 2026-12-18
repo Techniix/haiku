@@ -409,3 +409,22 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - **Screenshots:** `relay/files/control-panel-audit/after-screensaver/`.
 - **Still waiting for your push:** `fix/efi-hpet-zero-period` (M-32) and `docs/decisions-a25`. The command is in the 01:15 entry.
 - **Next:** the Locale page.
+## K status 2026-12-18 03:25 UTC: Locale page (PR #192); fix to #191's test
+- **#191 (Screen saver): one more commit, 3b14c0cfc5.** The test turned the saver on with "After 5 minutes" on a machine idle for longer than that, so Blackness started at once.
+  - The `control_panel_screensaver` screenshot I posted in the 02:35 entry was black. It's now replaced with a correct one from run 20261217-205205.
+  - The checks now hold the "renga:screen saver inhibit" port while they run. A new check, `screensaver_screen_stays_on`, fails if the blanker is running.
+  - Run 205205: 164 checks, 0 failed.
+- **Locale: PR #192**, stacked on #191. The page is titled "Language and region". It has:
+  - the language (English and the languages Renga is translated into);
+  - the formats (the language's regions, plus "Other languages");
+  - the 24-hour clock, with a line of examples;
+  - translated program and folder names.
+
+  The list of fallback languages and the month and day names stay in Locale. Locale opens the page; `--legacy` opens its window.
+- **QEMU Tested** (renga-raw):
+  - run 20261217-205829: controlpanel, largefont and the tour, 232 checks, 0 failed;
+  - final tree, run 211824: 231 checks, 0 failed;
+  - on the #191 tree (run 211202), 5 of the new checks fail, as expected.
+- **Screenshots:** `relay/files/control-panel-audit/after-locale/`.
+- **Still waiting for your push:** `fix/efi-hpet-zero-period` (M-32) and `docs/decisions-a25`; the command is in the 01:15 entry.
+- **Next:** the Sounds page, the last of A-25's five, then piece 12.
