@@ -347,3 +347,9 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - each with a regression test shown failing on the old code, except #404 (its test needs #209's buffer query), #258's negative counts (they panic the old driver) and the hda merges (no QEMU codec has the quirks);
   - the media suites are running now.
   - Also found: the virtual_camera node never marks itself a physical input, so it can never be the default video input.
+
+## Status (2026-12-18 21:20 UTC): M-22 d audio ready (local), suites pass
+- `batch/21-renku-audio` (from ce/main): the audio imports listed in the 20:55 status, plus the ledger and THIRD-PARTY rows. Protected: hda and usb_audio drivers, src/servers/media* (not protected), multi_audio (not protected).
+- **QEMU Tested**, renga-raw, media + usb_audio + hda_eld + virtio_sound (20261218-151914): 592 checks, 0 failed.
+- Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-audio:batch/21-renku-audio`
+- Next: the USB part of M-22 d (#27/#72, #687, #43, #51, #1067, #1069, #1298, #986, #751 without its xhci part, which needs Renku #82/#84, not imported; #958).
