@@ -44,8 +44,14 @@ UninstallPackageProcess::UninstallPackageProcess(const BString& packageName, Mod
 	:
 	AbstractPackageProcess(packageName, model)
 {
-	fDescription = B_TRANSLATE("Uninstalling \"%PackageName%\"");
-	fDescription.ReplaceAll("%PackageName%", packageName);
+	if (packageName.IsEmpty()) {
+		// Renga (RenkuOS #241/#242): no package, the "Remove unneeded
+		// packages" command
+		fDescription = B_TRANSLATE("Removing unneeded packages");
+	} else {
+		fDescription = B_TRANSLATE("Uninstalling \"%PackageName%\"");
+		fDescription.ReplaceAll("%PackageName%", packageName);
+	}
 }
 
 
@@ -80,6 +86,9 @@ UninstallPackageProcess::RunInternal()
 
 	packageManager->Init(BPackageManager::B_ADD_INSTALLED_REPOSITORIES);
 
+	if (fPackageName.IsEmpty())
+		return _Autoremove(packageManager);
+
 	PackageInfoRef package = FindPackageByName(fPackageName);
 	PackageState state = PackageUtils::State(package);
 
@@ -111,6 +120,40 @@ UninstallPackageProcess::RunInternal()
 
 	packageManager->RemoveProgressListener(this);
 
+	return B_OK;
+}
+
+
+/*!	Renga (RenkuOS #241/#242): uninstalls the packages that were installed
+	only as dependencies and that nothing needs anymore, from the system
+	location, as "pkgman autoremove" does. The result window lists them
+	first.
+*/
+status_t
+UninstallPackageProcess::_Autoremove(PackageManager* packageManager)
+{
+	packageManager->AddProgressListener(this);
+	try {
+		packageManager->Autoremove();
+	} catch (BFatalErrorException& ex) {
+		HDERROR("%s", PackageKitUtils::ExceptionToLogString(&ex).String());
+		AppUtils::NotifySimpleError(SimpleAlert(
+			B_TRANSLATE("Remove unneeded packages"),
+			PackageKitUtils::ExceptionToAlertString(&ex), B_STOP_ALERT));
+		return ex.Error();
+	} catch (BAbortedByUserException& ex) {
+		return B_OK;
+	} catch (BNothingToDoException& ex) {
+		AppUtils::NotifySimpleError(SimpleAlert(
+			B_TRANSLATE("Remove unneeded packages"),
+			B_TRANSLATE("No package is unneeded: every package installed as "
+				"a dependency is still needed."), B_INFO_ALERT));
+		return B_OK;
+	} catch (BException& ex) {
+		HDERROR("autoremove failed: %s", ex.Message().String());
+		return B_ERROR;
+	}
+	packageManager->RemoveProgressListener(this);
 	return B_OK;
 }
 

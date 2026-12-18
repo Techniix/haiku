@@ -28,6 +28,9 @@ enum {
 	MSG_PKG_INSTALL							= 'pkgi',
 	MSG_PKG_UNINSTALL						= 'pkgu',
 	MSG_PKG_OPEN							= 'pkgo',
+	MSG_PKG_HOLD							= 'pkgh',
+		// Renga: RenkuOS #485 in Renga Depot
+	MSG_PKG_UNHOLD							= 'pkgH',
 	MSG_PKG_CACHE_SCREENSHOT				= 'pcsc',
 	MSG_PKG_POPULATE_CHANGELOG				= 'pchl',
 	MSG_PKG_POPULATE_USER_RATINGS			= 'purg',
