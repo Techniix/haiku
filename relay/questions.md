@@ -274,3 +274,25 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - **QEMU Tested** with a hand-built package: the loader read the file as a Skylake CPU; the kernel declined it under QEMU, as it should. Applying an update needs Intel hardware.
   - HaikuPorter has not built it yet.
 - Push command: the previous one, plus `batch/21-renku-net:batch/21-renku-net`. It is a plain push (it passes renga-guard on its own), but it stacks on the protected branches, so it goes up with them.
+
+## Status (2026-12-18 18:25 UTC): M-22 b, native Bluetooth, done; a harness gap found and fixed
+- `batch/21-renku-bt` (from ce/main; protected: kernel bluetooth, h2generic, hid_shared, headers/os/bluetooth, build/jam):
+  - #252 (13 commits), #999, #315, #481, #582, #901 and #1057 are taken. One conflict, resolved by keeping both sides: hid_shared's joystick update-thread fix next to Renga's GamepadEvdevBridge.
+  - #396 bluetooth_hid is ported per M-23, so pads reach Renga's gamepad path:
+    - it builds with HID_GAMEPAD_EVDEV and has its own identity (bus Bluetooth);
+    - an optional `BLUETOOTH_HID_SET_IDENTITY` request carries vendor, product and name;
+    - the server's HID host still does not exist, so nothing feeds the driver yet.
+  - #1000's stores are taken staged (dormant). Renku's 24 cppunit cases run unchanged in the harness through a small runner.
+  - New `bluetooth` suite:
+    - SDP bounds: 4 of 5 checks fail on the old SDPBuffer.h; the child process is killed by the 4 GB stack array.
+    - bluetooth_hid: the test drives the control node as the server would. 4 of 9 checks fail with Renku's build (no evdev node).
+    - The stores: 24 cases.
+  - **QEMU Tested:** bluetooth suite (130154) 51 checks, 0 failed; gamepad, pointer and kdl (125639) 127 checks, 0 failed.
+  - libbluetooth.so exports: nothing removed, one private method added.
+  - Hardware only: the radio paths (l2cap, h2generic, pairing).
+- `harness/program-exit-status` (from ce/main; protected: ce-test.py, selftest.py):
+  - The gap: a test program that exits non-zero without printing a check did not fail the run. Run 125950 said "selection passed" while one program could not load (a library was missing from the minimum image).
+  - The fix: new check `harness.programs_reported`, plus 3 selftest cases that fail on the old harness; full selftest 0 failures.
+  - Re-parsing 385 recent runs flags 3, all real: two of mine, and 20261217-032412, whose displays tests could not load libmedia.so on the minimum image.
+- M-22 groups a and b are done on my side. Next: group c (laptop input) unless you say otherwise.
+- Push command, adding to the earlier stack command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-bt:batch/21-renku-bt harness/program-exit-status:harness/program-exit-status`
