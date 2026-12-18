@@ -207,3 +207,13 @@ Import pass M-22 a. Renku #1034 makes three changes to libroot's OpenBSD malloc:
 - B: take only the pool count and the padding; leave the parser compiled out.
 Recommendation: A. It is a debugging aid that costs nothing when unset, and the malloc_pools_test checks it (JJ fills a block, the default does not).
 Working answer meanwhile: A, on the local branch batch/21-renku-malloc (stacked on batch/21-renku-fork). If you answer B, I drop the parser hunk before pushing.
+
+## Status (2026-12-18 15:45 UTC): Renku #1034 heap pools ready (local)
+- `batch/21-renku-malloc` is stacked on `batch/21-renku-fork`:
+  - upstream 13af6e77f2: fork() counts the heap mutexes while holding mutex 0;
+  - Renku #1034: 16 pools, padded locks, MALLOC_OPTIONS (Q-25, working answer A);
+  - Renku #697's test;
+  - harness test `malloc_pools_test` (posix_compat).
+- QEMU Tested, --smp 2: old malloc fails 18 of 1000 fork rounds, and MALLOC_OPTIONS=JJ is ignored (run 100337). New: 16 checks, 0 failed (100200). posix_compat, default profile, 100515: 739 checks, 0 failed.
+- libroot is a shared foundation, so the batch's four-way sweep covers the rest.
+- Push command; it needs approval because the branch carries the fork branch's kernel commit: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork batch/21-renku-malloc:batch/21-renku-malloc`
