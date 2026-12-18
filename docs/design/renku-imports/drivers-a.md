@@ -82,7 +82,7 @@ licences: Haiku MIT, except `ntfs/utils/mkntfs.c` (GPL-2, ntfs-3g; already a sep
 | #152 c2bed53583 | tcp | Retransmit the SYN-ACK on our own timer and on a duplicate SYN | none | port | a | no | `tcp_shell` cases (harness can run) | MIT |
 | #178 5a69ebd835 | h2generic | Load operational firmware on Intel 8260 Bluetooth | none | option (needs Intel ibt firmware files packaged) | d | yes (drivers/bluetooth) | none | MIT (firmware separate) |
 | #181 e5af751c4f | pci | Enable bus master on upstream bridges | have: upstream 4662ae40e6 (2026-10-19) | have | a | no | - | MIT |
-| #198 a89b4e0d69 | i2c_elan, i2c_hid | Native Elan I2C protocol, clickpad buttons; AMD GPIO ready line | i2c_elan: none. AMD line: upstream interrupt path (8f5b65a505) | take (i2c_elan); option (AMD GPIO line) | c | yes (drivers/input) | none | MIT |
+| #198 a89b4e0d69 | i2c_elan, i2c_hid | Native Elan I2C protocol, clickpad buttons; AMD GPIO ready line | i2c_elan: none. AMD line: upstream interrupt path (8f5b65a505) | taken (batch 21, M-22 c): a9f23126d3, cb22fd5cfe, then 624ccf1c20 reads at a fixed rate (Renku's InputReadyLine is not in Renga). AMD GPIO line (dd62b72f0f) stays an option. Control Panel switch "enabled" | c | yes (drivers/input) | none | MIT |
 | #183 4770b0017a | ps2 synaptics | TrackPoint buttons held state; async pass-through guest commands | none (upstream e68925879c is a different fix) | take | c | no | none | MIT |
 | #235 a12ec47176 | amd_acp, pch_i2c | Speaker driver for AMD Stoney Ridge Chromebooks; skip ACPI children without I2C resources | amd_acp: none. pch_i2c part: have (upstream 7b1dda4c07) | take (amd_acp, new driver) | d | yes (drivers/audio) | none | MIT |
 | #236 fa1ad13b25 | i2c_elan | Finger tracking so drags do not jump | none | take (with #198) | c | yes | none | MIT |
@@ -104,8 +104,8 @@ licences: Haiku MIT, except `ntfs/utils/mkntfs.c` (GPL-2, ntfs-3g; already a sep
 | #383 54dd95fc2c | ps2 synaptics | Pass bytes only to an open TrackPoint guest (use-after-free panic) | none | take | c | no | none | MIT |
 | #366 6f8f394a66 | libnvme | Bounded admin pass-through with Abort | none | skip: no consumer in this slice; decide with drivers-b #1020/#982 | a | yes (drivers/disk/nvme) | none (QEMU-tested by Renku) | BSD-3 |
 | #385 2374e0d9fe | ps2 synaptics | Six fixes: W/V confusion, reset-announce false positives, finger switch jumps, restore pad | none | take | c | no | none | MIT |
-| #380 d2c0ff56ae | i2c | SMBus Host Notify path | none; upstream fed59b052f changes the same files | port (rebase) | d | no | none | MIT |
-| #381 5b0b97f9c1 | i801_smbus | Intel PCH SMBus host driver with Host Notify | none | take (with #380, #382) | d | yes (build/jam) | none | MIT |
+| #380 d2c0ff56ae | i2c | SMBus Host Notify path | none; upstream fed59b052f changes the same files | taken (batch 21, M-22 c): ported onto upstream 9a317bda66, ff66950332, fed59b052f (taken first); 7f05df08ea keeps both intr_establish and Host Notify | d | no | none | MIT |
+| #381 5b0b97f9c1 | i801_smbus | Intel PCH SMBus host driver with Host Notify | none | taken (batch 21, M-22 c): 53018b8376. Supports Sunrise Point-LP (0x9d23) only, so not in QEMU (q35 is ICH9) | d | yes (build/jam) | none | MIT |
 | #416 f1c49b8285 | tcp | Unlock and wait for timers before destroying the endpoint lock | Renga has upstream 2f2dd59e16; still holds fLock while waiting (deadlock); upstream 13516f549b fixes that | upstream (13516f549b) + port FLAG_DELETING guard + add Renga's fKeepAliveTimer to the waits | a | no | none | MIT |
 | #406 e7422153ca | sync | Upstream sync of 43 commits | 39 upstream-identical; 12 already in Renga; ps2 373859902f and libroot_build 38603e7608 are post-11-08 upstream; EL2 and device_manager already in Renga | upstream | a | mixed | - | MIT |
 | #432 b2ab3f6a02 | virtio | Re-check the used ring after unmasking a queue's interrupt | none: `VirtioQueue.cpp:VirtioQueue::Interrupt` never re-checks | take | a | no | none; Renga's virtio suites would exercise it | MIT |
@@ -117,7 +117,7 @@ licences: Haiku MIT, except `ntfs/utils/mkntfs.c` (GPL-2, ntfs-3g; already a sep
 | #426 5a1e9550bd | usb_raw | Control requests without a data stage need no buffer | none | take | b | yes | none | MIT |
 | #496 c2a729d7bb | sdhci | SDIO 32 KiB transfers; clean controller after errors | none | take (SDIO series) | d | no | none | MIT |
 | #513 fb702668d7 | i2c_hid | GPIO ready line on Alder Lake-P | as #171 | option (with #171) | c | yes | none | MIT |
-| #382 016bb95713 | rmi4_smbus, ps2 | Synaptics RMI4 over SMBus (InterTouch) driver; PS/2 hand-off | none | take (behind its "intertouch" setting, off by default) | d | yes | none | MIT |
+| #382 016bb95713 | rmi4_smbus, ps2 | Synaptics RMI4 over SMBus (InterTouch) driver; PS/2 hand-off | none | taken (batch 21, M-22 c), with #877: Automatic (known pads) by default, "intertouch" switch on the Control Panel input page (Automatic/On/Off) | d | yes | none | MIT |
 | #491 48933d3724 | plda | PLDA PCIe host bridge (StarFive JH7110) | none | skip: riscv64 tier D | - | yes (build/jam) | none | MIT |
 | #498 53c10e079f | net_socket | Stats without the list lock; child re-checks its parent; socket_acquire atomic | 1st: upstream a479fc073a. 2nd, 3rd: none (`net_socket.cpp:socket_acquire`, `socket_aborted`) | upstream (1st) + take (2nd, 3rd) | a | no | none (Renku used a churn probe) | MIT |
 | #507 ff9b68e5bc | pch_i2c | Skip ACPI-mode controllers that are disabled or read all-ones | none | take | a | no | none | MIT |
