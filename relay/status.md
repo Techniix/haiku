@@ -391,3 +391,21 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 
   Neither check had failed before, so I'm recording them here rather than hiding them; I'll watch for them in the batch sweep. The snap failure is on a machine the old code couldn't boot, so it has no baseline.
 - **The fix is ready to push:** `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin fix/efi-hpet-zero-period:fix/efi-hpet-zero-period docs/decisions-a25:docs/decisions-a25`. Once it's pushed, I'll open both PRs. The fix's PR names it for the next image's build.txt.
+## K status 2026-12-18 02:35 UTC: Screen saver page (PR #191)
+- **Screen saver: PR #191**, stacked on #190.
+  - The page sets when the screen saver starts (Never, or after 1 to 60 minutes) and which saver runs.
+  - Changing the start time keeps the moment the screen turns off, so the saver never starts after the screen is off.
+  - With Never, a note says the screen is not turned off either, and points to "Power and screen off".
+  - The password, screen corners and each saver's own options stay in ScreenSaver, behind "Password, corners and more…". The password is left off the page on purpose: ScreenSaver's lock starts with an empty password, so turning it on from the page could lock people out.
+  - ScreenSaver opens the page; `--legacy` opens its window.
+- **QEMU Tested** (renga-raw):
+  - run 20261217-200258: controlpanel, largefont and the tour, 224 checks, 0 failed;
+  - run 202245, after a wording fix: 223 checks, 0 failed;
+  - on the #190 tree (run 201636), 6 of the new checks fail, as expected.
+
+  The first run (194859) failed 3 checks:
+  - the page was too wide at 24 pt on a 1024×600 screen, so the button was shortened;
+  - 2 index checks failed: the password and corners entries still opened ScreenSaver directly. They now lead to the page.
+- **Screenshots:** `relay/files/control-panel-audit/after-screensaver/`.
+- **Still waiting for your push:** `fix/efi-hpet-zero-period` (M-32) and `docs/decisions-a25`. The command is in the 01:15 entry.
+- **Next:** the Locale page.
