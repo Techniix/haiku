@@ -106,6 +106,20 @@ public:
 			void				Uninstall(const BSolverPackageSpecifierList&
 									packages);
 			void				Autoremove();
+
+			// Renga: whether Uninstall() also removes the auto-installed
+			// packages nothing needs anymore (RenkuOS #241). On by default;
+			// off, Uninstall() removes only what was asked for and what
+			// depends on it, as before, and Autoremove() is left to do it.
+			// System setting "package-autoremove", read per transaction.
+	static	bool				IsAutoremoveOnUninstallEnabled();
+	static	status_t			SetAutoremoveOnUninstall(bool enabled);
+
+			// Renga: the held packages of a location (RenkuOS #485), read
+			// without Init(), for Renga Depot's package actions
+	static	void				ReadHeldPackages(
+									BPackageInstallationLocation location,
+									BStringList& _packages);
 			void				Update(const char* const* packages,
 									int packageCount);
 			void				Update(const BSolverPackageSpecifierList&
@@ -195,7 +209,8 @@ private:
 			int32				_FindBasePackage(const PackageList& packages,
 									const BPackageInfo& info);
 
-			void				_UninstallPackages(PackageList& packages);
+			void				_UninstallPackages(PackageList& packages,
+									bool removeOrphans);
 			void				_AddOrphanedPackages(PackageList& packages);
 			void				_GetPackageNames(
 									const BSolverPackageSpecifierList& packages,
@@ -203,7 +218,7 @@ private:
 			void				_UpdateAutoInstalledPackages(
 									const BStringList& requestedPackages,
 									const BStringList& installedPackages);
-			void				_ReadPackageNames(
+	static	void				_ReadPackageNames(
 									BPackageInstallationLocation location,
 									const char* fileName,
 									BStringList& _packages);

@@ -11,11 +11,15 @@
 #include <package/manager/PackageManager.h>
 
 #include <glob.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <errno.h>
 
 #include <set>
 #include <vector>
 
 #include <Catalog.h>
+#include <driver_settings.h>
 #include <Directory.h>
 #include <Entry.h>
 #include <File.h>
@@ -576,7 +580,65 @@ BPackageManager::Uninstall(const BSolverPackageSpecifierList& packages)
 			DIE(error, "Failed to compute packages to uninstall");
 	}
 
-	_UninstallPackages(foundPackages);
+	_UninstallPackages(foundPackages, IsAutoremoveOnUninstallEnabled());
+}
+
+
+static const char* const kAutoremoveSettingsFileName = "package-autoremove";
+
+
+/*static*/ bool
+BPackageManager::IsAutoremoveOnUninstallEnabled()
+{
+	BPath path;
+	if (find_directory(B_SYSTEM_SETTINGS_DIRECTORY, &path) != B_OK
+		|| path.Append(kAutoremoveSettingsFileName) != B_OK) {
+		return true;
+	}
+	void* handle = load_driver_settings(path.Path());
+	if (handle == NULL)
+		return true;
+	bool enabled = get_driver_boolean_parameter(handle, "on_uninstall", true,
+		true);
+	unload_driver_settings(handle);
+	return enabled;
+}
+
+
+/*static*/ status_t
+BPackageManager::SetAutoremoveOnUninstall(bool enabled)
+{
+	BPath path;
+	status_t error = find_directory(B_SYSTEM_SETTINGS_DIRECTORY, &path);
+	if (error != B_OK || (error = path.Append(kAutoremoveSettingsFileName))
+			!= B_OK) {
+		return error;
+	}
+
+	BString text;
+	text << "# Whether uninstalling also removes the dependencies nothing\n"
+		"# needs anymore (pkgman, Renga Depot)\n"
+		"on_uninstall " << (enabled ? "on" : "off") << "\n";
+
+	// written to a temporary file of its own, then renamed
+	BString temporary(path.Path());
+	temporary << ".XXXXXX";
+	char* temporaryPath = temporary.LockBuffer(0);
+	int fd = mkstemp(temporaryPath);
+	temporary.UnlockBuffer();
+	if (fd < 0)
+		return errno;
+	ssize_t written = write(fd, text.String(), text.Length());
+	if (written != text.Length())
+		error = written < 0 ? errno : B_IO_ERROR;
+	if (error == B_OK && fsync(fd) != 0)
+		error = errno;
+	close(fd);
+	if (error == B_OK && rename(temporary.String(), path.Path()) != 0)
+		error = errno;
+	if (error != B_OK)
+		unlink(temporary.String());
+	return error;
 }
 
 
@@ -590,12 +652,13 @@ BPackageManager::Autoremove()
 	if (orphanedPackages.IsEmpty())
 		throw BNothingToDoException();
 
-	_UninstallPackages(orphanedPackages);
+	_UninstallPackages(orphanedPackages, true);
 }
 
 
 void
-BPackageManager::_UninstallPackages(PackageList& foundPackages)
+BPackageManager::_UninstallPackages(PackageList& foundPackages,
+	bool removeOrphans)
 {
 	InstalledRepository& installationRepository = InstallationRepository();
 	status_t error;
@@ -626,7 +689,8 @@ BPackageManager::_UninstallPackages(PackageList& foundPackages)
 				}
 			} while (foundAnotherPackage);
 
-			_AddOrphanedPackages(foundPackages);
+			if (removeOrphans)
+				_AddOrphanedPackages(foundPackages);
 		} while (foundPackages.CountItems() != previousCount);
 
 		// remove the packages from the repository
@@ -967,6 +1031,14 @@ BPackageManager::SetHeld(const char* const* packages, int packageCount,
 		heldPackages);
 	if (error != B_OK)
 		DIE(error, "Failed to write the list of held packages");
+}
+
+
+/*static*/ void
+BPackageManager::ReadHeldPackages(BPackageInstallationLocation location,
+	BStringList& _packages)
+{
+	_ReadPackageNames(location, kHeldPackagesFileName, _packages);
 }
 
 
@@ -1548,7 +1620,7 @@ BPackageManager::_UpdateAutoInstalledPackages(
 }
 
 
-void
+/*static*/ void
 BPackageManager::_ReadPackageNames(BPackageInstallationLocation location,
 	const char* fileName, BStringList& _packages)
 {

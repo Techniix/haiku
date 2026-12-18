@@ -30,7 +30,7 @@ static const char* const kHoldShortUsage =
 static const char* const kHoldLongUsage =
 	"Usage: %program% %command% [ <package> ... ]\n"
 	"Holds the specified installed packages at the version installed:\n"
-	"\"update\", \"full-sync\" and \"reinstall\" leave them as they are, and\n"
+	"\"update\" and \"full-sync\" leave them as they are, and\n"
 	"no repository version of them is installed. A package file can still be\n"
 	"installed over them on purpose. Without packages, lists the held\n"
 	"packages.\n"
