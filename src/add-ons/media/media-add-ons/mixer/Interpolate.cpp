@@ -32,17 +32,27 @@ kernel(Resampler* object, const void *_src, int32 srcSampleOffset,
 
 	if (srcSampleCount == destSampleCount) {
 		// optimized case for no resampling
+		// Renga: with the same timing as the resampling path below, one
+		// sample late (output k is source sample k - 1, fOldSample for the
+		// first), and carrying the last sample over. The mixer also calls
+		// with equal counts while it resamples, for small pieces (2 to 2
+		// at 44.1 to 48 kHz): copying them without the delay, and leaving
+		// fOldSample behind, put those pieces a sample ahead and the next
+		// call a sample back, which is a click (mixer_interpolate_test).
+		float before = ((Interpolate*)object)->fOldSample;
 		while (count--) {
-			float tmp = ((*(const inType*)src) - inMiddle) * gain + outMiddle;
+			float tmp = (before - inMiddle) * gain + outMiddle;
 			if (tmp <= min)
 				*(outType *)dest = min;
 			else if (tmp >= max)
 				*(outType *)dest = max;
 			else
 				*(outType *)dest = (outType)tmp;
+			before = (float)*(const inType*)src;
 			src += srcSampleOffset;
 			dest += destSampleOffset;
 		}
+		((Interpolate*)object)->fOldSample = before;
 		return;
 	}
 
