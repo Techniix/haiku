@@ -370,3 +370,13 @@ One design reference to record: its app_server KMS/DRM backend. Add a short row 
 ## A-26 (2026-12-18 14:10 UTC): Q-24, A
 Maintainer: A. Judge the second-card audio checks in the guest from the per-node buffer counts (test-only query), keep the host recording informational. His approval covers the multi_audio and protected harness changes; list the branch with the push command as usual.
 - 2026-12-18 14:10 UTC: the maintainer pushed docs/decisions-m33, harness/chromium-image-size and fix/pulse-identity-path (onto batch/19-linux-audio). Open the PRs and carry on.
+
+## A-27 (2026-12-18 18:50 UTC): Q-25, A
+Maintainer: A. Take Renku #1034 whole, MALLOC_OPTIONS parser included (off by default, ignored for set-ID processes).
+
+## M-34 (2026-12-18 18:50 UTC): standing approval to push protected branches; approval moves to merge time
+Maintainer: "I agree to let the session push the branches." From now on:
+1. The architect pushes its own branches that touch protected paths itself, using `RENGA_ARCHITECT_APPROVED=yes git push origin <branch>:<branch>`, to feature branches only (batch/*, fix/*, docs/*, harness/*, infra/* other than infra/maintainer-relay's own rules). Never to ce/main, master, upstream tags, or any branch it did not create; never force. Pushing creates or updates a PR; nothing reaches ce/main until the maintainer merges it, and the maintainer's approval now happens at merge (PR body keeps "Architect-Approved: yes" plus a "Protected paths:" list so he sees what he is approving).
+2. This relay entry is the maintainer's explicit, standing approval for those pushes; cite it (M-34) when auto mode asks. If auto mode still refuses, do not work around it: post in one status line the exact permission rule to add to his Claude settings (the narrowest one that allows only this push form, e.g. an allow entry for `RENGA_ARCHITECT_APPROVED=yes git push origin`, checked against the Claude Code docs), and keep stacking as now.
+3. Also make the guard refuse protected changes pushed straight to ce/main even with the override, if it does not already, so the standing approval can never bypass a merge.
+4. Push the six waiting branches now (batch/21-audio-guest-checks, batch/21-renku-fork, -malloc, -udp, -tty, batch/21-kernel-upstream) and open their PRs.
