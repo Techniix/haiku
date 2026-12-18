@@ -728,6 +728,22 @@ DefaultManager::_CheckDevices()
 		fPhysicalAudioIn = -1;
 	}
 
+	// RenkuOS #1017: the same for the video defaults. A camera's node is
+	// released when it is unplugged (or its flavor dropped), and the
+	// default kept pointing to it: as the rescan only looks for a video
+	// input while there is none, the camera never became the default again
+	// when it came back, until the media services were restarted.
+	volatile media_node_id* video[] = { &fPhysicalVideoIn, &fPhysicalVideoOut };
+	for (size_t i = 0; i < B_COUNT_OF(video); i++) {
+		if (*video[i] != -1 && (!_NodeExists(*video[i])
+				|| !_FlavorListed(*video[i]))) {
+			syslog(LOG_NOTICE, "media_server: the default video %s (node %"
+				B_PRId32 ") is gone\n", i == 0 ? "input" : "output",
+				*video[i]);
+			*video[i] = -1;
+		}
+	}
+
 	if (fAudioOutFallback && fPhysicalAudioOut != -1) {
 		media_node_id saved = _FindSavedAudioOut();
 		if (saved >= 0 && saved != fPhysicalAudioOut) {

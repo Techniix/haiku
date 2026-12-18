@@ -200,3 +200,15 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests
 		: mixer_interpolate_test ;
 }
+
+# The default video input follows a camera that goes away and comes back
+# (RenkuOS #1017), with the virtual camera add-on standing in for one.
+Application media_video_default_test :
+	media_video_default_test.cpp
+	: be media [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests-media
+		: media_video_default_test ;
+}
