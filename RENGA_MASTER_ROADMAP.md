@@ -943,6 +943,7 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 - [ ] **Shared Linux definitions with Renguin** (`F-27`): one set of Linux structures, errno and ioctl tables used by both layers.
 - [ ] **A driver database** generated at build time from each Linux driver's PCI and USB ID tables plus the native drivers' tables, so the system knows for any device which drivers exist, native and Linux, and which is recommended (by tested status, features, performance).
 - [ ] **DRM/KMS core** for i915/xe and amdgpu (with `F-35`, `F-47`): the Linux DRM drivers drive the hardware; a bridge exposes them as a Renga accelerant implementing the vendor-neutral `GpuPresent.h` interface, so app_server and Vulkan use them like Quasar.
+  - Design reference (relay M-33): when the bridge is designed, study VitruvianOS's app_server KMS/DRM backend (GPL-2.0, reference only; Renga writes its own code) for modesetting, page flips, cursor planes and hot-plug. Ledger: `docs/design/renku-imports.md`, "Other projects".
 - [ ] **More drivers through it**, in order of value: Wi-Fi (Intel `iwlwifi`, Realtek `rtw88`/`rtw89`, Qualcomm `ath11k`/`ath12k`, more MediaTek), Bluetooth (`btusb` and controllers' firmware), then whatever the driver database shows users need most (`F-60`-style report from the hardware list).
 
 *Driver choice, made visible (maintainer's ideas, extended)*
