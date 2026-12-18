@@ -2925,17 +2925,26 @@ software_checks()
 	BMessage reply;
 	bool answers = depotApp.SendMessage(&quitDepot, &reply, 5000000,
 		5000000) == B_OK;
-	for (int i = 0; i < 25 && be_roster->IsRunning(kHaikuDepotSig); i++)
+	// On its first run HaikuDepot fills its local repository caches and
+	// only quits once that is done (it asks itself again every 5 s): that
+	// took longer than 5 s under the renga-raw load (batch 21 sweep, run
+	// 20261218-035545), so allow 30 s
+	bigtime_t quitStart = system_time();
+	while (system_time() - quitStart < 30000000
+		&& be_roster->IsRunning(kHaikuDepotSig)) {
 		snooze(200000);
+	}
 	bool depotQuit = !be_roster->IsRunning(kHaikuDepotSig);
+	double quitSeconds = (system_time() - quitStart) / 1e6;
 	quit_program(kHaikuDepotSig);
 	report("software_buttons", updates.GetBool("found", false)
 			&& depot.GetBool("found", false) && depotUp && answers
 			&& depotQuit,
 		"\"%s\" found %d; \"%s\" found %d, HaikuDepot running %d, "
-		"answered %d, quit when asked %d", updates.GetString("label", ""),
-		updates.GetBool("found", false), depot.GetString("label", ""),
-		depot.GetBool("found", false), depotUp, answers, depotQuit);
+		"answered %d, quit when asked %d (after %.1f s, at most 30 s)",
+		updates.GetString("label", ""), updates.GetBool("found", false),
+		depot.GetString("label", ""), depot.GetBool("found", false), depotUp,
+		answers, depotQuit, quitSeconds);
 
 	BMessage legacy = test_button(messenger, "openLegacy_software", true);
 	bool shownWindow = false;
