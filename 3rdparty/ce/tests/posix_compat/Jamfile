@@ -234,3 +234,19 @@ if $(CE_HARNESS) {
 		: fork_exit_test ;
 	AddFilesToHaikuImage system non-packaged bin : fork_thread_exit_check ;
 }
+
+# The heap's pools (RenkuOS import, relay M-22 a: Renku #1034 after upstream
+# 13af6e77f2): heap_fork_threaded_init_test from Renku #697 (src/tests),
+# built as heap_fork_threaded_init_check, and malloc_pools_test, which runs
+# it and checks MALLOC_OPTIONS and many threads.
+Application heap_fork_threaded_init_check : heap_fork_threaded_init_test.cpp
+	: root [ TargetLibstdc++ ] ;
+Application malloc_pools_test : malloc_pools_test.cpp
+	: be [ TargetLibstdc++ ] ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: malloc_pools_test ;
+	AddFilesToHaikuImage system non-packaged bin
+		: heap_fork_threaded_init_check ;
+}
