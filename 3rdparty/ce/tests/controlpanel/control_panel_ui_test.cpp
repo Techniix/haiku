@@ -36,8 +36,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
+
+#include <FindDirectory.h>
 
 #include <streamer_mode.h>
+#include <laptop_input_settings.h>
+#include <synaptics_intertouch.h>
 
 
 #define SUITE "control_panel"
@@ -149,6 +154,187 @@ show_page(BMessenger& app, const char* id)
 	if (app.SendMessage(&request, &reply, 5000000, 5000000) != B_OK)
 		return "";
 	return reply.GetString("page", "");
+}
+
+
+static BString
+driver_settings_path(const char* name)
+{
+	char path[B_PATH_NAME_LENGTH];
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, path,
+			sizeof(path)) != B_OK)
+		return "";
+	BString result(path);
+	result << "/kernel/drivers/" << name;
+	return result;
+}
+
+
+static BString
+file_text(const char* path)
+{
+	BString text;
+	FILE* file = fopen(path, "r");
+	if (file == NULL)
+		return text;
+	char buffer[512];
+	size_t bytes;
+	while ((bytes = fread(buffer, 1, sizeof(buffer), file)) > 0)
+		text.Append(buffer, bytes);
+	fclose(file);
+	return text;
+}
+
+
+static void
+write_text(const char* path, const char* text)
+{
+	FILE* file = fopen(path, "w");
+	if (file != NULL) {
+		fputs(text, file);
+		fclose(file);
+	}
+}
+
+
+/*!	M-22 item c: sets a laptop input check box through scripting and sends
+	the message a click sends (scripting does not invoke a control).
+*/
+static void
+click_switch(BMessenger& app, const char* view, uint32 what, int32 value)
+{
+	BMessage set(B_SET_PROPERTY);
+	set.AddSpecifier("Value");
+	set.AddSpecifier("View", view);
+	set.AddSpecifier("Window", (int32)0);
+	set.AddInt32("data", value);
+	BMessage reply;
+	app.SendMessage(&set, &reply, 2000000, 2000000);
+
+	BMessage click(what);
+	click.AddSpecifier("View", "laptopInput");
+	click.AddSpecifier("Window", (int32)0);
+	app.SendMessage(&click, &reply, 2000000, 2000000);
+}
+
+
+static void
+choose_intertouch(BMessenger& app, int32 mode)
+{
+	BMessage click('lpIT');
+	click.AddInt32("mode", mode);
+	click.AddSpecifier("View", "laptopInput");
+	click.AddSpecifier("Window", (int32)0);
+	BMessage reply;
+	app.SendMessage(&click, &reply, 2000000, 2000000);
+}
+
+
+/*!	M-22 item c: the laptop input switches on the "Mouse, keyboard and
+	touchpad" page write the driver settings lines that the drivers read
+	(through the same <laptop_input_settings.h> and <synaptics_intertouch.h>
+	functions), keep the other lines of the file, and remove their line
+	again when set back to the default. The drivers themselves need the
+	hardware; this checks everything up to the file they read.
+*/
+static void
+laptop_input_checks(BMessenger& app)
+{
+	struct {
+		const char*	name;
+		BString		path;
+		BString		text;
+		bool		existed;
+	} files[] = {
+		{ LAPTOP_INPUT_PTP_SETTINGS }, { LAPTOP_INPUT_ELAN_SETTINGS },
+		{ LAPTOP_INPUT_HKEY_SETTINGS }, { SYNAPTICS_INTERTOUCH_SETTINGS }
+	};
+	for (size_t i = 0; i < B_COUNT_OF(files); i++) {
+		files[i].path = driver_settings_path(files[i].name);
+		files[i].existed = access(files[i].path.String(), F_OK) == 0;
+		files[i].text = file_text(files[i].path.String());
+		unlink(files[i].path.String());
+	}
+	BString kernelDrivers = driver_settings_path("");
+	BString parent = driver_settings_path("..");
+	mkdir(parent.String(), 0755);
+	mkdir(kernelDrivers.String(), 0755);
+	// a line of another option, which the switch must keep
+	write_text(files[0].path.String(), "other_option 7\n");
+
+	BString shown = show_page(app, "input");
+	snooze(800000);
+	report("laptop_input_page", shown == "input"
+			&& has_view(app, "laptopInput") && has_view(app, "interTouch")
+			&& control_value(app, "precisionTouchpad") == 1
+			&& control_value(app, "elanTouchpad") == 1
+			&& control_value(app, "thinkpadKeys") == 1,
+		"page \"%s\", box %s, switches %" B_PRId32 "/%" B_PRId32 "/%"
+		B_PRId32 " (want 1/1/1: no settings lines)", shown.String(),
+		has_view(app, "laptopInput") ? "present" : "missing",
+		control_value(app, "precisionTouchpad"),
+		control_value(app, "elanTouchpad"),
+		control_value(app, "thinkpadKeys"));
+	printf("CE-HOST screenshot control_panel_input\n");
+	fflush(stdout);
+	snooze(1500000);
+
+	click_switch(app, "precisionTouchpad", 'lpPT', 0);
+	click_switch(app, "elanTouchpad", 'lpEL', 0);
+	click_switch(app, "thinkpadKeys", 'lpTP', 0);
+	choose_intertouch(app, 2);
+	snooze(300000);
+	BString ptp = file_text(files[0].path.String());
+	bool off = !laptop_input_setting(LAPTOP_INPUT_PTP_SETTINGS,
+			LAPTOP_INPUT_PTP_PARAMETER, true)
+		&& !laptop_input_setting(LAPTOP_INPUT_ELAN_SETTINGS,
+			LAPTOP_INPUT_ELAN_PARAMETER, true)
+		&& !laptop_input_setting(LAPTOP_INPUT_HKEY_SETTINGS,
+			LAPTOP_INPUT_HKEY_PARAMETER, true)
+		&& !synaptics_intertouch_wanted(true);
+	BString shownPtp(ptp);
+	shownPtp.ReplaceAll("\n", "; ");
+	report("laptop_input_off", off
+			&& ptp.FindFirst("other_option 7") >= 0
+			&& ptp.FindFirst(LAPTOP_INPUT_PTP_PARAMETER " false") >= 0,
+		"drivers would read %s; i2c_hid file: %s", off ? "off" : "on",
+		shownPtp.String());
+
+	choose_intertouch(app, 1);
+	snooze(300000);
+	bool always = synaptics_intertouch_wanted(false);
+	choose_intertouch(app, 0);
+	snooze(300000);
+	bool automatic = access(files[3].path.String(), F_OK) != 0
+		&& synaptics_intertouch_wanted(true)
+		&& !synaptics_intertouch_wanted(false);
+	report("laptop_input_intertouch", always && automatic,
+		"On: %s; Automatic: %s", always ? "always" : "not always",
+		automatic ? "file removed, the driver's default" : "not the default");
+
+	click_switch(app, "precisionTouchpad", 'lpPT', 1);
+	click_switch(app, "elanTouchpad", 'lpEL', 1);
+	click_switch(app, "thinkpadKeys", 'lpTP', 1);
+	snooze(300000);
+	ptp = file_text(files[0].path.String());
+	// on is the default: the line goes, the other option stays
+	bool on = laptop_input_setting(LAPTOP_INPUT_PTP_SETTINGS,
+			LAPTOP_INPUT_PTP_PARAMETER, true)
+		&& ptp.FindFirst(LAPTOP_INPUT_PTP_PARAMETER) < 0
+		&& access(files[1].path.String(), F_OK) != 0
+		&& access(files[2].path.String(), F_OK) != 0;
+	shownPtp = ptp;
+	shownPtp.ReplaceAll("\n", "; ");
+	report("laptop_input_on_again", on && ptp == "other_option 7\n",
+		"lines %s; i2c_hid file: %s", on ? "removed" : "left",
+		shownPtp.String());
+
+	for (size_t i = 0; i < B_COUNT_OF(files); i++) {
+		if (files[i].existed)
+			write_text(files[i].path.String(), files[i].text.String());
+		else
+			unlink(files[i].path.String());
+	}
 }
 
 
@@ -303,6 +489,12 @@ main()
 	printf("CE-HOST screenshot control_panel_devices\n");
 	fflush(stdout);
 	snooze(1500000);
+
+	// M-22 item c: the laptop input switches
+	search_check("search_intertouch", "intertouch", "input",
+		"Synaptics touchpads over SMBus");
+	search_check("search_fn_keys", "thinkpad", "input", "ThinkPad Fn keys");
+	laptop_input_checks(messenger);
 
 	shown = show_page(messenger, "gamepads");
 	report("window_page_preference", shown == "gamepads",

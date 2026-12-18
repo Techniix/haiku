@@ -14,6 +14,7 @@
 #include <ACPI.h>
 #include <device_manager.h>
 #include <i2c.h>
+#include <laptop_input_settings.h>
 
 #include "DeviceList.h"
 #include "Driver.h"
@@ -95,6 +96,7 @@ static const char* elan_iic_devs[] = {
 };
 
 static device_manager_info *sDeviceManager;
+static acpi_module_info *sACPI;
 
 DeviceList *gDeviceList = NULL;
 static mutex sDriverLock;
@@ -248,6 +250,14 @@ i2c_elan_support(device_node *parent)
 	const char *name = nullptr;
 	if (sDeviceManager->get_attr_string(parent, ACPI_DEVICE_HID_ITEM, &name,
 					    false) == B_OK && is_elan_name(name)) {
+		// Renga: the Control Panel's switch
+		if (!laptop_input_setting(LAPTOP_INPUT_ELAN_SETTINGS,
+				LAPTOP_INPUT_ELAN_PARAMETER, true)) {
+			dprintf("i2c_elan: off (\"" LAPTOP_INPUT_ELAN_PARAMETER
+				" false\" in the " LAPTOP_INPUT_ELAN_SETTINGS
+				" driver settings)\n");
+			return 0.0;
+		}
 		TRACE("i2c_elan_support found an elan i2c device\n");
 		return 0.6;
 	}
@@ -295,6 +305,12 @@ i2c_elan_init_driver(device_node *node, void **driverCookie)
 	parent = sDeviceManager->get_parent_node(node);
 	sDeviceManager->get_driver(parent, (driver_module_info **)&i2c,
 		(void **)&i2c_cookie);
+
+	// Renga: the touchpad is read at a fixed rate. Renku also reads its
+	// GPIO input ready line (InputReadyLine, Renku's i2c_hid series), which
+	// Renga does not take: the ledger chose upstream's interrupt path for
+	// i2c_hid (8f5b65a505, i2c intr_establish), and the Elan driver can move
+	// to that once it is tested on hardware.
 	sDeviceManager->put_node(parent);
 
 	mutex_lock(&sDriverLock);
@@ -428,6 +444,7 @@ struct device_module_info i2c_elan_device_module = {
 
 module_dependency module_dependencies[] = {
 	{ B_DEVICE_MANAGER_MODULE_NAME, (module_info **)&sDeviceManager },
+	{ B_ACPI_MODULE_NAME, (module_info **)&sACPI },
 	{}
 };
 

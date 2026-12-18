@@ -4,7 +4,7 @@ SubDir HAIKU_TOP src apps controlpanel ;
 # from their preferences' sources (Displays from the Screen preferences,
 # Audio from the Audio preferences), which still build those preferences.
 
-UsePrivateHeaders app interface media shared system linuxkpi ;
+UsePrivateHeaders app input interface media shared system linuxkpi ;
 UsePrivateSystemHeaders ;
 UsePrivateHeaders [ FDirName graphics common ] ;
 

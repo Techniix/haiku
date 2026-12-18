@@ -1810,6 +1810,12 @@ MultiAudioNode::SetParameterValue(int32 id, bigtime_t performanceTime,
 		status_t status = fDevice->SetMix(&info);
 		if (status != B_OK)
 			fprintf(stderr, "Failed on DRIVER_SET_MIX\n");
+		else {
+			// let open views, such as the Media preferences, show the change
+			// made by another program (setvolume, the audio keys)
+			BroadcastNewParameterValue(performanceTime, id,
+				const_cast<void*>(value), size);
+		}
 	}
 }
 

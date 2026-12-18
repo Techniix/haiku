@@ -61,8 +61,8 @@ static const PageInfo kPages[] = {
 		"/boot/system/apps/LinuxKPIManager",
 		"linuxkpi driver wifi wireless hardware device" },
 	{ "input", "Hardware", "Mouse, keyboard and touchpad",
-		"Pointer speed and acceleration, keyboard repeat.",
-		"/boot/system/preferences/Input",
+		"Pointer speed and acceleration, keyboard repeat, laptop "
+		"touchpads and keys.", "/boot/system/preferences/Input",
 		"mouse pointer touchpad keyboard repeat acceleration" },
 	{ "keymap", "Hardware", "Keymap", "The keyboard layout.",
 		"/boot/system/preferences/Keymap", "layout language keys" },
@@ -144,6 +144,9 @@ struct SettingInfo {
 	const char*	page;
 	const char*	name;
 	const char*	synonyms;
+	bool		onPage;
+		// shown by the Control Panel page itself, so not listed as one of
+		// its preference's settings (false when left out)
 };
 
 
@@ -170,6 +173,14 @@ static const SettingInfo kSettings[] = {
 	{ "devices", "Wi-Fi statistics", "throughput speed" },
 	{ "input", "Pointer speed", "mouse acceleration" },
 	{ "input", "Key repeat", "keyboard delay" },
+	// M-22 item c: the laptop input drivers from RenkuOS
+	{ "input", "Synaptics touchpads over SMBus (InterTouch)",
+		"rmi4 smbus intertouch synaptics thinkpad touchpad trackpoint", true },
+	{ "input", "Precision Touchpads over I2C", "ptp i2c hid multitouch "
+		"gestures two finger touchpad", true },
+	{ "input", "Elan I2C touchpads", "elan chromebook i2c touchpad", true },
+	{ "input", "ThinkPad Fn keys", "thinkpad hotkeys volume brightness "
+		"microphone mute fn lenovo", true },
 	{ "network", "Wi-Fi networks", "ssid wireless" },
 	{ "streaming", "Streamer mode", "streaming obs" },
 	{ "streaming", "Hide notification content while streaming",

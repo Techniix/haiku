@@ -1,6 +1,6 @@
 SubDir HAIKU_TOP 3rdparty ce tests controlpanel ;
 
-UsePrivateHeaders shared ;
+UsePrivateHeaders input shared ;
 
 # The Control Panel (F-28, batch 5): pages, search and built-in pages; needs
 # the desktop of the renga-* images, hence the second phase's directory.
