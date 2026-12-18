@@ -41,6 +41,18 @@ if $(CE_HARNESS) {
 		: package_boundary_test ;
 }
 
+# Autoremove and hold (RenkuOS #241, #242, #485; batch 21, M-22 e): pkgman
+# with a local test repository (pkg_autoremove suite, no network).
+Application package_autoremove_test :
+	package_autoremove_test.cpp
+	: [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: package_autoremove_test ;
+}
+
 # package_daemon's backstop (M-4 PR 3): a raw client commits transactions
 # that would replace or shadow a Renga package, without, with a wrong and
 # with the exact confirmation pair, and as an old client (pkg_boundary
