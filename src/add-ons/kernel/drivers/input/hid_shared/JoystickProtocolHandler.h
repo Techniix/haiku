@@ -61,6 +61,7 @@ private:
 			uint32					fOpenCount;
 			mutex					fUpdateLock;
 			thread_id				fUpdateThread;
+			thread_id				fLastUpdateThread;
 
 			// Renga (F-42): the same report as /dev/input/event<N>
 			GamepadEvdevBridge*		fGamepadBridge;

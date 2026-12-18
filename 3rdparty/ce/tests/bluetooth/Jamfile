@@ -1,0 +1,43 @@
+SubDir HAIKU_TOP 3rdparty ce tests bluetooth ;
+
+# The Bluetooth kit and drivers without a radio: QEMU emulates no
+# Bluetooth controller (RenkuOS imports, relay M-22 b).
+UsePrivateHeaders bluetooth drivers ;
+# <linux/input.h> for the gamepad's evdev node
+SubDirSysHdrs $(HAIKU_TOP) headers compatibility gnu ;
+
+Application bluetooth_sdp_test :
+	bluetooth_sdp_test.cpp
+	: be [ TargetLibstdc++ ]
+;
+
+Application bluetooth_hid_test :
+	bluetooth_hid_test.cpp
+	: [ TargetLibstdc++ ]
+;
+
+# RenkuOS #1000's stores with Renku's cppunit tests, unchanged (they take
+# nothing from libbluetooth.so, which the minimum image does not have)
+SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src tests servers bluetooth ] ;
+SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src servers bluetooth ] ;
+UsePrivateHeaders bluetooth shared ;
+UseCppUnitHeaders ;
+
+Application bluetooth_stores_test :
+	bluetooth_stores_test.cpp
+	BondStoreTest.cpp
+	DeviceCacheTest.cpp
+
+	BondStore.cpp
+	DeviceCache.cpp
+	KeyVault.cpp
+	SettingsFile.cpp
+	: be libcppunit.so [ TargetLibstdc++ ]
+		[ TargetLibsupc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: bluetooth_sdp_test bluetooth_hid_test bluetooth_stores_test ;
+	AddFilesToHaikuImage system non-packaged lib : libcppunit.so ;
+}
