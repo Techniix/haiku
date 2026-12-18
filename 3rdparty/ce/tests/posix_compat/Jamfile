@@ -268,3 +268,13 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin : udp_bind_connected_check
 		udp_sendto_any_check ;
 }
+
+# TCP window fixes (RenkuOS import, relay M-22 a: Renku #1041): a loopback
+# bulk transfer to a slow reader never enters fast recovery.
+Application tcp_window_test : tcp_window_test.cpp
+	: $(TARGET_NETWORK_LIBS) root ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: tcp_window_test ;
+}
