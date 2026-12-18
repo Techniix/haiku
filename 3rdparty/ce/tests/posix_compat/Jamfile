@@ -294,3 +294,12 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin : pty_open_check
 		tty_termios_check ;
 }
+
+# dup() and fcntl(F_DUPFD) racing close() (upstream c828ab397b, found
+# through RenkuOS #1095; Renga's F_DUPFD and pidfd_getfd).
+Application fd_dup_race_test : fd_dup_race_test.cpp : root ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: fd_dup_race_test ;
+}
