@@ -182,6 +182,9 @@ public:
 		const char *					TypeName() const { return "stack"; }
 
 		void							Explore();
+		// wakes the explore thread now instead of at its next timeout
+		void							TriggerExplore()
+											{ release_sem(fExploreSem); }
 
 private:
 static	int32							ExploreThread(void *data);
@@ -659,6 +662,8 @@ virtual	status_t						GetDescriptor(uint8 descriptorType,
 		status_t						UpdatePortStatus(uint8 index);
 		status_t						ResetPort(uint8 index);
 		status_t						DisablePort(uint8 index);
+		status_t						PowerCyclePort(uint8 index);
+		void							RequestReenumerate(uint8 index);
 
 		void							Explore(change_item **changeList);
 static	void							InterruptCallback(void *cookie,
@@ -682,10 +687,19 @@ private:
 		InterruptPipe *					fInterruptPipe;
 		uint8							fPortCount;
 		uint8							fPowerOnToPowerGood;
+		uint16							fCharacteristics;
 
 		usb_port_status					fInterruptStatus[USB_MAX_PORT_COUNT];
 		usb_port_status					fPortStatus[USB_MAX_PORT_COUNT];
 		Device *						fChildren[USB_MAX_PORT_COUNT];
+		uint8							fFailedAttempts[USB_MAX_PORT_COUNT];
+		uint8							fPowerCycleAttempts[USB_MAX_PORT_COUNT];
+		bigtime_t						fIgnoredUntil[USB_MAX_PORT_COUNT];
+		uint8							fRearmCount[USB_MAX_PORT_COUNT];
+		uint8							fOverCurrentRepowers[USB_MAX_PORT_COUNT];
+		bool							fReenumerate[USB_MAX_PORT_COUNT];
+
+		bool							_PortPowered(int32 index) const;
 };
 
 

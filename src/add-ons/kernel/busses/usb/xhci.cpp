@@ -981,12 +981,15 @@ XHCI::SubmitNormalRequest(Transfer* transfer)
 			return B_BAD_VALUE;
 
 		// Each isochronous packet is a separate TD and may be shorter than the
-		// endpoint's max_burst_payload or max packet size.
+		// endpoint's max_burst_payload or max packet size. It may also be
+		// longer than one packet, up to the max_burst_payload the endpoint
+		// context was configured with: a high speed endpoint moves up to
+		// three packets in a microframe.
 		trbSize = 0;
 		size_t totalLength = 0;
 		for (uint32 i = 0; i < isochronousData->packet_count; i++) {
 			size_t packetLength = isochronousData->packet_descriptors[i].request_length;
-			if (packetLength == 0 || packetLength > pipe->MaxPacketSize())
+			if (packetLength == 0 || packetLength > endpoint->max_burst_payload)
 				return B_BAD_VALUE;
 
 			totalLength += packetLength;

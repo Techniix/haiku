@@ -1155,6 +1155,21 @@ EHCI::SubmitTransfer(Transfer *transfer)
 }
 
 
+// Microframe slots between consecutive packets within an iTD, derived from the
+// endpoint's bInterval (2^(bInterval-1) microframes, capped at the 8 an iTD
+// spans). Every walk over an iTD's tokens must use the same stride the fill
+// used, or unprogrammed slots are mapped onto packet descriptors and reported
+// as failed packets.
+static inline uint32
+itd_slot_stride(Pipe *pipe)
+{
+	uint32 stride = 1;
+	if (pipe != NULL && pipe->Interval() > 1)
+		stride = 1u << (pipe->Interval() - 1);
+	return stride > 8 ? 8 : stride;
+}
+
+
 status_t
 EHCI::SubmitIsochronous(Transfer *transfer)
 {
@@ -1168,9 +1183,14 @@ EHCI::SubmitIsochronous(Transfer *transfer)
 	packetSize /= isochronousData->packet_count;
 	uint16 currentFrame;
 
-	if (packetSize > pipe->MaxPacketSize()) {
-		TRACE_ERROR(
-			"isochronous packetSize is bigger than pipe MaxPacketSize\n");
+	// A high bandwidth endpoint moves up to three packets in a microframe:
+	// that is what one of its iTD transactions may carry.
+	const size_t maxTransactionSize
+		= pipe->MaxPacketSize() * (pipe->MaxBurst() + 1);
+	if (packetSize > maxTransactionSize) {
+		TRACE_ERROR("isochronous packetSize %" B_PRIuSIZE " is bigger than "
+			"the %" B_PRIuSIZE " bytes the pipe moves in a microframe\n",
+			packetSize, maxTransactionSize);
 		return B_BAD_VALUE;
 	}
 
@@ -1188,8 +1208,21 @@ EHCI::SubmitIsochronous(Transfer *transfer)
 	// isochronous request. It is used to quickly remove all the isochronous
 	// descriptors from the frame list, as descriptors are not link to each
 	// other in a queue like for every other transfer.
+	// Size this by the descriptors the fill loop below will actually create,
+	// not by packet_count. packetSize is an integer division, so a length that
+	// is not a multiple of packet_count leaves a remainder that becomes one
+	// extra short packet -- and with one packet per service interval that
+	// extra packet needs an extra iTD. (Stock placed 8 packets per iTD, where
+	// the spare slots absorbed it.)
+	const uint32 packetsPerItd = 8 / itd_slot_stride(pipe);
+	const size_t packetsNeeded = packetSize > 0
+		? (transfer->DataLength() + packetSize - 1) / packetSize
+		: isochronousData->packet_count;
+	const uint32 itdCount
+		= (uint32)((packetsNeeded + packetsPerItd - 1) / packetsPerItd);
+
 	ehci_itd **isoRequest
-		= new(std::nothrow) ehci_itd *[isochronousData->packet_count];
+		= new(std::nothrow) ehci_itd *[itdCount];
 	if (isoRequest == NULL) {
 		TRACE("failed to create isoRequest array!\n");
 		return B_NO_MEMORY;
@@ -1246,8 +1279,23 @@ EHCI::SubmitIsochronous(Transfer *transfer)
 	memset(bufferLog, 0, dataLength);
 
 	phys_addr_t currentPhy = bufferPhy;
+	// Place one packet per SERVICE INTERVAL rather than one per microframe. An
+	// iTD spans 8 microframes, so an endpoint with bInterval 4 (2^3 = 8
+	// microframes = 1 ms) gets a single packet in slot 0 and its next packet
+	// goes in the next frame-list frame. Filling all 8 slots regardless hands
+	// such a device eight packets per service interval and leaves its clock
+	// recovery to reassemble them. bInterval 0 or 1 keeps all 8 slots, which is
+	// byte-identical to the previous behaviour.
+	uint32 uframeStride = itd_slot_stride(pipe);
+	uint32 frameStride = 1;
+	if (pipe->Interval() > 1 && (1u << (pipe->Interval() - 1)) > 8) {
+		// Longer than one frame-list frame: one packet per iTD, and whole
+		// frames are skipped between descriptors.
+		frameStride = (1u << (pipe->Interval() - 1)) / 8;
+	}
+
 	uint32 frameCount = 0;
-	while (dataLength > 0) {
+	while (dataLength > 0 && itdIndex < itdCount) {
 		ehci_itd* itd = CreateItdDescriptor();
 		isoRequest[itdIndex++] = itd;
 		uint16 pg = 0;
@@ -1255,7 +1303,8 @@ EHCI::SubmitIsochronous(Transfer *transfer)
 		uint32 offset = currentPhy & 0xfff;
 		TRACE("isochronous created itd, filling it with phy %" B_PRIxPHYSADDR
 			"\n", currentPhy);
-		for (int32 i = 0; i < 8 && dataLength > 0; i++) {
+		for (int32 i = 0; i < 8 && dataLength > 0;
+				i += (int32)uframeStride) {
 			size_t length = min_c(dataLength, packetSize);
 			itd->token[i] = EHCI_ITD_STATUS(EHCI_ITD_STATUS_ACTIVE)
 				| EHCI_ITD_TLENGTH(length) | EHCI_ITD_PG(pg) | EHCI_ITD_TOFFSET(offset);
@@ -1291,7 +1340,8 @@ EHCI::SubmitIsochronous(Transfer *transfer)
 		LinkITDescriptors(itd, &fItdEntries[currentFrame]);
 		UnlockIsochronous();
 		fFrameBandwidth[currentFrame] -= bandwidth;
-		currentFrame = (currentFrame + 1) & (EHCI_VFRAMELIST_ENTRIES_COUNT - 1);
+		currentFrame = (currentFrame + frameStride)
+			& (EHCI_VFRAMELIST_ENTRIES_COUNT - 1);
 		frameCount++;
 	}
 
@@ -2028,6 +2078,12 @@ EHCI::FinishTransfers()
 					transfer->transfer->AdvanceByFragment(actualLength);
 					if (transfer->transfer->FragmentLength() > 0) {
 						FreeDescriptorChain(transfer->data_descriptor);
+						// Should filling in the next fragment fail, the queue
+						// head must not point to the chain just freed: it is
+						// freed with the queue head.
+						transfer->queue_head->element_log
+							= transfer->queue_head->stray_log;
+						transfer->data_descriptor = NULL;
 						status_t result = FillQueueWithData(
 							transfer->transfer,
 							transfer->queue_head,
@@ -2079,29 +2135,44 @@ EHCI::CleanupThread(void *data)
 void
 EHCI::Cleanup()
 {
-	ehci_qh *lastFreeListHead = NULL;
-
 	while (!fStopThreads) {
 		if (acquire_sem(fCleanupSem) != B_OK)
 			continue;
 
-		ehci_qh *freeListHead = fFreeListHead;
-		if (freeListHead == lastFreeListHead)
+		// Take the whole list. The last head of the previous round used to
+		// mark where the freed part began, but that queue head is freed
+		// memory: once a new queue head is allocated at the same address and
+		// unlinked in turn, the walk stopped there and lost everything
+		// unlinked before it.
+		ehci_qh *freeList = NULL;
+		if (Lock()) {
+			freeList = fFreeListHead;
+			fFreeListHead = NULL;
+			Unlock();
+		}
+		if (freeList == NULL)
 			continue;
 
 		// set the doorbell and wait for the host controller to notify us
 		WriteOpReg(EHCI_USBCMD, ReadOpReg(EHCI_USBCMD) | EHCI_USBCMD_INTONAAD);
-		if (acquire_sem(fAsyncAdvanceSem) != B_OK)
+		if (acquire_sem(fAsyncAdvanceSem) != B_OK) {
+			// the controller may still use them: put them back
+			ehci_qh *last = freeList;
+			while (last->next_log != NULL)
+				last = last->next_log;
+			if (Lock()) {
+				last->next_log = fFreeListHead;
+				fFreeListHead = freeList;
+				Unlock();
+			}
 			continue;
-
-		ehci_qh *current = freeListHead;
-		while (current != lastFreeListHead) {
-			ehci_qh *next = current->next_log;
-			FreeQueueHead(current);
-			current = next;
 		}
 
-		lastFreeListHead = freeListHead;
+		while (freeList != NULL) {
+			ehci_qh *next = freeList->next_log;
+			FreeQueueHead(freeList);
+			freeList = next;
+		}
 	}
 }
 
@@ -2183,6 +2254,12 @@ EHCI::FinishIsochronousTransfers()
 						status = transfer->transfer->PrepareKernelAccess();
 						if (status == B_OK)
 							actualLength = ReadIsochronousDescriptorChain(transfer);
+					} else {
+						// Report what the controller did with an OUT transfer
+						// too; nothing used to touch the packet descriptors in
+						// this direction.
+						actualLength
+							= WriteIsochronousDescriptorChain(transfer);
 					}
 
 					// Remove the transfer
@@ -2319,7 +2396,11 @@ EHCI::FreeQueueHead(ehci_qh *queueHead)
 	if (!queueHead)
 		return;
 
-	FreeDescriptorChain(queueHead->element_log);
+	// Until a transfer is filled in, and when filling it in failed, the
+	// element is the stray descriptor itself: freeing it as a chain too would
+	// free it twice.
+	if (queueHead->element_log != queueHead->stray_log)
+		FreeDescriptorChain(queueHead->element_log);
 	FreeDescriptor(queueHead->stray_log);
 	fStack->FreeChunk(queueHead, (phys_addr_t)queueHead->this_phy,
 		sizeof(ehci_qh));
@@ -2471,6 +2552,7 @@ EHCI::FillQueueWithRequest(Transfer *transfer, ehci_qh *queueHead,
 			if (prepareKernelAccess) {
 				result = transfer->PrepareKernelAccess();
 				if (result != B_OK) {
+					FreeDescriptorChain(dataDescriptor);
 					FreeDescriptor(setupDescriptor);
 					FreeDescriptor(statusDescriptor);
 					return result;
@@ -3031,8 +3113,53 @@ EHCI::ReadActualLength(ehci_qtd *topDescriptor, bool *nextDataToggle)
 size_t
 EHCI::WriteIsochronousDescriptorChain(isochronous_transfer_data *transfer)
 {
-	// TODO implement
-	return 0;
+	// An isochronous OUT transfer used to complete with every packet
+	// descriptor exactly as the submitter filled it in -- actual_length 0 and
+	// an untouched status -- because this was a stub. A driver watching those
+	// fields therefore saw a flawless stream whatever the controller did on
+	// the wire, which is how a device that is playing nothing can be "ruled
+	// out" as healthy.
+	//
+	// The controller does not write back a transmitted byte count for OUT
+	// transactions: the transaction length field keeps the value we
+	// programmed. It does clear the Active bit once the transaction has run,
+	// and it records babble, transaction and data-buffer errors. So report the
+	// programmed length for every packet that came back clean, and zero with
+	// an error status for the rest.
+	usb_isochronous_data *isochronousData
+		= transfer->transfer->IsochronousData();
+	uint32 packet = 0;
+	size_t totalLength = 0;
+
+	// Walk the slots the fill actually programmed (see itd_slot_stride).
+	const uint32 slotStride
+		= itd_slot_stride(transfer->transfer->TransferPipe());
+
+	for (uint32 i = 0; i <= transfer->last_to_process; i++) {
+		ehci_itd *itd = transfer->descriptors[i];
+		for (uint32 j = 0; j <= itd->last_token
+			&& packet < isochronousData->packet_count;
+			j += slotStride, packet++) {
+
+			size_t length = EHCI_ITD_TLENGTH_GET(itd->token[j]);
+			uint32 status = EHCI_ITD_STATUS_GET(itd->token[j]);
+			if (status != 0) {
+				// Still active means the controller never reached this
+				// transaction before its frame passed.
+				isochronousData->packet_descriptors[packet].actual_length = 0;
+				isochronousData->packet_descriptors[packet].status
+					= (status & EHCI_ITD_STATUS_ACTIVE) != 0
+						? B_DEV_TIMEOUT : B_DEV_CRC_ERROR;
+				continue;
+			}
+
+			isochronousData->packet_descriptors[packet].actual_length = length;
+			isochronousData->packet_descriptors[packet].status = B_OK;
+			totalLength += length;
+		}
+	}
+
+	return totalLength;
 }
 
 
@@ -3053,10 +3180,14 @@ EHCI::ReadIsochronousDescriptorChain(isochronous_transfer_data *transfer)
 	size_t packetSize = transfer->transfer->DataLength();
 	packetSize /= isochronousData->packet_count;
 
+	// Walk the slots the fill actually programmed (see itd_slot_stride).
+	const uint32 slotStride
+		= itd_slot_stride(transfer->transfer->TransferPipe());
+
 	for (uint32 i = 0; i <= transfer->last_to_process; i++) {
 		ehci_itd *itd = transfer->descriptors[i];
 		for (uint32 j = 0; j <= itd->last_token
-			&& packet < isochronousData->packet_count; j++) {
+			&& packet < isochronousData->packet_count; j += slotStride) {
 
 			size_t bufferSize = EHCI_ITD_TLENGTH_GET(itd->token[j]);
 			if (EHCI_ITD_STATUS_GET(itd->token[j]) != 0)
