@@ -40,6 +40,7 @@
 #include <package/manager/RengaBoundary.h>
 #include <package/PackagesDirectoryDefs.h>
 #include <package/manager/RepositoryBuilder.h>
+#include <package/solver/SolverKeepInstalled.h>
 
 #include "FetchFileJob.h"
 #include "FetchUtils.h"
@@ -222,6 +223,19 @@ get_administrative_file_path(BPackageInstallationLocation location,
 	return error;
 }
 
+
+
+//!	The installed package of \a repository called \a name, or NULL (from
+//	RenkuOS ebb7569cdf, #354, which the hold commands use).
+static BSolverPackage*
+installed_package_named(BSolverRepository& repository, const BString& name)
+{
+	for (int32 i = 0; BSolverPackage* package = repository.PackageAt(i); i++) {
+		if (package->Info().Name() == name)
+			return package;
+	}
+	return NULL;
+}
 
 static void
 get_package_names(const BSolverRepository& repository, BStringList& _names)
@@ -804,8 +818,25 @@ BPackageManager::FullSync(bool refresh)
 	BStringList installedPackages;
 	get_package_names(InstallationRepository(), installedPackages);
 
+	// What the repositories have of the held packages has been left out, so
+	// they are orphans to the solver, which may uninstall them when they are
+	// in the way. Locking them makes that a problem instead.
+	BStringList heldInstalled;
+	for (int32 i = 0; i < fHeldPackages.CountStrings(); i++) {
+		const BString& name = fHeldPackages.StringAt(i);
+		if (installed_package_named(InstallationRepository(), name) != NULL
+			&& !heldInstalled.Add(name)) {
+			throw std::bad_alloc();
+		}
+	}
+
 	// solve
-	status_t error = fSolver->FullSync();
+	// (BSolver's vtable is left alone, add-only ABI: the libsolv solver
+	// offers the full sync that keeps packages as a private interface.)
+	BPackageKit::BPrivate::SolverKeepInstalled* keeper
+		= dynamic_cast<BPackageKit::BPrivate::SolverKeepInstalled*>(fSolver);
+	status_t error = keeper != NULL && !heldInstalled.IsEmpty()
+		? keeper->FullSync(heldInstalled) : fSolver->FullSync();
 	if (error != B_OK) {
 		_ReportHiddenForeignCandidates(false);
 		DIE(error, "Failed to compute packages to synchronize");
