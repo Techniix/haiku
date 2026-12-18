@@ -1371,15 +1371,15 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Renga maturity | None |
 | Status | **Not Started** |
 | Completed | None |
-| Remaining | Optional compositing app_server, off by default |
+| Remaining | Optional compositing app_server, off by default; tear-free drawing without a GPU driver, default on (M-30). Plan: Kasen on RenkuOS's compositor family in five phases (M-22 item 2, `docs/design/kasen-renku-compositor.md`) |
 | Known bugs/limitations | Not applicable |
 | Dependencies | Accelerant extension (buffer import, page-flip, vblank; 7), ideally GPU drivers |
 | Difficulty | 9-10 (Tier 5) |
 | Risk | Very high |
 | Testing status | None |
-| Next milestone | Stage 6 |
-| Recommended next action | None now |
-| Links | Audit sections 3, 5 |
+| Next milestone | Phase 1: tear-free drawing (M-30), after the maintainer's answer on the relay |
+| Recommended next action | Design note done (2026-12-18); outline and open points on the relay |
+| Links | Audit sections 3, 5; `docs/design/kasen-renku-compositor.md` |
 
 #### F-38 Multi-monitor and HiDPI
 
