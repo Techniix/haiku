@@ -469,3 +469,15 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - **Screenshots:** `relay/files/control-panel-audit/after-piece-12/`: light at 100/150/200% and dark pages.
 - **The Control Panel stack** is #169…#193 → #196. All are plain pushes and none touches protected paths.
 - **Next:** the batch's four-way sweep on the top of the stack, then A-22 (`sound_audio.default_output_second`) and the queued items.
+## K status 2026-12-18 05:45 UTC: M-33 recorded
+- **M-33** is recorded as a design reference only (PR #197, plain push):
+  - a new "Other projects" section of `docs/design/renku-imports.md`, with a row for VitruvianOS;
+  - a line in F-26's DRM/KMS core item.
+- **Decisions log (protected):** new branch `docs/decisions-m33` (local, stacked on `docs/decisions-a25`, #195) with rows for M-32 and M-33. Push command:
+  `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin docs/decisions-m33:docs/decisions-m33`
+- **Batch 21 sweep:** running on the top of the Control Panel stack (#196).
+- **A-22 (QEMU recordings, analysis only):**
+  - after a switch on the Audio page, card 1 keeps playing the whole tone in every run, passing ones too;
+  - the direct Media Kit switch leaves card 1 only a 0.2 s tail.
+
+  This looks like a real routing bug the tests don't catch. A guest run after the sweep will confirm the cause before I fix it.
