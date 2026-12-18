@@ -1,0 +1,15 @@
+SubDir HAIKU_TOP 3rdparty ce tests bluetooth ;
+
+# The Bluetooth kit and drivers without a radio: QEMU emulates no
+# Bluetooth controller (RenkuOS imports, relay M-22 b).
+UsePrivateHeaders bluetooth ;
+
+Application bluetooth_sdp_test :
+	bluetooth_sdp_test.cpp
+	: be [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: bluetooth_sdp_test ;
+}
