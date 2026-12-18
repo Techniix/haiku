@@ -393,3 +393,13 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - pkg_boundary: 32 checks.
 - M-22 item 1 (a to e) is now complete. Still waiting for a push (command on the relay): audio, USB, and the 6 earlier branches.
 - Next, unless the maintainer prefers otherwise: M-22 item 3, the GPU interface comparison for gpu-stack.md step 2 (documentation only).
+
+## Status (2026-12-18 22:30 UTC): M-22 item 3 GPU comparison done, PR #212
+- gpu-stack.md step 2 is done (docs only, PR #212). RenkuOS has no vendor-neutral GPU interface: there are two driver-private render nodes, radeon GFX8 and PowerVR.
+- Their shared conventions become rules for native Renga render nodes:
+  - one client per descriptor;
+  - per-client address spaces;
+  - memory freed only after the client's earlier work finishes;
+  - guilty and reset reporting.
+- Decisions 1-6, GpuPresent and MultiHead are unchanged. QUASAR.md has a short note.
+- Next: M-22 item 2 (Kasen on Renku's compositor family). Design first: a comparison note, docs/design/kasen-renku-compositor.md, against F-33, F-47 and GpuPresent v2, before any app_server code (app_server is protected). I'll post its outline and recommendation here before writing code.
