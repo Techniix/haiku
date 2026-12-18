@@ -3265,6 +3265,20 @@ backgrounds_checks()
 
 static const char* kScreenSaverPath = "/boot/system/preferences/ScreenSaver";
 static const char* kScreenSaverSig = "application/x-vnd.Haiku-ScreenSaver";
+static const char* kScreenBlankerSig
+	= "application/x-vnd.Haiku.screenblanker";
+
+
+//! The number of items a menu field's reply lists.
+static int32
+menu_item_count(const BMessage& reply)
+{
+	type_code type;
+	int32 count = 0;
+	if (reply.GetInfo("item", &type, &count) != B_OK)
+		return 0;
+	return count;
+}
 
 
 static BMessage
@@ -3296,6 +3310,13 @@ screensaver_checks()
 	path.Append("ScreenSaver_settings");
 	bool existed;
 	std::vector<char> bytesBefore = read_bytes(path.Path(), &existed);
+
+	// The checks turn the saver on with start times shorter than the time
+	// the machine has been without input, so it would start at once and
+	// blank the screen (and the screenshots) for the rest of the run. The
+	// filter takes this port, which programs use to keep the saver from
+	// starting, as activity; it goes away with the test.
+	port_id inhibit = create_port(1, "renga:screen saver inhibit");
 
 	// a known start: saver on after 15 min, the screen off 5 min later
 	{
@@ -3346,6 +3367,13 @@ screensaver_checks()
 		shownBefore.GetString("label", ""), (int)fade, (int)off,
 		(int)(fade + off), (unsigned)flags, modules.GetBool("enabled", false));
 
+	// the screen stays on for the screenshot and the rest of the run
+	bool blanking = be_roster->IsRunning(kScreenBlankerSig);
+	report("screensaver_screen_stays_on", inhibit >= 0 && !blanking,
+		"inhibit port %s, screen blanker %s",
+		inhibit >= 0 ? "held" : "not made",
+		blanking ? "running" : "not running");
+
 	// later than the screen turns off: the screen turns off with it
 	test_button(messenger, "saverStart", false, -1, "After 30 minutes");
 	snooze(500000);
@@ -3366,7 +3394,7 @@ screensaver_checks()
 		report("screensaver_module", module == second
 				&& BString(shown.GetString("label", "")) == second,
 			"chose \"%s\" of %d: saved \"%s\", shown \"%s\"", second.String(),
-			(int)modules.CountNames(B_STRING_TYPE), module.String(),
+			(int)menu_item_count(modules), module.String(),
 			shown.GetString("label", ""));
 	} else {
 		printf("CE-INFO control_panel.screensaver_module: no screen saver "
@@ -3416,6 +3444,7 @@ screensaver_checks()
 		panel);
 	quit_program(kScreenSaverSig);
 	put_bytes_back(path.Path(), existed, bytesBefore);
+	delete_port(inhibit);
 }
 
 
