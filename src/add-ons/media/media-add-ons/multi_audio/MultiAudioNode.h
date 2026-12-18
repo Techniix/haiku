@@ -201,6 +201,7 @@ private:
 			void				_WriteZeros(node_input& input,
 									uint32 bufferCycle);
 			void				_FillWithZeros(node_input& input);
+			void				_CountPlayed(node_input& input, BBuffer* buffer);
 			void				_FillNextBuffer(node_input& channel,
 									BBuffer* buffer);
 
@@ -291,6 +292,12 @@ private:
 			int32				fClockSkew;
 			bigtime_t			fSkewSince;		// real time the skew was set
 			bigtime_t			fSkewOffset;	// accumulated before that
+			// Renga (A-26): what this card played, for the tests: the
+			// producers' buffers it played and how many of them were
+			// audible on the left and on the right (hidden read-only
+			// parameter "renga:played_buffers"; never saved)
+			int64				fPlayedBuffers;
+			int64				fAudibleBuffers[2];
 };
 
 

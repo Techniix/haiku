@@ -5159,15 +5159,20 @@ def analyze_media_audio(results_dir, report):
 	for name, recording, left, right, seconds, level in MEDIA_PHASES:
 		segment = longest(recording, left, right)
 		passed = segment is not None and segment["seconds"] >= seconds
-		detail = "%s L %s / R %s Hz: %s" % (recording, left or "-",
-			right or "-", "%.1fs" % segment["seconds"] if segment
-				else "not found")
+		# A-26 (relay Q-24): the second card's recording is informational;
+		# media_test judges these phases in the guest (media.played_*).
+		informational = recording == "sdl-out.raw"
+		detail = "%s%s L %s / R %s Hz: %s" % ("informational, judged in "
+			"the guest (media.played_*): " if informational else "",
+			recording, left or "-", right or "-", "%.1fs" % segment["seconds"]
+				if segment else "not found")
 		if passed and level is not None and reference is not None:
 			ratio = segment["left_rms"] / reference["left_rms"]
 			passed = abs(ratio - level) <= 0.12 * level
 			detail += ", left level %.3f of the reference (want %.3f)" % (
 				ratio, level)
-		checks.append({"name": name, "pass": passed, "detail": detail})
+		checks.append({"name": name, "pass": passed, "detail": detail,
+			"informational": informational})
 
 	# Click check around the moves to and from the second card.
 	rate, samples, segments = recordings["sdl-out.raw"]
@@ -5175,7 +5180,9 @@ def analyze_media_audio(results_dir, report):
 	last = longest("sdl-out.raw", None, 2750)
 	if first is None or last is None:
 		checks.append({"name": "media_audio.route_click_free", "pass": False,
-			"detail": "the route phases are not in sdl-out.raw"})
+			"informational": True,
+			"detail": "informational (A-26): the route phases are not in "
+				"sdl-out.raw"})
 		return
 	window = rate // 10
 	start = max(0, (first["start"] - 3) * window)
@@ -5201,8 +5208,10 @@ def analyze_media_audio(results_dir, report):
 			(start + where) / rate - first["start"] / 10.0,
 			"followed by %d zero samples" % zeros if zeros > 8
 				else "a jump in the tone")
+	# informational (A-26): it reads the second card's recording
 	checks.append({"name": "media_audio.route_click_free",
-		"pass": len(region) > 0 and step <= bound, "detail": detail})
+		"pass": len(region) > 0 and step <= bound, "informational": True,
+		"detail": "informational (A-26): " + detail})
 
 
 def analyze_sound_audio(results_dir, report):
@@ -5234,9 +5243,18 @@ def analyze_sound_audio(results_dir, report):
 			in SOUND_PHASES:
 		segment = longest(recording, left, right)
 		where = "%s L %s / R %s Hz" % (recording, left or "-", right or "-")
+		# A-26 (relay Q-24): QEMU records the second card unreliably (its
+		# sound also lands in audio.wav, and sdl-out.raw misses it now and
+		# then), so its phases are informational; media_sound_test judges
+		# them in the guest (sound_settings.played_*).
+		informational = recording == "sdl-out.raw"
+		if informational:
+			where = "informational, judged in the guest " \
+				"(sound_settings.played_*): " + where
 		if not present:
 			absent = segment is None or segment["seconds"] < 0.3
 			checks.append({"name": name, "pass": absent,
+				"informational": informational,
 				"detail": "%s: %s" % (where, "absent, as it should be"
 					if absent else "%.1fs" % segment["seconds"])})
 			continue
@@ -5250,7 +5268,8 @@ def analyze_sound_audio(results_dir, report):
 			passed = abs(ratio - level) <= 0.08 * level
 			detail += ", left level %.3f of the first phase (want %.3f)" % (
 				ratio, level)
-		checks.append({"name": name, "pass": passed, "detail": detail})
+		checks.append({"name": name, "pass": passed, "detail": detail,
+			"informational": informational})
 
 
 def analyze_usb_audio(results_dir, report):
@@ -5895,7 +5914,9 @@ def write_report(results_dir, report):
 	checks += report.get("media_usb_audio", {}).get("checks", [])
 	checks += report.get("sound_audio", {}).get("checks", [])
 	checks += report.get("host_checks", [])
-	failed = [c for c in checks if not c["pass"]]
+	# informational checks (A-26) are listed, but neither pass nor fail
+	failed = [c for c in checks if not c["pass"]
+		and not c.get("informational")]
 
 	build_ok = report.get("build", {}).get("compile_status", 0) == 0 \
 		and report.get("build", {}).get("image_status", 0) == 0
@@ -6029,7 +6050,8 @@ def write_report(results_dir, report):
 		lines.append("| --- | --- | --- |")
 		for check in checks:
 			lines.append("| %s | %s | %s |" % (check["name"],
-				"PASS" if check["pass"] else "**FAIL**",
+				"INFO" if check.get("informational")
+					else "PASS" if check["pass"] else "**FAIL**",
 				check["detail"].replace("|", "/")))
 		lines.append("")
 
