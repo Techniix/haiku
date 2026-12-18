@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include <control_panel_redirect.h>
+
 #include "ScreenSaverWindow.h"
 
 
@@ -44,8 +46,14 @@ ScreenSaverApp::ScreenSaverApp()
 
 
 int
-main()
+main(int argc, char** argv)
 {
+	// Control Panel audit (relay A-25): a plain start opens the Control
+	// Panel's "Screen saver" page; "--legacy" (any argument) opens this
+	// window
+	if (BPrivate::redirect_to_control_panel(argc, argv, "screensaver"))
+		return 0;
+
 	ScreenSaverApp app;
 	app.Run();
 	return 0;

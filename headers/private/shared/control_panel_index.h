@@ -178,8 +178,8 @@ static const PageInfo kPages[] = {
 		CP_MARK("wallpaper desktop image background backgrounds picture "
 			"photo") },
 	{ "screensaver", CP_MARK("Appearance"), CP_MARK("Screen saver"),
-		CP_MARK("When the screen saver starts, its password and corners, and "
-			"asking for a password."),
+		CP_MARK("When the screen saver starts and which one runs; its "
+			"password and screen corners."),
 		"/boot/system/preferences/ScreenSaver",
 		CP_MARK("blank lock screensaver password idle timeout") },
 	// Desktop and taskbar
@@ -482,8 +482,12 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("Choose the default printer" B_UTF8_ELLIPSIS) },
 	{ "printers", CP_MARK("Print a test page"), CP_MARK("check"),
 		CP_MARK("Print a test page" B_UTF8_ELLIPSIS) },
-	{ "screensaver", CP_MARK("Start after"), CP_MARK("idle minutes"),
-		CP_MARK("Choose when the screen saver starts" B_UTF8_ELLIPSIS) },
+	// (A-25: the Screen saver page has when it starts and which one runs;
+	// a password and screen corners stay in ScreenSaver)
+	{ "screensaver", CP_MARK("Start after"),
+		CP_MARK("idle minutes never off") },
+	{ "screensaver", CP_MARK("Which screen saver"),
+		CP_MARK("module blackness animation") },
 	{ "power", CP_MARK("Turn the screen off"),
 		CP_MARK("monitor off energy blank dpms sleep") },
 	{ "mail", CP_MARK("E-mail accounts"), CP_MARK("add account imap pop"),
@@ -498,10 +502,8 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("image formats datatranslations convert"),
 		CP_MARK("Change the translators' settings" B_UTF8_ELLIPSIS),
 		"/boot/system/preferences/DataTranslations" },
-	{ "screensaver", CP_MARK("Ask for a password"), CP_MARK("lock"),
-		CP_MARK("Ask for a password" B_UTF8_ELLIPSIS) },
-	{ "screensaver", CP_MARK("Screen corners"), CP_MARK("hot corner"),
-		CP_MARK("Choose screen corners" B_UTF8_ELLIPSIS) },
+	{ "screensaver", CP_MARK("Ask for a password"), CP_MARK("lock") },
+	{ "screensaver", CP_MARK("Screen corners"), CP_MARK("hot corner") },
 	{ "renguin", CP_MARK("Linux programs"), CP_MARK("linux compatibility") },
 	{ "renguin", CP_MARK("Wayland programs"), CP_MARK("wayland compositor") },
 	{ "renguin", CP_MARK("Run X11 programs"), CP_MARK("xwayland x11 xorg") },
