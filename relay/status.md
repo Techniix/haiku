@@ -502,3 +502,13 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   - Push command: `cd ~/renga/wt-chromesize/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin harness/chromium-image-size:harness/chromium-image-size`
 - **Intermittent: `chrome.usable_window_size`.** In one renga-raw run of two it failed with 868x658: Chromium drew its own decorations, which take exactly the shadow insets. The 44 earlier passes all had server decorations. If it recurs, I'll look at the compositor's xdg-decoration timing.
 - **Still waiting:** the `docs/decisions-m33` push, and Q-24.
+
+## K status 2026-12-18 12:00 UTC: #156 pulse identity fix needs your push
+- **Fix:** the mixer showed any program that declares pulse_server's signature as the Linux program its stream names. It now also checks that the team's executable is `/boot/system/servers/pulse_server`. This was the queued review note on #156.
+- **Regression test:** `media_pulse_identity_test`, with checks `listed`, `not_linux` and `server_path`.
+  - Old mixer: `not_linux` fails; the program is shown as "Impostor" (run 20261218-062922).
+  - With the fix: the media suite passes, 400 checks, 0 failed (20261218-063445), and again 23/0 with `server_path` added (20261218-065019).
+- **Commit:** 8189f66ec0, on top of `batch/19-linux-audio` (local branch `fix/pulse-identity-path` in wt-pulse).
+  - The commit touches no protected path, but #156 already changes `build/jam/`, so renga-guard blocks a plain push.
+  - Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin fix/pulse-identity-path:batch/19-linux-audio`
+- **Waiting for your push (3 branches):** `docs/decisions-m33`, `harness/chromium-image-size`, and the #156 fix above. Q-24 is still open.
