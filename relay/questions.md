@@ -244,3 +244,21 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
 - One mishap: the first version of my test hung on 1 CPU, and the harness timeout ended the run in KDL. It was a test bug, fixed in 489ef9d989; no kernel fault was involved.
 - posix_compat default, with a boot of the kernel changes, 20261218-105515: 748 checks, 0 failed.
 - Push command, extending the earlier one: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork batch/21-renku-malloc:batch/21-renku-malloc batch/21-renku-udp:batch/21-renku-udp batch/21-renku-tty:batch/21-renku-tty batch/21-kernel-upstream:batch/21-kernel-upstream`
+
+## Status (2026-12-18 19:10 UTC): env lock and BFS index-key imports; M-22 a queue done
+- `batch/21-renku-env` (libroot):
+  - upstream de8ccdbaa9, plus Renku #673 (b6b848651c, 4cd3400d39), with harness test `fork_env_test`;
+  - old code fails all three checks (111706): environ 94/2000, a signal-handler fork deadlock, a hung spawn. New passes (111533).
+  - posix_compat (112542): 751 checks, 0 failed.
+- `batch/21-bfs-index-keys`:
+  - upstream 78ec2c46f2 and 3f0168315b, with Renku #715's checkfs and old-key parts ported to upstream's exact-size rule; harness test `bfs_index_keys_test`, which runs on a scratch volume.
+  - Old code fails it: short values were indexed (202 hits against 200), plus a "Could not find value" line (115137). New: 3 checks pass (120551).
+- Found and fixed: mounting a test image file registers a file disk, which kept the image allocated after the unmount and unlink. That cost /boot 16 MB per image, and disk_engine's 64 MiB image then hit ENOSPC (120057).
+  - Fixed in my new test, and in bfs_journal_test on #199 (345a083363, pushed).
+  - Merged forward into #200 and #201 (pushed) and into the local stack.
+  - storage (120703): 36 checks, 0 failed.
+- The M-22 a list from my queue is now done, except two items:
+  - Intel microcode (#752) is an architect option (group d), not group a;
+  - #1041's two TCP tuning commits wait for a throughput check, as the ledger says.
+- Push command for the whole local stack, superseding the earlier ones: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork batch/21-renku-malloc:batch/21-renku-malloc batch/21-renku-udp:batch/21-renku-udp batch/21-renku-tty:batch/21-renku-tty batch/21-kernel-upstream:batch/21-kernel-upstream batch/21-renku-env:batch/21-renku-env batch/21-bfs-index-keys:batch/21-bfs-index-keys batch/21-audio-guest-checks:batch/21-audio-guest-checks`
+- Once they are pushed, I open the PRs, each stacked on the one before.
