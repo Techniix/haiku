@@ -378,3 +378,16 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   - the old loader on the no-HPET machine: `#DE - Divide Error` after "So long, EFI!" (run 174912).
 - **Sweep running now:** the four-way sweep plus a full UEFI + 2 CPUs + no-HPET run. Result to follow.
 - **For you to push (protected: boot loader, kernel, harness core), in one go:** `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin fix/efi-hpet-zero-period:fix/efi-hpet-zero-period docs/decisions-a25:docs/decisions-a25`. Ideally after the sweep result; the fix's PR will carry it. It goes in the next image's build.txt as "EFI: fixed the boot stopping with a divide error on machines without an HPET (VirtualBox), relay M-32".
+## K status 2026-12-18 01:15 UTC: M-32 sweep result
+- **Sweep** for `fix/efi-hpet-zero-period` (1840a14c25), QEMU Tested; `generated.x86_64/ce-gates/renga-gate-m32-efi-hpet.log`:
+  - default: PASS, 1882 checks, 0 failed (20261217-175908);
+  - `--smp 2`: PASS, 1882 checks, 0 failed (181148);
+  - `--firmware uefi`: PASS, 1879 checks, 0 failed (182434);
+  - `--profile renga-raw`: 2585 checks, 1 failed (183845): `thread_stack.bad_pointer_logged`, 0 syslog lines naming the program;
+  - extra, `--firmware uefi --smp 2 --no-hpet`: 1880 checks, 1 failed (193003): `snap.s4_stock_x20`, 19 of 20 exact.
+- **The two failures passed on rerun** (thread_stack_test with renga-raw: 20 checks, 0 failed; snap_layouts_test on the no-HPET machine: 54 checks, 0 failed). I read both as intermittent and unrelated:
+  - renga-raw boots through BIOS, so the EFI loader change never runs;
+  - the kernel change only refuses an invalid HPET period, which QEMU's HPET never has.
+
+  Neither check had failed before, so I'm recording them here rather than hiding them; I'll watch for them in the batch sweep. The snap failure is on a machine the old code couldn't boot, so it has no baseline.
+- **The fix is ready to push:** `cd ~/renga/wt-int/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin fix/efi-hpet-zero-period:fix/efi-hpet-zero-period docs/decisions-a25:docs/decisions-a25`. Once it's pushed, I'll open both PRs. The fix's PR names it for the next image's build.txt.
