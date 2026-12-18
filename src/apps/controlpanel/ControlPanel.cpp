@@ -54,7 +54,13 @@
 #include <Input.h>
 #include <LayoutBuilder.h>
 #include <ListView.h>
+#include <DateFormat.h>
+#include <FormattingConventions.h>
+#include <Language.h>
+#include <Locale.h>
 #include <LocaleRoster.h>
+#include <NumberFormat.h>
+#include <TimeFormat.h>
 #include <MessageFilter.h>
 #include <MenuField.h>
 #include <MenuItem.h>
@@ -115,6 +121,7 @@
 #include <StringForSize.h>
 #include <RosterPrivate.h>
 #include <FrontCopyInfo.h>
+#include <MutableLocaleRoster.h>
 #include <ServerProtocol.h>
 #include <boot_state_file.h>
 #include <package/manager/RengaBoundary.h>
@@ -198,6 +205,10 @@ static const uint32 kMsgBackgroundOutline = 'bgOl';
 // A-25: Screen saver
 static const uint32 kMsgSaverStart = 'ssSt';
 static const uint32 kMsgSaverModule = 'ssMd';
+static const uint32 kMsgLocaleLanguage = 'lcLg';
+static const uint32 kMsgLocaleFormats = 'lcFm';
+static const uint32 kMsgLocaleClock = 'lcCk';
+static const uint32 kMsgLocaleNames = 'lcNm';
 static const uint32 kMsgSoftwareGuardOff = 'swGo';
 static const uint32 kMsgSoftwareOpen = 'swOp';
 static const uint32 kMsgSoftwareRefresh = 'swRf';
@@ -4554,6 +4565,334 @@ private:
 };
 
 
+/*!	Relay A-25: the Locale page. The language Renga's programs use (the
+	first of the preferred languages; the rest of the list stays as it is),
+	the region whose formats dates, times, numbers and money use, the
+	24-hour clock, and translated program and folder names. The full list
+	of fallback languages and the month and day names stay in Locale.
+*/
+class LocalePage : public BGroupView {
+public:
+	LocalePage()
+		:
+		BGroupView("locale", B_VERTICAL)
+	{
+		fLanguageMenu = new BPopUpMenu("localeLanguage");
+		BMenuField* languageField = new BMenuField("localeLanguage", NULL,
+			fLanguageMenu);
+		BPrivate::WrappingNote* languageNote = new BPrivate::WrappingNote(
+			"localeLanguageNote", B_TRANSLATE("Programs started from now on "
+				"use it; programs already running keep their language."));
+
+		fFormatsMenu = new BPopUpMenu("localeFormats");
+		BMenuField* formatsField = new BMenuField("localeFormats", NULL,
+			fFormatsMenu);
+		fOtherMenu = new BMenu(B_TRANSLATE("Other languages"));
+		_BuildOtherRegions();
+		fFormatsMenu->AddSeparatorItem();
+		fFormatsMenu->AddItem(fOtherMenu);
+
+		fClock = new BPrivate::WrappingCheckBox("localeClock",
+			B_TRANSLATE("Use the 24-hour clock"),
+			new BMessage(kMsgLocaleClock));
+		fExamples = new BPrivate::WrappingNote("localeExamples", "");
+
+		fNames = new BPrivate::WrappingCheckBox("localeNames",
+			B_TRANSLATE("Show program and folder names in my language"),
+			new BMessage(kMsgLocaleNames));
+		BPrivate::WrappingNote* namesNote = new BPrivate::WrappingNote(
+			"localeNamesNote", B_TRANSLATE("The Deskbar and Tracker show the "
+				"change the next time they start."));
+
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("locale")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(BPrivate::labeled_flow("localeLanguageRow", B_TRANSLATE(
+				"Language:"), languageField))
+			.Add(languageNote)
+			.Add(BPrivate::labeled_flow("localeFormatsRow", B_TRANSLATE(
+				"Formats:"), formatsField))
+			.Add(fClock)
+			.Add(fExamples)
+			.Add(fNames)
+			.Add(namesNote)
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("locale"), B_TRANSLATE(
+					"More languages and formats" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fClock->SetTarget(this);
+		fNames->SetTarget(this);
+		_SetTargets(fOtherMenu);
+		_Show();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgLocaleLanguage:
+			{
+				const char* code = message->GetString("code", NULL);
+				if (code == NULL)
+					break;
+				BMessage old;
+				BLocaleRoster::Default()->GetPreferredLanguages(&old);
+				BMessage languages;
+				languages.AddString("language", code);
+				const char* other;
+				for (int32 i = 0; old.FindString("language", i, &other)
+						== B_OK; i++) {
+					if (strcmp(other, code) != 0)
+						languages.AddString("language", other);
+				}
+				BPrivate::MutableLocaleRoster::Default()
+					->SetPreferredLanguages(&languages);
+				printf("ControlPanel: language \"%s\"\n", code);
+				_Show();
+				break;
+			}
+			case kMsgLocaleFormats:
+			{
+				const char* id = message->GetString("id", NULL);
+				if (id == NULL)
+					break;
+				BFormattingConventions conventions(id);
+				BPrivate::MutableLocaleRoster::Default()
+					->SetDefaultFormattingConventions(conventions);
+				printf("ControlPanel: formats \"%s\"\n", id);
+				_Show();
+				break;
+			}
+			case kMsgLocaleClock:
+			{
+				BFormattingConventions conventions;
+				BLocale::Default()->GetFormattingConventions(&conventions);
+				conventions.SetExplicitUse24HourClock(
+					fClock->Value() == B_CONTROL_ON);
+				BPrivate::MutableLocaleRoster::Default()
+					->SetDefaultFormattingConventions(conventions);
+				_Show();
+				break;
+			}
+			case kMsgLocaleNames:
+				BPrivate::MutableLocaleRoster::Default()
+					->SetFilesystemTranslationPreferred(
+						fNames->Value() == B_CONTROL_ON);
+				_Show();
+				break;
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	//! A language's name in its own words, or in the current language
+	//! where the font has no glyphs for them.
+	static BString _LanguageName(const char* code)
+	{
+		BLanguage language(code);
+		BString name;
+		language.GetNativeName(name);
+		int32 length = name.CountChars();
+		if (length > 0) {
+			bool* hasGlyphs = new bool[length];
+			be_plain_font->GetHasGlyphs(name.String(), length, hasGlyphs);
+			for (int32 i = 0; i < length; i++) {
+				if (!hasGlyphs[i]) {
+					language.GetName(name);
+					break;
+				}
+			}
+			delete[] hasGlyphs;
+		}
+		if (name.IsEmpty())
+			name = code;
+		return name;
+	}
+
+	static BMenuItem* _RegionItem(const char* id)
+	{
+		BFormattingConventions conventions(id);
+		BString name;
+		conventions.GetName(name);
+		if (name.IsEmpty())
+			name = id;
+		BMessage* message = new BMessage(kMsgLocaleFormats);
+		message->AddString("id", id);
+		return new BMenuItem(name, message);
+	}
+
+	//! "Other languages": a submenu for each language, with its regions,
+	//! as Locale's "Formatting" list has them. Built once.
+	void _BuildOtherRegions()
+	{
+		BMessage available;
+		BLocaleRoster::Default()->GetAvailableLanguages(&available);
+		std::map<std::string, BMenu*> byLanguage;
+		const char* id;
+		for (int32 i = 0; available.FindString("language", i, &id) == B_OK;
+				i++) {
+			BFormattingConventions conventions(id);
+			if (conventions.LanguageCode() == NULL)
+				continue;
+			std::string language = conventions.LanguageCode();
+			if (language.empty())
+				continue;
+			BMenu*& submenu = byLanguage[language];
+			if (submenu == NULL) {
+				BLanguage lang(language.c_str());
+				BString name;
+				lang.GetName(name);
+				submenu = new BMenu(name.IsEmpty() ? language.c_str()
+					: name.String());
+			}
+			submenu->AddItem(_RegionItem(id));
+		}
+		std::vector<BMenu*> menus;
+		for (std::map<std::string, BMenu*>::iterator it = byLanguage.begin();
+				it != byLanguage.end(); ++it) {
+			_SortItems(it->second);
+			menus.push_back(it->second);
+		}
+		std::sort(menus.begin(), menus.end(), [](BMenu* a, BMenu* b) {
+			return strcasecmp(a->Name(), b->Name()) < 0; });
+		for (size_t i = 0; i < menus.size(); i++)
+			fOtherMenu->AddItem(menus[i]);
+	}
+
+	static void _SortItems(BMenu* menu)
+	{
+		menu->SortItems([](const BMenuItem* a, const BMenuItem* b) {
+			return strcasecmp(a->Label(), b->Label()); });
+	}
+
+	void _SetTargets(BMenu* menu)
+	{
+		for (int32 i = 0; i < menu->CountItems(); i++) {
+			BMenuItem* item = menu->ItemAt(i);
+			item->SetMarked(false);
+			if (item->Submenu() != NULL)
+				_SetTargets(item->Submenu());
+			else
+				item->SetTarget(this);
+		}
+	}
+
+	void _Show()
+	{
+		BLocaleRoster::Default()->Refresh();
+
+		// the language: English and the languages Renga is translated
+		// into (the system's own catalogs), and the current one
+		BMessage preferred;
+		BLocaleRoster::Default()->GetPreferredLanguages(&preferred);
+		BString current = preferred.GetString("language", "en");
+		BMessage catalogs;
+		BLocaleRoster::Default()->GetAvailableCatalogs(&catalogs,
+			"x-vnd.Haiku-libbe");
+		std::vector<std::string> codes;
+		codes.push_back("en");
+		codes.push_back(current.String());
+		const char* code;
+		for (int32 i = 0; catalogs.FindString("language", i, &code) == B_OK;
+				i++)
+			codes.push_back(code);
+		std::sort(codes.begin(), codes.end());
+		codes.erase(std::unique(codes.begin(), codes.end()), codes.end());
+		fLanguageMenu->RemoveItems(0, fLanguageMenu->CountItems(), true);
+		for (size_t i = 0; i < codes.size(); i++) {
+			BMessage* message = new BMessage(kMsgLocaleLanguage);
+			message->AddString("code", codes[i].c_str());
+			BMenuItem* item = new BMenuItem(
+				_LanguageName(codes[i].c_str()), message);
+			item->SetTarget(this);
+			item->SetMarked(current == codes[i].c_str());
+			fLanguageMenu->AddItem(item);
+		}
+		_SortItems(fLanguageMenu);
+
+		// the formats: the regions of the language, and the current one,
+		// before "Other languages"
+		BFormattingConventions conventions;
+		BLocale::Default()->GetFormattingConventions(&conventions);
+		BString currentId = conventions.ID();
+		BString language = BLanguage(current.String()).Code();
+		while (fFormatsMenu->CountItems() > 0
+			&& fFormatsMenu->ItemAt(0)->Submenu() == NULL
+			&& dynamic_cast<BSeparatorItem*>(fFormatsMenu->ItemAt(0)) == NULL)
+			delete fFormatsMenu->RemoveItem((int32)0);
+		_SetTargets(fOtherMenu);
+		BMessage available;
+		BLocaleRoster::Default()->GetAvailableLanguages(&available);
+		std::vector<BMenuItem*> regions;
+		bool haveCurrent = false;
+		const char* id;
+		for (int32 i = 0; available.FindString("language", i, &id) == B_OK;
+				i++) {
+			BFormattingConventions candidate(id);
+			const char* candidateLanguage = candidate.LanguageCode();
+			if ((candidateLanguage == NULL || language != candidateLanguage)
+				&& currentId != id)
+				continue;
+			BMenuItem* item = _RegionItem(id);
+			item->SetTarget(this);
+			if (currentId == id) {
+				item->SetMarked(true);
+				haveCurrent = true;
+			}
+			regions.push_back(item);
+		}
+		if (!haveCurrent) {
+			BMenuItem* item = _RegionItem(currentId.String());
+			item->SetTarget(this);
+			item->SetMarked(true);
+			regions.push_back(item);
+		}
+		std::sort(regions.begin(), regions.end(),
+			[](BMenuItem* a, BMenuItem* b) {
+				return strcasecmp(a->Label(), b->Label()) < 0; });
+		for (size_t i = 0; i < regions.size(); i++)
+			fFormatsMenu->AddItem(regions[i], i);
+
+		fClock->SetValue(conventions.Use24HourClock()
+			? B_CONTROL_ON : B_CONTROL_OFF);
+		fNames->SetValue(BLocaleRoster::Default()
+			->IsFilesystemTranslationPreferred()
+			? B_CONTROL_ON : B_CONTROL_OFF);
+
+		// examples, in the formats chosen
+		time_t now = time(NULL);
+		BString date, clock, number, money;
+		BDateFormat().Format(date, now, B_LONG_DATE_FORMAT);
+		BTimeFormat().Format(clock, now, B_SHORT_TIME_FORMAT);
+		BNumberFormat numberFormat;
+		numberFormat.Format(number, 1234.56);
+		numberFormat.FormatMonetary(money, 1234.56);
+		BString examples(B_TRANSLATE("Examples: %date%, %time%; %number%; "
+			"%money%"));
+		examples.ReplaceFirst("%date%", date);
+		examples.ReplaceFirst("%time%", clock);
+		examples.ReplaceFirst("%number%", number);
+		examples.ReplaceFirst("%money%", money);
+		fExamples->SetText(examples);
+	}
+
+	BPopUpMenu*					fLanguageMenu;
+	BPopUpMenu*					fFormatsMenu;
+	BMenu*						fOtherMenu;
+	BPrivate::WrappingCheckBox*	fClock;
+	BPrivate::WrappingNote*		fExamples;
+	BPrivate::WrappingCheckBox*	fNames;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -5648,6 +5987,8 @@ private:
 			return new BackgroundsPage();
 		if (strcmp(page->id, "screensaver") == 0)
 			return new ScreenSaverPage();
+		if (strcmp(page->id, "locale") == 0)
+			return new LocalePage();
 		return new PreferencePage(page);
 	}
 

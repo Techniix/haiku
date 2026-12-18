@@ -434,11 +434,15 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("rtc bios gmt dual boot linux windows") },
 	{ "time", CP_MARK("Clock in the Deskbar"),
 		CP_MARK("seconds day of week time zone show hide") },
-	{ "locale", CP_MARK("Language"), CP_MARK("translation"),
-		CP_MARK("Change the language" B_UTF8_ELLIPSIS) },
+	// (A-25: the Locale page has the language, the formats, the 24-hour
+	// clock and translated names; the fallback languages stay in Locale)
+	{ "locale", CP_MARK("Language"), CP_MARK("translation") },
 	{ "locale", CP_MARK("Formats for dates, times, numbers and money"),
-		CP_MARK("format currency decimal region"),
-		CP_MARK("Change formats" B_UTF8_ELLIPSIS) },
+		CP_MARK("format currency decimal region country") },
+	{ "locale", CP_MARK("24-hour clock"),
+		CP_MARK("12-hour am pm time format") },
+	{ "locale", CP_MARK("Program and folder names in my language"),
+		CP_MARK("translate names deskbar tracker") },
 	// (Q-23: the Appearance page has the text size, window borders,
 	// scroll bar arrows and LCD smoothing; colours, fonts and the controls'
 	// look stay in the Appearance window, behind its button)

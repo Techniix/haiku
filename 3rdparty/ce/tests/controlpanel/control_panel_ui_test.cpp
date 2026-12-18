@@ -123,6 +123,7 @@
 #include <FindDirectory.h>
 #include <Directory.h>
 #include <Font.h>
+#include <FormattingConventions.h>
 #include <Input.h>
 #include <InterfaceDefs.h>
 #include <Menu.h>
@@ -160,6 +161,7 @@
 #include <streamer_mode.h>
 #include <net/if.h>
 #include <syscalls.h>
+#include <MutableLocaleRoster.h>
 
 // libbe (input_globals.h)
 status_t _restore_key_map_();
@@ -748,7 +750,7 @@ actions_checks(const BString& pages)
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
 		"mouse", "notifications", "deskbar", "tracker", "time", "network",
-		"software", "appearance", "backgrounds", "screensaver" };
+		"software", "appearance", "backgrounds", "screensaver", "locale" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -774,8 +776,8 @@ actions_checks(const BString& pages)
 	// (piece 10: + mail and filetypes; storage is built in)
 	// (piece 11: keyboard, mouse, notifications, deskbar, tracker, time,
 	// network and software are built in; A-25: appearance, backgrounds,
-	// screensaver)
-	report("actions_every_page", status == 0 && listPages == 11
+	// screensaver, locale)
+	report("actions_every_page", status == 0 && listPages == 10
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -833,6 +835,18 @@ actions_checks(const BString& pages)
 	}
 	report("actions_key_repeat", !onMouse, "a Key repeat button on Mouse %d",
 		onMouse);
+}
+
+
+//! The number of items a menu field's reply lists.
+static int32
+menu_item_count(const BMessage& reply)
+{
+	type_code type;
+	int32 count = 0;
+	if (reply.GetInfo("item", &type, &count) != B_OK)
+		return 0;
+	return count;
 }
 
 
@@ -3014,7 +3028,7 @@ appearance_checks()
 		"double arrows %d -> %d; LCD smoothing %d -> %d; window borders "
 		"\"%s\" of %d", arrowsBefore.double_arrows, arrowsNow.double_arrows,
 		subpixelBefore, subpixelNow, borders.GetString("label", ""),
-		(int)borders.CountNames(B_STRING_TYPE));
+		(int)menu_item_count(borders));
 	set_scroll_bar_info(&arrowsBefore);
 	set_subpixel_antialiasing(subpixelBefore);
 
@@ -3161,7 +3175,7 @@ backgrounds_checks()
 				&& BString(shown.GetString("label", "")) == first,
 			"chose \"%s\" of %d: saved \"%s\", mode %d, %d entr%s for "
 			"workspaces 0x%x; shown \"%s\"", first.String(),
-			(int)pictures.CountNames(B_STRING_TYPE), path.String(),
+			(int)menu_item_count(pictures), path.String(),
 			(int)now.GetInt32(B_BACKGROUND_MODE, -1), (int)entries,
 			entries == 1 ? "y" : "ies", (unsigned)workspaces,
 			shown.GetString("label", ""));
@@ -3268,17 +3282,6 @@ static const char* kScreenSaverSig = "application/x-vnd.Haiku-ScreenSaver";
 static const char* kScreenBlankerSig
 	= "application/x-vnd.Haiku.screenblanker";
 
-
-//! The number of items a menu field's reply lists.
-static int32
-menu_item_count(const BMessage& reply)
-{
-	type_code type;
-	int32 count = 0;
-	if (reply.GetInfo("item", &type, &count) != B_OK)
-		return 0;
-	return count;
-}
 
 
 static BMessage
@@ -3445,6 +3448,192 @@ screensaver_checks()
 	quit_program(kScreenSaverSig);
 	put_bytes_back(path.Path(), existed, bytesBefore);
 	delete_port(inhibit);
+}
+
+
+static const char* kLocalePath = "/boot/system/preferences/Locale";
+static const char* kLocaleSig = "application/x-vnd.Haiku-Locale";
+
+
+//! The locale settings as saved ("Locale settings").
+static BMessage
+locale_settings()
+{
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("Locale settings");
+	BMessage settings;
+	BFile file(path.Path(), B_READ_ONLY);
+	settings.Unflatten(&file);
+	return settings;
+}
+
+
+//! Sets the languages, formats and names preference here, so that running
+//! programs (the Deskbar's clock) hear of it too.
+static void
+set_locale(const char* language, const char* conventions, bool names)
+{
+	BMessage languages;
+	languages.AddString("language", language);
+	BPrivate::MutableLocaleRoster::Default()->SetPreferredLanguages(
+		&languages);
+	BPrivate::MutableLocaleRoster::Default()->SetDefaultFormattingConventions(
+		BFormattingConventions(conventions));
+	BPrivate::MutableLocaleRoster::Default()
+		->SetFilesystemTranslationPreferred(names);
+}
+
+
+/*!	Relay A-25: the Locale page has the language (the first preferred
+	one), the formats, the 24-hour clock and translated names, with
+	examples; Locale opens the page when started plainly.
+*/
+static void
+locale_checks()
+{
+	quit_program(kLocaleSig);
+	quit_program(kSignature);
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("Locale settings");
+	bool existed;
+	std::vector<char> bytesBefore = read_bytes(path.Path(), &existed);
+	BMessage before = locale_settings();
+	BString languageBefore = before.GetString("language", "en");
+	BString conventionsBefore = before.GetString("conventions", "en_US");
+	bool namesBefore = before.GetBool("filesys", false);
+
+	// a known start: English, the United States' formats
+	set_locale("en", "en_US", false);
+
+	launch_path(kLocalePath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool localeRunning = be_roster->IsRunning(kLocaleSig);
+	report("locale_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "locale"
+			&& !localeRunning,
+		"Control Panel %s, page \"%s\", Locale %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		localeRunning ? "running" : "not running");
+
+	// the language: another one goes first, English stays after it
+	BMessage languages = test_button(messenger, "localeLanguage");
+	BString shownBefore = languages.GetString("label", "");
+	BString other;
+	for (int32 i = 0; languages.FindString("item", i, &other) == B_OK; i++) {
+		if (other != shownBefore)
+			break;
+		other = "";
+	}
+	if (other.Length() > 0) {
+		test_button(messenger, "localeLanguage", false, -1, other.String());
+		snooze(1000000);
+		BMessage now = locale_settings();
+		BMessage shown = test_button(messenger, "localeLanguage");
+		BString first = now.GetString("language", 0, "");
+		BString second = now.GetString("language", 1, "");
+		report("locale_language", first.Length() > 0 && first != "en"
+				&& second == "en"
+				&& BString(shown.GetString("label", "")) == other,
+			"shown before \"%s\"; chose \"%s\" of %d: saved %s, %s; "
+			"shown \"%s\"", shownBefore.String(), other.String(),
+			(int)menu_item_count(languages), first.String(),
+			second.String(), shown.GetString("label", ""));
+		test_button(messenger, "localeLanguage", false, -1,
+			shownBefore.String());
+		snooze(1000000);
+	} else if (languages.GetBool("found", false)) {
+		printf("CE-INFO control_panel.locale_language: one language only "
+			"(\"%s\")\n", shownBefore.String());
+	} else
+		report("locale_language", false, "no language menu");
+
+	// the formats: the United Kingdom's, shown in the examples
+	BString british;
+	BFormattingConventions("en_GB").GetName(british);
+	BMessage examplesBefore = test_button(messenger, "localeExamples");
+	BMessage formats = test_button(messenger, "localeFormats", false, -1,
+		british.String());
+	snooze(1000000);
+	BMessage now = locale_settings();
+	BMessage examples = test_button(messenger, "localeExamples");
+	BMessage formatsShown = test_button(messenger, "localeFormats");
+	BString examplesText = examples.GetString("label", "");
+	printf("CE-HOST screenshot control_panel_locale\n");
+	fflush(stdout);
+	snooze(1500000);
+	report("locale_formats", BString(now.GetString("conventions", ""))
+			== "en_GB"
+			&& BString(formatsShown.GetString("label", "")) == british
+			&& BString(examplesBefore.GetString("label", "")).FindFirst("$")
+				>= 0
+			&& examplesText.FindFirst("\xC2\xA3") >= 0,
+		"chose \"%s\" of %d: saved \"%s\", shown \"%s\"; examples before "
+		"\"%s\", after \"%s\"", british.String(),
+		(int)menu_item_count(formats),
+		now.GetString("conventions", ""), formatsShown.GetString("label", ""),
+		examplesBefore.GetString("label", ""), examplesText.String());
+
+	// the clock: the other way round from the region's
+	BMessage clock = test_button(messenger, "localeClock");
+	int32 clockBefore = clock.GetInt32("value", -1);
+	test_button(messenger, "localeClock", true, clockBefore ? 0 : 1);
+	snooze(1000000);
+	now = locale_settings();
+	BMessage clockAfter = test_button(messenger, "localeClock");
+	int8 use24 = now.GetInt8("use24HourClock", -1);
+	BString examplesClock = test_button(messenger, "localeExamples")
+		.GetString("label", "");
+	report("locale_clock", clock.GetBool("found", false)
+			&& clockAfter.GetInt32("value", -1) == (clockBefore ? 0 : 1)
+			&& use24 == (clockBefore ? 2 : 1)
+			&& examplesClock != examplesText,
+		"was %d, now %d; saved use24HourClock %d; examples \"%s\"",
+		(int)clockBefore, (int)clockAfter.GetInt32("value", -1), (int)use24,
+		examplesClock.String());
+
+	// translated names
+	test_button(messenger, "localeNames", true, 1);
+	snooze(1000000);
+	bool namesOn = locale_settings().GetBool("filesys", false);
+	test_button(messenger, "localeNames", true, 0);
+	snooze(1000000);
+	bool namesOff = !locale_settings().GetBool("filesys", true);
+	report("locale_names", namesOn && namesOff,
+		"on saved %d, off saved %d", namesOn, namesOff);
+
+	BMessage legacy = test_button(messenger, "openLegacy_locale", true);
+	bool shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kLocaleSig, "Locale");
+	}
+	report("locale_legacy_button", legacy.GetBool("found", false) && shown,
+		"\"%s\" found %d, Locale's window shown %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false), shown);
+	quit_program(kLocaleSig);
+	quit_program(kSignature);
+	snooze(500000);
+
+	launch_path(kLocalePath, "--legacy");
+	shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kLocaleSig, "Locale");
+	}
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("locale_legacy_flag", shown && !panel,
+		"Locale's window shown %d, Control Panel running %d", shown, panel);
+	quit_program(kLocaleSig);
+
+	// back as it was, for the running programs and in the file
+	set_locale(languageBefore.String(), conventionsBefore.String(),
+		namesBefore);
+	put_bytes_back(path.Path(), existed, bytesBefore);
 }
 
 
@@ -3723,6 +3912,7 @@ main()
 	appearance_checks();
 	backgrounds_checks();
 	screensaver_checks();
+	locale_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);

@@ -1,6 +1,6 @@
 SubDir HAIKU_TOP 3rdparty ce tests controlpanel ;
 
-UsePrivateHeaders shared ;
+UsePrivateHeaders locale shared ;
 UsePrivateSystemHeaders ;
 	# syscalls.h (the hardware clock, piece 11)
 
