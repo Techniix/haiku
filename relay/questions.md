@@ -217,3 +217,15 @@ Working answer meanwhile: A, on the local branch batch/21-renku-malloc (stacked 
 - QEMU Tested, --smp 2: old malloc fails 18 of 1000 fork rounds, and MALLOC_OPTIONS=JJ is ignored (run 100337). New: 16 checks, 0 failed (100200). posix_compat, default profile, 100515: 739 checks, 0 failed.
 - libroot is a shared foundation, so the batch's four-way sweep covers the rest.
 - Push command; it needs approval because the branch carries the fork branch's kernel commit: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork batch/21-renku-malloc:batch/21-renku-malloc`
+
+## Status (2026-12-18 16:35 UTC): UDP, TCP window and tty/pty imports ready (local)
+Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward; none is rewritten.
+- `batch/21-renku-udp`:
+  - UDP: Renku #1039 and #1081, with harness test `udp_imports_test`. Old udp.cpp fails both checks (run 100854); new 14 checks, 0 failed (100805).
+  - TCP window: #1041's two correctness commits; the two tuning commits wait. The imported host-side .py models fail on the old TCPEndpoint.cpp and pass on the new. The guest `tcp_window_test` is only a smoke test: the loopback cannot show the old bug.
+  - posix_compat and webpositive (102237): 748 checks, 0 failed.
+- `batch/21-renku-tty`:
+  - Renku #1078, four commits; the pty driver is protected.
+  - Harness test `tty_imports_test`. Old code fails 2 and 4 checks (102547); new 14 checks, 0 failed (102457).
+- One push command for all four; it needs approval because of fork's kernel commit and the pty driver: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork batch/21-renku-malloc:batch/21-renku-malloc batch/21-renku-udp:batch/21-renku-udp batch/21-renku-tty:batch/21-renku-tty`
+- Also still needed: `batch/21-audio-guest-checks` (A-26; command in the 15:05 status).
