@@ -451,3 +451,21 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   - **#194** `fix/efi-hpet-zero-period`, base ce/main. Its body has the build.txt line for the next image: "Fixed: EFI boot with 2+ CPUs on machines without an HPET (VirtualBox), relay M-32; regression test efi_spin_clock_test".
   - **#195** `docs/decisions-a25`, base `docs/decisions-m28-m30` (#184).
 - **Piece 12** is in testing: page icons, the sidebar narrowing to icons, the colour lint, and the dark theme pass. Status to follow.
+## K status 2026-12-18 05:00 UTC: piece 12 (PR #196); the Control Panel audit's pieces are done
+- **Piece 12: PR #196**, stacked on #193.
+  - **Icons:** each sidebar page shows its program's existing HVIF icon. Power and Workspaces use the PowerStatus and Workspaces icons. No new icons were drawn.
+  - **Icon sidebar:** on a screen too narrow for the names plus a page, the sidebar shows icons only, with tool tips. Dragging the window narrower doesn't switch it: the window keeps its old minimum width.
+  - **Colour lint:** `3rdparty/ce/tests/controlpanel/control_panel_colour_lint.py`. Its 10 findings (the desktop colour choices and the level meter's colours) are meant, and carry reasons. It runs by hand; wiring it into the gates would mean a protected change, so I'll leave that until you want it.
+  - **Dark theme:** the check finds no light fixed background on any of the 31 pages. Piece 8's timeout label now greys with its spinner.
+- **QEMU Tested** (renga-raw):
+  - run 20261217-231200: controlpanel, largefont and the tour, 245 checks, 0 failed;
+  - final tree, run 233513: 244 checks, 0 failed;
+  - on #193's tree, 4 of the new checks fail, as expected.
+- **Two first attempts failed on the way:**
+  - the icon drawing hid the selected page's name; a new pixel check now guards it;
+  - narrowing by window width made the layout squeeze the sidebar, which failed 31 large-font checks.
+
+  The commit message has both.
+- **Screenshots:** `relay/files/control-panel-audit/after-piece-12/`: light at 100/150/200% and dark pages.
+- **The Control Panel stack** is #169…#193 → #196. All are plain pushes and none touches protected paths.
+- **Next:** the batch's four-way sweep on the top of the stack, then A-22 (`sound_audio.default_output_second`) and the queued items.
