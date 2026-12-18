@@ -337,6 +337,10 @@ DisplaysView::_Init()
 
 	// One row per setting; features that cannot work yet are greyed, with
 	// the reason next to them.
+	// batch 21: a driver with a single mode (the UEFI framebuffer, VESA
+	// without a mode list) greys both menus and says why
+	fModesNote = new BPrivate::WrappingNote("modes_note", "");
+	fModesNote->Hide();
 	const char* oneDisplay = B_TRANSLATE("Needs a second display");
 	const char* driver = B_TRANSLATE("Needs driver support (multi-head "
 		"interface)");
@@ -352,14 +356,15 @@ DisplaysView::_Init()
 			.AddMenuField(fDisplayField, 0, 0)
 			.AddMenuField(fResolutionField, 0, 1)
 			.AddMenuField(fRefreshField, 0, 2)
-			.AddMenuField(fScaleField, 0, 3)
+			.Add(fModesNote, 1, 3)
+			.AddMenuField(fScaleField, 0, 4)
 			.Add(new BPrivate::WrappingNote("scale_note", B_TRANSLATE(
-				"Follows the system font size (Appearance)")), 1, 4)
-			.AddMenuField(fRotationField, 0, 5)
-			.Add(new BPrivate::WrappingNote("rotation_note", driver), 1, 6)
-			.AddMenuField(fColorField, 0, 7)
+				"Follows the system font size (Appearance)")), 1, 5)
+			.AddMenuField(fRotationField, 0, 6)
+			.Add(new BPrivate::WrappingNote("rotation_note", driver), 1, 7)
+			.AddMenuField(fColorField, 0, 8)
 			.Add(new BPrivate::WrappingNote("color_note", B_TRANSLATE(
-				"Colour management is not available yet")), 1, 8)
+				"Colour management is not available yet")), 1, 9)
 		.End()
 		.Add(BPrivate::labeled_flow("positionRow", B_TRANSLATE("Position:"),
 			fPositionField))
@@ -794,6 +799,34 @@ DisplaysView::_FillRefreshRates()
 	}
 	if (fRefreshMenu->FindMarked() == NULL && fRefreshMenu->CountItems() > 0)
 		fRefreshMenu->ItemAt(0)->SetMarked(true);
+	_UpdateModeChoice();
+}
+
+
+/*!	Batch 21: the resolution and refresh rate menus are usable only with
+	something to choose; otherwise they are greyed, with the reason below
+	them (a driver with one mode, or a display other than the primary,
+	whose mode list the page does not have yet).
+*/
+void
+DisplaysView::_UpdateModeChoice()
+{
+	bool sizes = fResolutionMenu->CountItems() > 1;
+	bool rates = fRefreshMenu->CountItems() > 1;
+	fResolutionField->SetEnabled(sizes);
+	fRefreshField->SetEnabled(rates);
+	if (sizes || rates) {
+		if (!fModesNote->IsHidden())
+			fModesNote->Hide();
+		return;
+	}
+	bool secondary = fDisplays.size() > 1 && !fDisplays[fCurrent].primary;
+	static_cast<BPrivate::WrappingNote*>(fModesNote)->SetText(secondary
+		? B_TRANSLATE("The mode of a display other than the primary one "
+			"cannot be changed here yet")
+		: B_TRANSLATE("The display driver offers only this mode"));
+	if (fModesNote->IsHidden())
+		fModesNote->Show();
 }
 
 

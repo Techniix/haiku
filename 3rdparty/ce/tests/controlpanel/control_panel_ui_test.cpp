@@ -890,9 +890,22 @@ wait_running(const char* signature)
 static void
 quit_program(const char* signature)
 {
-	BMessenger(signature).SendMessage(B_QUIT_REQUESTED);
+	BMessage quit(B_QUIT_REQUESTED);
+	BMessenger(signature).SendMessage(&quit, (BHandler*)NULL, 1000000);
 	for (int i = 0; i < 25 && be_roster->IsRunning(signature); i++)
 		snooze(200000);
+	// a program that does not quit (a modal alert blocking its
+	// application thread) would be found by the next suite instead of a
+	// fresh one: end it
+	team_id team = be_roster->TeamFor(signature);
+	if (team >= 0) {
+		printf("CE-INFO control_panel: %s did not quit in 5 s, killed\n",
+			signature);
+		fflush(stdout);
+		kill_team(team);
+		for (int i = 0; i < 25 && be_roster->IsRunning(signature); i++)
+			snooze(200000);
+	}
 }
 
 
@@ -2879,6 +2892,26 @@ software_checks()
 	fflush(stdout);
 	snooze(1500000);
 
+	// HaikuDepot asks once whether it may send usage data, in a modal
+	// alert that blocks its application thread (so it does not quit, and
+	// renga_depot_test later found it blocked instead of a fresh one):
+	// answer it beforehand (No), as renga_depot_test does
+	{
+		BPath path;
+		find_directory(B_USER_SETTINGS_DIRECTORY, &path, true);
+		path.Append("HaikuDepot");
+		create_directory(path.Path(), 0755);
+		path.Append("main_settings");
+		BMessage settings;
+		BFile file(path.Path(), B_READ_WRITE | B_CREATE_FILE);
+		settings.Unflatten(&file);
+		if (!settings.HasBool("can share anonymous usage data")) {
+			settings.AddBool("can share anonymous usage data", false);
+			file.Seek(0, SEEK_SET);
+			file.SetSize(0);
+			settings.Flatten(&file);
+		}
+	}
 	BMessage updates = test_button(messenger, "checkUpdates");
 	BMessage depot = test_button(messenger, "getSoftware", true);
 	bool depotUp = false;
@@ -2886,13 +2919,23 @@ software_checks()
 		snooze(250000);
 		depotUp = be_roster->IsRunning(kHaikuDepotSig);
 	}
-	report("software_buttons", updates.GetBool("found", false)
-			&& depot.GetBool("found", false) && depotUp,
-		"\"%s\" found %d; \"%s\" found %d, HaikuDepot running %d",
-		updates.GetString("label", ""), updates.GetBool("found", false),
-		depot.GetString("label", ""), depot.GetBool("found", false),
-		depotUp);
+	// it answers and quits when asked (not blocked by a question)
+	BMessenger depotApp(kHaikuDepotSig);
+	BMessage quitDepot(B_QUIT_REQUESTED);
+	BMessage reply;
+	bool answers = depotApp.SendMessage(&quitDepot, &reply, 5000000,
+		5000000) == B_OK;
+	for (int i = 0; i < 25 && be_roster->IsRunning(kHaikuDepotSig); i++)
+		snooze(200000);
+	bool depotQuit = !be_roster->IsRunning(kHaikuDepotSig);
 	quit_program(kHaikuDepotSig);
+	report("software_buttons", updates.GetBool("found", false)
+			&& depot.GetBool("found", false) && depotUp && answers
+			&& depotQuit,
+		"\"%s\" found %d; \"%s\" found %d, HaikuDepot running %d, "
+		"answered %d, quit when asked %d", updates.GetString("label", ""),
+		updates.GetBool("found", false), depot.GetString("label", ""),
+		depot.GetBool("found", false), depotUp, answers, depotQuit);
 
 	BMessage legacy = test_button(messenger, "openLegacy_software", true);
 	bool shownWindow = false;

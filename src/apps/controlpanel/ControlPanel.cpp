@@ -608,9 +608,88 @@ public:
 	const std::string& Name() const { return fName; }
 	bool IsHome() const { return fHome; }
 
+	/*!	Batch 21: the label in lines that fit the list: what the restore
+		point was made for, then its date (a label is "<reason>, <date>"),
+		each wrapped by words if still wider than the list (a restore
+		point "Before replacing Renga packages" with its date and time was
+		cut off at 24 pt).
+	*/
+	virtual void Update(BView* owner, const BFont* font)
+	{
+		BStringItem::Update(owner, font);
+		fLines.MakeEmpty();
+		BString text(Text());
+		BString first = text;
+		BString rest;
+		int32 comma = text.FindFirst(", ");
+		if (comma > 0) {
+			text.CopyInto(first, 0, comma);
+			text.CopyInto(rest, comma + 2, text.Length() - comma - 2);
+		}
+		float spacing = be_control_look->DefaultLabelSpacing();
+		float available = owner->Bounds().Width() - 2 * spacing;
+		if (available < 100)
+			available = 1e6;
+			// not laid out yet: the reason and the date only
+		_Wrap(font, first, available);
+		if (!rest.IsEmpty())
+			_Wrap(font, rest, available);
+		float width = 0;
+		for (int32 i = 0; i < fLines.CountStrings(); i++)
+			width = std::max(width, font->StringWidth(fLines.StringAt(i)));
+		SetWidth(ceilf(width + 2 * spacing));
+		font_height height;
+		font->GetHeight(&height);
+		fLineHeight = ceilf(height.ascent + height.descent + height.leading);
+		fAscent = height.ascent;
+		SetHeight(fLineHeight * fLines.CountStrings()
+			+ be_control_look->DefaultItemSpacing() / 2);
+	}
+
+	virtual void DrawItem(BView* owner, BRect frame, bool complete)
+	{
+		rgb_color lowColor = owner->LowColor();
+		if (IsSelected() || complete) {
+			owner->SetLowColor(IsSelected()
+				? ui_color(B_LIST_SELECTED_BACKGROUND_COLOR)
+				: owner->ViewColor());
+			owner->FillRect(frame, B_SOLID_LOW);
+		}
+		float spacing = be_control_look->DefaultLabelSpacing();
+		float top = frame.top + be_control_look->DefaultItemSpacing() / 4;
+		for (int32 i = 0; i < fLines.CountStrings(); i++) {
+			owner->DrawString(fLines.StringAt(i).String(),
+				BPoint(frame.left + spacing, top + i * fLineHeight + fAscent));
+		}
+		owner->SetLowColor(lowColor);
+	}
+
 private:
+	void _Wrap(const BFont* font, const BString& text, float available)
+	{
+		BStringList words;
+		text.Split(" ", true, words);
+		BString line;
+		for (int32 i = 0; i < words.CountStrings(); i++) {
+			BString candidate = line;
+			if (!candidate.IsEmpty())
+				candidate << " ";
+			candidate << words.StringAt(i);
+			if (!line.IsEmpty() && font->StringWidth(candidate) > available) {
+				fLines.Add(line);
+				line = words.StringAt(i);
+			} else
+				line = candidate;
+		}
+		if (!line.IsEmpty())
+			fLines.Add(line);
+	}
+
 	std::string	fName;
 	bool		fHome;
+	BStringList	fLines;
+	float		fLineHeight = 0;
+	float		fAscent = 0;
 };
 
 
