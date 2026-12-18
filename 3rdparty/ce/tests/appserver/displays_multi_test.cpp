@@ -51,6 +51,8 @@
 
 #include <Application.h>
 #include <Deskbar.h>
+#include <Messenger.h>
+#include <Roster.h>
 #include <GroupLayout.h>
 #include <Screen.h>
 #include <View.h>
@@ -171,6 +173,23 @@ main()
 	screen_output_info list[8];
 	int32 count = outputs(list);
 	BRect screenFrame = BScreen().Frame();
+
+	// The renga-* images' first-login phase has no Deskbar, and the Deskbar
+	// checks need one: it is started here and quit at the end (as in
+	// deskbar_test), so later suites see the same desktop.
+	static const char* kDeskbarSignature = "application/x-vnd.Be-TSKB";
+	bool startedDeskbar = false;
+	if (count > 1 && !be_roster->IsRunning(kDeskbarSignature)) {
+		printf("CE-INFO multi: starting the Deskbar\n");
+		fflush(stdout);
+		startedDeskbar = be_roster->Launch(kDeskbarSignature) == B_OK;
+		for (int32 i = 0; i < 120
+				&& !be_roster->IsRunning(kDeskbarSignature); i++) {
+			snooze(250000);
+		}
+		// until its window is placed
+		snooze(2000000);
+	}
 
 	if (count <= 1) {
 		report("single_output", count == 1 && list[0].primary
@@ -344,6 +363,9 @@ main()
 		pageWindow->Quit();
 	if (window->Lock())
 		window->Quit();
+
+	if (startedDeskbar)
+		BMessenger(kDeskbarSignature).SendMessage(B_QUIT_REQUESTED);
 
 	printf("CE-SUITE %s DONE %d\n", SUITE, sFailures);
 	return sFailures == 0 ? 0 : 1;
