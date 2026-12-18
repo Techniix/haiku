@@ -6918,6 +6918,15 @@ common_fcntl(int fd, int op, size_t argument, bool kernel)
 		case F_DUPFD_CLOFORK:
 		{
 			WriteLocker contextLocker(context->lock);
+			// Renga: the descriptor was looked up without this lock; if fd
+			// was closed meanwhile, new_fd_etc() would take its open count
+			// from 0 to 1 and its close hooks would run twice (as dup() did
+			// before upstream c828ab397b)
+			if ((uint32)fd >= context->table_size
+				|| context->fds[fd] != descriptor.Get()) {
+				status = B_FILE_ERROR;
+				break;
+			}
 			status = new_fd_etc(context, descriptor.Get(), (int)argument);
 			if (status >= 0) {
 				if (op == F_DUPFD_CLOEXEC)
