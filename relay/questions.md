@@ -353,3 +353,25 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
 - **QEMU Tested**, renga-raw, media + usb_audio + hda_eld + virtio_sound (20261218-151914): 592 checks, 0 failed.
 - Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-audio:batch/21-renku-audio`
 - Next: the USB part of M-22 d (#27/#72, #687, #43, #51, #1067, #1069, #1298, #986, #751 without its xhci part, which needs Renku #82/#84, not imported; #958).
+
+## Status (2026-12-18 21:55 UTC): M-22 d USB ready (local); group d done
+- `batch/21-renku-usb`, from ce/main. Protected: usb_hid and hid_shared (drivers/input).
+- Taken:
+  - #27/#72 hub port retries; #687 over-current repower;
+  - #751: reset_port re-enumeration and the three usb_hid recovery commits;
+  - #43 ehci isochronous OUT status, with its prerequisite d57fdde9de, iTD slots per service interval;
+  - #51 ohci; #1067 and #1069 ehci; #1298 isochronous data leak;
+  - #986, size checks only;
+  - #958 input bounds.
+  The commit messages list the conflicts resolved.
+- Not taken:
+  - #1069's optional doorbell commit;
+  - #751's xhci part, which needs Renku #82/#84, not imported.
+- **QEMU Tested:**
+  - pointer suite with the tablet on EHCI (20261218-154329) and on OHCI (154445): 78 checks, 0 failed each;
+  - usb_audio, uvc, kdl and crashlog on xhci (154602): 165 checks, 0 failed;
+  - new kdl_keyboard_repeat_test: fails on the old keyboard handler (154111), passes on the new.
+  - Hub, over-current and usb_hid recovery need faulty hardware.
+- Noted, not changed: usb_webcam still caps isochronous packets at `& 0x7ff` (CamDevice.cpp), so a high-bandwidth camera still gets one packet per microframe there.
+- Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-usb:batch/21-renku-usb`
+- Next: group e (package kit autoremove and hold, in Renga Depot and pkgman).
