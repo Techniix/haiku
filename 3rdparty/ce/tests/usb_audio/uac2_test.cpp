@@ -300,6 +300,66 @@ build_configuration()
 }
 
 
+/*!	RenkuOS #590: a UAC1 capture device laid out as the Logitech C920
+	(046d:08e5) is: full speed, a stereo microphone, and its rates 16, 24
+	and 32 kHz as three alternates of the same width (16-bit), each with one
+	discrete rate, and a sampling frequency control on the endpoint. Used
+	after the UAC2 device is gone (sUAC1Camera).
+*/
+static const uint32 kCameraRates[] = { 16000, 24000, 32000 };
+
+static std::vector<uint8>
+build_camera_configuration()
+{
+	Builder b;
+	b.Add({ 9, 2, 0, 0, 2, 1, 0, 0x80, 50 });
+
+	// AC interface 0 (UAC1 4.3.1, 4.3.2)
+	b.Add({ 9, 4, kInterfaceControl, 0, 0, 1, 1, 0, 0 });
+	size_t acHeader = b.bytes.size();
+	b.Add({ 9, 0x24, 1 });
+	b.Add16(0x0100);
+	b.Add16(0);					// wTotalLength, below
+	b.Add({ 1, kInterfacePlayback });	// one AS interface: number 1
+	// microphone: input terminal, 2 channels (L, R)
+	b.Add({ 12, 0x24, 2, kMicrophone });
+	b.Add16(0x0201);
+	b.Add({ 0, 2 });
+	b.Add16(0x0003);
+	b.Add({ 0, 0 });
+	// USB streaming output terminal
+	b.Add({ 9, 0x24, 3, kRecordTerminal });
+	b.Add16(0x0101);
+	b.Add({ 0, kMicrophone, 0 });
+	size_t acLength = b.bytes.size() - acHeader;
+	b.bytes[acHeader + 5] = acLength & 0xff;
+	b.bytes[acHeader + 6] = acLength >> 8;
+
+	// AS interface 1: alternate 0 (zero bandwidth), 1 to 3 (one rate each)
+	b.Add({ 9, 4, kInterfacePlayback, 0, 0, 1, 2, 0, 0 });
+	for (int alt = 1; alt <= 3; alt++) {
+		b.Add({ 9, 4, kInterfacePlayback, alt, 1, 1, 2, 0, 0 });
+		b.Add({ 7, 0x24, 1, kRecordTerminal, 1 });
+		b.Add16(0x0001);		// PCM
+		b.Add({ 11, 0x24, 2, 1, 2, 2, 16, 1 });
+		uint32 rate = kCameraRates[alt - 1];
+		b.Add({ (int)(rate & 0xff), (int)((rate >> 8) & 0xff),
+			(int)(rate >> 16) });
+		// isochronous IN, asynchronous, every frame
+		b.Add({ 9, 5, kRecordEndpoint, 0x05 });
+		b.Add16(4 * rate / 1000 + 4);
+		b.Add({ 1, 0, 0 });
+		// sampling frequency control
+		b.Add({ 7, 0x25, 1, 0x01, 0 });
+		b.Add16(0);
+	}
+
+	b.bytes[2] = b.bytes.size() & 0xff;
+	b.bytes[3] = b.bytes.size() >> 8;
+	return b.bytes;
+}
+
+
 // #pragma mark - the mock USB stack
 
 
@@ -334,6 +394,9 @@ static volatile bool sBusQuit = false;
 static int32 sActiveAlternate[3];
 
 // device state
+static bool sUAC1Camera = false;	// the C920-like device, not the DAC
+static uint32 sCameraRate = 0;		// last sampling frequency set
+static int32 sCameraRateSets = 0;
 static uint32 sClockRate = 48000;
 static int32 sClockSets = 0;
 static int32 sUAC1Requests = 0;		// class requests in UAC1 form
@@ -412,7 +475,8 @@ mock_set_alt_interface(usb_device device, const usb_interface_info* interface)
 				pipe.handle = endpoint.handle = sNextPipe++;
 				pipe.address = endpoint.descr->endpoint_address;
 				pipe.maxPacket = endpoint.descr->max_packet_size & 0x7ff;
-				pipe.packetTime = 125 << (endpoint.descr->interval - 1);
+				pipe.packetTime = (sUAC1Camera ? 1000 : 125)
+					<< (endpoint.descr->interval - 1);
 				pipe.nextFree = 0;
 				sPipes.push_back(pipe);
 			}
@@ -434,7 +498,8 @@ mock_get_descriptor(usb_device device, uint8 type, uint8 index,
 		uint8 languages[] = { 4, 3, 0x09, 0x04 };
 		memcpy(buffer, languages, sizeof(languages));
 	} else if (index == 2) {
-		const char* name = "Renga UAC2 Test DAC";
+		const char* name = sUAC1Camera ? "Renga UAC1 Test Camera"
+			: "Renga UAC2 Test DAC";
 		size_t count = strlen(name);
 		buffer[0] = 2 + 2 * count;
 		buffer[1] = 3;
@@ -465,6 +530,36 @@ mock_send_request(usb_device device, uint8 requestType, uint8 request,
 	bool in = (requestType & USB_REQTYPE_DEVICE_IN) != 0;
 	if ((requestType & 0x60) != USB_REQTYPE_CLASS)
 		return B_DEV_STALLED;
+	if (sUAC1Camera) {
+		// only the endpoint's sampling frequency control (UAC1 5.2.3.2.3.1)
+		if ((requestType & 0x1f) != 0x02 || (value >> 8) != 0x01
+			|| (index & 0xff) != kRecordEndpoint || length != 3) {
+			return B_DEV_STALLED;
+		}
+		uint8* bytes = (uint8*)data;
+		pthread_mutex_lock(&sLock);
+		status_t status = B_DEV_STALLED;
+		if (request == 0x01 && !in) {
+			uint32 rate = bytes[0] | bytes[1] << 8 | bytes[2] << 16;
+			uint32 wanted = sActiveAlternate[kInterfacePlayback] > 0
+				? kCameraRates[sActiveAlternate[kInterfacePlayback] - 1] : 0;
+			// an alternate plays only its own rate
+			if (rate == wanted) {
+				sCameraRate = rate;
+				sCameraRateSets++;
+				status = B_OK;
+			}
+		} else if (request == 0x81 && in) {
+			bytes[0] = sCameraRate;
+			bytes[1] = sCameraRate >> 8;
+			bytes[2] = sCameraRate >> 16;
+			status = B_OK;
+		}
+		pthread_mutex_unlock(&sLock);
+		if (status == B_OK)
+			*_actualLength = 3;
+		return status;
+	}
 	if ((requestType & 0x1f) != 0x01) {
 		// endpoint requests (the UAC1 sampling frequency control)
 		sUAC1Requests++;
@@ -679,6 +774,16 @@ run_transfer(MockTransfer& transfer, MockPipe& pipe)
 				sPlayedRight.push_back(sample[1]);
 			}
 			packet.actual_length = packet.request_length;
+		} else if (pipe.address == kRecordEndpoint && sUAC1Camera) {
+			// one frame (1 ms) of 16-bit stereo silence at the alternate's
+			// rate
+			int32 alternate = sActiveAlternate[kInterfacePlayback];
+			uint32 frames = alternate > 0
+				? kCameraRates[alternate - 1] / 1000 : 0;
+			uint32 bytesWanted = min_c(frames * 4,
+				(uint32)packet.request_length);
+			memset(bytes, 0, bytesWanted);
+			packet.actual_length = bytesWanted;
 		} else if (pipe.address == kRecordEndpoint) {
 			// 16.16 frames per microframe at the device's (fast) clock
 			uint32 rate = (uint32)(sClockRate * kDeviceClockError * 65536.0
@@ -743,7 +848,7 @@ static status_t
 mock_usb_ioctl(uint32 opcode, void* buffer, size_t size)
 {
 	if (opcode == 'DSPD' && size >= sizeof(uint32)) {
-		*(uint32*)buffer = 2;	// high speed
+		*(uint32*)buffer = sUAC1Camera ? 1 : 2;	// full or high speed
 		return B_OK;
 	}
 	return B_DEV_INVALID_IOCTL;
@@ -798,7 +903,9 @@ put_module(const char* path)
 static void
 parse_configuration()
 {
-	sConfigurationData = build_configuration();
+	sConfigurationData = sUAC1Camera ? build_camera_configuration()
+		: build_configuration();
+	memset(&sConfiguration, 0, sizeof(sConfiguration));
 	uint8* data = sConfigurationData.data();
 	sConfiguration.descr = (usb_configuration_descriptor*)data;
 	sConfiguration.interface_count = data[4];
@@ -1237,6 +1344,96 @@ test_packet_math()
 }
 
 
+/*!	RenkuOS #590: the C920-like UAC1 camera, its three rates as three
+	alternates of the same width.
+*/
+static void
+test_camera()
+{
+	sUAC1Camera = true;
+	memset(sActiveAlternate, 0, sizeof(sActiveAlternate));
+	parse_configuration();
+
+	void* deviceCookie = NULL;
+	status_t status = usb_audio_device_added(kDeviceID + 1, &deviceCookie);
+	const char** names = publish_devices();
+	report("camera.added", status == B_OK && names[0] != NULL, "%s, %s",
+		strerror(status), names[0] != NULL ? names[0] : "nothing");
+	if (status != B_OK || names[0] == NULL)
+		return;
+	char name[64];
+	strlcpy(name, names[0], sizeof(name));
+	sHooks = find_device(name);
+	status = sHooks->open(name, O_RDWR, &sCookie);
+	if (status != B_OK) {
+		report("camera.open", false, "%s", strerror(status));
+		usb_audio_device_removed(deviceCookie);
+		return;
+	}
+
+	multi_channel_info channels[8];
+	multi_description description;
+	memset(&description, 0, sizeof(description));
+	description.info_size = sizeof(description);
+	description.request_channel_count = 8;
+	description.channels = channels;
+	status = control(B_MULTI_GET_DESCRIPTION, &description,
+		sizeof(description));
+	uint32 wanted = B_SR_16000 | B_SR_24000 | B_SR_32000;
+	report("camera.rates_of_all_alternates", status == B_OK
+			&& description.input_channel_count == 2
+			&& description.input_rates == wanted,
+		"'%s' in %d, rates %#x (want %#x: one per alternate)",
+		description.friendly_name, (int)description.input_channel_count,
+		(unsigned)description.input_rates, (unsigned)wanted);
+
+	multi_format_info format;
+	memset(&format, 0, sizeof(format));
+	format.info_size = sizeof(format);
+	status = control(B_MULTI_GET_GLOBAL_FORMAT, &format, sizeof(format));
+	report("camera.highest_rate_first", status == B_OK
+			&& format.input.rate == B_SR_32000,
+		"starts at rate id %#x (want 32 kHz, %#x)",
+		(unsigned)format.input.rate, (unsigned)B_SR_32000);
+
+	// 16 kHz is the first alternate's: capture there, then at 24 kHz
+	const uint32 tries[] = { 16000, 24000 };
+	for (size_t t = 0; t < B_COUNT_OF(tries); t++) {
+		memset(&format, 0, sizeof(format));
+		format.info_size = sizeof(format);
+		format.input.rate = AudioStreamAlternate::SamplingRateId(tries[t]);
+		format.input.format = B_FMT_16BIT;
+		status_t setStatus = control(B_MULTI_SET_GLOBAL_FORMAT, &format,
+			sizeof(format));
+		Client client;
+		status_t buffers = get_buffers(client, true);
+		multi_buffer_info info;
+		memset(&info, 0, sizeof(info));
+		info.info_size = sizeof(info);
+		status_t exchange = B_OK;
+		for (int i = 0; i < 4 && exchange == B_OK; i++)
+			exchange = control(B_MULTI_BUFFER_EXCHANGE, &info, sizeof(info));
+		int32 alternate = sActiveAlternate[kInterfacePlayback];
+		uint32 rate = sCameraRate;
+		control(B_MULTI_BUFFER_FORCE_STOP, NULL, 0);
+		char check[64];
+		snprintf(check, sizeof(check), "camera.capture_%uk",
+			(unsigned)(tries[t] / 1000));
+		report(check, setStatus == B_OK && buffers == B_OK
+				&& exchange == B_OK && alternate == (int32)t + 1
+				&& rate == tries[t],
+			"set %u Hz: %s; buffers %s; exchanges %s; alternate %d (want "
+			"%d), device rate %u", (unsigned)tries[t], strerror(setStatus),
+			strerror(buffers), strerror(exchange), (int)alternate, (int)t + 1,
+			(unsigned)rate);
+	}
+
+	sHooks->close(sCookie);
+	sHooks->free(sCookie);
+	usb_audio_device_removed(deviceCookie);
+}
+
+
 int
 main()
 {
@@ -1531,6 +1728,8 @@ main()
 		"%s, %s (the removed device's slot is free again)", strerror(status),
 		names[0] != NULL ? names[0] : "nothing");
 	usb_audio_device_removed(deviceCookie);
+
+	test_camera();
 
 	sBusQuit = true;
 	pthread_join(bus, NULL);

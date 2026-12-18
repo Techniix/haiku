@@ -327,6 +327,17 @@ AudioStreamAlternate::SupportsRate(uint32 rate) const
 }
 
 
+//!	The highest rate this alternate can play, 0 if none is known yet.
+uint32
+AudioStreamAlternate::HighestRate() const
+{
+	uint32 highest = fContinuous ? fRateMax : 0;
+	for (int32 i = 0; i < fRates.Count(); i++)
+		highest = max_c(highest, fRates[i]);
+	return highest;
+}
+
+
 uint32
 AudioStreamAlternate::FormatId() const
 {
@@ -472,8 +483,11 @@ AudioStreamingInterface::GetFormatsAndRates(multi_description* Description)
 		|= fIsInput ? B_MULTI_INTERFACE_RECORD : B_MULTI_INTERFACE_PLAYBACK;
 
 	// Every usable alternate with the active one's channel count adds its
-	// format; their rates are what they all share with the active one
-	// (SetGlobalFormat() switches alternates by format).
+	// format. The rates are those of every such alternate in the active
+	// one's format (RenkuOS #590): SetGlobalFormat() switches alternates by
+	// format and by rate. The Logitech C920 offers 16, 24 and 32 kHz as
+	// three alternates of the same width; going by the active one alone,
+	// it offered one rate.
 	AudioStreamAlternate* active = ActiveAlternate();
 	if (active == NULL)
 		return;
@@ -487,10 +501,12 @@ AudioStreamingInterface::GetFormatsAndRates(multi_description* Description)
 			continue;
 		}
 		formats |= alternate->FormatId();
-	}
-	for (size_t i = 0; i < B_COUNT_OF(ratesMap); i++) {
-		if (active->SupportsRate(ratesMap[i].rate))
-			rates |= ratesMap[i].rateId;
+		if (alternate->FormatId() != active->FormatId())
+			continue;
+		for (size_t r = 0; r < B_COUNT_OF(ratesMap); r++) {
+			if (alternate->SupportsRate(ratesMap[r].rate))
+				rates |= ratesMap[r].rateId;
+		}
 	}
 
 	if (fIsInput) {

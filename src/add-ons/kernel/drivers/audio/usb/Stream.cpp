@@ -98,15 +98,19 @@ Stream::~Stream()
 
 
 /*!	Picks the alternate setting to use: the most channels (up to 8), then
-	the highest resolution, then PCM over the other formats. The format can
-	still change to another alternate with the same channel count
-	(SetGlobalFormat()).
+	the highest resolution, then PCM over the other formats, then the
+	highest rate (RenkuOS #590: the Logitech C920 offers 16, 24 and 32 kHz
+	as three alternates of the same width, and got 16 kHz). Format and rate
+	can still change to another alternate with the same channel count
+	(SetGlobalFormat()). UAC2 alternates get their rates from the clock
+	later (_ReadRates()) and all share them, so the tie-break is for UAC1.
 */
 status_t
 Stream::_ChooseAlternate()
 {
 	int32 best = -1;
 	uint32 bestScore = 0;
+	uint32 bestRate = 0;
 	for (int32 i = 0; i < fAlternates.Count(); i++) {
 		AudioStreamAlternate* alternate = fAlternates[i];
 		if (!alternate->IsUsable())
@@ -114,8 +118,10 @@ Stream::_ChooseAlternate()
 		uint32 score = alternate->Channels() * 1000
 			+ alternate->BitResolution() * 10
 			+ (alternate->FormatTag() == USB_AUDIO_FORMAT_PCM ? 1 : 0);
-		if (score > bestScore) {
+		uint32 rate = alternate->HighestRate();
+		if (score > bestScore || (score == bestScore && rate > bestRate)) {
 			bestScore = score;
+			bestRate = rate;
 			best = i;
 		}
 	}
@@ -205,11 +211,7 @@ Stream::Init()
 
 	AudioStreamAlternate* alternate = ActiveAlternate();
 	// The highest rate by default, as the multi_audio add-on also picks.
-	fRate = 0;
-	if (alternate->IsContinuous())
-		fRate = alternate->RateMax();
-	for (int32 i = 0; i < alternate->Rates().Count(); i++)
-		fRate = max_c(fRate, alternate->Rates()[i]);
+	fRate = alternate->HighestRate();
 	if (fRate == 0) {
 		TRACE(ERR, "interface %d: no sample rate\n", (int)fInterface);
 		fStatus = B_NO_INIT;
@@ -998,8 +1000,9 @@ Stream::GetGlobalFormat(multi_format_info* Format)
 }
 
 
-/*!	Sets rate and format. A format another alternate of the same channel
-	count has switches to that alternate (16 and 24-bit settings, say). The
+/*!	Sets rate and format. A format or a rate another alternate of the same
+	channel count has switches to that alternate (16 and 24-bit settings,
+	or one alternate per rate as on the Logitech C920, RenkuOS #590). The
 	stream stops; the next buffer exchange starts it again with the new
 	settings, after the client has asked for the (new) buffers.
 */
@@ -1017,13 +1020,15 @@ Stream::SetGlobalFormat(multi_format_info* Format)
 
 	int32 chosen = fActiveAlternate;
 	AudioStreamAlternate* active = ActiveAlternate();
-	if (format->format != 0 && format->format != active->FormatId()) {
+	uint32 wantedFormat = format->format != 0 ? format->format
+		: active->FormatId();
+	if (wantedFormat != active->FormatId() || !active->SupportsRate(rate)) {
 		chosen = -1;
 		for (int32 i = 0; i < fAlternates.Count(); i++) {
 			AudioStreamAlternate* alternate = fAlternates[i];
 			if (alternate->IsUsable() && alternate->IsInput() == fIsInput
 				&& alternate->Channels() == active->Channels()
-				&& alternate->FormatId() == format->format
+				&& alternate->FormatId() == wantedFormat
 				&& alternate->SupportsRate(rate)) {
 				chosen = i;
 				break;
@@ -1031,13 +1036,9 @@ Stream::SetGlobalFormat(multi_format_info* Format)
 		}
 		if (chosen < 0) {
 			TRACE(INF, "format %#x at %u Hz is not available\n",
-				(unsigned)format->format, (unsigned)rate);
+				(unsigned)wantedFormat, (unsigned)rate);
 			return B_BAD_VALUE;
 		}
-	}
-	if (!fAlternates[chosen]->SupportsRate(rate)) {
-		TRACE(INF, "%u Hz is not available\n", (unsigned)rate);
-		return B_BAD_VALUE;
 	}
 
 	if (chosen == (int32)fActiveAlternate && rate == fRate)
