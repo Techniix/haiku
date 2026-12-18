@@ -5,7 +5,8 @@
 
 /*!	Concurrent writes to one growing BFS file (RenkuOS import, relay M-22 a,
 	Renku #553). Runs bfs_concurrent_grow_test (src/tests/add-ons/kernel/
-	file_systems/bfs, imported with the fix) on a file in /boot/home: eight
+	file_systems/bfs, imported with the fix; built here as
+	bfs_concurrent_grow_check) on a file in /boot/home: eight
 	threads write patterned runs of 4-64 KiB at random positions for 10 s,
 	then every block is checked against what was last written to it.
 
@@ -30,7 +31,7 @@
 #define SUITE "bfs_grow"
 
 static const char* kTool
-	= "/boot/system/non-packaged/bin/bfs_concurrent_grow_test";
+	= "/boot/system/non-packaged/bin/bfs_concurrent_grow_check";
 static const char* kFile = "/boot/home/bfs-grow-test.dat";
 static int sFailures = 0;
 

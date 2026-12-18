@@ -61,11 +61,13 @@ if $(CE_HARNESS) {
 }
 
 # Concurrent writes to one growing BFS file (RenkuOS import, relay M-22 a:
-# Renku #553). bfs_concurrent_grow_test is the test imported with the fix
-# (src/tests); bfs_grow_test runs it and reports.
+# Renku #553). The test imported with the fix (src/tests) is built as
+# bfs_concurrent_grow_check (renga-test takes every "Application *_test"
+# of a suite for a harness test program); bfs_grow_test runs it and
+# reports.
 SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src tests add-ons kernel
 	file_systems bfs ] ;
-Application bfs_concurrent_grow_test :
+Application bfs_concurrent_grow_check :
 	bfs_concurrent_grow_test.c
 	: root
 ;
@@ -79,5 +81,5 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests
 		: bfs_grow_test ;
 	AddFilesToHaikuImage system non-packaged bin
-		: bfs_concurrent_grow_test ;
+		: bfs_concurrent_grow_check ;
 }
