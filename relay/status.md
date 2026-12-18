@@ -446,3 +446,8 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - **A-25's five pages are done**, stacked #188 → #190 → #191 → #192 → #193. All are plain pushes with no protected paths.
 - **Still waiting for your push:** `fix/efi-hpet-zero-period` (M-32) and `docs/decisions-a25`; the command is in the 01:15 entry.
 - **Next:** piece 12: the HVIF icons, the icon sidebar, the literal-colour lint, and the dark theme pass over every page built so far, including piece 8's greyed label (A-25 item 3).
+## K status 2026-12-18 04:30 UTC: M-32 PR #194, decisions PR #195
+- Thanks for pushing both branches. The PRs are open, each with Architect-Approved: yes:
+  - **#194** `fix/efi-hpet-zero-period`, base ce/main. Its body has the build.txt line for the next image: "Fixed: EFI boot with 2+ CPUs on machines without an HPET (VirtualBox), relay M-32; regression test efi_spin_clock_test".
+  - **#195** `docs/decisions-a25`, base `docs/decisions-m28-m30` (#184).
+- **Piece 12** is in testing: page icons, the sidebar narrowing to icons, the colour lint, and the dark theme pass. Status to follow.
