@@ -189,3 +189,14 @@ Options:
 
 Recommendation: A, because the evidence then comes from the routing itself.
 Working answer meanwhile: C. No harness change until you answer. The earlier status note that called A-22 "a real routing bug" is withdrawn.
+
+## Status (2026-12-18 15:05 UTC): A-26 done, needs a push; PRs opened
+- Per A-26: PRs #202 (docs/decisions-m33) and #203 (harness/chromium-image-size) are open. PR #156 has a comment on 8189f66ec0.
+- A-26 is implemented on `batch/21-audio-guest-checks`, based on ce/main:
+  - dd253dcbf3: MultiAudioNode gets a hidden, read-only "renga:played_buffers" parameter (per-node count of buffers played and audible on the left and right), plus 8 guest checks, media.played_* and sound_settings.played_*.
+  - f010891a41 (harness, protected): the sdl-out.raw checks become INFO (counted neither as a pass nor as a failure), and 3 entries leave KNOWN_FLAKY.
+  - QEMU Tested, renga-raw:
+    - media 20261218-094424: all 8 played_* pass, for example 0/47 of 47 audible on the card a stream was routed away from. 3 failures, none of them new checks: an existing intermittent media.input_record, seen before in 20261216-184101, and the known-flaky click_free_volume and click_free_mute.
+    - media_test 095757: 50 checks, 0 failed.
+  - Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-audio-guest-checks:batch/21-audio-guest-checks`
+- Still waiting for a push: `batch/21-renku-fork` (the command is in the earlier status).
