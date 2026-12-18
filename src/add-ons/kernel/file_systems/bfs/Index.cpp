@@ -226,6 +226,11 @@ Index::Update(Transaction& transaction, const char* name, int32 type,
 		|| (oldKey != NULL && oldLength == 0)
 		|| (newKey != NULL && newLength == 0))
 		return B_BAD_VALUE;
+	if (newKey != NULL) {
+		const size_t keySize = KeySize();
+		if (keySize != 0 && newLength != keySize)
+			return B_BAD_VALUE;
+	}
 
 	// B_MIME_STRING_TYPE is the only supported non-standard type
 	if (type == B_MIME_STRING_TYPE)
@@ -254,7 +259,7 @@ Index::Update(Transaction& transaction, const char* name, int32 type,
 
 	BPlusTree* tree = Node()->Tree();
 	if (tree == NULL)
-		return B_BAD_VALUE;
+		return B_BAD_INDEX;
 
 	// remove the old key from the tree
 
@@ -262,7 +267,13 @@ Index::Update(Transaction& transaction, const char* name, int32 type,
 
 	status_t status = B_OK;
 
-	if (oldKey != NULL) {
+	const size_t keySize = KeySize();
+	if (oldKey != NULL && keySize != 0 && oldLength != keySize) {
+		// Renga (RenkuOS #715): a key of the wrong size for this index was
+		// never indexed, as above; looking for it only logs "Could not find
+		// value". Entries of the wrong size from before that check are
+		// checkfs's to remove (BPlusTree::IsValidKeyLength()).
+	} else if (oldKey != NULL) {
 		status = tree->Remove(transaction, (const uint8*)oldKey, oldLength,
 			inode->ID());
 		if (status == B_ENTRY_NOT_FOUND) {
