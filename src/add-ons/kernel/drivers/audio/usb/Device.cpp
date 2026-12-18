@@ -219,6 +219,15 @@ Device::Control(uint32 op, void* buffer, size_t length)
 					!= B_OK)
 				return B_BAD_ADDRESS;
 
+			// RenkuOS #258: the count and the array come from userland. A
+			// negative count passed the clamp below and sized the copy back
+			// to a huge length (over the 16-entry stack array).
+			if (description.request_channel_count < 0)
+				return B_BAD_VALUE;
+			if (description.request_channel_count > 0
+				&& !IS_USER_ADDRESS(description.channels))
+				return B_BAD_ADDRESS;
+
 			originalChannels = description.channels;
 			description.channels = channels;
 			if (description.request_channel_count > 16)
@@ -250,36 +259,38 @@ Device::Control(uint32 op, void* buffer, size_t length)
 		case B_MULTI_GET_ENABLED_CHANNELS:
 		{
 			multi_channel_enable enable;
-			// Renga: was uninitialized, so the client got kernel stack
-			// garbage in every bit no stream sets.
-			uint32 enable_bits = 0;
-			uchar* orig_enable_bits;
-
 			if (user_memcpy(&enable, buffer, sizeof(enable)) != B_OK
 					|| !IS_USER_ADDRESS(enable.enable_bits)) {
 				return B_BAD_ADDRESS;
 			}
 
-			orig_enable_bits = enable.enable_bits;
-			enable.enable_bits = (uchar*)&enable_bits;
+			// RenkuOS #258: the streams set one bit per channel, numbered
+			// across all of them. A fixed uint32 here was overrun by a
+			// device with more than 32 channels; the bits are zeroed, so
+			// the client gets no kernel stack in the bits no stream sets.
+			uchar* bits = (uchar*)calloc(1, _EnableBitsSize());
+			if (bits == NULL)
+				return B_NO_MEMORY;
+			uchar* userBits = enable.enable_bits;
+			enable.enable_bits = bits;
 			status_t status = _MultiGetEnabledChannels(&enable);
-			if (status != B_OK)
-				return status;
-
-			enable.enable_bits = orig_enable_bits;
-			if (user_memcpy(enable.enable_bits, &enable_bits,
-					sizeof(enable_bits)) != B_OK
-				|| user_memcpy(buffer, &enable,
-					sizeof(multi_channel_enable)) != B_OK) {
-				return B_BAD_ADDRESS;
+			enable.enable_bits = userBits;
+			if (status == B_OK && (user_memcpy(userBits, bits,
+						_EnableBitsSize()) != B_OK
+					|| user_memcpy(buffer, &enable,
+						sizeof(multi_channel_enable)) != B_OK)) {
+				status = B_BAD_ADDRESS;
 			}
-
-			return B_OK;
+			free(bits);
+			return status;
 		}
 		case B_MULTI_SET_ENABLED_CHANNELS:
 		{
 			multi_channel_enable enable;
-			uint32 enable_bits;
+			// RenkuOS #258: zeroed. The streams do not change the bits (a
+			// USB stream always transfers all its channels), and they are
+			// copied back: uninitialised, that gave the client kernel stack.
+			uint32 enable_bits = 0;
 			uchar* orig_enable_bits;
 
 			if (user_memcpy(&enable, buffer, sizeof(enable)) != B_OK
@@ -341,11 +352,25 @@ Device::Control(uint32 op, void* buffer, size_t length)
 			if (user_memcpy(&info, buffer, sizeof(multi_mix_value_info)) != B_OK)
 				return B_BAD_ADDRESS;
 
+			// RenkuOS #682: the count sizes the buffer below and comes
+			// straight from userland, as does the array: an unbounded
+			// alloca(), and a copy back to wherever the pointer pointed
+			// (kernel memory included).
+			if (info.item_count < 0 || info.item_count > kMaxMixValues)
+				return B_BAD_VALUE;
+			if (!IS_USER_ADDRESS(info.values))
+				return B_BAD_ADDRESS;
+
 			multi_mix_value* originalValues = info.values;
 			size_t mixValueSize = info.item_count * sizeof(multi_mix_value);
-			multi_mix_value* values = (multi_mix_value*)alloca(mixValueSize);
-			if (user_memcpy(values, info.values, mixValueSize) != B_OK)
+			multi_mix_value* values
+				= (multi_mix_value*)malloc(max_c(mixValueSize, 1));
+			if (values == NULL)
+				return B_NO_MEMORY;
+			if (user_memcpy(values, info.values, mixValueSize) != B_OK) {
+				free(values);
 				return B_BAD_ADDRESS;
+			}
 			info.values = values;
 
 			status_t status;
@@ -353,10 +378,11 @@ Device::Control(uint32 op, void* buffer, size_t length)
 				status = _MultiGetMix(&info);
 			else
 				status = _MultiSetMix(&info);
-			if (status != B_OK)
-				return status;
 			// the multi_mix_value_info is not modified
-			return user_memcpy(originalValues, values, mixValueSize);
+			if (status == B_OK)
+				status = user_memcpy(originalValues, values, mixValueSize);
+			free(values);
+			return status;
 		}
 
 		case B_MULTI_LIST_MIX_CHANNELS:
@@ -757,6 +783,20 @@ Device::_MultiGetEnabledChannels(multi_channel_enable* Enable)
 		status = fStreams[i]->GetEnabledChannels(offset, Enable);
 
 	return status;
+}
+
+
+/*!	RenkuOS #258: the size of an enable-bits array for this device: one bit
+	per channel of all streams, as the streams number them.
+*/
+size_t
+Device::_EnableBitsSize()
+{
+	uint32 channels = 0;
+	for (int i = 0; i < fStreams.Count(); i++)
+		channels += fStreams[i]->ChannelsCount();
+	// at least the uint32 the multi_audio add-on passes
+	return max_c((channels + 7) / 8, sizeof(uint32));
 }
 
 

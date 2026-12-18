@@ -59,6 +59,7 @@ private:
 			void			_ReadName(const usb_device_descriptor* descriptor);
 			Stream*			_PlaybackStream();
 			Stream*			_RecordStream();
+			size_t			_EnableBitsSize();
 			Stream*			_PacingStream();
 
 // protected:

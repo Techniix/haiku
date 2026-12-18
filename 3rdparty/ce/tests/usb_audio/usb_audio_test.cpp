@@ -531,6 +531,61 @@ main(int argc, char** argv)
 		description.output_channel_count, description.input_channel_count,
 		description.output_rates, description.output_formats);
 
+	// RenkuOS #682 and #258: the counts and arrays of these requests come
+	// from userland. Before, a negative or huge count sized an alloca() or
+	// a copy in the kernel (a panic, or a kernel stack copied out), and the
+	// mix array could point into the kernel (a kernel write).
+	{
+		multi_description bad = description;
+		bad.request_channel_count = -1;
+		errno = 0;
+		int result = ioctl(stream.fd, B_MULTI_GET_DESCRIPTION, &bad,
+			sizeof(bad));
+		status_t negative = result == 0 ? B_OK : errno;
+		bad.request_channel_count = 2;
+		bad.channels = (multi_channel_info*)(addr_t)0x8000000000000000ULL;
+		result = ioctl(stream.fd, B_MULTI_GET_DESCRIPTION, &bad, sizeof(bad));
+		status_t kernel = result == 0 ? B_OK : errno;
+		report("description_bounds", negative == B_BAD_VALUE
+				&& kernel == B_BAD_ADDRESS,
+			"a count of -1: %s (want %s); channels in kernel space: %s "
+			"(want %s)", strerror(negative), strerror(B_BAD_VALUE),
+			strerror(kernel), strerror(B_BAD_ADDRESS));
+
+		multi_mix_value values[2];
+		memset(values, 0, sizeof(values));
+		multi_mix_value_info mix;
+		memset(&mix, 0, sizeof(mix));
+		mix.info_size = sizeof(mix);
+		mix.values = values;
+		mix.item_count = -1;
+		result = ioctl(stream.fd, B_MULTI_GET_MIX, &mix, sizeof(mix));
+		status_t mixNegative = result == 0 ? B_OK : errno;
+		mix.item_count = 1000000;
+		result = ioctl(stream.fd, B_MULTI_GET_MIX, &mix, sizeof(mix));
+		status_t mixHuge = result == 0 ? B_OK : errno;
+		mix.item_count = 1;
+		mix.values = (multi_mix_value*)(addr_t)0x8000000000000000ULL;
+		result = ioctl(stream.fd, B_MULTI_SET_MIX, &mix, sizeof(mix));
+		status_t mixKernel = result == 0 ? B_OK : errno;
+		report("mix_bounds", mixNegative == B_BAD_VALUE
+				&& mixHuge == B_BAD_VALUE && mixKernel == B_BAD_ADDRESS,
+			"count -1: %s; count 1000000: %s; values in kernel space: %s",
+			strerror(mixNegative), strerror(mixHuge), strerror(mixKernel));
+
+		// the bits come back as the driver left them: zero, not stack
+		uint32 setBits = 0xffffffff;
+		multi_channel_enable setEnable;
+		memset(&setEnable, 0, sizeof(setEnable));
+		setEnable.info_size = sizeof(setEnable);
+		setEnable.enable_bits = (uchar*)&setBits;
+		result = ioctl(stream.fd, B_MULTI_SET_ENABLED_CHANNELS, &setEnable,
+			sizeof(setEnable));
+		report("set_enabled_bits_zeroed", result == 0 && setBits == 0,
+			"%s, bits returned 0x%08" B_PRIx32 " (want 0: nothing from the "
+			"kernel stack)", result == 0 ? "ok" : strerror(errno), setBits);
+	}
+
 	uint32 enableBits = 0;
 	multi_channel_enable enable;
 	memset(&enable, 0, sizeof(enable));

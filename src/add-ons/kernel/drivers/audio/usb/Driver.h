@@ -21,6 +21,10 @@ const char* const kVersion = "ver.0.0.5";
 const uint32 kSamplesBufferSize = 2048;
 // [sub]buffers count
 const uint32 kSamplesBufferCount = 2;
+// RenkuOS #682: upper bound for the values one B_MULTI_GET_MIX or
+// B_MULTI_SET_MIX request may carry. The multi_audio add-on lists up to 128
+// controls (MAX_CONTROLS) and requests at most 2 values at a time.
+const int32 kMaxMixValues = 128;
 
 
 extern usb_module_info* gUSBModule;
