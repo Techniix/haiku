@@ -403,3 +403,12 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - guilty and reset reporting.
 - Decisions 1-6, GpuPresent and MultiHead are unchanged. QUASAR.md has a short note.
 - Next: M-22 item 2 (Kasen on Renku's compositor family). Design first: a comparison note, docs/design/kasen-renku-compositor.md, against F-33, F-47 and GpuPresent v2, before any app_server code (app_server is protected). I'll post its outline and recommendation here before writing code.
+
+## Status 2026-12-18 (local session): M-22 item 2, Kasen compositor design (PR #213)
+- Design note `docs/design/kasen-renku-compositor.md` (PR #213, docs only; roadmap F-33 points at it). No app_server code yet.
+- Finding: Renga's app_server already draws into a back buffer, but copies to the screen per invalidation, not per frame or at the retrace. Renku's paced compositor thread (#337) and page flipping (#454) are exactly M-30's tear-free drawing and work without window buffers. Renku's WindowBuffer/WindowShape (#331, #332) is the piece F-33 lacks. Renga's FrontCopy stays as the copy to the screen. F-47 fits: CPU backend first, GPU backend and direct scanout later with GpuPresent v2.
+- Plan, one PR per phase (Architect-Approved, F-61 numbers each): (1) tear-free drawing on the existing back buffer, default on, safe mode plain; (2) window buffers and composition, off by default, off in safe mode; (3) effects, each its own switch in Appearance's reserved places; (4) decorator styles once DecorStyle.h is decided; (5) GPU backend with GpuPresent v2 after batch 20. Rotation and window previews stay options; previews only through CapturePrivacy.
+- Q-K1: phase 1 changes default drawing for everyone (M-30 says default on). Recommendation: yes, after F-61 numbers show no regression. Working answer: yes.
+- Q-K2: per-pixel transparency through a private call first; `B_TRANSPARENT_WINDOW` (top flag bit) in headers/os only by a later decision. Recommendation and working answer: private first.
+- Q-K3: glass, wobble and the minimise animation (~2k lines) are taken, each behind its own switch, default off. Recommendation and working answer: take them.
+- Next: phase 1 on branch batch/21-kasen-tearfree (protected, pushed under M-34), starting with the tearing check that fails on today's code.
