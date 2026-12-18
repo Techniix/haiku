@@ -212,3 +212,15 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests-media
 		: media_video_default_test ;
 }
+
+# A recording keeps 200 ms of buffers (RenkuOS #757): BMediaRecorder's hook
+# stalls once for 120 ms and no buffer may be lost.
+Application media_record_pool_test :
+	media_record_pool_test.cpp
+	: be media [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests-media
+		: media_record_pool_test ;
+}
