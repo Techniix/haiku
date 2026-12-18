@@ -10,7 +10,8 @@
 	pulse_server (src/servers/pulse) plays for. The server names each
 	stream's sound player "pulse:<binary>/<name>"; the system mixer
 	(AudioMixer::_IdentifyApplication()) reads that name only from
-	producers whose team has the server's signature, and gives the stream
+	producers whose team is the server (its signature, and its executable
+	in the system's servers directory), and gives the stream
 	the application signature RENGA_LINUX_APP_SIGNATURE_PREFIX "<binary>"
 	and the name <name>, so that each Linux program is an application of
 	its own in the per-application volume controls, its volume and mute

@@ -108,7 +108,8 @@ Linux programs one application ("pulse_server"). The server therefore names each
 `pulse:<binary>/<name>` (`<binary>`: libpulse's `application.process.binary`, letters, digits and
 `._+-`, at most 24; `<name>`: `application.name`; within `B_MEDIA_NAME_LENGTH`). In
 `AudioMixer::_IdentifyApplication()`, and only when the producer's team has the signature
-`application/x-vnd.Renga-PulseServer`, the mixer takes the stream's signature
+`application/x-vnd.Renga-PulseServer` and runs `/boot/system/servers/pulse_server` (any program can
+declare the signature), the mixer takes the stream's signature
 `application/x-vnd.Renga-linux-<binary>` and name `<name>` from it (`PulseStreamIdentity.h`). For any
 other team the name means nothing, so no program can take another's identity this way. Volume, mute and
 output are remembered per signature as for native applications. Media preferences' application volumes

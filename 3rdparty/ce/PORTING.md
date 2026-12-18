@@ -1093,7 +1093,9 @@ plain Media Kit calls:
   streams carry their program instead: each sound player is named
   `pulse:<binary>/<name>` (`headers/private/media/PulseStreamIdentity.h`,
   `parse_pulse_stream_name()`), and the mixer, only for producers whose
-  team has the signature `application/x-vnd.Renga-PulseServer`, gives the
+  team has the signature `application/x-vnd.Renga-PulseServer` and runs
+  `/boot/system/servers/pulse_server` (the signature alone can be declared
+  by any program), gives the
   stream the signature `application/x-vnd.Renga-linux-<binary>` and the
   name `<name>` (libpulse's `application.process.binary` and
   `application.name`). A native program cannot claim an identity this
