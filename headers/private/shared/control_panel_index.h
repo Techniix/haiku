@@ -474,12 +474,12 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("automount usb removable") },
 	{ "storage", CP_MARK("Disks mounted when Renga starts"),
 		CP_MARK("automount boot startup volumes") },
+	// (A-25: the System sounds page has the sound of each event and
+	// turns them all off and on)
 	{ "sounds", CP_MARK("Sound for each event"),
-		CP_MARK("alert beep event start-up"),
-		CP_MARK("Choose a sound for each event" B_UTF8_ELLIPSIS) },
+		CP_MARK("alert beep event start-up") },
 	{ "sounds", CP_MARK("Turn event sounds off"),
-		CP_MARK("mute silence quiet"),
-		CP_MARK("Turn event sounds off" B_UTF8_ELLIPSIS) },
+		CP_MARK("mute silence quiet") },
 	{ "printers", CP_MARK("Add a printer"), CP_MARK("new install"),
 		CP_MARK("Add a printer" B_UTF8_ELLIPSIS) },
 	{ "printers", CP_MARK("Default printer"), CP_MARK("main"),

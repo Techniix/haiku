@@ -58,6 +58,8 @@
 #include <FormattingConventions.h>
 #include <Language.h>
 #include <Locale.h>
+#include <Beep.h>
+#include <MediaFiles.h>
 #include <LocaleRoster.h>
 #include <NumberFormat.h>
 #include <TimeFormat.h>
@@ -209,6 +211,11 @@ static const uint32 kMsgLocaleLanguage = 'lcLg';
 static const uint32 kMsgLocaleFormats = 'lcFm';
 static const uint32 kMsgLocaleClock = 'lcCk';
 static const uint32 kMsgLocaleNames = 'lcNm';
+static const uint32 kMsgSoundsOn = 'snOn';
+static const uint32 kMsgSoundsEvent = 'snEv';
+static const uint32 kMsgSoundsFile = 'snFl';
+static const uint32 kMsgSoundsChoose = 'snCh';
+static const uint32 kMsgSoundsPlay = 'snPl';
 static const uint32 kMsgSoftwareGuardOff = 'swGo';
 static const uint32 kMsgSoftwareOpen = 'swOp';
 static const uint32 kMsgSoftwareRefresh = 'swRf';
@@ -4893,6 +4900,341 @@ private:
 };
 
 
+/*!	Relay A-25: the System sounds page. Whether events play sounds at
+	all, and the sound of each event (BMediaFiles' B_SOUNDS, as Sounds
+	sets them), with a button to hear it.
+
+	Turning the sounds off keeps a copy of each event's sound
+	(~/config/settings/Renga/event_sounds) and sets every event to none;
+	the media add-on server plays nothing for an event without a sound.
+	Turning them on puts the copies back on the events that still have
+	none. (The gain BMediaFiles keeps for an event is not used when the
+	sound plays, so it cannot mute them.)
+*/
+class SoundsPage : public BGroupView {
+public:
+	SoundsPage()
+		:
+		BGroupView("sounds", B_VERTICAL),
+		fPanel(NULL)
+	{
+		fOn = new BPrivate::WrappingCheckBox("soundsOn",
+			B_TRANSLATE("Play sounds for events"), new BMessage(kMsgSoundsOn));
+		fNote = new BPrivate::WrappingNote("soundsNote", "");
+
+		fEventMenu = new BPopUpMenu("soundsEvent");
+		BMenuField* eventField = new BMenuField("soundsEvent", NULL,
+			fEventMenu);
+		fFileMenu = new BPopUpMenu("soundsFile");
+		fFileField = new BMenuField("soundsFile", NULL, fFileMenu);
+		fPlay = new BButton("soundsPlay", B_TRANSLATE("Play"),
+			new BMessage(kMsgSoundsPlay));
+
+		BMessage* audio = new BMessage(kMsgShowPage);
+		audio->AddString("id", "audio");
+		BButton* audioButton = new BButton("goToAudio", B_TRANSLATE(
+			"Audio"), audio);
+
+		BLayoutBuilder::Group<>(this)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(page_heading(find_page("sounds")))
+			.Add(new BSeparatorView(B_HORIZONTAL))
+			.Add(fOn)
+			.Add(fNote)
+			.Add(BPrivate::labeled_flow("soundsEventRow", B_TRANSLATE(
+				"Event:"), eventField))
+			.Add(BPrivate::labeled_flow("soundsFileRow", B_TRANSLATE(
+				"Sound:"), fFileField))
+			.AddGroup(B_HORIZONTAL)
+				.Add(fPlay)
+				.Add(audioButton)
+				.AddGlue()
+			.End()
+			.AddGroup(B_HORIZONTAL)
+				.Add(legacy_button(find_page("sounds"), B_TRANSLATE(
+					"All events in a list" B_UTF8_ELLIPSIS)))
+				.AddGlue()
+			.End()
+			.AddGlue();
+	}
+
+	virtual ~SoundsPage()
+	{
+		delete fPanel;
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BGroupView::AttachedToWindow();
+		fOn->SetTarget(this);
+		fPlay->SetTarget(this);
+		_Show();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgSoundsOn:
+				if (fOn->Value() == B_CONTROL_ON)
+					_TurnOn();
+				else
+					_TurnOff();
+				_Show();
+				break;
+			case kMsgSoundsEvent:
+				fEvent = message->GetString("event", "");
+				_Show();
+				break;
+			case kMsgSoundsFile:
+				_SetSound(fEvent, message->GetString("path", ""));
+				_Show();
+				break;
+			case kMsgSoundsChoose:
+			{
+				if (fPanel == NULL) {
+					BMessenger target(this);
+					fPanel = new BFilePanel(B_OPEN_PANEL, &target, NULL,
+						B_FILE_NODE, false);
+					BPath sounds;
+					if (find_directory(B_SYSTEM_SOUNDS_DIRECTORY, &sounds)
+							== B_OK)
+						fPanel->SetPanelDirectory(sounds.Path());
+				}
+				fPanel->Show();
+				break;
+			}
+			case B_REFS_RECEIVED:
+			{
+				entry_ref ref;
+				if (message->FindRef("refs", &ref) == B_OK) {
+					_SetSound(fEvent, BPath(&ref).Path());
+					_Show();
+				}
+				break;
+			}
+			case kMsgSoundsPlay:
+				system_beep(fEvent.String());
+				break;
+			default:
+				BGroupView::MessageReceived(message);
+		}
+	}
+
+private:
+	//! The events and their sounds' paths ("" for none).
+	static void _Events(std::vector<std::pair<BString, BString> >& events)
+	{
+		BMediaFiles files;
+		files.RewindRefs(BMediaFiles::B_SOUNDS);
+		BString name;
+		entry_ref ref;
+		while (files.GetNextRef(&name, &ref) == B_OK) {
+			BPath path(&ref);
+			events.push_back(std::make_pair(name,
+				BString(path.InitCheck() == B_OK ? path.Path() : "")));
+		}
+		std::sort(events.begin(), events.end(),
+			[](const std::pair<BString, BString>& a,
+				const std::pair<BString, BString>& b) {
+				return a.first.ICompare(b.first) < 0; });
+	}
+
+	static void _SetSound(const char* event, const char* path)
+	{
+		if (event == NULL || event[0] == '\0')
+			return;
+		entry_ref ref;
+		if (path != NULL && path[0] != '\0')
+			get_ref_for_path(path, &ref);
+		BMediaFiles().SetRefFor(BMediaFiles::B_SOUNDS, event, ref);
+		printf("ControlPanel: sound for \"%s\": \"%s\"\n", event,
+			path != NULL ? path : "");
+	}
+
+	static bool _SavedPath(BPath& path)
+	{
+		if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
+			|| path.Append("Renga") != B_OK)
+			return false;
+		create_directory(path.Path(), 0755);
+		return path.Append("event_sounds") == B_OK;
+	}
+
+	void _TurnOff()
+	{
+		std::vector<std::pair<BString, BString> > events;
+		_Events(events);
+		BMessage saved;
+		for (size_t i = 0; i < events.size(); i++) {
+			if (events[i].second.IsEmpty())
+				continue;
+			saved.AddString("event", events[i].first);
+			saved.AddString("path", events[i].second);
+		}
+		BPath path;
+		if (!saved.IsEmpty() && _SavedPath(path)) {
+			BFile file(path.Path(), B_WRITE_ONLY | B_CREATE_FILE
+				| B_ERASE_FILE);
+			saved.Flatten(&file);
+		}
+		for (size_t i = 0; i < events.size(); i++) {
+			if (!events[i].second.IsEmpty())
+				_SetSound(events[i].first, "");
+		}
+	}
+
+	void _TurnOn()
+	{
+		BPath path;
+		BMessage saved;
+		if (_SavedPath(path)) {
+			BFile file(path.Path(), B_READ_ONLY);
+			saved.Unflatten(&file);
+		}
+		std::vector<std::pair<BString, BString> > events;
+		_Events(events);
+		const char* event;
+		for (int32 i = 0; saved.FindString("event", i, &event) == B_OK;
+				i++) {
+			const char* sound = saved.GetString("path", i, "");
+			BEntry entry(sound);
+			if (!entry.Exists())
+				continue;
+			for (size_t j = 0; j < events.size(); j++) {
+				if (events[j].first == event && events[j].second.IsEmpty())
+					_SetSound(event, sound);
+			}
+		}
+	}
+
+	void _Show()
+	{
+		std::vector<std::pair<BString, BString> > events;
+		_Events(events);
+		bool any = false;
+		BString current;
+		bool found = false;
+		for (size_t i = 0; i < events.size(); i++) {
+			if (!events[i].second.IsEmpty())
+				any = true;
+			if (events[i].first == fEvent) {
+				current = events[i].second;
+				found = true;
+			}
+		}
+		if (!found && !events.empty()) {
+			// the first time: the plain beep, or the first event
+			fEvent = events[0].first;
+			current = events[0].second;
+			for (size_t i = 0; i < events.size(); i++) {
+				if (events[i].first == "Beep") {
+					fEvent = events[i].first;
+					current = events[i].second;
+				}
+			}
+		}
+		// with no sound anywhere and none kept, there is nothing to turn
+		// on: the switch waits for a sound to be chosen below
+		BMessage saved;
+		BPath savedPath;
+		if (!any && _SavedPath(savedPath)) {
+			BFile file(savedPath.Path(), B_READ_ONLY);
+			saved.Unflatten(&file);
+		}
+		bool kept = saved.HasString("event");
+		fOn->SetValue(any ? B_CONTROL_ON : B_CONTROL_OFF);
+		fOn->SetEnabled(any || kept);
+		if (any) {
+			fNote->SetText(B_TRANSLATE("Alerts, start-up and other events "
+				"play the sounds chosen below; how loud is set on Audio."));
+		} else if (kept) {
+			fNote->SetText(B_TRANSLATE("No event plays a sound. Turning "
+				"sounds on gives the events back the sounds they had."));
+		} else {
+			fNote->SetText(B_TRANSLATE("No event has a sound yet: choose "
+				"one for an event below."));
+		}
+
+		fEventMenu->RemoveItems(0, fEventMenu->CountItems(), true);
+		for (size_t i = 0; i < events.size(); i++) {
+			BMessage* message = new BMessage(kMsgSoundsEvent);
+			message->AddString("event", events[i].first);
+			BMenuItem* item = new BMenuItem(events[i].first, message);
+			item->SetTarget(this);
+			item->SetMarked(events[i].first == fEvent);
+			fEventMenu->AddItem(item);
+		}
+
+		// the sounds: none, the sound folders' files, the current one
+		fFileMenu->RemoveItems(0, fFileMenu->CountItems(), true);
+		std::vector<std::pair<BString, BString> > sounds;
+		const directory_which kFolders[] = {
+			B_USER_NONPACKAGED_SOUNDS_DIRECTORY, B_USER_SOUNDS_DIRECTORY,
+			B_SYSTEM_NONPACKAGED_SOUNDS_DIRECTORY, B_SYSTEM_SOUNDS_DIRECTORY };
+		for (size_t i = 0; i < B_COUNT_OF(kFolders); i++) {
+			BPath folder;
+			if (find_directory(kFolders[i], &folder) != B_OK)
+				continue;
+			BDirectory directory(folder.Path());
+			BEntry entry;
+			while (directory.GetNextEntry(&entry, true) == B_OK) {
+				if (!entry.IsFile())
+					continue;
+				BPath file;
+				entry.GetPath(&file);
+				bool known = false;
+				for (size_t j = 0; j < sounds.size(); j++)
+					known |= sounds[j].first == file.Leaf();
+				if (!known)
+					sounds.push_back(std::make_pair(BString(file.Leaf()),
+						BString(file.Path())));
+			}
+		}
+		std::sort(sounds.begin(), sounds.end(),
+			[](const std::pair<BString, BString>& a,
+				const std::pair<BString, BString>& b) {
+				return a.first.ICompare(b.first) < 0; });
+		bool currentListed = current.IsEmpty();
+		for (size_t i = 0; i < sounds.size(); i++)
+			currentListed |= sounds[i].second == current;
+		if (!currentListed)
+			sounds.insert(sounds.begin(), std::make_pair(
+				BString(BPath(current.String()).Leaf()), current));
+
+		BMessage* none = new BMessage(kMsgSoundsFile);
+		none->AddString("path", "");
+		BMenuItem* noneItem = new BMenuItem(B_TRANSLATE("None"), none);
+		noneItem->SetTarget(this);
+		noneItem->SetMarked(current.IsEmpty());
+		fFileMenu->AddItem(noneItem);
+		for (size_t i = 0; i < sounds.size(); i++) {
+			BMessage* message = new BMessage(kMsgSoundsFile);
+			message->AddString("path", sounds[i].second);
+			BMenuItem* item = new BMenuItem(sounds[i].first, message);
+			item->SetTarget(this);
+			item->SetMarked(sounds[i].second == current);
+			fFileMenu->AddItem(item);
+		}
+		fFileMenu->AddSeparatorItem();
+		BMenuItem* other = new BMenuItem(B_TRANSLATE("Other sound file"
+			B_UTF8_ELLIPSIS), new BMessage(kMsgSoundsChoose));
+		other->SetTarget(this);
+		fFileMenu->AddItem(other);
+		fFileField->SetEnabled(!events.empty());
+		fPlay->SetEnabled(!current.IsEmpty());
+	}
+
+	BPrivate::WrappingCheckBox*	fOn;
+	BPrivate::WrappingNote*		fNote;
+	BPopUpMenu*					fEventMenu;
+	BPopUpMenu*					fFileMenu;
+	BMenuField*					fFileField;
+	BButton*					fPlay;
+	BFilePanel*					fPanel;
+	BString						fEvent;
+};
+
+
 /*!	Devices and drivers (roadmap F-26/F-28, batch 5): every PCI device with
 	its class and IDs, and which driver it has: a Linux driver through
 	LinuxKPI (with its state: working, firmware missing, not installed,
@@ -5989,6 +6331,8 @@ private:
 			return new ScreenSaverPage();
 		if (strcmp(page->id, "locale") == 0)
 			return new LocalePage();
+		if (strcmp(page->id, "sounds") == 0)
+			return new SoundsPage();
 		return new PreferencePage(page);
 	}
 

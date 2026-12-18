@@ -116,6 +116,7 @@
 
 
 #include <Application.h>
+#include <ByteOrder.h>
 #include <DataIO.h>
 #include <Deskbar.h>
 #include <Entry.h>
@@ -123,6 +124,7 @@
 #include <FindDirectory.h>
 #include <Directory.h>
 #include <Font.h>
+#include <MediaFiles.h>
 #include <FormattingConventions.h>
 #include <Input.h>
 #include <InterfaceDefs.h>
@@ -750,7 +752,8 @@ actions_checks(const BString& pages)
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
 		"mouse", "notifications", "deskbar", "tracker", "time", "network",
-		"software", "appearance", "backgrounds", "screensaver", "locale" };
+		"software", "appearance", "backgrounds", "screensaver", "locale",
+		"sounds" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -776,8 +779,8 @@ actions_checks(const BString& pages)
 	// (piece 10: + mail and filetypes; storage is built in)
 	// (piece 11: keyboard, mouse, notifications, deskbar, tracker, time,
 	// network and software are built in; A-25: appearance, backgrounds,
-	// screensaver, locale)
-	report("actions_every_page", status == 0 && listPages == 10
+	// screensaver, locale, sounds)
+	report("actions_every_page", status == 0 && listPages == 9
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -790,14 +793,14 @@ actions_checks(const BString& pages)
 	int32 screensaver = count_actions(actions, "screensaver");
 	int32 sounds = count_actions(actions, "sounds");
 	report("actions_empty_pages", keyboard == 0 && printers >= 3
-			&& screensaver == 0 && sounds >= 2,
+			&& screensaver == 0 && sounds == 0,
 				// (piece 10: "Turn the screen off" moved to Power; A-25:
 				// the Screen saver page is built in, its password and
-				// corners behind "Password, corners and more...")
+				// corners behind "Password, corners and more..."; so is
+				// the System sounds page)
 		"keyboard %" B_PRId32 " (built in), printers %" B_PRId32
-		", screen saver %" B_PRId32 " (built in), sounds %" B_PRId32,
-		keyboard, printers,
-		screensaver, sounds);
+		", screen saver %" B_PRId32 " (built in), sounds %" B_PRId32
+		" (built in)", keyboard, printers, screensaver, sounds);
 
 	// labelled with the setting, not "Open <program>…"; the program is there
 	BString badLabels;
@@ -3637,6 +3640,227 @@ locale_checks()
 }
 
 
+static const char* kSoundsPath = "/boot/system/preferences/Sounds";
+static const char* kSoundsSig = "application/x-vnd.Haiku-Sounds";
+
+
+//! The path of \a event's sound ("" for none).
+static BString
+event_sound(const char* event)
+{
+	entry_ref ref;
+	if (BMediaFiles().GetRefFor(BMediaFiles::B_SOUNDS, event, &ref) != B_OK)
+		return "";
+	BPath path(&ref);
+	return path.InitCheck() == B_OK ? path.Path() : "";
+}
+
+
+//! A short, quiet WAV file (16-bit mono, 22050 Hz, 0.1 s).
+static bool
+write_test_sound(const char* path)
+{
+	const uint32 kRate = 22050;
+	const uint32 kSamples = kRate / 10;
+	std::vector<char> bytes(44 + kSamples * 2, 0);
+	char* b = &bytes[0];
+	uint32 dataSize = kSamples * 2;
+	memcpy(b, "RIFF", 4);
+	uint32 value = B_HOST_TO_LENDIAN_INT32(36 + dataSize);
+	memcpy(b + 4, &value, 4);
+	memcpy(b + 8, "WAVEfmt ", 8);
+	value = B_HOST_TO_LENDIAN_INT32(16);
+	memcpy(b + 16, &value, 4);
+	uint16 shortValue = B_HOST_TO_LENDIAN_INT16(1);
+	memcpy(b + 20, &shortValue, 2);
+	memcpy(b + 22, &shortValue, 2);
+	value = B_HOST_TO_LENDIAN_INT32(kRate);
+	memcpy(b + 24, &value, 4);
+	value = B_HOST_TO_LENDIAN_INT32(kRate * 2);
+	memcpy(b + 28, &value, 4);
+	shortValue = B_HOST_TO_LENDIAN_INT16(2);
+	memcpy(b + 32, &shortValue, 2);
+	shortValue = B_HOST_TO_LENDIAN_INT16(16);
+	memcpy(b + 34, &shortValue, 2);
+	memcpy(b + 36, "data", 4);
+	value = B_HOST_TO_LENDIAN_INT32(dataSize);
+	memcpy(b + 40, &value, 4);
+	for (uint32 i = 0; i < kSamples; i++) {
+		int16 sample = B_HOST_TO_LENDIAN_INT16((int16)(
+			(i % 50 < 25) ? 800 : -800));
+		memcpy(b + 44 + i * 2, &sample, 2);
+	}
+	BFile file(path, B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+	return file.Write(b, bytes.size()) == (ssize_t)bytes.size();
+}
+
+
+/*!	Relay A-25: the System sounds page sets each event's sound, plays it,
+	and turns all event sounds off and back on; Sounds opens the page when
+	started plainly.
+*/
+static void
+sounds_checks()
+{
+	quit_program(kSoundsSig);
+	quit_program(kSignature);
+
+	// the events' sounds as they are, put back at the end
+	std::vector<std::pair<BString, entry_ref> > before;
+	{
+		BMediaFiles files;
+		files.RewindRefs(BMediaFiles::B_SOUNDS);
+		BString name;
+		entry_ref ref;
+		while (files.GetNextRef(&name, &ref) == B_OK)
+			before.push_back(std::make_pair(name, ref));
+	}
+	BPath kept;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &kept);
+	kept.Append("Renga/event_sounds");
+	bool keptExisted;
+	std::vector<char> keptBefore = read_bytes(kept.Path(), &keptExisted);
+	BPath sound;
+	find_directory(B_USER_NONPACKAGED_SOUNDS_DIRECTORY, &sound, true);
+	create_directory(sound.Path(), 0755);
+	sound.Append("ce-test-beep.wav");
+	bool wrote = write_test_sound(sound.Path());
+
+	// a known start: no event has a sound and none is kept
+	for (size_t i = 0; i < before.size(); i++) {
+		BMediaFiles().SetRefFor(BMediaFiles::B_SOUNDS,
+			before[i].first.String(), entry_ref());
+	}
+	BMediaFiles().SetRefFor(BMediaFiles::B_SOUNDS, "Beep", entry_ref());
+	unlink(kept.Path());
+
+	launch_path(kSoundsPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool soundsRunning = be_roster->IsRunning(kSoundsSig);
+	report("sounds_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "sounds"
+			&& !soundsRunning,
+		"Control Panel %s, page \"%s\", Sounds %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		soundsRunning ? "running" : "not running");
+
+	// nothing to turn on yet: the switch waits, the note says why
+	BMessage onEmpty = test_button(messenger, "soundsOn");
+	BMessage noteEmpty = test_button(messenger, "soundsNote");
+	report("sounds_nothing_yet", onEmpty.GetBool("found", false)
+			&& !onEmpty.GetBool("enabled", true)
+			&& onEmpty.GetInt32("value", -1) == 0
+			&& BString(noteEmpty.GetString("label", "")).FindFirst("choose")
+				>= 0,
+		"switch enabled %d, value %d; note \"%s\"",
+		onEmpty.GetBool("enabled", true), (int)onEmpty.GetInt32("value", -1),
+		noteEmpty.GetString("label", ""));
+
+	// a sound for "Beep"
+	test_button(messenger, "soundsEvent", false, -1, "Beep");
+	snooze(500000);
+	BMessage files = test_button(messenger, "soundsFile", false, -1,
+		"ce-test-beep.wav");
+	snooze(1000000);
+	BString beep = event_sound("Beep");
+	BMessage on = test_button(messenger, "soundsOn");
+	BMessage play = test_button(messenger, "soundsPlay");
+	BMessage shown = test_button(messenger, "soundsFile");
+	printf("CE-HOST screenshot control_panel_sounds\n");
+	fflush(stdout);
+	snooze(1500000);
+	report("sounds_choose", wrote && beep == sound.Path()
+			&& BString(shown.GetString("label", "")) == "ce-test-beep.wav"
+			&& on.GetInt32("value", -1) == 1 && on.GetBool("enabled", false)
+			&& play.GetBool("enabled", false),
+		"wrote %d; chose of %d: saved \"%s\", shown \"%s\"; switch %d "
+		"(enabled %d), Play enabled %d", wrote,
+		(int)menu_item_count(files), beep.String(),
+		shown.GetString("label", ""), (int)on.GetInt32("value", -1),
+		on.GetBool("enabled", false), play.GetBool("enabled", false));
+
+	// all off: none left, the sound kept
+	test_button(messenger, "soundsOn", true, 0);
+	snooze(1000000);
+	BString beepOff = event_sound("Beep");
+	BMessage keptMessage;
+	{
+		BFile file(kept.Path(), B_READ_ONLY);
+		keptMessage.Unflatten(&file);
+	}
+	BMessage note = test_button(messenger, "soundsNote");
+	BMessage onOff = test_button(messenger, "soundsOn");
+	report("sounds_off", beepOff.IsEmpty()
+			&& BString(keptMessage.GetString("path", "")) == sound.Path()
+			&& onOff.GetBool("enabled", false)
+			&& BString(note.GetString("label", "")).FindFirst("back") >= 0,
+		"Beep \"%s\"; kept \"%s\" for \"%s\"; switch enabled %d; note "
+		"\"%s\"", beepOff.String(), keptMessage.GetString("path", ""),
+		keptMessage.GetString("event", ""), onOff.GetBool("enabled", false),
+		note.GetString("label", ""));
+
+	// on again: the sound is back
+	test_button(messenger, "soundsOn", true, 1);
+	snooze(1000000);
+	BString beepOn = event_sound("Beep");
+	report("sounds_on", beepOn == sound.Path(), "Beep \"%s\"",
+		beepOn.String());
+
+	// none for "Beep"
+	test_button(messenger, "soundsFile", false, -1, "None");
+	snooze(1000000);
+	BString beepNone = event_sound("Beep");
+	BMessage playNone = test_button(messenger, "soundsPlay");
+	report("sounds_none", beepNone.IsEmpty()
+			&& !playNone.GetBool("enabled", true),
+		"Beep \"%s\", Play enabled %d", beepNone.String(),
+		playNone.GetBool("enabled", true));
+
+	BMessage legacy = test_button(messenger, "openLegacy_sounds", true);
+	bool shownWindow = false;
+	for (int i = 0; i < 20 && !shownWindow; i++) {
+		snooze(250000);
+		shownWindow = app_window_shown(kSoundsSig, "Sounds");
+	}
+	report("sounds_legacy_button", legacy.GetBool("found", false)
+			&& shownWindow,
+		"\"%s\" found %d, Sounds' window shown %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false),
+		shownWindow);
+	quit_program(kSoundsSig);
+	quit_program(kSignature);
+	snooze(500000);
+
+	launch_path(kSoundsPath, "--legacy");
+	shownWindow = false;
+	for (int i = 0; i < 20 && !shownWindow; i++) {
+		snooze(250000);
+		shownWindow = app_window_shown(kSoundsSig, "Sounds");
+	}
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("sounds_legacy_flag", shownWindow && !panel,
+		"Sounds' window shown %d, Control Panel running %d", shownWindow,
+		panel);
+	quit_program(kSoundsSig);
+
+	// back as it was
+	bool hadBeep = false;
+	for (size_t i = 0; i < before.size(); i++)
+		hadBeep |= before[i].first == "Beep";
+	if (!hadBeep)
+		BMediaFiles().RemoveItem(BMediaFiles::B_SOUNDS, "Beep");
+	for (size_t i = 0; i < before.size(); i++) {
+		BMediaFiles().SetRefFor(BMediaFiles::B_SOUNDS,
+			before[i].first.String(), before[i].second);
+	}
+	put_bytes_back(kept.Path(), keptExisted, keptBefore);
+	unlink(sound.Path());
+}
+
+
 int
 main()
 {
@@ -3913,6 +4137,7 @@ main()
 	backgrounds_checks();
 	screensaver_checks();
 	locale_checks();
+	sounds_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);
