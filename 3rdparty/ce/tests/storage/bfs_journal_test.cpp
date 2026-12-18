@@ -130,10 +130,17 @@ mount_image(bool* _readOnly = NULL)
 }
 
 
+//!	Retries for up to 5 s: right after a mount something may still hold
+//!	the volume's root for a moment ("inode ... is still referenced").
 static bool
 unmount_image()
 {
-	return run("unmount '%s' > /dev/null 2>&1", kMountPoint) == 0;
+	for (int i = 0; i < 25; i++) {
+		if (run("unmount '%s' > /dev/null 2>&1", kMountPoint) == 0)
+			return true;
+		snooze(200000);
+	}
+	return false;
 }
 
 
