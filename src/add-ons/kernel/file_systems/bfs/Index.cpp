@@ -267,7 +267,13 @@ Index::Update(Transaction& transaction, const char* name, int32 type,
 
 	status_t status = B_OK;
 
-	if (oldKey != NULL) {
+	const size_t keySize = KeySize();
+	if (oldKey != NULL && keySize != 0 && oldLength != keySize) {
+		// Renga (RenkuOS #715): a key of the wrong size for this index was
+		// never indexed, as above; looking for it only logs "Could not find
+		// value". Entries of the wrong size from before that check are
+		// checkfs's to remove (BPlusTree::IsValidKeyLength()).
+	} else if (oldKey != NULL) {
 		status = tree->Remove(transaction, (const uint8*)oldKey, oldLength,
 			inode->ID());
 		if (status == B_ENTRY_NOT_FOUND) {

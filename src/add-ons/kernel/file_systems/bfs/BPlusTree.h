@@ -268,6 +268,7 @@ public:
 #if !_BOOT_MODE
 			status_t			Validate(bool repair, bool& _errorsFound);
 			status_t			MakeEmpty();
+			bool				IsValidKeyLength(uint16 keyLength) const;
 
 			status_t			Remove(Transaction& transaction,
 									const uint8* key, uint16 keyLength,
