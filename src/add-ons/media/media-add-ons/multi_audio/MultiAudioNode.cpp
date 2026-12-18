@@ -1280,6 +1280,14 @@ MultiAudioNode::HandleEvent(const media_timed_event* event, bigtime_t lateness,
 		case BTimedEventQueue::B_HANDLE_BUFFER:
 			if (RunState() == BMediaEventLooper::B_STARTED)
 				_HandleBuffer(event, lateness, realTimeEvent);
+			else {
+				// RenkuOS #404: taking it out of the queue does not
+				// recycle it, so a stopped node would keep the producer's
+				// buffers for good and it would run out of them.
+				BBuffer* buffer = (BBuffer*)event->pointer;
+				if (buffer != NULL)
+					buffer->Recycle();
+			}
 			break;
 		case BTimedEventQueue::B_DATA_STATUS:
 			_HandleDataStatus(event, lateness, realTimeEvent);
