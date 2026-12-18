@@ -229,3 +229,18 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - Harness test `tty_imports_test`. Old code fails 2 and 4 checks (102547); new 14 checks, 0 failed (102457).
 - One push command for all four; it needs approval because of fork's kernel commit and the pty driver: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork batch/21-renku-malloc:batch/21-renku-malloc batch/21-renku-udp:batch/21-renku-udp batch/21-renku-tty:batch/21-renku-tty`
 - Also still needed: `batch/21-audio-guest-checks` (A-26; command in the 15:05 status).
+
+## Status (2026-12-18 17:55 UTC): kernel import rows ready (local, protected)
+`batch/21-kernel-upstream` is stacked on `batch/21-renku-tty`.
+- Upstream fixes taken:
+  - 8ee2718f06 (#563, page writer);
+  - 85b1dea534 (#343, VMCache::RemovePage);
+  - c828ab397b, 448b7c87d5 and de0a9cb5a0 (#1095, the dup() race).
+- Renku #972 taken (PCI IRQ routing; needs hardware to test).
+- New Renga fix c423494a46: fcntl(F_DUPFD) and pidfd_getfd() had the same race as dup(). SCM_RIGHTS was checked and is safe.
+- Test `fd_dup_race_test`:
+  - old code at --smp 2 fails dup, dupfd and pidfd_getfd, with 11322, 14520 and 48 pipes that never reach end of file (104706);
+  - new code passes on 1 CPU (104515) and at smp2 (104609).
+- One mishap: the first version of my test hung on 1 CPU, and the harness timeout ended the run in KDL. It was a test bug, fixed in 489ef9d989; no kernel fault was involved.
+- posix_compat default, with a boot of the kernel changes, 20261218-105515: 748 checks, 0 failed.
+- Push command, extending the earlier one: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork batch/21-renku-malloc:batch/21-renku-malloc batch/21-renku-udp:batch/21-renku-udp batch/21-renku-tty:batch/21-renku-tty batch/21-kernel-upstream:batch/21-kernel-upstream`
