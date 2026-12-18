@@ -262,3 +262,15 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - #1041's two TCP tuning commits wait for a throughput check, as the ledger says.
 - Push command for the whole local stack, superseding the earlier ones: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork batch/21-renku-malloc:batch/21-renku-malloc batch/21-renku-udp:batch/21-renku-udp batch/21-renku-tty:batch/21-renku-tty batch/21-kernel-upstream:batch/21-kernel-upstream batch/21-renku-env:batch/21-renku-env batch/21-bfs-index-keys:batch/21-bfs-index-keys batch/21-audio-guest-checks:batch/21-audio-guest-checks`
 - Once they are pushed, I open the PRs, each stacked on the one before.
+
+## Status (2026-12-18 17:35 UTC): M-22 a remainder: #146, #912, microcode
+- `batch/21-renku-net` (local, on top of `batch/21-bfs-index-keys`; no protected paths):
+  - #146 is taken (sender silly-window avoidance with TCP_NODELAY). Its host model passes on the new code and aborts on the old.
+  - posix_compat (20261218-123100): 751 checks, 0 failed.
+  - #912 is already in Renga as aed1cbc7d0 (Renku d7e36a45e8). The window-shift cap and the option size checks are in tcp.cpp. Upstream's duplicates are not taken; the ledger row says so.
+- CPU microcode, per M-22 "package separately": RengaPorts PR #10, `sys-firmware/intel_microcode` (Intel microcode-20261110).
+  - The package is optional and goes into no image. Its install scripts copy the files to non-packaged/data/firmware/intel-ucode, where the loader already looks; the uninstall script removes them. No Renga change.
+  - The licence allows binary redistribution unmodified, with the notice kept, and forbids reverse engineering. It is not free software, so the package stays separate.
+  - **QEMU Tested** with a hand-built package: the loader read the file as a Skylake CPU; the kernel declined it under QEMU, as it should. Applying an update needs Intel hardware.
+  - HaikuPorter has not built it yet.
+- Push command: the previous one, plus `batch/21-renku-net:batch/21-renku-net`. It is a plain push (it passes renga-guard on its own), but it stacks on the protected branches, so it goes up with them.
