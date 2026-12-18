@@ -481,3 +481,12 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   - the direct Media Kit switch leaves card 1 only a 0.2 s tail.
 
   This looks like a real routing bug the tests don't catch. A guest run after the sweep will confirm the cause before I fix it.
+
+## K status 2026-12-18 10:10 UTC: batch 21 sweep, A-22 cause
+- **Batch 21 sweep (batch21-cp2, on 224b0d0b33):**
+  - default, --smp 2 and UEFI pass, with 1887, 1887 and 1882 checks;
+  - renga-raw failed one check on each attempt:
+    - first run: `sound_audio.mirror_second` (A-22);
+    - retry: `control_panel.software_buttons`. HaikuDepot answered the quit request but waits for its first-run cache fill before quitting, which took more than the 5 s allowed. Fixed in c74db1e386 on `batch/21-cp-piece12` (#196), which now allows 30 s. In the renga-raw run 20261218-045415 it passes, quitting after 0.2 s.
+- **A-22:** a guest trace shows the routing is correct, and the leak is in the host recordings. See Q-24.
+- **Waiting:** the push of `docs/decisions-m33` (command in the 05:45 entry).

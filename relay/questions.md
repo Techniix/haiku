@@ -179,3 +179,13 @@ Options:
 - **C:** build all 14 in.
 
 Working answer meanwhile: A, starting with Appearance.
+
+## Q-24 (2026-12-18 10:10 UTC): A-22 is the host recording, not Renga: how should the second-card audio checks be judged?
+A guest trace (temporary, now removed; run 20261218-045415) shows the Media Kit routes correctly. After "Virtio Sound 2" is chosen on the Audio page, card 1's node stops its output thread and takes no buffers, and only card 2's node (`/dev/audio/hmulti/virtio_sound/1`) is fed, about 50 buffers a second. The host still records that tone in `audio.wav` (snd0, card 1), and `sdl-out.raw` (snd1) often misses it. In the routed phase, `audio.wav` carries the music (card 1) on the left and the browser (card 2 only) on the right. Passing runs show the same leak, including media_audio's direct switch (2700/2750 Hz in `audio.wav`). QEMU 10.2's virtio-snd keeps its state per device (checked in its source), so the leak is in QEMU's audio backends (wav and SDL disk together), not in the guest.
+Options:
+- **A:** judge these checks in the guest. The test reads the per-node buffer counts that the mixer and node already have, through a new test-only query, and the host recording stays informational. This needs a small multi_audio change and a harness change (protected).
+- **B:** record card 2 with a second wav audiodev, and give capture its own third card on the SDL disk driver. This is a harness change (protected); it may hit the same QEMU leak.
+- **C:** keep default_output_second and mirror_second as known-flaky.
+
+Recommendation: A, because the evidence then comes from the routing itself.
+Working answer meanwhile: C. No harness change until you answer. The earlier status note that called A-22 "a real routing bug" is withdrawn.
