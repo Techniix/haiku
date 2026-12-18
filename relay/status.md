@@ -428,3 +428,21 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
 - **Screenshots:** `relay/files/control-panel-audit/after-locale/`.
 - **Still waiting for your push:** `fix/efi-hpet-zero-period` (M-32) and `docs/decisions-a25`; the command is in the 01:15 entry.
 - **Next:** the Sounds page, the last of A-25's five, then piece 12.
+## K status 2026-12-18 04:00 UTC: System sounds page (PR #193); A-25's five pages done
+- **System sounds: PR #193**, stacked on #192. The page has:
+  - "Play sounds for events";
+  - an event menu and a sound menu: None, the sound folders, or "Other sound file…";
+  - a Play button, and a button to Audio for the volume.
+
+  "All events in a list…" opens Sounds.
+- **How "off" works:** turning off keeps a copy of each event's sound and sets every event to none; turning on puts the copies back.
+  - The media server stores a per-event gain but doesn't use it when playing, so a gain of 0 can't mute.
+  - Renga ships no sound files and no defaults. With no sound set and no copy, the switch is greyed and the note says to choose a sound first.
+- **QEMU Tested** (renga-raw):
+  - run 20261217-213156: controlpanel, largefont and the tour, 240 checks, 0 failed;
+  - final tree, run 215216: 239 checks, 0 failed;
+  - on the #192 tree (run 214546), 8 of the new checks fail, as expected.
+- **Screenshots:** `relay/files/control-panel-audit/after-sounds/`.
+- **A-25's five pages are done**, stacked #188 → #190 → #191 → #192 → #193. All are plain pushes with no protected paths.
+- **Still waiting for your push:** `fix/efi-hpet-zero-period` (M-32) and `docs/decisions-a25`; the command is in the 01:15 entry.
+- **Next:** piece 12: the HVIF icons, the icon sidebar, the literal-colour lint, and the dark theme pass over every page built so far, including piece 8's greyed label (A-25 item 3).
