@@ -24,6 +24,7 @@
 #include <usb/USB_hid_page_telephony.h>
 
 #include <keyboard_mouse_driver.h>
+#include <laptop_input_settings.h>
 #include <kernel.h>
 
 #include <stdio.h>
@@ -407,8 +408,17 @@ thinkpad_hkey_support(device_node* parent)
 		return 0.0;
 	}
 	for (size_t i = 0; i < B_COUNT_OF(kHids); i++) {
-		if (strcmp(hid, kHids[i]) == 0)
-			return 0.6;
+		if (strcmp(hid, kHids[i]) != 0)
+			continue;
+		// Renga: the Control Panel's switch
+		if (!laptop_input_setting(LAPTOP_INPUT_HKEY_SETTINGS,
+				LAPTOP_INPUT_HKEY_PARAMETER, true)) {
+			dprintf("thinkpad_hkey: off (\"" LAPTOP_INPUT_HKEY_PARAMETER
+				" false\" in the " LAPTOP_INPUT_HKEY_SETTINGS
+				" driver settings)\n");
+			return 0.0;
+		}
+		return 0.6;
 	}
 	return 0.0;
 }

@@ -237,7 +237,8 @@ WELCOME_SCREENSHOTS = ["welcome_graphics", "welcome_setup"]
 RENGUIN_MANAGER_SCREENSHOTS = ["renguin_manager"]
 CONTROL_PANEL_SCREENSHOTS = ["control_panel_search",
 	"control_panel_streaming", "control_panel_displays",
-	"control_panel_devices", "control_panel_workspaces"]
+	"control_panel_devices", "control_panel_workspaces",
+	"control_panel_input"]
 LINUXKPI_SCREENSHOTS = ["linuxkpi_overview", "linuxkpi_drivers",
 	"linuxkpi_hardware", "linuxkpi_compatibility",
 	"linuxkpi_settings_mt7921e"]

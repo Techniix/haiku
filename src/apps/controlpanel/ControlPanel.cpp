@@ -45,8 +45,11 @@
 #include <GroupView.h>
 #include <LayoutBuilder.h>
 #include <ListView.h>
+#include <MenuField.h>
+#include <MenuItem.h>
 #include <MessageRunner.h>
 #include <OutlineListView.h>
+#include <PopUpMenu.h>
 #include <Path.h>
 #include <Roster.h>
 #include <Screen.h>
@@ -81,7 +84,9 @@
 #include <package/manager/RengaBoundary.h>
 #include <capture_privacy.h>
 #include <control_panel_index.h>
+#include <laptop_input_settings.h>
 #include <streamer_mode.h>
+#include <synaptics_intertouch.h>
 #include <ScreenFit.h>
 
 #include "AudioSettingsView.h"
@@ -793,12 +798,211 @@ private:
 };
 
 
+/*!	Renga (relay M-22 item c): sets \a parameter in the driver settings
+	file \a settings (~/config/settings/kernel/drivers/<settings>) to \a
+	value, or removes its line when \a value is NULL (the driver's
+	default). Other lines are kept; the file is replaced through a
+	temporary file. Like set_native_mode(), for one-line switches.
+*/
+static void
+set_driver_parameter(const char* settings, const char* parameter,
+	const char* value)
+{
+	char file[B_PATH_NAME_LENGTH];
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, true, file,
+			sizeof(file)) != B_OK)
+		return;
+	strlcat(file, "/kernel", sizeof(file));
+	mkdir(file, 0755);
+	strlcat(file, "/drivers", sizeof(file));
+	mkdir(file, 0755);
+	strlcat(file, "/", sizeof(file));
+	strlcat(file, settings, sizeof(file));
+
+	size_t length = strlen(parameter);
+	std::string kept;
+	FILE* in = fopen(file, "r");
+	if (in != NULL) {
+		char line[256];
+		while (fgets(line, sizeof(line), in) != NULL) {
+			const char* start = line + strspn(line, " \t");
+			if (strncmp(start, parameter, length) == 0
+				&& (start[length] == ' ' || start[length] == '\t'
+					|| start[length] == '\n' || start[length] == '\0'))
+				continue;
+			kept += line;
+		}
+		fclose(in);
+	}
+	if (value != NULL) {
+		kept += parameter;
+		kept += " ";
+		kept += value;
+		kept += "\n";
+	}
+	if (kept.empty()) {
+		unlink(file);
+		return;
+	}
+	std::string temporary = std::string(file) + ".new";
+	FILE* out = fopen(temporary.c_str(), "w");
+	if (out == NULL)
+		return;
+	fputs(kept.c_str(), out);
+	fclose(out);
+	rename(temporary.c_str(), file);
+}
+
+
+/*!	Renga (relay M-22 item c): the switches of the laptop input drivers
+	from RenkuOS, on the "Mouse, keyboard and touchpad" page. Each writes
+	one line in its driver's settings file (<laptop_input_settings.h>,
+	<synaptics_intertouch.h>); the drivers read them when they look at a
+	device, so a change takes effect at the next start.
+*/
+class LaptopInputView : public BBox {
+public:
+	LaptopInputView()
+		:
+		BBox("laptopInput")
+	{
+		SetLabel(B_TRANSLATE("Laptop touchpads and keys"));
+
+		BPopUpMenu* menu = new BPopUpMenu("intertouch");
+		const char* labels[] = { B_TRANSLATE("Automatic"), B_TRANSLATE("On"),
+			B_TRANSLATE("Off") };
+		for (int32 i = 0; i < 3; i++) {
+			BMessage* message = new BMessage(kMsgInterTouch);
+			message->AddInt32("mode", i);
+			menu->AddItem(new BMenuItem(labels[i], message));
+		}
+		// the label on its own line keeps the page narrow at large fonts
+		BStringView* interTouchLabel = new BStringView("interTouchLabel",
+			B_TRANSLATE("Synaptics touchpads over SMBus (InterTouch):"));
+		fInterTouch = new BMenuField("interTouch", NULL, menu);
+		fInterTouch->SetToolTip(B_TRANSLATE("Automatic uses SMBus for the "
+			"touchpads known to work with it; otherwise they stay on PS/2."));
+
+		fPrecision = new BCheckBox("precisionTouchpad",
+			B_TRANSLATE("Precision Touchpads over I2C"),
+			new BMessage(kMsgPrecision));
+		fPrecision->SetToolTip(B_TRANSLATE("Several fingers: two finger "
+			"scrolling and tapping. Off, the touchpad works as a mouse."));
+		fElan = new BCheckBox("elanTouchpad",
+			B_TRANSLATE("Elan I2C touchpads"), new BMessage(kMsgElan));
+		fElan->SetToolTip(B_TRANSLATE("The Elan protocol, for the touchpads "
+			"of Chromebooks and other laptops."));
+		fThinkPad = new BCheckBox("thinkpadKeys",
+			B_TRANSLATE("ThinkPad Fn keys"), new BMessage(kMsgThinkPad));
+		fThinkPad->SetToolTip(B_TRANSLATE("Volume, brightness and "
+			"microphone mute keys."));
+
+		BView* note = new BPrivate::WrappingNote("laptopInputNote",
+			B_TRANSLATE("Changes take effect after a restart."));
+
+		BLayoutBuilder::Group<>(this, B_VERTICAL)
+			.SetInsets(B_USE_DEFAULT_SPACING, B_USE_BIG_SPACING,
+				B_USE_DEFAULT_SPACING, B_USE_DEFAULT_SPACING)
+			.AddGroup(B_VERTICAL, B_USE_HALF_ITEM_SPACING)
+				.Add(interTouchLabel)
+				.AddGroup(B_HORIZONTAL)
+					.Add(fInterTouch)
+					.AddGlue()
+				.End()
+			.End()
+			.Add(fPrecision)
+			.Add(fElan)
+			.Add(fThinkPad)
+			.Add(note);
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BBox::AttachedToWindow();
+		fInterTouch->Menu()->SetTargetForItems(this);
+		fPrecision->SetTarget(this);
+		fElan->SetTarget(this);
+		fThinkPad->SetTarget(this);
+
+		// the InterTouch line has three states: none, true or false
+		int32 mode = 0;
+		void* handle = load_driver_settings(SYNAPTICS_INTERTOUCH_SETTINGS);
+		if (handle != NULL) {
+			const char* value = get_driver_parameter(handle,
+				SYNAPTICS_INTERTOUCH_PARAMETER, NULL, NULL);
+			if (value != NULL) {
+				mode = get_driver_boolean_parameter(handle,
+					SYNAPTICS_INTERTOUCH_PARAMETER, true, true) ? 1 : 2;
+			}
+			unload_driver_settings(handle);
+		}
+		BMenuItem* item = fInterTouch->Menu()->ItemAt(mode);
+		if (item != NULL)
+			item->SetMarked(true);
+
+		fPrecision->SetValue(laptop_input_setting(LAPTOP_INPUT_PTP_SETTINGS,
+			LAPTOP_INPUT_PTP_PARAMETER, true));
+		fElan->SetValue(laptop_input_setting(LAPTOP_INPUT_ELAN_SETTINGS,
+			LAPTOP_INPUT_ELAN_PARAMETER, true));
+		fThinkPad->SetValue(laptop_input_setting(LAPTOP_INPUT_HKEY_SETTINGS,
+			LAPTOP_INPUT_HKEY_PARAMETER, true));
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgInterTouch:
+			{
+				int32 mode = message->GetInt32("mode", 0);
+				set_driver_parameter(SYNAPTICS_INTERTOUCH_SETTINGS,
+					SYNAPTICS_INTERTOUCH_PARAMETER,
+					mode == 1 ? "true" : mode == 2 ? "false" : NULL);
+				break;
+			}
+			case kMsgPrecision:
+				_SetSwitch(fPrecision, LAPTOP_INPUT_PTP_SETTINGS,
+					LAPTOP_INPUT_PTP_PARAMETER);
+				break;
+			case kMsgElan:
+				_SetSwitch(fElan, LAPTOP_INPUT_ELAN_SETTINGS,
+					LAPTOP_INPUT_ELAN_PARAMETER);
+				break;
+			case kMsgThinkPad:
+				_SetSwitch(fThinkPad, LAPTOP_INPUT_HKEY_SETTINGS,
+					LAPTOP_INPUT_HKEY_PARAMETER);
+				break;
+			default:
+				BBox::MessageReceived(message);
+		}
+	}
+
+private:
+	// on is the default, so it removes the line
+	void _SetSwitch(BCheckBox* box, const char* settings,
+		const char* parameter)
+	{
+		set_driver_parameter(settings, parameter,
+			box->Value() != 0 ? NULL : "false");
+	}
+
+	static const uint32 kMsgInterTouch = 'lpIT';
+	static const uint32 kMsgPrecision = 'lpPT';
+	static const uint32 kMsgElan = 'lpEL';
+	static const uint32 kMsgThinkPad = 'lpTP';
+
+	BMenuField*	fInterTouch;
+	BCheckBox*	fPrecision;
+	BCheckBox*	fElan;
+	BCheckBox*	fThinkPad;
+};
+
+
 /*!	A page whose settings are still in their own preference: what it holds
 	and a button that opens it.
 */
 class PreferencePage : public BGroupView {
 public:
-	PreferencePage(const PageInfo* page)
+	PreferencePage(const PageInfo* page, BView* extra = NULL)
 		:
 		BGroupView(page->id, B_VERTICAL)
 	{
@@ -809,7 +1013,8 @@ public:
 			.Add(new BSeparatorView(B_HORIZONTAL));
 		for (size_t s = 0; s < sizeof(kSettings) / sizeof(kSettings[0]);
 				s++) {
-			if (strcmp(kSettings[s].page, page->id) == 0) {
+			if (strcmp(kSettings[s].page, page->id) == 0
+				&& !kSettings[s].onPage) {
 				BString text("• ");
 				text << kSettings[s].name;
 				builder.Add(new BStringView(kSettings[s].name, text));
@@ -828,8 +1033,11 @@ public:
 			.AddGroup(B_HORIZONTAL)
 				.Add(button)
 				.AddGlue()
-			.End()
-			.AddGlue();
+			.End();
+		// Renga (M-22 item c): switches kept on the page itself
+		if (extra != NULL)
+			builder.Add(extra);
+		builder.AddGlue();
 	}
 };
 
@@ -1159,6 +1367,8 @@ private:
 			return new DriversPage();
 		if (strcmp(page->id, "boot") == 0)
 			return new BootPage();
+		if (strcmp(page->id, "input") == 0)
+			return new PreferencePage(page, new LaptopInputView());
 		return new PreferencePage(page);
 	}
 

@@ -23,6 +23,8 @@
 #include <string.h>
 #include <usb/USB_hid.h>
 
+#include <laptop_input_settings.h>
+
 
 // The device modes of a Precision Touchpad: it reports its contacts only in
 // touchpad mode.
@@ -123,6 +125,16 @@ TouchpadProtocolHandler::AddHandlers(HIDDevice& device,
 {
 	if (collection.UsagePage() != B_HID_USAGE_PAGE_DIGITIZER
 		|| collection.UsageID() != B_HID_UID_DIG_TOUCH_PAD) {
+		return false;
+	}
+
+	// Renga: the Control Panel's switch. Off, the pad stays in the mouse
+	// mode HIDDevice put it in.
+	if (!laptop_input_setting(LAPTOP_INPUT_PTP_SETTINGS,
+			LAPTOP_INPUT_PTP_PARAMETER, true)) {
+		TRACE_ALWAYS("Precision Touchpad support is off (\""
+			LAPTOP_INPUT_PTP_PARAMETER " false\" in the "
+			LAPTOP_INPUT_PTP_SETTINGS " driver settings)\n");
 		return false;
 	}
 

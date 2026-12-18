@@ -14,6 +14,7 @@
 #include <ACPI.h>
 #include <device_manager.h>
 #include <i2c.h>
+#include <laptop_input_settings.h>
 
 #include "DeviceList.h"
 #include "Driver.h"
@@ -249,6 +250,14 @@ i2c_elan_support(device_node *parent)
 	const char *name = nullptr;
 	if (sDeviceManager->get_attr_string(parent, ACPI_DEVICE_HID_ITEM, &name,
 					    false) == B_OK && is_elan_name(name)) {
+		// Renga: the Control Panel's switch
+		if (!laptop_input_setting(LAPTOP_INPUT_ELAN_SETTINGS,
+				LAPTOP_INPUT_ELAN_PARAMETER, true)) {
+			dprintf("i2c_elan: off (\"" LAPTOP_INPUT_ELAN_PARAMETER
+				" false\" in the " LAPTOP_INPUT_ELAN_SETTINGS
+				" driver settings)\n");
+			return 0.0;
+		}
 		TRACE("i2c_elan_support found an elan i2c device\n");
 		return 0.6;
 	}
