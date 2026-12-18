@@ -1040,7 +1040,7 @@ MultiAudioNode::SetBufferGroup(const media_source& forSource,
 		// we were passed a NULL group pointer; that means we construct
 		// our own buffer group to use from now on
 		size_t size = channel->fOutput.format.u.raw_audio.buffer_size;
-		int32 count = int32(fLatency / BufferDuration() + 1 + 1);
+		int32 count = _RecordBufferCount();
 		BBufferGroup* group = new BBufferGroup(size, count);
 		if (group == NULL || group->InitCheck() != B_OK) {
 			delete group;
@@ -1124,6 +1124,12 @@ MultiAudioNode::Connect(status_t error, const media_source& source,
 	channel->fOutput.format = format;
 	strlcpy(name, channel->fOutput.name, B_MEDIA_NAME_LENGTH);
 	fActiveOutputs++;
+
+	// RenkuOS #757: a new consumer starts from the current cycle. The output
+	// thread keeps running while nothing is connected, so the last cycle of
+	// an earlier connection is stale: compared with it, the first cycle can
+	// be taken for one already sent and held back.
+	channel->fOldBufferCycle = -1;
 
 	// reset our buffer duration, etc. to avoid later calculations
 	bigtime_t duration = channel->fOutput.format.u.raw_audio.buffer_size * 10000
@@ -1280,6 +1286,14 @@ MultiAudioNode::HandleEvent(const media_timed_event* event, bigtime_t lateness,
 		case BTimedEventQueue::B_HANDLE_BUFFER:
 			if (RunState() == BMediaEventLooper::B_STARTED)
 				_HandleBuffer(event, lateness, realTimeEvent);
+			else {
+				// RenkuOS #404: taking it out of the queue does not
+				// recycle it, so a stopped node would keep the producer's
+				// buffers for good and it would run out of them.
+				BBuffer* buffer = (BBuffer*)event->pointer;
+				if (buffer != NULL)
+					buffer->Recycle();
+			}
 			break;
 		case BTimedEventQueue::B_DATA_STATUS:
 			_HandleDataStatus(event, lateness, realTimeEvent);
@@ -2412,14 +2426,45 @@ MultiAudioNode::_StopOutputThread()
 }
 
 
+// RenkuOS #757: how long a consumer may hold recorded buffers before one is
+// lost, at the least. Under load on 2026-11-19 (Renku's measurement, an
+// AudioFire12) the system stalled for 55-75 ms.
+static const bigtime_t kMinRecordPoolTime = 200000;
+// The consumer's port takes 64 messages (BMediaNode), shared with its
+// control messages, and every buffer the pool holds can be queued there.
+static const int32 kMaxRecordPoolBuffers = 32;
+
+
+/*!	RenkuOS #757: the number of buffers a record output sends from. Enough
+	to span the downstream latency plus one, as before; for a consumer that
+	declares almost none, such as BMediaRecorder, that is two buffers, and
+	it has to return each one within a buffer period. An application that
+	writes to disk from its hook does not under load, there is no free
+	buffer for the next recording, and it is lost (Renku measured 81 lost
+	in 3 minutes). So the pool covers kMinRecordPoolTime as well.
+*/
+int32
+MultiAudioNode::_RecordBufferCount()
+{
+	bigtime_t duration = BufferDuration();
+	if (duration <= 0)
+		return 2;
+
+	int32 count = int32(fLatency / duration + 1 + 1);
+	int32 minimum = int32((kMinRecordPoolTime + duration - 1) / duration);
+	if (minimum > kMaxRecordPoolBuffers)
+		minimum = kMaxRecordPoolBuffers;
+	return count > minimum ? count : minimum;
+}
+
+
 void
 MultiAudioNode::_AllocateBuffers(node_output &channel)
 {
 	CALLED();
 
-	// allocate enough buffers to span our downstream latency, plus one
 	size_t size = channel.fOutput.format.u.raw_audio.buffer_size;
-	int32 count = int32(fLatency / BufferDuration() + 1 + 1);
+	int32 count = _RecordBufferCount();
 
 	PRINT(("\tlatency = %" B_PRIdBIGTIME ", buffer duration = %" B_PRIdBIGTIME
 			"\n", fLatency, BufferDuration()));

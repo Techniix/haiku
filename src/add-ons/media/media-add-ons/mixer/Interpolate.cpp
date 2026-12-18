@@ -32,28 +32,66 @@ kernel(Resampler* object, const void *_src, int32 srcSampleOffset,
 
 	if (srcSampleCount == destSampleCount) {
 		// optimized case for no resampling
+		// Renga: with the same timing as the resampling path below, one
+		// sample late (output k is source sample k - 1, fOldSample for the
+		// first), and carrying the last sample over. The mixer also calls
+		// with equal counts while it resamples, for small pieces (2 to 2
+		// at 44.1 to 48 kHz): copying them without the delay, and leaving
+		// fOldSample behind, put those pieces a sample ahead and the next
+		// call a sample back, which is a click (mixer_interpolate_test).
+		float before = ((Interpolate*)object)->fOldSample;
 		while (count--) {
-			float tmp = ((*(const inType*)src) - inMiddle) * gain + outMiddle;
+			float tmp = (before - inMiddle) * gain + outMiddle;
 			if (tmp <= min)
 				*(outType *)dest = min;
 			else if (tmp >= max)
 				*(outType *)dest = max;
 			else
 				*(outType *)dest = (outType)tmp;
+			before = (float)*(const inType*)src;
 			src += srcSampleOffset;
 			dest += destSampleOffset;
 		}
+		((Interpolate*)object)->fOldSample = before;
 		return;
 	}
 
-	float delta = float(srcSampleCount) / float(destSampleCount);
-	float current = 0.0f;
-	float oldSample = ((Interpolate*)object)->fOldSample;
+	// This used to advance a float position by srcSampleCount /
+	// destSampleCount per output sample and rely on it reaching exactly
+	// srcSampleCount at the end. Rounding often left it one source sample
+	// short, so the next call started a sample out of step: a click. The
+	// mixer splits every incoming buffer where it wraps its ring, and with the
+	// arbitrary counts of the pieces 874 of 1915 calls ended short (44.1 to 96
+	// kHz, simulated in float32); a loopback of a 44.1 kHz sine on the FA-101
+	// at 96 kHz had ~10 clicks a second (2026-11-06). Now each output sample's
+	// source position is computed from its index, so a call always consumes
+	// exactly srcSampleCount samples, and the last one carries over.
+	//
+	// Output k is at source position p = k * srcSampleCount /
+	// destSampleCount, between the sample before src[j] (fOldSample for j = 0)
+	// and src[j], j = floor(p): the old kernel's timing, one sample late.
+	const float oldSample = ((Interpolate*)object)->fOldSample;
+	const double step = double(srcSampleCount) / double(destSampleCount);
 
-	#define SRC *(const inType*)(src)
+	#define SAMPLE(index) (*(const inType*)(src + (index) * srcSampleOffset))
 
-	while (count--) {
-		float tmp = (gain * (oldSample + (SRC - oldSample) * current - inMiddle)
+	for (int32 k = 0; k < count; k++) {
+		float before = oldSample;
+		float current = oldSample;
+		float fraction = 0.0f;
+		if (srcSampleCount > 0) {
+			// MixerInput can split off a piece with no source samples at
+			// all (in_frames1 = 0); it holds the last sample.
+			double position = k * step;
+			int32 j = (int32)position;
+			if (j >= srcSampleCount)
+				j = srcSampleCount - 1;
+			fraction = float(position - j);
+			before = j == 0 ? oldSample : (float)SAMPLE(j - 1);
+			current = (float)SAMPLE(j);
+		}
+
+		float tmp = (gain * (before + (current - before) * fraction - inMiddle)
 			+ outMiddle);
 		if (tmp <= min)
 			*(outType *)dest = min;
@@ -63,16 +101,12 @@ kernel(Resampler* object, const void *_src, int32 srcSampleOffset,
 			*(outType *)dest = (outType)tmp;
 
 		dest += destSampleOffset;
-		current += delta;
-		if (current >= 1.0f) {
-			double ipart;
-			current = modf(current, &ipart);
-			oldSample = SRC;
-			src += srcSampleOffset * (int)ipart;
-		}
 	}
 
-	((Interpolate*)object)->fOldSample = oldSample;
+	if (srcSampleCount > 0)
+		((Interpolate*)object)->fOldSample = (float)SAMPLE(srcSampleCount - 1);
+
+	#undef SAMPLE
 }
 
 

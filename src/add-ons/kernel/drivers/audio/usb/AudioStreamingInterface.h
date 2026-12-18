@@ -71,6 +71,7 @@ public:
 			const Vector<uint32>& Rates() const { return fRates; }
 			void				SetRates(const Vector<uint32>& rates);
 			bool				SupportsRate(uint32 rate) const;
+			uint32				HighestRate() const;
 
 			// hmulti format of the samples (B_FMT_*), 0 if none fits
 			uint32				FormatId() const;

@@ -136,16 +136,20 @@ MixerOutput::AssignDefaultSources()
 	// everything else is left unchanged (it already is 1:1)
 	if (count == 1 && mask & (B_CHANNEL_LEFT | B_CHANNEL_RIGHT)) {
 		// we have only one phycial output channel, and use it as a mix of
-		// left, right, rear-left, rear-right, center and sub
+		// left, right, rear-left, rear-right, center and sub.
+		// Renga (RenkuOS #738): each channel at the average of its gains
+		// in a left and right pair, so centred stereo is never louder
+		// than the louder channel. Left and right at 1.0 each put it 6 dB
+		// above either and clipped loud passages.
 		TRACE("AssignDefaultSources: 1 channel setup\n");
 		fOutputChannelInfo[0].source_count = 9;
-		fOutputChannelInfo[0].source_gain[0] = 1.0;
+		fOutputChannelInfo[0].source_gain[0] = 0.5;
 		fOutputChannelInfo[0].source_type[0] = ChannelMaskToChannelType(B_CHANNEL_LEFT);
-		fOutputChannelInfo[0].source_gain[1] = 1.0;
+		fOutputChannelInfo[0].source_gain[1] = 0.5;
 		fOutputChannelInfo[0].source_type[1] = ChannelMaskToChannelType(B_CHANNEL_RIGHT);
-		fOutputChannelInfo[0].source_gain[2] = 0.8;
+		fOutputChannelInfo[0].source_gain[2] = 0.4;
 		fOutputChannelInfo[0].source_type[2] = ChannelMaskToChannelType(B_CHANNEL_REARLEFT);
-		fOutputChannelInfo[0].source_gain[3] = 0.8;
+		fOutputChannelInfo[0].source_gain[3] = 0.4;
 		fOutputChannelInfo[0].source_type[3] = ChannelMaskToChannelType(B_CHANNEL_REARRIGHT);
 		fOutputChannelInfo[0].source_gain[4] = 0.7;
 		fOutputChannelInfo[0].source_type[4] = ChannelMaskToChannelType(B_CHANNEL_CENTER);
@@ -153,9 +157,9 @@ MixerOutput::AssignDefaultSources()
 		fOutputChannelInfo[0].source_type[5] = ChannelMaskToChannelType(B_CHANNEL_SUB);
 		fOutputChannelInfo[0].source_gain[6] = 1.0;
 		fOutputChannelInfo[0].source_type[6] = ChannelMaskToChannelType(B_CHANNEL_MONO);
-		fOutputChannelInfo[0].source_gain[7] = 0.7;
+		fOutputChannelInfo[0].source_gain[7] = 0.35;
 		fOutputChannelInfo[0].source_type[7] = ChannelMaskToChannelType(B_CHANNEL_SIDE_LEFT);
-		fOutputChannelInfo[0].source_gain[8] = 0.7;
+		fOutputChannelInfo[0].source_gain[8] = 0.35;
 		fOutputChannelInfo[0].source_type[8] = ChannelMaskToChannelType(B_CHANNEL_SIDE_RIGHT);
 	} else if (count == 2 && mask == (B_CHANNEL_LEFT | B_CHANNEL_RIGHT)) {
 		// we have have two phycial output channels

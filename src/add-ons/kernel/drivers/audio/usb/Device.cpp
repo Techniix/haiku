@@ -9,6 +9,7 @@
 
 #include "Device.h"
 
+#include <AutoLock.h>
 #include <kernel.h>
 #include <usb/USB_audio.h>
 
@@ -29,6 +30,10 @@ Device::Device(usb_device device)
 	fBuffersReadySem(-1),
 	fStopGeneration(0)
 {
+	// first, so that the destructor can always destroy it, whichever of the
+	// early returns below the constructor takes
+	mutex_init(&fStreamLock, DRIVER_NAME " streams");
+
 	strlcpy(fName, "USB Audio", sizeof(fName));
 
 	const usb_device_descriptor* deviceDescriptor
@@ -121,6 +126,8 @@ Device::~Device()
 
 	if (fBuffersReadySem > B_OK)
 		delete_sem(fBuffersReadySem);
+
+	mutex_destroy(&fStreamLock);
 }
 
 
@@ -189,6 +196,18 @@ Device::Control(uint32 op, void* buffer, size_t length)
 	if (fRemoved)
 		return B_DEV_NOT_READY;
 
+	// RenkuOS #890: the requests that rebuild, stop or read the geometry of
+	// the streams' buffers are serialised with each other and with the
+	// buffer exchange, which takes fStreamLock itself (see fStreamLock). Mix
+	// and description requests do not touch the streams.
+	const bool lockStreams = op == B_MULTI_SET_GLOBAL_FORMAT
+		|| op == B_MULTI_GET_GLOBAL_FORMAT
+		|| op == B_MULTI_SET_ENABLED_CHANNELS
+		|| op == B_MULTI_GET_BUFFERS
+		|| op == B_MULTI_SET_BUFFERS
+		|| op == B_MULTI_BUFFER_FORCE_STOP;
+	MutexLocker streamLocker(&fStreamLock, false, lockStreams);
+
 	switch (op) {
 		case B_MULTI_GET_DESCRIPTION:
 		{
@@ -198,6 +217,15 @@ Device::Control(uint32 op, void* buffer, size_t length)
 
 			if (user_memcpy(&description, buffer, sizeof(multi_description))
 					!= B_OK)
+				return B_BAD_ADDRESS;
+
+			// RenkuOS #258: the count and the array come from userland. A
+			// negative count passed the clamp below and sized the copy back
+			// to a huge length (over the 16-entry stack array).
+			if (description.request_channel_count < 0)
+				return B_BAD_VALUE;
+			if (description.request_channel_count > 0
+				&& !IS_USER_ADDRESS(description.channels))
 				return B_BAD_ADDRESS;
 
 			originalChannels = description.channels;
@@ -231,36 +259,38 @@ Device::Control(uint32 op, void* buffer, size_t length)
 		case B_MULTI_GET_ENABLED_CHANNELS:
 		{
 			multi_channel_enable enable;
-			// Renga: was uninitialized, so the client got kernel stack
-			// garbage in every bit no stream sets.
-			uint32 enable_bits = 0;
-			uchar* orig_enable_bits;
-
 			if (user_memcpy(&enable, buffer, sizeof(enable)) != B_OK
 					|| !IS_USER_ADDRESS(enable.enable_bits)) {
 				return B_BAD_ADDRESS;
 			}
 
-			orig_enable_bits = enable.enable_bits;
-			enable.enable_bits = (uchar*)&enable_bits;
+			// RenkuOS #258: the streams set one bit per channel, numbered
+			// across all of them. A fixed uint32 here was overrun by a
+			// device with more than 32 channels; the bits are zeroed, so
+			// the client gets no kernel stack in the bits no stream sets.
+			uchar* bits = (uchar*)calloc(1, _EnableBitsSize());
+			if (bits == NULL)
+				return B_NO_MEMORY;
+			uchar* userBits = enable.enable_bits;
+			enable.enable_bits = bits;
 			status_t status = _MultiGetEnabledChannels(&enable);
-			if (status != B_OK)
-				return status;
-
-			enable.enable_bits = orig_enable_bits;
-			if (user_memcpy(enable.enable_bits, &enable_bits,
-					sizeof(enable_bits)) != B_OK
-				|| user_memcpy(buffer, &enable,
-					sizeof(multi_channel_enable)) != B_OK) {
-				return B_BAD_ADDRESS;
+			enable.enable_bits = userBits;
+			if (status == B_OK && (user_memcpy(userBits, bits,
+						_EnableBitsSize()) != B_OK
+					|| user_memcpy(buffer, &enable,
+						sizeof(multi_channel_enable)) != B_OK)) {
+				status = B_BAD_ADDRESS;
 			}
-
-			return B_OK;
+			free(bits);
+			return status;
 		}
 		case B_MULTI_SET_ENABLED_CHANNELS:
 		{
 			multi_channel_enable enable;
-			uint32 enable_bits;
+			// RenkuOS #258: zeroed. The streams do not change the bits (a
+			// USB stream always transfers all its channels), and they are
+			// copied back: uninitialised, that gave the client kernel stack.
+			uint32 enable_bits = 0;
 			uchar* orig_enable_bits;
 
 			if (user_memcpy(&enable, buffer, sizeof(enable)) != B_OK
@@ -322,11 +352,25 @@ Device::Control(uint32 op, void* buffer, size_t length)
 			if (user_memcpy(&info, buffer, sizeof(multi_mix_value_info)) != B_OK)
 				return B_BAD_ADDRESS;
 
+			// RenkuOS #682: the count sizes the buffer below and comes
+			// straight from userland, as does the array: an unbounded
+			// alloca(), and a copy back to wherever the pointer pointed
+			// (kernel memory included).
+			if (info.item_count < 0 || info.item_count > kMaxMixValues)
+				return B_BAD_VALUE;
+			if (!IS_USER_ADDRESS(info.values))
+				return B_BAD_ADDRESS;
+
 			multi_mix_value* originalValues = info.values;
 			size_t mixValueSize = info.item_count * sizeof(multi_mix_value);
-			multi_mix_value* values = (multi_mix_value*)alloca(mixValueSize);
-			if (user_memcpy(values, info.values, mixValueSize) != B_OK)
+			multi_mix_value* values
+				= (multi_mix_value*)malloc(max_c(mixValueSize, 1));
+			if (values == NULL)
+				return B_NO_MEMORY;
+			if (user_memcpy(values, info.values, mixValueSize) != B_OK) {
+				free(values);
 				return B_BAD_ADDRESS;
+			}
 			info.values = values;
 
 			status_t status;
@@ -334,10 +378,11 @@ Device::Control(uint32 op, void* buffer, size_t length)
 				status = _MultiGetMix(&info);
 			else
 				status = _MultiSetMix(&info);
-			if (status != B_OK)
-				return status;
 			// the multi_mix_value_info is not modified
-			return user_memcpy(originalValues, values, mixValueSize);
+			if (status == B_OK)
+				status = user_memcpy(originalValues, values, mixValueSize);
+			free(values);
+			return status;
 		}
 
 		case B_MULTI_LIST_MIX_CHANNELS:
@@ -638,6 +683,36 @@ Device::_MultiGetDescription(multi_description* multiDescription)
 
 	fAudioControl.GetBusChannelsDescription(Channels, &Description);
 
+	// RenkuOS #798: one "Input & Output" rate where the two directions
+	// cannot run at different rates. B_SR_SAME_AS_INPUT makes the hmulti
+	// add-on offer one rate and set both halves to it (MultiAudioNode); the
+	// stock ice1712 driver does the same. Without it Media offered two rate
+	// controls, and a mismatch was one click away.
+	// - UAC2, playback and capture on one clock source: both run at its
+	//   rate (_MultiSetGlobalFormat() makes the input follow the output), so
+	//   both lists are the rates both can do.
+	// - One rate, the same both ways (UAC1 has no clock descriptors): there
+	//   is nothing to mismatch whatever the clocks.
+	Stream* playback = _PlaybackStream();
+	Stream* record = _RecordStream();
+	uint32 inputRates = Description.input_rates;
+	uint32 outputRates = Description.output_rates;
+	if (playback != NULL && record != NULL && playback->ClockSourceID() != 0
+		&& playback->ClockSourceID() == record->ClockSourceID()) {
+		uint32 common = inputRates & outputRates;
+		if (common != 0) {
+			Description.input_rates = common;
+			Description.output_rates = common | B_SR_SAME_AS_INPUT;
+		} else {
+			TRACE(ERR, "Streams on clock %d have no rate in common (in %#010x,"
+				" out %#010x); leaving both lists as they are.\n",
+				playback->ClockSourceID(), inputRates, outputRates);
+		}
+	} else if (inputRates != 0 && inputRates == outputRates
+		&& (inputRates & (inputRates - 1)) == 0) {
+		Description.output_rates |= B_SR_SAME_AS_INPUT;
+	}
+
 	// Description.request_channel_count = channels + bus_channels;
 
 	TraceMultiDescription(&Description, Channels);
@@ -708,6 +783,20 @@ Device::_MultiGetEnabledChannels(multi_channel_enable* Enable)
 		status = fStreams[i]->GetEnabledChannels(offset, Enable);
 
 	return status;
+}
+
+
+/*!	RenkuOS #258: the size of an enable-bits array for this device: one bit
+	per channel of all streams, as the streams number them.
+*/
+size_t
+Device::_EnableBitsSize()
+{
+	uint32 channels = 0;
+	for (int i = 0; i < fStreams.Count(); i++)
+		channels += fStreams[i]->ChannelsCount();
+	// at least the uint32 the multi_audio add-on passes
+	return max_c((channels + 7) / 8, sizeof(uint32));
 }
 
 
@@ -865,6 +954,10 @@ Device::_MultiBufferExchange(multi_buffer_info* multiInfo)
 	if (fRemoved)
 		return B_DEV_NOT_READY;
 
+	// RenkuOS #890: released for the wait below, and taken again for the
+	// report after it
+	MutexLocker streamLocker(&fStreamLock);
+
 	int32 generation = atomic_get(&fStopGeneration);
 	for (int i = 0; i < fStreams.Count(); i++) {
 		if (!fStreams[i]->IsRunning() && fStreams[i]->HasBuffers()) {
@@ -876,6 +969,8 @@ Device::_MultiBufferExchange(multi_buffer_info* multiInfo)
 			}
 		}
 	}
+
+	streamLocker.Unlock();
 
 	// Two seconds, like the other hmulti drivers: when a device is pulled
 	// out its transfers stop at once, but the hub notices only on its next
@@ -893,12 +988,18 @@ Device::_MultiBufferExchange(multi_buffer_info* multiInfo)
 		return status;
 	}
 
+	streamLocker.Lock();
+	if (atomic_get(&fStopGeneration) != generation)
+		return B_CANCELED;
+
 	Info.playback_buffer_cycle = 0;
 	Info.record_buffer_cycle = -1;
 	for (int i = 0; i < fStreams.Count(); i++) {
 		if (fStreams[i]->IsRunning())
 			fStreams[i]->ExchangeBuffer(&Info);
 	}
+
+	streamLocker.Unlock();
 
 	if (user_memcpy(multiInfo, &Info, sizeof(multi_buffer_info)) != B_OK)
 		return B_BAD_ADDRESS;
