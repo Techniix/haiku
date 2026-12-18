@@ -182,6 +182,9 @@ public:
 		const char *					TypeName() const { return "stack"; }
 
 		void							Explore();
+		// wakes the explore thread now instead of at its next timeout
+		void							TriggerExplore()
+											{ release_sem(fExploreSem); }
 
 private:
 static	int32							ExploreThread(void *data);
