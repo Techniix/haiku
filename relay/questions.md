@@ -375,3 +375,21 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
 - Noted, not changed: usb_webcam still caps isochronous packets at `& 0x7ff` (CamDevice.cpp), so a high-bandwidth camera still gets one packet per microframe there.
 - Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-usb:batch/21-renku-usb`
 - Next: group e (package kit autoremove and hold, in Renga Depot and pkgman).
+
+## Status (2026-12-18 22:10 UTC): M-22 e package kit done, PR #211
+- Branch `batch/21-renku-pkgkit` is pushed (no protected paths), PR #211. Imports:
+  - #241: autoremove on uninstall;
+  - #242: pkgman autoremove, mark-auto and mark-explicit;
+  - #485: pkgman hold and unhold.
+- #485 added a pure virtual to the public BSolver. It became a private SolverKeepInstalled interface instead, so headers/os is unchanged.
+- Autoremove on uninstall is behind a switch, on by default.
+- Renga Depot gets:
+  - "Keep this version" and "Allow updates" package actions;
+  - "Remove unneeded packages…" in the first menu;
+  - the switch in Settings.
+- **QEMU Tested** (renga-raw), all 0 failed:
+  - new pkg_autoremove: 25 checks;
+  - renga_depot: 13 checks;
+  - pkg_boundary: 32 checks.
+- M-22 item 1 (a to e) is now complete. Still waiting for a push (command on the relay): audio, USB, and the 6 earlier branches.
+- Next, unless the maintainer prefers otherwise: M-22 item 3, the GPU interface comparison for gpu-stack.md step 2 (documentation only).
