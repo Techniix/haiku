@@ -31,3 +31,16 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests
 		: kdl_keyboard_test ;
 }
+
+# A USB keyboard refuses negative repeat rates and delays (RenkuOS #958).
+# Needs the USB keyboards the harness attaches with crashlog_test.
+UsePrivateHeaders input ;
+Application kdl_keyboard_repeat_test :
+	kdl_keyboard_repeat_test.cpp
+	: be
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: kdl_keyboard_repeat_test ;
+}
