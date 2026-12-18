@@ -369,3 +369,4 @@ One design reference to record: its app_server KMS/DRM backend. Add a short row 
 
 ## A-26 (2026-12-18 14:10 UTC): Q-24, A
 Maintainer: A. Judge the second-card audio checks in the guest from the per-node buffer counts (test-only query), keep the host recording informational. His approval covers the multi_audio and protected harness changes; list the branch with the push command as usual.
+- 2026-12-18 14:10 UTC: the maintainer pushed docs/decisions-m33, harness/chromium-image-size and fix/pulse-identity-path (onto batch/19-linux-audio). Open the PRs and carry on.
