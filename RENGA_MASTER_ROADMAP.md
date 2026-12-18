@@ -1369,14 +1369,14 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | --- | --- |
 | Upstream maturity | E (no compositing, no per-window buffers) |
 | Renga maturity | None |
-| Status | **Not Started** |
-| Completed | None |
+| Status | **In Progress** |
+| Completed | Phase 1, tear-free drawing (M-30): `FramePacer` copies the back buffer once per frame (retrace or timer), on by default, off in safe mode, Displays switch; QEMU Tested 2026-12-18 (`front_copy.tearfree_*`) |
 | Remaining | Optional compositing app_server, off by default |
 | Known bugs/limitations | Not applicable |
 | Dependencies | Accelerant extension (buffer import, page-flip, vblank; 7), ideally GPU drivers |
 | Difficulty | 9-10 (Tier 5) |
 | Risk | Very high |
-| Testing status | None |
+| Testing status | `front_copy.tearfree_*`, `control_panel.window_page_displays` (QEMU); page flipping and the host tearing check to come |
 | Next milestone | Stage 6 |
 | Recommended next action | None now |
 | Links | Audit sections 3, 5 |

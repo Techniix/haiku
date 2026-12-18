@@ -33,6 +33,11 @@ struct virtio_gpu_shared_info {
 
 	char			name[32];
 	uint32			vram_size;
+
+	sem_id			vblank_sem;
+		// Renga (M-30): released after each transfer of the frame buffers to
+		// the host, which is what the host shows: copying right after it,
+		// app_server's frame pacer never races the next transfer
 };
 
 //----------------- ioctl() interface ----------------

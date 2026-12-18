@@ -153,6 +153,7 @@ static const SettingInfo kSettings[] = {
 	{ "displays", "Scale", "hidpi zoom" },
 	{ "displays", "Rotation", "portrait" },
 	{ "displays", "Variable refresh rate (VRR)", "freesync gsync" },
+	{ "displays", "Tear-free drawing", "tearing vsync vertical sync frame" },
 	{ "displays", "HDR", "high dynamic range" },
 	{ "displays", "Wayland programs", "wayland compositor" },
 	{ "displays", "Workspaces", "virtual desktops" },

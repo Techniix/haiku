@@ -32,6 +32,7 @@ StaticLibrary libasdrawing.a :
 	BBitmapBuffer.cpp
 	HWInterface.cpp
 	FrontCopy.cpp
+	FramePacer.cpp
 ;
 
 SubInclude HAIKU_TOP src servers app drawing Painter ;

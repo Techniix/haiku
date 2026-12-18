@@ -99,6 +99,8 @@ public:
 	virtual	RenderingBuffer*	FrontBuffer() const;
 	virtual	RenderingBuffer*	BackBuffer() const;
 	virtual	bool				IsDoubleBuffered() const;
+	// Renga (M-30): tear-free drawing through FramePacer
+	virtual	bool				CanPaceFrames() const { return true; }
 
 	virtual	int32				CountOutputs() const;
 	virtual	bool				GetOutputInfo(int32 index,
