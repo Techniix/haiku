@@ -49,8 +49,8 @@ written. Quasar's review is requested in [docs/partners/QUASAR.md](../partners/Q
    - Quasar's RengaWsi (exists, an implicit layer);
    - a Haiku surface decided with X547 (VideoStreamsWsi's author).
 
-   RenkuOS offers none: the first RenkuOS scan found no `VK_RENKU_surface` and no vendor-neutral GPU interface
-   in RenkuOS `25d5ad3271`, only a radeon GFX8 render node (`docs/design/renku-imports.md`).
+   RenkuOS offers none: neither the first scan (`25d5ad3271`) nor the comparison below (`1bc93cc89c`) found a
+   `VK_RENKU_surface` or a WSI of any kind.
 
    Extension names must be registered with Khronos. Proposal: compare the three in this document before
    batch 20, then pick one name, with RengaWsi as the interim path.
@@ -68,11 +68,53 @@ written. Quasar's review is requested in [docs/partners/QUASAR.md](../partners/Q
 6. **Video.** Vulkan Video on NVK as the Media Kit's hardware decode and encode back end (OBS and the media
    codec tests). Open: the order relative to 1-5.
 
+## RenkuOS's GPU interface compared (M-22 item 3, 2026-12-18)
+
+Compared against RenkuOS `1bc93cc89c`. The sources were `headers/private/graphics/radeon_hd/radeon_gpu.h`,
+`src/add-ons/kernel/drivers/graphics/radeon_hd/render_node.cpp` (2,651 lines, Renku commits `8ff4a75fea` to
+`c26e106e99`, merged in #1025), `headers/private/drivers/powervr_jh7110.h`, and the tests
+`src/tests/add-ons/accelerants/radeon_hd/gpunode`.
+
+**What RenkuOS has.** RenkuOS has no vendor-neutral interface. It has two render nodes, each with its own
+private header and its own ioctl numbers:
+- `/dev/gpu/radeon_hd/<n>`: GFX8, AMD Stoney only;
+- `/dev/gpu/powervr_jh7110`: a RISC-V board, modelled on Linux's `drm_pvr` uapi.
+
+Neither is under `headers/os`. RenkuOS's tree contains no Mesa winsys, no buffer export between processes
+(no dma-buf or PRIME equivalent), no sync objects and no presentation path. The radeon node's
+`RADEON_GPU_QUERY_INFO` is shaped for Mesa's `ac_query_gpu_info()`, but nothing in the tree uses it.
+
+**The conventions the two nodes share, which are worth adopting:**
+
+| Area | RenkuOS (radeon node) | This design |
+| --- | --- | --- |
+| Client | One open descriptor is one client. Everything the client holds is freed on close or team death. It must be opened with `O_CLOEXEC`, and only the opening team may use it. | Adopt for Renga's render nodes (decision 3) and for what Quasar's RM interface exposes. |
+| ioctl form | Four-argument `ioctl()`; the length must equal the structure's size; a version field in `GET_INFO`. | Adopt; this is the convention of `GpuPresent.h` and `MultiHead.h` too. |
+| Buffer objects | Handles per client. `BO_CREATE` (VRAM or GTT domain, size, alignment), `BO_FREE`, `BO_MAP_CPU` (an area owned by the driver). There are per-client GTT limits. | The same shape is DRM GEM's. Renguin's `/dev/dri` keeps DRM's own uapi (decision 3), so this matters only for native clients. |
+| Address spaces | One GPU address space per client (a VMID), created on the first `VA_MAP`; `VA_MAP` and `VA_UNMAP` with read, write and execute flags. | Adopt as a requirement: every Renga GPU driver isolates clients. Quasar's RM already has per-client channels. |
+| Command submission | `CS_SUBMIT` runs up to 4 IBs in the client's VMID and returns a device-wide 64-bit sequence; there is an optional user fence; `WAIT` takes a sequence and a timeout. | Renga uses `syncobj` timelines instead (decision 4). A driver may keep sequences internally, but what clients and the compositor see is a syncobj point. |
+| Freeing | `BO_FREE` and `VA_UNMAP` return at once. Memory and PTEs stay until the client's earlier work has finished. | Adopt: this is the lifetime rule decision 1 needs across flips. |
+| Hangs | A hang timeout (5 s). The guilty client gets `B_NOT_ALLOWED`; other clients see a `RESET` state; a stopped engine stays stopped until the next boot. | Adopt the guilty and reset reporting, as `VK_ERROR_DEVICE_LOST` needs. Renga wants an engine reset rather than "until the next boot"; that is a driver matter. |
+
+**Missing from RenkuOS:**
+- export and import between processes and to app_server (Renga: `app_server_send_fd()`, `GpuPresent` import);
+- sync objects (Renga: `/dev/syncobj`);
+- several heads and presentation (Renga: `MultiHead.h` v2, `GpuPresent`);
+- a node for Linux programs (Renga: Renguin `/dev/dri`).
+
+These are the parts Renga's design already has, so RenkuOS's interface adds nothing to their shape.
+
+**Result.** Nothing here changes decisions 1-6 or Quasar's interfaces. The table's "Adopt" rows become rules
+for any native Renga render node (the LinuxKPI AMD and Intel drivers expose DRM's own uapi and already meet
+them): one client per descriptor, per-client address spaces, deferred freeing, guilty and reset reporting, and
+exact-size four-argument ioctls. The radeon GFX8 driver itself is not taken (M-22 item 3). AMD and Intel go
+through LinuxKPI DRM (`F-35`).
+
 ## Sequence (proposal for batch 20)
 
 1. Quasar answers 1-6 in its `RENGA-REQUESTS.md`, and this document records the result.
-2. Compare RenkuOS's radeon GFX8 render node (M-9; `docs/design/renku-imports.md`) with this design, and add
-   the comparison here.
+2. Compare RenkuOS's radeon GFX8 render node (M-9) with this design: done 2026-12-18 (section above). It
+   changes nothing in decisions 1-6.
 3. Land `GpuPresent` v2 in app_server, tested on virtio-gpu in QEMU and then on the maintainer's RTX 5070
    (Hardware Tested only there).
 4. `/dev/dri` for Renguin, after its security review.
