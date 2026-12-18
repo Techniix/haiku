@@ -521,3 +521,13 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   - Old code at `--smp 4`: 1 and 4 blocks lost in two runs; on one CPU it passes.
   - With the import: 0 failed at `--smp 4` (twice), on the default profile, and on the merged tree.
 - **Next in group a:** fork/posix_spawn/abort (libroot), malloc pools, UDP/TCP, tty/pty, the kernel rows. The kernel rows touch protected paths, so their push commands will come here.
+
+## K status 2026-12-18 14:00 UTC: RenkuOS imports, posix_spawn/abort (PR #201) and fork (needs your push)
+- **PR #201** (stacked on #200, which is on #199): posix_spawn zombies (#829, after upstream #672), SETSIGDEF (#671) and abort (#1082), all taken unchanged.
+  - New `spawn_abort_test` runs Renku's three tests. On the old libroot all three fail; with the imports posix_compat and crashlog pass.
+  - The stack also renames the imported helper programs to `*_check`, because renga-test runs every `Application *_test` as a test program, and adds an unmount retry to `bfs_journal_test`.
+- **Kernel fork fix (#695), branch `batch/21-renku-fork`** (local, 75cb3737f0, stacked on #201; protected: `src/system/kernel/team.cpp`):
+  - New `fork_exit_test`. On the old kernel the run stalls: the forking process is gone and its shell waits for it for good.
+  - With the import: 5000 forks in 2–6 s, and posix_compat passes with 735 checks, 0 failed, on the default profile and at `--smp 4`.
+  - Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork`. I'll open its PR (Architect-Approved: yes) once it's pushed.
+- **Waiting for your push (4 branches):** `docs/decisions-m33`, `harness/chromium-image-size`, the #156 pulse fix, and `batch/21-renku-fork`.
