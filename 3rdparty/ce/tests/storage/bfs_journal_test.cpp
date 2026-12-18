@@ -261,6 +261,10 @@ main()
 		"log length set to 0: %d; mounted %d, read-only %d (want 1), "
 		"unmounted %d", patched, zeroMounted, readOnly, zeroUnmounted);
 
+	// mounting the image registered a file disk for it, which keeps the
+	// file, and its 16 MB, after the unmount and unlink: the tests after
+	// this one need the space (disk_engine_test makes a 64 MiB image)
+	run("diskimage unregister '%s' > /dev/null 2>&1", kImage);
 	unlink(kImage);
 	rmdir(kMountPoint);
 	printf("CE-SUITE %s DONE failures=%d\n", SUITE, sFailures);
