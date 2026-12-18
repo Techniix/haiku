@@ -67,6 +67,10 @@
 	                                 outlined labels on "Desktop
 	                                 background"; Backgrounds opens it, and
 	                                 its window for a folder
+	  control_panel.screensaver_*    when the screen saver starts and which
+	                                 one runs on "Screen saver", keeping
+	                                 the screen-off time; ScreenSaver
+	                                 opens it
 	  control_panel.software_*       updates, HaikuDepot, protecting Renga's
 	                                 packages and the repositories on
 	                                 "Software and updates"; Repositories
@@ -744,7 +748,7 @@ actions_checks(const BString& pages)
 	const char* kBuiltIn[] = { "displays", "audio", "renguin", "workspaces",
 		"streaming", "devices", "boot", "power", "storage", "keyboard",
 		"mouse", "notifications", "deskbar", "tracker", "time", "network",
-		"software", "appearance", "backgrounds" };
+		"software", "appearance", "backgrounds", "screensaver" };
 	BString missing;
 	int32 listPages = 0;
 	int32 start = 0;
@@ -769,8 +773,9 @@ actions_checks(const BString& pages)
 	}
 	// (piece 10: + mail and filetypes; storage is built in)
 	// (piece 11: keyboard, mouse, notifications, deskbar, tracker, time,
-	// network and software are built in; A-25: appearance, backgrounds)
-	report("actions_every_page", status == 0 && listPages == 12
+	// network and software are built in; A-25: appearance, backgrounds,
+	// screensaver)
+	report("actions_every_page", status == 0 && listPages == 11
 			&& missing.IsEmpty(),
 		"exit %d, %" B_PRId32 " pages that open programs, %zu buttons; "
 		"none on: %s", status, listPages, actions.size(),
@@ -783,10 +788,13 @@ actions_checks(const BString& pages)
 	int32 screensaver = count_actions(actions, "screensaver");
 	int32 sounds = count_actions(actions, "sounds");
 	report("actions_empty_pages", keyboard == 0 && printers >= 3
-			&& screensaver >= 3 && sounds >= 2,
-				// (piece 10: "Turn the screen off" moved to Power)
+			&& screensaver == 0 && sounds >= 2,
+				// (piece 10: "Turn the screen off" moved to Power; A-25:
+				// the Screen saver page is built in, its password and
+				// corners behind "Password, corners and more...")
 		"keyboard %" B_PRId32 " (built in), printers %" B_PRId32
-		", screen saver %" B_PRId32 ", sounds %" B_PRId32, keyboard, printers,
+		", screen saver %" B_PRId32 " (built in), sounds %" B_PRId32,
+		keyboard, printers,
 		screensaver, sounds);
 
 	// labelled with the setting, not "Open <program>…"; the program is there
@@ -3252,6 +3260,165 @@ backgrounds_checks()
 }
 
 
+// #pragma mark - screen saver (A-25)
+
+
+static const char* kScreenSaverPath = "/boot/system/preferences/ScreenSaver";
+static const char* kScreenSaverSig = "application/x-vnd.Haiku-ScreenSaver";
+
+
+static BMessage
+saver_settings()
+{
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("ScreenSaver_settings");
+	BMessage settings;
+	BFile file(path.Path(), B_READ_ONLY);
+	if (file.InitCheck() != B_OK || settings.Unflatten(&file) != B_OK)
+		settings.MakeEmpty();
+	return settings;
+}
+
+
+/*!	Control Panel audit (relay A-25): the Screen saver page has when the
+	screen saver starts (or never) and which one runs; it keeps the moment
+	the screen turns off (Power and screen off) where it was. ScreenSaver
+	opens the page when started plainly.
+*/
+static void
+screensaver_checks()
+{
+	quit_program(kScreenSaverSig);
+	quit_program(kSignature);
+	BPath path;
+	find_directory(B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append("ScreenSaver_settings");
+	bool existed;
+	std::vector<char> bytesBefore = read_bytes(path.Path(), &existed);
+
+	// a known start: saver on after 15 min, the screen off 5 min later
+	{
+		BMessage settings = saver_settings();
+		const char* kNames[] = { "timeflags", "timefade", "timeoff",
+			"timesuspend", "timestandby" };
+		const int32 kValues[] = { 0x0f, 900, 300, 300, 300 };
+		for (int i = 0; i < 5; i++) {
+			if (settings.ReplaceInt32(kNames[i], kValues[i]) != B_OK)
+				settings.AddInt32(kNames[i], kValues[i]);
+		}
+		BFile file(path.Path(), B_READ_WRITE | B_CREATE_FILE | B_ERASE_FILE);
+		settings.Flatten(&file);
+	}
+
+	launch_path(kScreenSaverPath, NULL);
+	BMessenger messenger = wait_control_panel();
+	BMessage state = window_state(messenger);
+	snooze(1000000);
+	bool saverRunning = be_roster->IsRunning(kScreenSaverSig);
+	report("screensaver_redirect", messenger.IsValid()
+			&& BString(state.GetString("page", "")) == "screensaver"
+			&& !saverRunning,
+		"Control Panel %s, page \"%s\", ScreenSaver %s",
+		messenger.IsValid() ? "up" : "not up", state.GetString("page", ""),
+		saverRunning ? "running" : "not running");
+
+	// after 5 minutes: the screen still turns off 20 minutes in
+	BMessage shownBefore = test_button(messenger, "saverStart");
+	BMessage start = test_button(messenger, "saverStart", false, -1,
+		"After 5 minutes");
+	snooze(500000);
+	BMessage now = saver_settings();
+	int32 fade = now.GetInt32("timefade", 0);
+	int32 off = now.GetInt32("timeoff", 0);
+	int32 flags = now.GetInt32("timeflags", 0);
+	BMessage modules = test_button(messenger, "saverModule");
+	printf("CE-HOST screenshot control_panel_screensaver\n");
+	fflush(stdout);
+	snooze(1500000);
+	report("screensaver_start", start.GetBool("found", false)
+			&& BString(shownBefore.GetString("label", ""))
+				== "After 15 minutes"
+			&& fade == 300 && fade + off == 1200 && (flags & 0x01) != 0
+			&& modules.GetBool("enabled", false),
+		"shown before \"%s\"; after: start %d s, screen off %d s later "
+		"(%d s in all), flags 0x%x; saver menu enabled %d",
+		shownBefore.GetString("label", ""), (int)fade, (int)off,
+		(int)(fade + off), (unsigned)flags, modules.GetBool("enabled", false));
+
+	// later than the screen turns off: the screen turns off with it
+	test_button(messenger, "saverStart", false, -1, "After 30 minutes");
+	snooze(500000);
+	now = saver_settings();
+	fade = now.GetInt32("timefade", 0);
+	off = now.GetInt32("timeoff", -1);
+	report("screensaver_after_screen_off", fade == 1800 && off == 0,
+		"start %d s, screen off %d s later (the saver starts no later than "
+		"the screen turns off)", (int)fade, (int)off);
+
+	// which one: the first add-on after "Blackness"
+	BString second = modules.GetString("item", 1, "");
+	if (second.Length() > 0) {
+		test_button(messenger, "saverModule", false, -1, second.String());
+		snooze(500000);
+		BString module = saver_settings().GetString("modulename", "-");
+		BMessage shown = test_button(messenger, "saverModule");
+		report("screensaver_module", module == second
+				&& BString(shown.GetString("label", "")) == second,
+			"chose \"%s\" of %d: saved \"%s\", shown \"%s\"", second.String(),
+			(int)modules.CountNames(B_STRING_TYPE), module.String(),
+			shown.GetString("label", ""));
+	} else {
+		printf("CE-INFO control_panel.screensaver_module: no screen saver "
+			"add-ons; only \"%s\"\n", modules.GetString("item", 0, ""));
+	}
+
+	// never: the flag off, the saver menu greyed, the note says why the
+	// screen does not turn off either
+	test_button(messenger, "saverStart", false, -1, "Never");
+	snooze(500000);
+	now = saver_settings();
+	BMessage modulesNever = test_button(messenger, "saverModule");
+	BMessage note = test_button(messenger, "saverNote");
+	report("screensaver_never", (now.GetInt32("timeflags", 1) & 0x01) == 0
+			&& !modulesNever.GetBool("enabled", true)
+			&& BString(note.GetString("label", "")).FindFirst("turned off")
+				>= 0,
+		"flags 0x%x, saver menu enabled %d, note \"%s\"",
+		(unsigned)now.GetInt32("timeflags", 1),
+		modulesNever.GetBool("enabled", true), note.GetString("label", ""));
+	put_bytes_back(path.Path(), existed, bytesBefore);
+
+	BMessage legacy = test_button(messenger, "openLegacy_screensaver", true);
+	bool shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kScreenSaverSig, "ScreenSaver");
+	}
+	report("screensaver_legacy_button", legacy.GetBool("found", false)
+			&& shown,
+		"\"%s\" found %d, ScreenSaver's window shown %d",
+		legacy.GetString("label", ""), legacy.GetBool("found", false), shown);
+	quit_program(kScreenSaverSig);
+	quit_program(kSignature);
+	snooze(500000);
+
+	launch_path(kScreenSaverPath, "--legacy");
+	shown = false;
+	for (int i = 0; i < 20 && !shown; i++) {
+		snooze(250000);
+		shown = app_window_shown(kScreenSaverSig, "ScreenSaver");
+	}
+	snooze(1000000);
+	bool panel = be_roster->IsRunning(kSignature);
+	report("screensaver_legacy_flag", shown && !panel,
+		"ScreenSaver's window shown %d, Control Panel running %d", shown,
+		panel);
+	quit_program(kScreenSaverSig);
+	put_bytes_back(path.Path(), existed, bytesBefore);
+}
+
+
 int
 main()
 {
@@ -3526,6 +3693,7 @@ main()
 	software_checks();
 	appearance_checks();
 	backgrounds_checks();
+	screensaver_checks();
 	if (frameSaved.BufferLength() > 0) {
 		BFile file(framePath.Path(), B_WRITE_ONLY | B_CREATE_FILE
 			| B_ERASE_FILE);
