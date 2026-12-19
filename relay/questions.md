@@ -527,3 +527,13 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
 - **Isolated runs pass.** The media suite alone passes twice (401/0 each), and so does a short selection with the tests that run before it (112/0). So the problem appears only late in a full renga-raw run.
 - **The suspect** is the one media change since the 12-16 preview, which passed with #150 and #156: #156's 12-18 mixer commit 8189f66ec0 (pulse_server identity check). A renga-raw run with it reverted locally is running now.
 - Nothing is merged yet. If the revert run passes, I'll fix #156 forward. If it doesn't, I'll bisect group 1 further.
+
+## Status 2026-12-19 10:55 EST: M-37 passed to Quasar; A-31 recorded; merge group 1 still held
+- **M-37:** passed to Quasar as high priority. It's in QUASAR.md's "Maintainer direction" and status line on #230's branch (77b8f091e1), and the watcher noted it in quasar:0 at 10:39. Quasar will post the kit's path, version and step count in its RENGA-STATUS.md, and I'll relay it here. Commitments row C-156.
+- **A-31:** row C-155 (defaults, per-app overrides, ask on first use, reset, CLI, tests). Scheduled in batch 21 after the A-30 carry-overs.
+- **Merge group 1** is still unmerged. The renga-raw media failures come only with #156's newest test, `media_pulse_identity_test`, in the full run:
+  - with it, 2 of 2 full runs fail;
+  - with it reverted, or the run made without it, 2 of 2 pass (2594/0 each);
+  - short selections that include it pass (110/0), so the failure needs most of the long run.
+  A third full run with an added cleanup check (the child's stream and team are gone) is running.
+  One lead: the mixer's new pulse_server check reads the file system while holding the mixer core lock. If the run fails again, I'll fix #156 forward by moving that check out of the lock, then re-run.
