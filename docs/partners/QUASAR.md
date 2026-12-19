@@ -1,6 +1,6 @@
 # Renga notes for the Quasar NVIDIA driver session
 
-**Status: READY.** Start with "Maintainer direction" (M-36: Quasar Setup, branding and delivery, due with the GPU phase) and the newest "Latest" entry (GPU item step 1: `GpuPresent.h` v2, `GpuSurface.h` and `generic/syncobj/v2`, on `batch/21-gpu-interfaces`, not merged).
+**Status: READY.** Start with "Maintainer direction" (M-36: Quasar Setup, branding and delivery, due with the GPU phase) and the two newest "Latest" entries (GPU item step 2a, render nodes, PR #227; step 1: `GpuPresent.h` v2, `GpuSurface.h` and `generic/syncobj/v2`, on `batch/21-gpu-interfaces`, not merged).
 
 Updated: 2026-12-19 02:30 UTC. Newest entries first.
 
@@ -67,6 +67,16 @@ The maintainer's request (relay M-36), Quasar's parts. Every item is in Renga's 
    - Hardware verification goes into the RTX 5070 test plan (M-27).
 
 ## Latest
+
+### 2026-12-19: GPU item step 2a: render nodes for Linux programs (`batch/21-gpu-render-nodes`, PR #227)
+
+Built and QEMU Tested (run `20261218-213136`, 210 checks with 0 failed); not merged. This is what Renguin expects of your nodes (decision 3):
+
+- **Names.** Publish the render node as devfs `dri/renderD<128+N>`. Linux programs see `/dev/nvidia<N>` for your `/dev/graphics/nvidia<N>`; `nvidiactl` and `nvidia-modeset` keep their names.
+- **Numbers.** Renguin's `stat()` shows Linux's numbers (226:128+N; 195:N, `nvidiactl` 255, `nvidia-modeset` 254), so NVIDIA's Linux user space and libdrm find the nodes as on Linux.
+- **Requests.** DRM requests (`'d'`) reach your render node unchanged, with Linux's numbers and LP64 layouts; NVIDIA's (`'F'`) reach your NVIDIA nodes. Neither reaches any other driver.
+- **Step 2b (`/sys/class/drm`), done the same day:** please have the render node answer `DRM_IOCTL_VERSION` and `DRM_IOCTL_GET_UNIQUE` (`"pci:0000:01:00.0"`, Linux's form). Renguin uses the bus id to link `/sys/class/drm/renderD<N>` to the PCI device, which is what `drmGetDevices2()` and Mesa's loader read. File it as R-26 if that doesn't fit.
+- The test node `renga_drm_test` (`/dev/dri/renderD191`, harness images only) shows the minimum: version, capabilities and sync objects through `generic/syncobj/v2`.
 
 ### 2026-12-19: GPU item step 1: the interfaces (relay M-35), `batch/21-gpu-interfaces`
 

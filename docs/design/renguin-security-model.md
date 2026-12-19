@@ -1796,6 +1796,25 @@ therefore runs again from user mode and goes through the filter again. Restartin
   - **Never allowed:** `mem`, `poke`, disks and partitions, `/dev/net`, uinput, and other sessions'
     terminals.
   - Each namespace mounts its own devpts instance.
+  - **Implemented (GPU item step 2c, `devices.cpp`).** `renguin_ns_open()` asks before it opens a
+    character or block device for a team in a later table. The class comes from the node's name in
+    Haiku's devfs, read from the vnode the walk holds (`devfs_get_device_name()`), so no bind, link or
+    Linux name changes it and nothing happens between check and open. Anything not in a class is
+    refused (`EACCES`), block devices and nodes outside devfs included. The Manager's classes are the
+    switches `sandbox_gamepad`, `sandbox_sound`, `sandbox_dri` (on by default: a sandbox gets them only
+    if bubblewrap binds them, which Flatpak's own permissions decide) and `sandbox_video` (off). An
+    `O_PATH` descriptor opens nothing, and its reopen through `/proc/self/fd` is a duplicate, so it is
+    no way around the check; neither is a `/proc/self/fd` reopen of a passed-in device descriptor, which
+    is only a duplicate when the team could not open the device. A pty named through a devpts instance
+    is checked again after the open, in case its master closed meanwhile. A program or ELF interpreter
+    must be a regular file (`EACCES`), as Linux's `open_exec()`. A confined team in the first table
+    (seccomp, `no_new_privs`, or a namespace other than a mount one) is refused only the never-allowed
+    devices. **Deviation:** Haiku's terminals reached through a bind of `/dev` (`/dev/pts/<n>` there,
+    `/dev/tt/*`) are refused even when the pty is the team's own; `/dev/tty` and inherited descriptors
+    still reach it, and programs that open a pty slave by name need a devpts mount (bubblewrap's
+    `--dev`). **Residual:** virtual input devices made with uinput by an unconfined program (a key
+    remapper) appear as `input/event<N>` and so fall under the gamepad switch. Tests:
+    `renguin.libc-drm` ("confined"), `renguin.sandbox_dri_switch`, `renguin.libc-mountns2` ("devpts").
 - **ioctl pass-through.** Today `tty.cpp` passes several groups of requests through to any
   descriptor. That pass-through becomes tied to the driver of the descriptor, so a request number
   alone never reaches another driver.

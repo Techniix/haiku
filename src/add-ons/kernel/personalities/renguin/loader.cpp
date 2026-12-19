@@ -1228,6 +1228,24 @@ build_stack32(Thread* thread, const foreign_exec_args* args,
 	inside the Linux root first (following symlinks there), then as a plain
 	Haiku path. Returns a kernel FD.
 */
+/*!	\a fd if it is a regular file; otherwise closed, and EACCES, as
+	Linux's open_exec() (step 2c review: an interpreter that is a device
+	would be read and mapped, also one a confined team may not open)
+*/
+static int
+regular_or_refused(int fd)
+{
+	if (fd < 0)
+		return fd;
+	struct stat st;
+	status_t status = vfs_read_stat(fd, NULL, false, &st, true);
+	if (status == B_OK && S_ISREG(st.st_mode))
+		return fd;
+	_kern_close(fd);
+	return status != B_OK ? status : B_PERMISSION_DENIED;
+}
+
+
 static int
 open_interpreter(const char* interpreter, bool haveLinuxRoot,
 	const char* root, char* hostPath, size_t hostPathSize,
@@ -1252,11 +1270,11 @@ open_interpreter(const char* interpreter, bool haveLinuxRoot,
 			RENGUIN_PATH_FOLLOW_LEAF, hostPath, hostPathSize) == B_OK) {
 		int fd = _kern_open(-1, hostPath, O_RDONLY, 0);
 		if (fd >= 0)
-			return fd;
+			return regular_or_refused(fd);
 	}
 
 	strlcpy(hostPath, interpreter, hostPathSize);
-	return _kern_open(-1, hostPath, O_RDONLY, 0);
+	return regular_or_refused(_kern_open(-1, hostPath, O_RDONLY, 0));
 }
 
 

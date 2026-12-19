@@ -27,6 +27,13 @@ status_t devfs_rename_partition(const char* devicePath, const char* oldName,
 status_t devfs_unpublish_device(const char* path, bool disconnect);
 status_t devfs_publish_device(const char* path, device_hooks* calls);
 status_t devfs_publish_directory(const char* path);
+status_t devfs_get_device_name(dev_t device, ino_t id, char* buffer,
+	size_t size);
+status_t devfs_get_fd_device_name(int fd, bool kernel, char* buffer,
+	size_t size);
+	// Renga (GPU item step 2): the devfs path ("dri/renderD128") of a
+	// character device, by its node (or a stat's st_rdev) or by a
+	// descriptor; B_BAD_TYPE if it is not one
 status_t devfs_rescan_driver(const char* driverName);
 
 void devfs_compute_geometry_size(device_geometry* geometry, uint64 blockCount,

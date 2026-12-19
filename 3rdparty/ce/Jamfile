@@ -69,6 +69,12 @@ if $(CE_HARNESS) {
 	# plugs a mouse in.
 	AddDriversToHaikuImage misc : ce_vmouse ;
 
+	# A render node without a GPU at /dev/dri/renderD191
+	# (src/add-ons/kernel/drivers/graphics/renga_drm_test): DRM version,
+	# capabilities and sync objects, for Renguin's render-node pass-through
+	# (GPU item step 2). Harness images only.
+	AddDriversToHaikuImage dri : renga_drm_test ;
+
 	# The minimum images have no sound card drivers but virtio_sound; the
 	# driver tests need the USB audio driver there too (the Renga images
 	# have it in the system package already).

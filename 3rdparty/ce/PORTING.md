@@ -1571,6 +1571,40 @@ Since: `744fa9b4`. Tests: `appserver_fd_test.cpp` (every image).
 Tests: `gpu_interfaces_test` (every image: version 1 offsets kept, C
 compilation, the surface stub).
 
+### GPU render nodes (for drivers, and Linux programs under Renguin)
+
+GPU item step 2 (2026-12-19, `docs/design/gpu-stack.md` "Render nodes for Linux programs"):
+
+- **Drivers** publish their render node as devfs `dri/renderD<128+N>` (FreeBSD drm-kmod's names), and
+  forward the requests `is_syncobj_ioctl()` accepts to the syncobj module with one `syncobj_file` per open
+  descriptor. NVIDIA's nodes keep Quasar's names: `nvidiactl`, `nvidia-modeset`, `graphics/nvidia<N>`.
+- **Linux programs** under Renguin see the same `/dev/dri` paths, `/dev/nvidia<N>` for
+  `/dev/graphics/nvidia<N>`, and Linux's device numbers in `stat()`: 226 and `128+N` for render nodes, 195
+  for NVIDIA's (`nvidiactl` 255, `nvidia-modeset` 254). DRM requests (`'d'`) pass through unchanged only on
+  a render node's descriptor, NVIDIA's (`'F'`) only on NVIDIA's; elsewhere they fail with `ENOTTY`.
+- Kernel: `devfs_get_device_name()` and `devfs_get_fd_device_name()` (private `<fs/devfs.h>`) name a devfs
+  character device by node or descriptor.
+- Harness images carry `renga_drm_test`, a render node without a GPU at `/dev/dri/renderD191` (version,
+  capabilities, sync objects).
+- **`/sys`** (step 2b): `class/drm/renderD<N>`, `dev/char/226:<N>` and `bus/pci/devices/<slot>` lead to
+  `devices/pci0000:00/<slot>/drm/renderD<N>` (`dev`, `uevent`, `device`, `subsystem`), and the PCI function
+  has `vendor`, `device`, `subsystem_vendor`, `subsystem_device`, `revision`, `class` and `uevent`
+  (`PCI_SLOT_NAME`, `PCI_ID`, `MODALIAS`), as `drmGetDevices2()` and Mesa's loader read them. Renguin finds
+  the PCI function by the node's `DRM_IOCTL_GET_UNIQUE` bus id (`"pci:0000:01:00.0"`), which render nodes
+  answer for that reason; a node without one is shown under `devices/virtual/drm`. PCI functions are listed
+  flat under `pci0000:00`, without bridges.
+- **Confined sandboxes** (step 2c; security model 6.2 "Devices"): a Linux program in a mount namespace
+  of its own (bubblewrap, Flatpak, pressure-vessel) opens only `null`, `zero`, `full`, `random`,
+  `urandom`, `tty`, `ptmx` and the ptys of its own devpts mount, plus the classes the Renguin Manager
+  allows: gamepads (`input/event<N>`, `joystick/`), sound (`audio/`, `midi/`), render and NVIDIA nodes
+  (on by default), video capture (off). Everything else is `EACCES`, decided by the node's devfs name.
+  Settings: `sandbox_gamepad`, `sandbox_sound`, `sandbox_dri`, `sandbox_video` in the kernel's `renguin`
+  settings, read at every exec. Other confined programs (seccomp, `no_new_privs`) are refused only
+  memory, disks, network devices, uinput, keyboards and mice. Unconfined programs keep all of `/dev`.
+  A program or ELF interpreter must be a regular file (`EACCES`).
+
+Tests: `renguin.libc-drm`, `renguin.sandbox_dri_switch` (every image).
+
 ### GPU sync objects and sync_file (`/dev/syncobj`, for drivers)
 
 Renga's `generic/syncobj/v1` kernel module implements Linux's DRM sync objects (`DRM_IOCTL_SYNCOBJ_*`: binary and timeline, handle/fd export, sync_file import and export, wait with `WAIT_ALL`, `WAIT_FOR_SUBMIT` and `WAIT_AVAILABLE`, reset, signal, query, transfer, `SYNCOBJ_EVENTFD`) and `sync_file` descriptors (`poll()`, `SYNC_IOC_MERGE`, `SYNC_IOC_FILE_INFO`), with Linux's layouts and ioctl numbers.

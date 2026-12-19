@@ -2043,6 +2043,8 @@ walk(walk_context& context, walk_pos pos, const char* path,
 	bool inPts = false;
 	bool trailingSlash = false;
 	renguin_fs_instance* ptmxOf = NULL;
+	renguin_fs_instance* ptyOf = NULL;	// step 2c: the last name was a
+						// pty of this devpts instance
 		// R3b: the walk ends at a devpts instance's ptmx
 
 	if (strlcpy(pending, path, sizeof(buffers->pending))
@@ -2328,6 +2330,7 @@ walk(walk_context& context, walk_pos pos, const char* path,
 			path_push(nsPath, name);
 			inPts = false;
 			ptmxOf = NULL;
+			ptyOf = NULL;
 			continue;
 		}
 
@@ -2483,6 +2486,7 @@ walk(walk_context& context, walk_pos pos, const char* path,
 		pos = next;
 		inPts = enterPts;
 		ptmxOf = isPtmx ? devpts : NULL;
+		ptyOf = isPtmx ? NULL : devpts;
 		status = cross_mounts(context, pos);
 		if (status != B_OK)
 			break;
@@ -2492,6 +2496,7 @@ walk(walk_context& context, walk_pos pos, const char* path,
 			result->name[0] = '\0';
 			inPts = false;
 			ptmxOf = NULL;
+			ptyOf = NULL;
 		}
 		path_push(nsPath, name);
 		if (pos.vnode == NULL) {
@@ -2513,6 +2518,7 @@ walk(walk_context& context, walk_pos pos, const char* path,
 			pos_put(dir);
 			result->name[0] = '\0';
 			ptmxOf = NULL;
+			ptyOf = NULL;
 			if (pos.vnode == NULL) {
 				status = enter_root(context, pos, procPath,
 					sizeof(buffers->proc));
@@ -2584,6 +2590,8 @@ walk(walk_context& context, walk_pos pos, const char* path,
 			context.table->mounts[pos.mount].root);
 		if (ptmxOf != NULL && (flags & RENGUIN_NS_PARENT) == 0)
 			result->devpts = renguin_fs_instance_acquire(ptmxOf);
+		if (ptyOf != NULL && (flags & RENGUIN_NS_PARENT) == 0)
+			result->pty_of = renguin_fs_instance_acquire(ptyOf);
 		pos.vnode = NULL;
 	}
 
@@ -2623,6 +2631,8 @@ renguin_ns_path_put(renguin_ns_path* result)
 		vfs_put_vnode(result->dir);
 	if (result->devpts != NULL)
 		renguin_fs_instance_put(result->devpts);
+	if (result->pty_of != NULL)
+		renguin_fs_instance_put(result->pty_of);
 	free(result->path);
 	init_result(result);
 }
@@ -3657,6 +3667,16 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 		}
 		if (S_ISSOCK(st.st_mode) && !pathOnly)
 			return -LX_ENXIO;
+		// step 2c (security model 6.2, "Devices"): a team in a later table
+		// opens only the device classes of the allowlist (devices.cpp); an
+		// O_PATH descriptor opens nothing
+		const bool laterTable = renguin_ns_active();
+		const bool confined = laterTable
+			|| renguin_confined(renguin_current_confinement());
+		if (!pathOnly && confined && !renguin_device_open_allowed(st,
+				laterTable, found.pty_of != NULL)) {
+			return -LX_EACCES;
+		}
 
 		int haikuFlags = open_flags_to_haiku(flags)
 			& ~(O_CREAT | O_EXCL | O_NOFOLLOW | O_DIRECTORY);
@@ -3684,6 +3704,12 @@ renguin_ns_open(int dirfd, uint64 userPath, uint64 flags, uint64 mode,
 		status_t marked = mark_kernel_fd(kernelFD, found.flags,
 			!S_ISDIR(st.st_mode), pathOnly ? found.path : NULL,
 			found.mount_id);
+		if (marked == B_OK && found.pty_of != NULL && !pathOnly
+			&& !renguin_devpts_holds(found.pty_of, kernelFD)) {
+			// step 2c review: the pty was closed after the lookup, and its
+			// Haiku index may be another session's now
+			marked = B_PERMISSION_DENIED;
+		}
 		if (marked == B_OK && found.devpts != NULL && !pathOnly) {
 			// R3b: a pty of this devpts instance (its ptmx); also before
 			// the descriptor is published (second round of the review)
@@ -5562,6 +5588,15 @@ renguin_ns_exec_resolve_in(renguin_mntns* ns, const char* path,
 	if ((found.flags & RENGUIN_MNT_NOEXEC) != 0) {
 		renguin_ns_path_put(&found);
 		return B_PERMISSION_DENIED;
+	}
+	// step 2c review: only a regular file is a program or an interpreter
+	// (Linux's open_exec(): EACCES), never a device the walk would hand to
+	// the loader without the allowlist of renguin_ns_open()
+	struct stat st;
+	status = vfs_stat_vnode(found.vnode, &st);
+	if (status != B_OK || !S_ISREG(st.st_mode)) {
+		renguin_ns_path_put(&found);
+		return status != B_OK ? status : B_PERMISSION_DENIED;
 	}
 	*_vnode = found.vnode;
 	*_mountFlags = found.flags;

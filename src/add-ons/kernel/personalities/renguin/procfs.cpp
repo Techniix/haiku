@@ -3086,7 +3086,19 @@ renguin_proc_open(const char* procPath, uint64 flags)
 			bool procDir = descriptor != NULL && descriptor->ops == &sDirOps;
 			if (descriptor != NULL)
 				put_fd(descriptor);
+			// step 2c review: a confined team reopens a device it holds
+			// (passed in) only if it could open it; else a duplicate, which
+			// gives no access mode the descriptor does not have
+			bool deviceRefused = false;
 			if (!procDir) {
+				const bool laterTable = renguin_ns_active();
+				struct stat st;
+				deviceRefused = (laterTable
+						|| renguin_confined(renguin_current_confinement()))
+					&& vfs_read_stat(pinned, NULL, false, &st, true) == B_OK
+					&& !renguin_device_open_allowed(st, laterTable, false);
+			}
+			if (!procDir && !deviceRefused) {
 				int mode = (int)access
 					| (closeOnExec ? O_CLOEXEC : 0)
 					| ((flags & LX_O_TRUNC) != 0 ? O_TRUNC : 0)

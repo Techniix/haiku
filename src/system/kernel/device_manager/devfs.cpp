@@ -2198,6 +2198,58 @@ devfs_get_device(const char* path, BaseDevice*& _device)
 }
 
 
+/*!	Renga (GPU item step 2): the path relative to /dev ("dri/renderD128")
+	of the character device \a id of the devfs volume \a device (a stat's
+	st_dev and st_ino, or its st_rdev, which devfs sets to the node's id).
+	B_BAD_TYPE if it is no devfs character device, B_ENTRY_NOT_FOUND if it
+	is gone. Renguin uses it to give Linux programs Linux's device numbers
+	and to pass a driver's requests only to that driver's descriptors.
+*/
+status_t
+devfs_get_device_name(dev_t device, ino_t id, char* buffer, size_t size)
+{
+	if (buffer == NULL || size == 0)
+		return B_BAD_VALUE;
+	buffer[0] = '\0';
+	if (sDeviceFileSystem == NULL || device != sDeviceFileSystem->id)
+		return B_BAD_TYPE;
+
+	RecursiveLocker _(sDeviceFileSystem->lock);
+	devfs_vnode* node = sDeviceFileSystem->vnode_hash->Lookup(id);
+	if (node == NULL)
+		return B_ENTRY_NOT_FOUND;
+	if (!S_ISCHR(node->stream.type))
+		return B_BAD_TYPE;
+
+	size_t length = 0;
+	for (devfs_vnode* level = node; level->parent != NULL
+			&& level->parent != level; level = level->parent) {
+		length += strlen(level->name) + 1;
+	}
+	if (length == 0 || length > size)
+		return B_BUFFER_OVERFLOW;
+	get_device_name(node, buffer, size);
+	return B_OK;
+}
+
+
+//! The same for the node open as descriptor \a fd.
+status_t
+devfs_get_fd_device_name(int fd, bool kernel, char* buffer, size_t size)
+{
+	struct vnode* vnode;
+	status_t status = vfs_get_vnode_from_fd(fd, kernel, &vnode);
+	if (status != B_OK)
+		return status;
+	dev_t device;
+	ino_t id;
+	vfs_vnode_to_node_ref(vnode, &device, &id);
+	status = devfs_get_device_name(device, id, buffer, size);
+	vfs_put_vnode(vnode);
+	return status;
+}
+
+
 void
 devfs_put_device(BaseDevice* device)
 {

@@ -103,6 +103,9 @@ programs += [ RenguinLinuxProgram libc-wait : libc-wait.c : libc
 # DRM sync objects passed through (Quasar R-18).
 programs += [ RenguinLinuxProgram libc-syncobj : libc-syncobj.c : libc
 	: -static ] ;
+# GPU render nodes passed through (GPU item step 2).
+programs += [ RenguinLinuxProgram libc-drm : libc-drm.c : libc
+	: -static ] ;
 programs += [ RenguinLinuxProgram libc-unix : libc-unix.c : libc
 	: -static ] ;
 # SO_PASSCRED and SCM_CREDENTIALS (batch 16: Chromium's zygote).
