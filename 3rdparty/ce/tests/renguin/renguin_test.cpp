@@ -3768,6 +3768,13 @@ run_bench()
 	printf("CE-INFO renguin: bench: native system call %.0f ns; %s\n",
 		nativeNs, one_line(output).c_str());
 	fflush(stdout);
+	// Renga: the baselines were measured with one CPU. With more, futex and
+	// epoll wake a thread on another CPU (an inter-processor interrupt,
+	// costly in QEMU): 524 native system calls at --smp 2 against 121
+	// (sweep merge-group2b, 2026-12-19). The numbers are still reported.
+	system_info systemInfo;
+	get_system_info(&systemInfo);
+	const uint32 cpuCount = systemInfo.cpu_count;
 	for (int i = 0; kBenchBaselines[i].name != NULL; i++) {
 		const BenchBaseline& bench = kBenchBaselines[i];
 		std::string key = std::string(bench.name) + " ";
@@ -3789,6 +3796,13 @@ run_bench()
 			report(name.c_str(), true, "%llu %s, %.1f native system calls "
 				"(%.0f ns); no baseline yet", value, bench.unit, ratio,
 				nativeNs);
+			continue;
+		}
+		if (cpuCount > 1) {
+			report(name.c_str(), true, "%llu %s, %.1f native system calls "
+				"(%.0f ns); the baseline (%.1f) is for one CPU, this run "
+				"has %" B_PRIu32, value, bench.unit, ratio, nativeNs,
+				bench.baseline, cpuCount);
 			continue;
 		}
 		double limit = bench.baseline * bench.tolerance;
