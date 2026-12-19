@@ -455,3 +455,13 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - C-17 updated in `docs/COMMITMENTS.md` (PR #226).
   - Next: 2c, the device allowlist for confined sandboxes and its security review; then step 3, presentation.
   - Stale rows: unchanged (69 in `docs/COMMITMENTS.md`).
+
+- 2026-12-19 (local session), GPU step 2c is on PR #227, QEMU Tested (run 20261218-234323, renguin_test 192/0; Manager suites 46/0 on renga-raw).
+  - Sandboxed Linux programs (bubblewrap, Flatpak, Steam's pressure-vessel) can no longer open memory, disks, network devices, uinput, keyboards, mice or other sessions' terminals. They keep the basics, their own ptys, and the classes the Renguin Manager allows.
+  - A fresh security review found four more routes (a device as ELF interpreter, seccomp/no_new_privs programs outside a namespace, a devpts race, a /proc/self/fd reopen). All four are closed in the same commit, and the tests fail with the check disabled.
+  - C-17 updated in `docs/COMMITMENTS.md`. Next: step 3, presentation through GpuPresent v2.
+  - Stale rows: unchanged (69 in `docs/COMMITMENTS.md`).
+
+- Q-29 (2026-12-19): defaults for the sandbox device classes (Renguin Manager switches).
+  - Recommendation: gamepads, sound and the graphics card on; cameras and video capture off. The kernel list is a second lock: bubblewrap gives a Flatpak a class only when the app's own permission asks for it, and games under Steam need the three.
+  - Working answer: as recommended, shipped in PR #227.
