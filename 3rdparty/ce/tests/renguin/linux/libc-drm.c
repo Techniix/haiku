@@ -15,12 +15,29 @@
  *    /sys/dev/char/226:191 and /sys/class/drm/renderD191 lead to the node's
  *    directory (dev, uevent), whose device is the PCI function (QEMU's
  *    display controller: the test node reports its bus id) with
- *    subsystem pci, PCI_SLOT_NAME and vendor and device in 0x%04x.
+ *    subsystem pci, PCI_SLOT_NAME and vendor and device in 0x%04x;
+ *  - confined (step 2c, security model 6.2 "Devices"): in a user and mount
+ *    namespace (a later table, as bubblewrap with --dev-bind /dev), null,
+ *    zero, random, urandom and the render node open; physical memory,
+ *    poke, uinput, a raw disk, a network device, a keyboard and Haiku's
+ *    terminals under /dev/tt and /dev/pts fail with EACCES (those of them
+ *    that exist on the machine); an O_PATH descriptor of /dev/misc/mem is
+ *    allowed but reopening it through /proc/self/fd reads nothing; the
+ *    first table, outside, still opens /dev/misc/mem. Also refused: a
+ *    symlink to /dev/misc/mem, openat2() of it, and a read-write reopen
+ *    through /proc/self/fd of a read-only /dev/misc/mem descriptor passed
+ *    in (only a duplicate, still read-only). In the first table under
+ *    no_new_privs (confined, no mount namespace), /dev/misc/mem fails
+ *    with EACCES and /dev/null and the render node open.
+ * "--only confined-off" runs only the namespace part with the Manager's
+ * sandbox_dri switch off (renguin_test writes the setting): the render
+ * node then fails with EACCES too, and /dev/null still opens.
  * Linux's <drm/drm.h> values are written out, so the build host needs no
  * DRM headers. Prints one word per step; the first failure stops with a
  * message on stderr.
  */
 
+#define _GNU_SOURCE
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -28,7 +45,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <dirent.h>
+#include <sched.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
@@ -78,9 +100,232 @@ sys_has(const char* path, const char* prefix)
 }
 
 
-int
-main(void)
+//! The first character or block device below \a dir (depth first).
+static int
+find_device(const char* dir, char* out, size_t size, int depth)
 {
+	if (depth > 6)
+		return 0;
+	DIR* d = opendir(dir);
+	if (d == NULL)
+		return 0;
+	struct dirent* entry;
+	int found = 0;
+	while (!found && (entry = readdir(d)) != NULL) {
+		if (entry->d_name[0] == '.')
+			continue;
+		char path[PATH_MAX];
+		snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
+		struct stat st;
+		if (lstat(path, &st) != 0)
+			continue;
+		if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)) {
+			snprintf(out, size, "%s", path);
+			found = 1;
+		} else if (S_ISDIR(st.st_mode))
+			found = find_device(path, out, size, depth + 1);
+	}
+	closedir(d);
+	return found;
+}
+
+
+#define MAX_REFUSED 12
+
+/*!	Inside a user and mount namespace: the allowlist (step 2c). \a refused
+	lists devices that exist outside; \a driOn whether the Manager's
+	sandbox_dri switch is on. Returns the child's exit status: 0, or 1 with
+	a message.
+*/
+struct open_how_linux { uint64_t flags, mode, resolve; };
+
+static int
+confined_child(char refused[][PATH_MAX], int refusedCount, int driOn,
+	int passedMem)
+{
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
+		FAIL("unshare");
+
+	// the decision is by the node, not by the name the program gives
+	int linked = open("renguin-drm-memlink", O_RDONLY | O_CLOEXEC);
+	if (linked >= 0 || errno != EACCES)
+		FAIL("confined symlink to /dev/misc/mem");
+	struct open_how_linux how = { O_RDONLY | O_CLOEXEC, 0, 0 };
+	long viaOpenat2 = syscall(437, AT_FDCWD, "/dev/misc/mem", &how,
+		sizeof(how));
+	if (viaOpenat2 >= 0 || errno != EACCES)
+		FAIL("confined openat2 /dev/misc/mem");
+	// a descriptor passed in keeps its access, and gains none
+	char passed[64];
+	snprintf(passed, sizeof(passed), "/proc/self/fd/%d", passedMem);
+	int widened = open(passed, O_RDWR | O_CLOEXEC);
+	if (widened >= 0) {
+		int mode = fcntl(widened, F_GETFL) & O_ACCMODE;
+		if (mode != O_RDONLY) {
+			fprintf(stderr, "confined: %s reopened with mode %d\n", passed,
+				mode);
+			return 1;
+		}
+		close(widened);
+	}
+	static const char* const kAllowed[] = { "/dev/null", "/dev/zero",
+		"/dev/random", "/dev/urandom" };
+	for (size_t i = 0; i < sizeof(kAllowed) / sizeof(kAllowed[0]); i++) {
+		int fd = open(kAllowed[i], O_RDONLY | O_CLOEXEC);
+		if (fd < 0) {
+			fprintf(stderr, "confined %s: %s\n", kAllowed[i], strerror(errno));
+			return 1;
+		}
+		close(fd);
+	}
+	// the controlling terminal: may not exist (ENXIO), never refused
+	int tty = open("/dev/tty", O_RDWR | O_CLOEXEC);
+	if (tty < 0 && errno == EACCES)
+		FAIL("confined /dev/tty");
+	if (tty >= 0)
+		close(tty);
+
+	int node = open("/dev/dri/renderD191", O_RDWR | O_CLOEXEC);
+	if (driOn) {
+		struct drm_version version;
+		memset(&version, 0, sizeof(version));
+		if (node < 0 || ioctl(node, VERSION, &version) != 0)
+			FAIL("confined render node");
+		close(node);
+	} else if (node >= 0 || errno != EACCES) {
+		fprintf(stderr, "confined render node with sandbox_dri off: %s\n",
+			node >= 0 ? "opened" : strerror(errno));
+		return 1;
+	}
+
+	for (int i = 0; i < refusedCount; i++) {
+		int fd = open(refused[i], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+		if (fd >= 0 || errno != EACCES) {
+			fprintf(stderr, "confined %s: %s (want EACCES)\n", refused[i],
+				fd >= 0 ? "opened" : strerror(errno));
+			return 1;
+		}
+	}
+
+	// O_PATH opens nothing; a reopen through /proc/self/fd is only a
+	// duplicate of it, which reads nothing
+	int path = open("/dev/misc/mem", O_PATH | O_CLOEXEC);
+	if (path >= 0) {
+		char link[64];
+		snprintf(link, sizeof(link), "/proc/self/fd/%d", path);
+		int reopened = open(link, O_RDONLY | O_CLOEXEC);
+		char byte;
+		if (reopened >= 0 && read(reopened, &byte, 1) >= 0) {
+			fprintf(stderr, "confined: /dev/misc/mem read through %s\n",
+				link);
+			return 1;
+		}
+		if (reopened >= 0)
+			close(reopened);
+		close(path);
+	} else if (access("/dev/misc", F_OK) == 0)
+		FAIL("confined O_PATH /dev/misc/mem");
+	return 0;
+}
+
+
+static int
+confined(int driOn)
+{
+	// the devices to refuse, found outside (those that exist here)
+	static char refused[MAX_REFUSED][PATH_MAX];
+	int count = 0;
+	static const char* const kNamed[] = { "/dev/misc/mem", "/dev/misc/poke",
+		"/dev/input/uinput", "/dev/uinput", "/dev/tt/p0", "/dev/pts/0" };
+	struct stat st;
+	for (size_t i = 0; i < sizeof(kNamed) / sizeof(kNamed[0]); i++) {
+		if (stat(kNamed[i], &st) == 0 && count < MAX_REFUSED)
+			snprintf(refused[count++], PATH_MAX, "%s", kNamed[i]);
+	}
+	static const char* const kSearched[] = { "/dev/disk", "/dev/net",
+		"/dev/input/keyboard", "/dev/input/mouse" };
+	for (size_t i = 0; i < sizeof(kSearched) / sizeof(kSearched[0]); i++) {
+		if (count < MAX_REFUSED
+			&& find_device(kSearched[i], refused[count], PATH_MAX, 0))
+			count++;
+	}
+	if (stat("/dev/misc/mem", &st) != 0 || stat("/dev/input/uinput", &st) != 0
+		|| count < 4) {
+		fprintf(stderr, "confined: only %d devices to refuse\n", count);
+		return 1;
+	}
+
+	unlink("renguin-drm-memlink");
+	if (symlink("/dev/misc/mem", "renguin-drm-memlink") != 0)
+		FAIL("symlink");
+	int passedMem = open("/dev/misc/mem", O_RDONLY);
+	if (passedMem < 0)
+		FAIL("unconfined /dev/misc/mem");
+	pid_t child = fork();
+	if (child < 0)
+		FAIL("fork");
+	if (child == 0)
+		_exit(confined_child(refused, count, driOn, passedMem));
+	int status;
+	if (waitpid(child, &status, 0) != child || !WIFEXITED(status)
+		|| WEXITSTATUS(status) != 0) {
+		errno = 0;
+		fprintf(stderr, "confined: child status %#x\n", status);
+		return 1;
+	}
+
+	close(passedMem);
+	unlink("renguin-drm-memlink");
+
+	// the first table keeps today's /dev
+	int mem = open("/dev/misc/mem", O_RDONLY | O_CLOEXEC);
+	if (mem < 0)
+		FAIL("unconfined /dev/misc/mem");
+	close(mem);
+
+	// confined in the first table (no_new_privs): the never-allowed class
+	// only; the render node and /dev/null still open
+	child = fork();
+	if (child < 0)
+		FAIL("fork");
+	if (child == 0) {
+		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0)
+			_exit(2);
+		int fd = open("/dev/misc/mem", O_RDONLY | O_CLOEXEC);
+		if (fd >= 0 || errno != EACCES)
+			_exit(3);
+		fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+		if (fd < 0)
+			_exit(4);
+		close(fd);
+		fd = open("/dev/dri/renderD191", O_RDWR | O_CLOEXEC);
+		if (fd < 0)
+			_exit(5);
+		close(fd);
+		_exit(0);
+	}
+	if (waitpid(child, &status, 0) != child || !WIFEXITED(status)
+		|| WEXITSTATUS(status) != 0) {
+		errno = 0;
+		fprintf(stderr, "no_new_privs: child status %#x\n", status);
+		return 1;
+	}
+	return 0;
+}
+
+
+int
+main(int argc, char** argv)
+{
+	if (argc == 3 && strcmp(argv[1], "--only") == 0
+		&& strcmp(argv[2], "confined-off") == 0) {
+		if (confined(0) != 0)
+			return 1;
+		puts("confined-off");
+		puts("ok");
+		return 0;
+	}
+
 	struct stat st;
 	if (stat("/dev/dri/renderD191", &st) != 0)
 		FAIL("stat /dev/dri/renderD191");
@@ -164,6 +409,10 @@ main(void)
 			sizeof(line)) != 0 || strncmp(line, "0x03", 4) != 0)
 		FAIL("sys class");
 	puts("sysfs");
+
+	if (confined(1) != 0)
+		return 1;
+	puts("confined");
 	puts("ok");
 	return 0;
 }

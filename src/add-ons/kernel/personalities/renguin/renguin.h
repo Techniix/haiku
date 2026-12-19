@@ -833,6 +833,9 @@ struct renguin_ns_path {
 	bool			in_proc;		// a /proc file: proc_path names it
 	struct renguin_fs_instance* devpts;	// R3b: the devpts instance whose
 									// ptmx vnode is (a reference)
+	struct renguin_fs_instance* pty_of;	// step 2c: the devpts instance a
+									// pty's name was looked up in (a
+									// reference; not for its ptmx)
 	char			proc_path[96];	// RENGUIN_PROC_PATH_MAX
 	char*			path;			// RENGUIN_NS_PATH: the namespace path
 };
@@ -1145,6 +1148,8 @@ status_t	renguin_devpts_lookup(struct renguin_fs_instance* instance,
 int64		renguin_devpts_register(struct renguin_fs_instance* instance,
 				int fd, bool kernel);
 	// the master \a fd, just opened through the instance's ptmx: its number
+bool		renguin_devpts_holds(struct renguin_fs_instance* instance, int fd);
+	// step 2c: the pty open as kernel \a fd is still a live one of it
 bool		renguin_devpts_number(int32 haikuIndex, uint32* _number);
 	// TIOCGPTN: the number a devpts instance gave Haiku's pty
 status_t	renguin_tty_index(int fd, int32* _index);
@@ -1284,6 +1289,24 @@ enum {
 };
 uint32		renguin_linux_rdev(const struct stat& st);
 int			renguin_gpu_fd_kind(int fd);
+int			renguin_gpu_device_kind(const char* name);
+	// RENGUIN_GPU_* of a devfs name ("dri/renderD128")
+// The device allowlist of confined sandboxes (devices.cpp, step 2c)
+enum {
+	RENGUIN_DEVICE_NEVER	= 0,
+	RENGUIN_DEVICE_ALWAYS	= 0x01,
+	RENGUIN_DEVICE_GAMEPAD	= 0x02,		// the Manager's switches
+	RENGUIN_DEVICE_SOUND	= 0x04,
+	RENGUIN_DEVICE_DRI		= 0x08,
+	RENGUIN_DEVICE_VIDEO	= 0x10,
+	RENGUIN_DEVICE_TERMINAL	= 0x20		// Haiku's pt/ and tt/
+};
+uint32		renguin_device_class(const char* name);
+void		renguin_device_settings(uint32 enabledClasses);
+bool		renguin_device_open_allowed(const struct stat& st, bool laterTable,
+				bool viaDevpts);
+	// may a confined team open the node \a st describes: in a later table
+	// the allowlist, in the first table all but the never-allowed class
 bool		renguin_gpu_linux_path_to_host(char* path, size_t size);
 struct renguin_drm_node {
 	uint32	minor;				// 128 + N

@@ -3792,6 +3792,34 @@ main(int argc, char** argv)
 	}
 	fclose(expected);
 
+	// GPU item step 2c: the Renguin Manager's sandbox_dri switch, off, keeps
+	// the render node from a confined sandbox (the kernel reads the
+	// setting at every exec); the settings file is put back as it was
+	{
+		std::string command = std::string(
+			"f=~/config/settings/kernel/drivers/renguin; "
+			"mkdir -p ~/config/settings/kernel/drivers; "
+			"if [ -e $f ]; then cp $f /tmp/renguin-settings.save; fi; "
+			// an earlier sandbox_dri line would win: the file without it
+			"{ if [ -e /tmp/renguin-settings.save ]; then "
+			"while IFS= read -r l; do case \"$l\" in sandbox_dri*) ;; "
+			"*) printf '%s\\n' \"$l\";; esac; "
+			"done < /tmp/renguin-settings.save; fi; "
+			"echo 'sandbox_dri false'; } > $f.new && mv $f.new $f; cd ") + kWork
+			+ " && { timeout 60 ./libc-drm --only confined-off 2>&1;"
+			" printf '\\nCE-RC:%d\\n' $?; }; "
+			"if [ -e /tmp/renguin-settings.save ]; then "
+			"mv /tmp/renguin-settings.save $f; else rm -f $f; fi";
+		std::string output = run(command);
+		size_t marker = output.rfind("\nCE-RC:");
+		int status = marker != std::string::npos
+			? atoi(output.c_str() + marker + 7) : -1;
+		bool pass = status == 0
+			&& output.find("confined-off\nok") != std::string::npos;
+		report("sandbox_dri_switch", pass, "exit %d, output [%s]", status,
+			one_line(output).c_str());
+	}
+
 	// batch 10: what libc-xattr left, seen natively (user.NAME is the BFS
 	// attribute NAME; BEOS:TYPE got its MIME string type)
 	std::string attributes = run("/bin/listattr /tmp/renguin-xattr-native "

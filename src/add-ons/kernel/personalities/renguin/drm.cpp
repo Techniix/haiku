@@ -116,6 +116,15 @@ renguin_linux_rdev(const struct stat& st)
 
 
 int
+renguin_gpu_device_kind(const char* name)
+{
+	uint32 major;
+	uint32 minor;
+	return gpu_node(name, &major, &minor);
+}
+
+
+int
 renguin_gpu_fd_kind(int fd)
 {
 	char name[64];

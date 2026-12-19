@@ -1593,10 +1593,17 @@ GPU item step 2 (2026-12-19, `docs/design/gpu-stack.md` "Render nodes for Linux 
   the PCI function by the node's `DRM_IOCTL_GET_UNIQUE` bus id (`"pci:0000:01:00.0"`), which render nodes
   answer for that reason; a node without one is shown under `devices/virtual/drm`. PCI functions are listed
   flat under `pci0000:00`, without bridges.
-- Not yet: the device-class allowlist for confined sandboxes (step 2c, before the Manager's `dri`
-  permission counts as confined).
+- **Confined sandboxes** (step 2c; security model 6.2 "Devices"): a Linux program in a mount namespace
+  of its own (bubblewrap, Flatpak, pressure-vessel) opens only `null`, `zero`, `full`, `random`,
+  `urandom`, `tty`, `ptmx` and the ptys of its own devpts mount, plus the classes the Renguin Manager
+  allows: gamepads (`input/event<N>`, `joystick/`), sound (`audio/`, `midi/`), render and NVIDIA nodes
+  (on by default), video capture (off). Everything else is `EACCES`, decided by the node's devfs name.
+  Settings: `sandbox_gamepad`, `sandbox_sound`, `sandbox_dri`, `sandbox_video` in the kernel's `renguin`
+  settings, read at every exec. Other confined programs (seccomp, `no_new_privs`) are refused only
+  memory, disks, network devices, uinput, keyboards and mice. Unconfined programs keep all of `/dev`.
+  A program or ELF interpreter must be a regular file (`EACCES`).
 
-Tests: `renguin.libc-drm` (every image).
+Tests: `renguin.libc-drm`, `renguin.sandbox_dri_switch` (every image).
 
 ### GPU sync objects and sync_file (`/dev/syncobj`, for drivers)
 

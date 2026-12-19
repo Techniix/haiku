@@ -83,6 +83,7 @@ if $(TARGET_ARCH) = x86_64 {
 		fsshare.cpp
 		mem.cpp
 		drm.cpp
+		devices.cpp
 		file.cpp
 		tty.cpp
 		misc.cpp

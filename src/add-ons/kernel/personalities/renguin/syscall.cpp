@@ -476,6 +476,9 @@ renguin_reload_trace_settings()
 	bool hardlinkCopy = true;
 	bool linuxUser = true;
 	bool ptraceRestricted = true;
+	// step 2c: the device classes a confined sandbox may open
+	uint32 deviceClasses = RENGUIN_DEVICE_GAMEPAD | RENGUIN_DEVICE_SOUND
+		| RENGUIN_DEVICE_DRI;
 	if (void* handle = load_driver_settings("renguin")) {
 		// not trace settings, but read as often (at every exec)
 		xattrs = get_driver_boolean_parameter(handle, "xattrs", true, true);
@@ -488,6 +491,23 @@ renguin_reload_trace_settings()
 			"ptrace_restricted", true, true);
 		buffer = get_driver_boolean_parameter(handle, "trace_buffer", false,
 			true);
+		static const struct {
+			const char*	key;
+			uint32		deviceClass;
+			bool		fallback;
+		} kDeviceSwitches[] = {
+			{ "sandbox_gamepad", RENGUIN_DEVICE_GAMEPAD, true },
+			{ "sandbox_sound", RENGUIN_DEVICE_SOUND, true },
+			{ "sandbox_dri", RENGUIN_DEVICE_DRI, true },
+			{ "sandbox_video", RENGUIN_DEVICE_VIDEO, false },
+		};
+		deviceClasses = 0;
+		for (size_t i = 0; i < B_COUNT_OF(kDeviceSwitches); i++) {
+			if (get_driver_boolean_parameter(handle, kDeviceSwitches[i].key,
+					kDeviceSwitches[i].fallback, true)) {
+				deviceClasses |= kDeviceSwitches[i].deviceClass;
+			}
+		}
 		const char* value = get_driver_parameter(handle, "trace_all", NULL,
 			NULL);
 		process = false;
@@ -506,6 +526,7 @@ renguin_reload_trace_settings()
 	renguin_hardlink_settings(hardlinkCopy);
 	renguin_user_settings(linuxUser);
 	renguin_ptrace_settings(ptraceRestricted);
+	renguin_device_settings(deviceClasses);
 	if (strcmp(pattern, sTracePattern) != 0 || all != sTraceAll
 		|| process != sTraceProcess || buffer != sTraceBuffer) {
 		dprintf("renguin: system call trace %s%s%s\n",
