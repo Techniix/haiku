@@ -11,3 +11,14 @@ and their own suites re-run before they are merged.
 
 | Group | PR | Branch | Merge commit on ce/main | Sweep (tree) | Protected paths |
 | --- | --- | --- | --- | --- | --- |
+| 1 | #150 | batch/19-upstream-merge | 1e3dbbef1f | merge-group1c, tree eaef8f9b63 (key ce46fe9347b71e88): default 20261219-112856 1890/0, `--smp 2` 114447 1890/0, UEFI 115803 1887/0, renga-raw 104122 2598/0; selftest passed | build/jam, headers/os, headers/posix, src/system (upstream merge) |
+| 1 | #151 | batch/19-renguin-coverage | 88be1aab5a | same sweep | Renguin kernel module |
+| 1 | #156 | batch/19-linux-audio | 60cd2f0af1 | same sweep | build/jam |
+| 1 | #158 | batch/19-net-interface-race | 47bd17e77e | same sweep | none |
+
+Group 1 notes (2026-12-19):
+- **ce/main's tree after #158 equals the swept tree** (eaef8f9b63).
+- **Fixes made during this group:**
+  - #158 got 114e9e5708 (whole-interface removal no longer starves while busy). The renga-raw leg failed `net_interface_race.cycles` before it (20261219-051452).
+  - #156 got 443e2b1329 (the `pulse_identity.gone` check).
+- **Open, recorded on #156:** two full renga-raw runs failed media checks late in the run (070002, 074311). Runs without the test, and one with it, passed. The cause is unknown and is recorded as intermittent.
