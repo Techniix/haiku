@@ -478,3 +478,15 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - Next: driver buffers through Quasar's `copy_buffer()` (needs their driver), then 3c (overlay planes, per-output events, device loss).
   - The four-way sweep is due before #225-#229 merge.
   - Stale rows: unchanged (69 in `docs/COMMITMENTS.md`).
+
+## Status 2026-12-19 04:10 EST: GPU stack sweep (C-17)
+Four-way sweep `gpu21` (QEMU Tested) on batch/21-gpu-scanout at 640dc28d4c, the head of the whole GPU stack (PRs #225-#229):
+- default: 1896/1896;
+- `--smp 2`: 1895/1896;
+- UEFI: 1893/1893;
+- renga-raw: 2599/2599;
+- selftest: passed.
+
+The one failure was `virtio_sound.capture.phase2.record_cycles`: 3 overruns, where at most 1 is allowed. It isn't on KNOWN_FLAKY, and nothing in the stack touches audio. A retry with the same settings passed: run 20261219-035930, 85 checks, 0 failed, 0 overruns. It is reported on all five PRs and isn't added to the flaky list. Next: step 3c (scanout per output on multi-head virtio).
+
+Stale rows: C-1 C-2 C-3 C-4 C-5 C-6 C-7 C-8 C-10 C-11 C-12 C-13 C-14 C-15 C-16 C-18 C-19 C-20 C-21 C-22 C-23 C-24 C-25 C-26 C-27 C-28 C-29 C-30 C-31 C-33 C-51 C-52 C-53 C-54 C-62 C-63 C-72 C-92 C-93 C-94 C-95 C-96 C-97 C-98 C-99 C-101 C-102 C-103 C-104 C-105 C-106 C-107 C-108 C-109 C-110 C-111 C-112 C-113 C-114 C-115 C-116 C-124 C-125 C-126 C-128 C-129 C-130 C-150.
