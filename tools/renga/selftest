@@ -43,6 +43,13 @@
 # 7. port-visible: renga-guard warns when a commit changes a port-visible
 #    interface (tools/renga/port-visible-paths) without PORTING.md and a
 #    partner note, and stops warning once both change (M-10).
+# 8. perf-compare: renga-perf-compare (desktop performance gate, M-15 item
+#    4) passes identical runs (0), flags a metric over both its margins (1),
+#    lets one within either margin pass, takes the median of several runs
+#    (one bad run among three is not a regression), and says when there is
+#    nothing to compare (2). A-19: --mode stock compares only the desktop
+#    processes (a worse system-wide idle CPU is not judged), --mode drift
+#    has no margins (+0.5 MiB is listed), --history appends one row.
 #
 # Creates a temporary detached worktree of HEAD (or of RENGA_SELFTEST_REV,
 # to show a check failing on older scripts) and removes it again.
@@ -278,5 +285,38 @@ out=$(cd "$dir/wt" && tools/renga/renga-guard --committed-only "$base" 2>&1) || 
 case $out in *"port-visible interfaces: 1 changed, PORTING.md and a partner note too"*) ;;
 *) pv_fail="${pv_fail:+$pv_fail; }still a warning with PORTING.md and a partner note" ;; esac
 check port-visible "$([ -z "$pv_fail" ] && echo 0 || echo 1)" "$pv_fail"
+
+
+# 8. perf-compare: stand-in results.json files with CE-METRIC numbers
+pc_fail=
+pc_run() {	# pc_run <dir> <idle_cpu> <memory.Deskbar>
+	mkdir -p "$dir/pc/$1"
+	printf '{"metrics": [{"name": "desktop_perf.idle_cpu", "value": %s, "unit": "%%"}, {"name": "desktop_perf.memory.Deskbar", "value": %s, "unit": "MiB"}]}\n' \
+		"$2" "$3" > "$dir/pc/$1/results.json"
+}
+pc_want() {	# pc_want <expected status> <label> <args...>
+	want=$1 label=$2; shift 2
+	(cd "$dir/wt" && tools/renga/renga-perf-compare "$@") >/dev/null 2>&1 && got=0 || got=$?
+	[ "$got" = "$want" ] || pc_fail="$pc_fail; $label: exit $got, want $want"
+}
+pc_run base 1.0 20.0
+pc_run same 1.0 20.0
+pc_run cpu 2.0 20.0
+pc_run mem 1.0 20.5
+pc_run a 1.1 20.0
+pc_run b 3.0 20.0
+pc_run c 1.0 20.1
+echo '{"metrics": []}' > "$dir/pc/empty.json" && mkdir -p "$dir/pc/none" && mv "$dir/pc/empty.json" "$dir/pc/none/results.json"
+pc_want 0 "identical runs" --base "$dir/pc/base" --new "$dir/pc/same"
+pc_want 1 "idle CPU +1 point" --base "$dir/pc/base" --new "$dir/pc/cpu"
+pc_want 0 "Deskbar +0.5 MiB (under 1 MiB)" --base "$dir/pc/base" --new "$dir/pc/mem"
+pc_want 0 "median of three" --base "$dir/pc/base" --new "$dir/pc/a" "$dir/pc/b" "$dir/pc/c"
+pc_want 2 "no metrics" --base "$dir/pc/base" --new "$dir/pc/none"
+pc_want 0 "stock: system-wide idle CPU not judged" --mode stock --base "$dir/pc/base" --new "$dir/pc/cpu"
+pc_want 0 "drift: identical runs" --mode drift --base "$dir/pc/base" --new "$dir/pc/same"
+pc_want 1 "drift: +0.5 MiB listed" --mode drift --base "$dir/pc/base" --new "$dir/pc/mem"
+pc_want 0 "history row" --base "$dir/pc/base" --new "$dir/pc/same" --history "$dir/pc/history.md" --label batch-21
+grep -q '^| batch-21 | 1 | 1.000 |' "$dir/pc/history.md" 2>/dev/null || pc_fail="$pc_fail; history row missing"
+check perf-compare "$([ -z "$pc_fail" ] && echo 0 || echo 1)" "${pc_fail#; }"
 
 [ $failures = 0 ]

@@ -1806,6 +1806,31 @@ expect("markers: mid-line checks count once, KERN: echoes not at all",
 		and midline_report["suites"].get("alpha") == ["START",
 			"DONE failures=1"], "%s %s" % (names, midline_report["suites"]))
 shutil.rmtree(midline)
+
+
+# batch 21 (M-15 item 4): CE-METRIC lines are numbers, not checks; a
+# mid-line one counts once, an exact repeat not twice, a malformed one not
+metrics_dir = tempfile.mkdtemp()
+with open(os.path.join(metrics_dir, "serial.log"), "w") as serialFile:
+	serialFile.write("CE-SUITE desk START\r\n"
+		"CE-METRIC desk.idle_cpu 1.25 %\r\n"
+		"wlan: CE-METRIC desk.memory 412 MiB\r\n"
+		"syslog: CE-METRIC desk.memory 412 MiB\r\n"
+		"CE-METRIC desk.count 7\r\n"
+		"CE-METRIC desk.bad abc ms\r\n"
+		"CE-TEST desk.ok PASS\r\n"
+		"CE-SUITE desk DONE failures=0\r\n")
+metrics_report = {}
+ce_test.parse_serial(metrics_dir, metrics_report)
+expect("metrics: parsed with value and unit, never as checks",
+	metrics_report["metrics"] == [
+		{"name": "desk.idle_cpu", "value": 1.25, "unit": "%"},
+		{"name": "desk.memory", "value": 412.0, "unit": "MiB"},
+		{"name": "desk.count", "value": 7.0, "unit": ""}]
+	and not any(t["name"].startswith("desk.") and t["name"] != "desk.ok"
+		for t in metrics_report["tests"]),
+	metrics_report.get("metrics"))
+shutil.rmtree(metrics_dir)
 hostline = tempfile.mkdtemp()
 reader = ce_test.SerialReader(FakeQemu(b"usb_hid: x CE-HOST screenshot "
 	b"probe_one\r\n"), os.path.join(hostline, "serial.log"))

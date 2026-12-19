@@ -637,7 +637,7 @@ PANIC_PATTERN = re.compile(r"PANIC: (.*)")
 # what follows it, at a line's start or after whitespace; never in a
 # "KERN: " syslog echo of the kernel's own log.
 RUNNER_MARKER = re.compile(
-	r"(?:^|\s)(CE-(?:TEST|SUITE|HOST|INFO|HARNESS) .*)$")
+	r"(?:^|\s)(CE-(?:TEST|SUITE|METRIC|HOST|INFO|HARNESS) .*)$")
 
 
 def runner_text(line):
@@ -717,6 +717,11 @@ def write_guest_syslog(results_dir, blocks):
 
 TEST_PATTERN = re.compile(r"^CE-TEST (\S+) (PASS|FAIL) ?(.*)")
 SUITE_PATTERN = re.compile(r"^CE-SUITE (\S+) (START|DONE)(.*)")
+# A measured number, not a check (batch 21, M-15 item 4): "CE-METRIC <name>
+# <value> [<unit>]". results.json keeps them under "metrics" and summary.md
+# lists them; tools/renga/renga-perf-compare compares two runs' metrics.
+# A metric never passes or fails a run by itself.
+METRIC_PATTERN = re.compile(r"^CE-METRIC (\S+) (-?[0-9]+(?:\.[0-9]+)?) ?(\S*)")
 
 
 # #pragma mark - helpers
@@ -4267,6 +4272,7 @@ RUNNER_KILLED_GRACE = 30
 def parse_serial(results_dir, report, parts=()):
 	tests = []
 	suites = {}
+	metrics = []
 	driver_lines = []
 	problems = []
 	text = "".join(serial_segments(results_dir, "serial.log", parts))
@@ -4300,6 +4306,13 @@ def parse_serial(results_dir, report, parts=()):
 		if match:
 			suites.setdefault(match.group(1), []).append(
 				(match.group(2) + match.group(3)).strip())
+			continue
+		match = METRIC_PATTERN.match(runner)
+		if match:
+			metric = {"name": match.group(1),
+				"value": float(match.group(2)), "unit": match.group(3)}
+			if runner == line or metric not in metrics:
+				metrics.append(metric)
 			continue
 		if "virtio_sound" in line:
 			driver_lines.append(line)
@@ -4428,6 +4441,7 @@ def parse_serial(results_dir, report, parts=()):
 
 	report["tests"] = tests
 	report["suites"] = suites
+	report["metrics"] = metrics
 	report["driver_log"] = driver_lines[-80:]
 	report["problems"] = problems[:40]
 
@@ -6031,6 +6045,15 @@ def write_report(results_dir, report):
 			lines.append("| %s | %s | %s |" % (check["name"],
 				"PASS" if check["pass"] else "**FAIL**",
 				check["detail"].replace("|", "/")))
+		lines.append("")
+
+	if report.get("metrics"):
+		lines.append("## Metrics")
+		lines.append("| Metric | Value | Unit |")
+		lines.append("| --- | --- | --- |")
+		for metric in report["metrics"]:
+			lines.append("| %s | %g | %s |" % (metric["name"],
+				metric["value"], metric["unit"]))
 		lines.append("")
 
 	segments = report.get("audio", {}).get("segments")

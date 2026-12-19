@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+# renga-perf-compare: the desktop performance gate's comparison (batch 21,
+# M-15 item 4; roadmap F-61).
+#
+# Usage: tools/renga/renga-perf-compare --base <run dir>... --new <run dir>...
+#            [--mode pr|stock|drift] [--prefix desktop_perf.]
+#            [--margins <file>] [--history <file> --label <batch>]
+#
+# Modes (maintainer's decision A-19, 2026-12-16):
+#   pr     (default) a PR against its base (ce/main): no metric worse than
+#          its noise margin.
+#   stock  Renga against stock Haiku: only the desktop's own processes
+#          (app_server, Deskbar, Tracker, input_server), idle CPU and
+#          memory, within the noise margins; Renga's extra services are
+#          not compared.
+#   drift  a batch's final tree against the previous batch's (or Renga
+#          against stock at an upstream sync): no margins, every metric
+#          that got worse is listed, so that small losses cannot add up
+#          unseen; each must be fixed or explained before the batch image.
+# --history appends the new side's medians as one row, headed by --label,
+# to a Markdown table (created with its header when missing), so that
+# trends are visible (docs/design/desktop-perf-history.md).
+#
+# Reads the CE-METRIC numbers (results.json "metrics") of the base runs
+# (usually ce/main) and of the new runs (the PR), takes each metric's median
+# over the runs on each side, and compares them. Every metric here is
+# "lower is better" (CPU, memory, latency). A metric regresses when the new
+# median exceeds the base median by more than BOTH its absolute and its
+# relative margin: small numbers move by large fractions in QEMU, large
+# ones by large absolute amounts, and neither alone is a regression.
+#
+# Margins, first match wins (pattern is an fnmatch on the metric name
+# without the prefix); a --margins file holds lines "<pattern> <absolute>
+# <relative %>" and is read before the built-in ones:
+#   idle_cpu               0.5 points    and 25%
+#   idle_cpu_ms.*          20 ms         and 50%
+#   memory*                1 MiB         and 2%
+#   *.p50                  0.2 ms        and 15%
+#   *.p95                  2 ms          and 30%
+# The built-in margins are a first setting; refine them from at least five
+# runs of an unchanged tree (each side's spread is printed).
+#
+# Prints a table (metric, base median, new median, change, margin, verdict).
+# Exit status: 0 no regression, 1 a regression, 2 nothing to compare (no
+# runs, no metrics in common).
+#
+# QEMU numbers compare two trees in the same setup; they are never hardware
+# numbers.
+
+import argparse
+import fnmatch
+import json
+import os
+import statistics
+import sys
+
+# the desktop's own processes, for --mode stock (A-19)
+DESKTOP_TEAMS = ["app_server", "Deskbar", "Tracker", "input_server"]
+STOCK_METRICS = ["idle_cpu_ms.%s" % team for team in DESKTOP_TEAMS] \
+	+ ["memory.%s" % team for team in DESKTOP_TEAMS]
+
+# the columns of the history table
+HISTORY_METRICS = ["idle_cpu", "memory_desktop", "memory_used"] \
+	+ STOCK_METRICS + ["move_ms.idle.p95", "move_ms.load.p95",
+		"draw_ms.idle.p95", "draw_ms.load.p95"]
+
+BUILT_IN = [
+	("idle_cpu", 0.5, 25.0),
+	("idle_cpu_ms.*", 20.0, 50.0),
+	("memory*", 1.0, 2.0),
+	("*.p50", 0.2, 15.0),
+	("*.p95", 2.0, 30.0),
+]
+
+
+def load(directory, prefix):
+	path = os.path.join(directory, "results.json")
+	try:
+		with open(path) as f:
+			report = json.load(f)
+	except (OSError, ValueError) as error:
+		sys.exit("renga-perf-compare: cannot read %s: %s" % (path, error))
+	values = {}
+	units = {}
+	for metric in report.get("metrics", []):
+		name = metric["name"]
+		if not name.startswith(prefix):
+			continue
+		name = name[len(prefix):]
+		values[name] = metric["value"]
+		units[name] = metric.get("unit", "")
+	return values, units
+
+
+def gather(directories, prefix):
+	values = {}
+	units = {}
+	for directory in directories:
+		run, runUnits = load(directory, prefix)
+		for name, value in run.items():
+			values.setdefault(name, []).append(value)
+		units.update(runUnits)
+	return values, units
+
+
+def read_margins(path):
+	margins = []
+	with open(path) as f:
+		for line in f:
+			line = line.split("#", 1)[0].split()
+			if not line:
+				continue
+			if len(line) != 3:
+				sys.exit("renga-perf-compare: bad margins line: %s"
+					% " ".join(line))
+			margins.append((line[0], float(line[1]), float(line[2])))
+	return margins
+
+
+def margin_for(name, margins):
+	for pattern, absolute, relative in margins:
+		if fnmatch.fnmatchcase(name, pattern):
+			return absolute, relative
+	return None
+
+
+def compare(base, new, margins, mode="pr"):
+	"""Rows (name, base, new, margin, regressed) for the metrics on both
+	sides; a metric without a margin is shown, never judged. In drift mode
+	every metric is judged with no margin; in stock mode only the desktop
+	processes' metrics are compared."""
+	rows = []
+	names = set(base) & set(new)
+	if mode == "stock":
+		names &= set(STOCK_METRICS)
+	for name in sorted(names):
+		b = statistics.median(base[name])
+		n = statistics.median(new[name])
+		if mode == "drift":
+			margin = (0.0, 0.0)
+		else:
+			margin = margin_for(name, margins)
+		regressed = False
+		if margin is not None:
+			absolute, relative = margin
+			regressed = n - b > absolute and n - b > abs(b) * relative / 100
+		rows.append((name, b, n, margin, regressed))
+	return rows
+
+
+def append_history(path, label, new, runs):
+	"""One row: the label, the run count and the new side's medians."""
+	header = "| Batch | Runs | " + " | ".join(HISTORY_METRICS) + " |\n" \
+		+ "| --- | --- | " + " | ".join("---" for _ in HISTORY_METRICS) \
+		+ " |\n"
+	cells = []
+	for name in HISTORY_METRICS:
+		cells.append("%.3f" % statistics.median(new[name])
+			if name in new else "-")
+	row = "| %s | %d | %s |\n" % (label, runs, " | ".join(cells))
+	exists = os.path.exists(path) and os.path.getsize(path) > 0
+	with open(path, "a") as f:
+		if not exists:
+			f.write(header)
+		f.write(row)
+
+
+def spread(values):
+	return max(values) - min(values) if len(values) > 1 else 0
+
+
+def main():
+	parser = argparse.ArgumentParser(
+		description="Compare the desktop performance metrics of two sets "
+			"of harness runs.")
+	parser.add_argument("--base", nargs="+", required=True,
+		help="run directories of the base tree")
+	parser.add_argument("--new", nargs="+", required=True,
+		help="run directories of the tree under test")
+	parser.add_argument("--prefix", default="desktop_perf.",
+		help="metric name prefix (default desktop_perf.)")
+	parser.add_argument("--margins", help="margins file, read first")
+	parser.add_argument("--mode", choices=["pr", "stock", "drift"],
+		default="pr", help="pr (default), stock or drift (see the header)")
+	parser.add_argument("--history",
+		help="Markdown table to append the new side's medians to")
+	parser.add_argument("--label", help="the history row's label (batch)")
+	args = parser.parse_args()
+	if args.history and not args.label:
+		parser.error("--history needs --label")
+
+	margins = (read_margins(args.margins) if args.margins else []) \
+		+ BUILT_IN
+	base, units = gather(args.base, args.prefix)
+	new, newUnits = gather(args.new, args.prefix)
+	units.update(newUnits)
+	rows = compare(base, new, margins, args.mode)
+	if args.history:
+		append_history(args.history, args.label, new, len(args.new))
+	if not rows:
+		print("renga-perf-compare: no metrics in common (%d base, %d new)"
+			% (len(base), len(new)))
+		return 2
+
+	print("mode %s; base: %d run(s), new: %d run(s); medians; QEMU, not "
+		"hardware" % (args.mode, len(args.base), len(args.new)))
+	print("| Metric | Base | New | Change | Margin | Spread base/new | "
+		"Verdict |")
+	print("| --- | --- | --- | --- | --- | --- | --- |")
+	regressions = 0
+	for name, b, n, margin, regressed in rows:
+		unit = units.get(name, "")
+		change = n - b
+		percent = ("%+.0f%%" % (100 * change / b)) if b else "n/a"
+		marginText = ("+%g %s and +%g%%" % (margin[0], unit, margin[1])
+			if margin else "none")
+		if args.mode == "drift":
+			marginText = "none (drift)"
+		print("| %s | %.3f %s | %.3f %s | %+.3f (%s) | %s | %.3f/%.3f | %s |"
+			% (name, b, unit, n, unit, change, percent, marginText,
+				spread(base[name]), spread(new[name]),
+				"**REGRESSION**" if regressed else "ok"))
+		regressions += regressed
+	missing = sorted(set(base) ^ set(new))
+	if args.mode == "stock":
+		missing = [name for name in missing if name in STOCK_METRICS]
+	if missing:
+		print("not on both sides: %s" % ", ".join(missing))
+	if args.mode == "drift":
+		print("verdict: %s" % ("%d metric(s) worse: fix or explain before "
+			"the batch image" % regressions if regressions
+			else "nothing worse"))
+	else:
+		print("verdict: %s" % ("%d regression(s)" % regressions
+			if regressions else "no regression"))
+	return 1 if regressions else 0
+
+
+if __name__ == "__main__":
+	sys.exit(main())
