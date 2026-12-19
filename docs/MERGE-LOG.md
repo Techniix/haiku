@@ -22,3 +22,4 @@ Group 1 notes (2026-12-19):
   - #158 got 114e9e5708 (whole-interface removal no longer starves while busy). The renga-raw leg failed `net_interface_race.cycles` before it (20261219-051452).
   - #156 got 443e2b1329 (the `pulse_identity.gone` check).
 - **Open, recorded on #156:** two full renga-raw runs failed media checks late in the run (070002, 074311). Runs without the test, and one with it, passed. The cause is unknown and is recorded as intermittent.
+| 1b | #231 | fix/net-socket-acquire | 395bbedddd | fix-net-socket, tree 149e2d22e5 (key bd6c13f440c28bc9): default 20261219-144922 1892/0, `--smp 2` 150252 1892/0, UEFI 151628 1889/0, renga-raw 161637 2600/0 (first run 153239 failed known-flaky media_audio.route_click_free, retry passed); selftest passed; ce/main tree = swept tree | none |
