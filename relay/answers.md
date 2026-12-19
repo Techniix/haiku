@@ -394,3 +394,24 @@ Maintainer: agreed.
   d. Repeat (b) at every batch end, and post the table's summary (counts per state, plus every row that changed) on the relay.
   e. The cloud session will cross-check the table against the relay answers once a week and report any idea it cannot find in the table.
 - M-35 addendum 2 (2026-12-19 01:10 UTC), maintainer: the tracking must not derail progress. Finish the piece you are on first; then do the one-time harvest and reconciliation (addendum a and b) as one bounded job, without pausing the GPU item or Kasen for longer than it takes. After that, the per-piece "Prior work checked" line and the batch-end recheck are routine and light.
+
+## M-36 (2026-12-19 01:20 UTC): Quasar must feel official and polished by the end of the GPU phase; installer and delivery
+Maintainer request, with the cloud session's additions (he left the details to us). Pass Quasar's parts to it through docs/partners/QUASAR.md ("Maintainer direction"); add every item to the commitments table (M-35), due with the GPU phase.
+
+Ownership: Quasar owns its package, installer app, verification and Graphics settings; Renga owns detection, driver choice, Depot/RengaPorts delivery, and the Renga installer and first-boot hooks. Requests between them go through the usual tables.
+
+1. Look and feel: a polished Renga-style product. Its own HVIF icon and artwork in the Renga style, consistent naming ("Quasar, graphics driver for NVIDIA GPUs"), version and build shown everywhere (About, Devices and drivers, Renga Doctor), release notes. Branding: Renga and Quasar branding only. No NVIDIA logos, trademark artwork or styling that suggests NVIDIA made or endorses it; name NVIDIA only to say which GPUs it supports, and carry the notice "NVIDIA and GeForce are trademarks of NVIDIA Corporation. Quasar is an independent project, not affiliated with or endorsed by NVIDIA." in About, the installer and the package. Licences of the bundled open kernel modules and GSP firmware shown and kept.
+2. Installer ("Quasar Setup", also reachable from the Graphics page and Devices and drivers):
+   a. Detect: the GPU(s) by PCI ID against the supported list (the open-module generations), show the model; refuse clearly, with the reason, on unsupported cards; never install on a machine with no supported GPU.
+   b. Clean up first: find older Quasar versions, Nebula/nvidia-haiku leftovers, Haiku's legacy nvidia accelerant/driver for the same card, and stray files under non-packaged (drivers, accelerants, add-ons, firmware, Vulkan ICD and EGL vendor files, settings). Show what it found; disable through driver choice (M-13) rather than deleting system files; remove only files that belong to old Quasar/Nebula installs, after a backup.
+   c. Install as packages (hpkg through the package kit, so nothing is left unowned), with a restore point first.
+   d. Verify, on the spot and after the restart: driver attached to the GPU, GSP firmware booted, accelerant and modes, NVK's Vulkan device enumerates (vulkaninfo summary), GL through Zink, a short render test, no errors in the syslog. Show a clear pass/fail report and save it to Renga Doctor.
+   e. If verification fails, roll back automatically through driver choice's switch-verify-revert to the previous driver, keep the report, and say what to send.
+   f. Uninstall and repair from the same app; uninstall leaves no files behind (checked by a test).
+   g. Command-line equivalent for scripts (`quasar-setup install|verify|repair|remove`).
+3. Delivery (Renga side):
+   a. Quasar packages published in RengaPorts (signed like the rest), updated through Renga Depot.
+   b. Detection: when Devices and drivers or first boot finds a supported NVIDIA GPU and Quasar is not installed, offer "Recommended driver: Quasar for <model>. Install", which downloads it from RengaPorts and runs Quasar Setup. A switch to stop the suggestion.
+   c. Offline: the Renga image carries the Quasar packages as optional, not installed (a local repository on the image), so installing works without a network; the Renga installer offers "Install recommended drivers" when it sees a supported GPU. Default: offered, not forced; the plain framebuffer/VESA path stays available and is what safe mode uses.
+   d. build.txt names the Quasar version carried, if any.
+4. Tests: install, verify, repair and uninstall in QEMU with a stubbed GPU (no real card), including leftover cleanup from a fake old install and a forced verification failure that must roll back; hardware verification goes into the RTX 5070 test plan (M-27).
