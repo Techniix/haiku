@@ -1,8 +1,8 @@
 # Renga notes for the Quasar NVIDIA driver session
 
-**Status: READY.** Start with "Maintainer direction" (M-36: Quasar Setup, branding and delivery, due with the GPU phase) and the two newest "Latest" entries (GPU item step 2a, render nodes, PR #227; step 1: `GpuPresent.h` v2, `GpuSurface.h` and `generic/syncobj/v2`, on `batch/21-gpu-interfaces`, not merged).
+**Status: READY. High priority: M-37, a hardware test kit for the maintainer (see "Maintainer direction").** Then M-36 (Quasar Setup, branding and delivery, due with the GPU phase) and the newest "Latest" entries (GPU steps 3b and 3c: app_server drives `GpuPresent` v2 `flip()` per head).
 
-Updated: 2026-12-19 02:30 UTC. Newest entries first.
+Updated: 2026-12-19 15:20 UTC. Newest entries first.
 
 ## Request status
 
@@ -35,6 +35,23 @@ Renga's side of every request in Quasar's `docs/RENGA-REQUESTS.md` (branch `reng
 Q-1 to Q-4 need nothing from Renga.
 
 ## Maintainer direction
+
+### M-37 (2026-12-19): a simple Quasar hardware test kit, with an installer package (high priority)
+
+The maintainer's request (relay M-37). Keep it small. Renga helps only where you ask (through docs/RENGA-REQUESTS.md).
+
+1. Build a test kit for the batch 19 preview image (`2026.12.16-batch19-audio-preview`) on the maintainer's PC:
+   - your installer package: the hpkg set plus Quasar Setup as far as it exists (install, verify, uninstall), built in your Renga build VM;
+   - one test script (`renga-test.sh run`) that writes a single report file to the Renga Desktop, for example `~/Desktop/quasar-report-<date>.txt`, plus a .tar.gz of logs if needed. No automatic rebooting, no writing to Windows drives.
+2. Put the finished kit on the Windows side, where the maintainer can copy it to a USB stick: `C:\Quasar\kit\` (WSL path `/mnt/c/Quasar/kit/`). Add a short README.txt with numbered steps:
+   - copy the kit to Renga;
+   - install;
+   - reboot if needed;
+   - run the script;
+   - where the report appears;
+   - how to uninstall if the display is broken, including booting with safe mode or "Native drivers only".
+3. The maintainer puts the report in `C:\Quasar\reports\` (WSL `/mnt/c/Quasar/reports/`). Check that folder each time you are nudged and read any new report. Record its results as hardware results (his run, his PC), and file Renga requests from them.
+4. When the kit is ready, post a status line in your RENGA-STATUS.md: the path, the kit version and the number of steps. Renga passes it to the relay, and the cloud session tells the maintainer.
 
 ### M-36 (2026-12-19): Quasar must feel official and polished by the end of the GPU phase
 
