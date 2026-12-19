@@ -158,6 +158,41 @@ Branch `batch/21-gpu-interfaces`. Add-only: every version 1 field and hook keeps
 | `<add-ons/graphics/GpuSurface.h>` v1 (new, provisional) | The client half: `gpu_surface_create()` for a `BView`, import, present with present id, damage and sync points, an event descriptor with shown, discarded, released, resized and lost events. libbe has it; `gpu_surface_create()` answers `B_NOT_SUPPORTED` until step 3 |
 | `<drivers/syncobj_module.h>`, `generic/syncobj/v2` | `create_driver_fence()` and `get_driver_fence_data()`, which looks through a timeline point to its own fence once earlier points have signalled |
 
+## Render nodes for Linux programs (step 2, design 2026-12-19)
+
+Decision 3 in practice. Searched first: Renguin's `path.cpp` (every `/dev` path comes from Haiku's devfs),
+`tty.cpp` (sync object, sync_file and evdev requests pass through by request type, on any descriptor),
+`sysfs.cpp` (input, sound, net; no `drm` class), the security model (section 6.2: the device-class allowlist
+for later mount tables is designed, not built; the Manager marks `dri` "not confined"), and Quasar's node
+names (`/dev/nvidiactl`, `/dev/graphics/nvidia<N>`).
+
+- **Names.** A GPU driver publishes its render node as devfs `dri/renderD<128+N>`, FreeBSD's drm-kmod
+  convention, so the Linux path is the Haiku path and Renguin needs no mapping. Quasar's
+  `/dev/graphics/nvidia<N>` appears to Linux programs as `/dev/nvidia<N>`; `/dev/nvidiactl` and
+  `/dev/nvidia-modeset` are the same on both sides.
+- **Device numbers.** libdrm tells node types by the minor number (`minor >> 6`: 2 is a render node) and
+  finds the device through `/sys/dev/char/<major>:<minor>`. Renguin's `stat()` reports major 226, minor
+  `128+N` for `/dev/dri/renderD<128+N>`, and major 195 (minors 0-254, 255 for `nvidiactl`, 254 for
+  `nvidia-modeset`) for NVIDIA's nodes, as on Linux.
+- **sysfs.** `class/drm/renderD<N>` linked to `devices/pci0000:00/<slot>/drm/renderD<N>`, with `dev`,
+  `uevent` (`MAJOR`, `MINOR`, `DEVNAME=dri/renderD<N>`), `subsystem` and a `device` link to the PCI
+  function's directory (`vendor`, `device`, `subsystem_vendor`, `subsystem_device`, `revision`, `class`,
+  `uevent` with `PCI_SLOT_NAME`); `dev/char/226:<minor>`. That is what `drmGetDevices2()` and Mesa's loader
+  read.
+- **Requests, tied to the driver.** DRM requests (type `'d'`, all numbers) pass through only on a
+  descriptor of a `/dev/dri` node, and NVIDIA's (type `'F'`) only on Quasar's nodes; the existing
+  sync-object pass-through stays as it is. The check asks devfs which node a descriptor is (a new
+  kernel-internal `devfs_get_device_name()`), so a request number alone never reaches another driver
+  (security model 6.2).
+- **Test node.** Harness images carry `renga_drm_test`, a render node at `dri/renderD191` with
+  `DRM_IOCTL_VERSION`, `DRM_IOCTL_GET_CAP` (sync objects and timelines) and the sync object requests
+  through `generic/syncobj/v2`, like Linux's vgem without buffers. A Linux program under Renguin finds it with
+  libdrm and uses sync objects on it, in QEMU.
+- **Sandboxes.** Unconfined Linux programs see `/dev/dri` as they see the rest of `/dev`. Confined ones
+  (later mount tables) get it only through the device-class allowlist of the security model, which is
+  built with this step and reviewed before the Manager's `dri` permission stops being marked "not
+  confined".
+
 ## Sequence (proposal for batch 20)
 
 1. Quasar answers 1-6 in its `RENGA-REQUESTS.md`, and this document records the result.
