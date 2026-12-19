@@ -1281,6 +1281,184 @@ renguin_sys_flock(int fd, uint64 operation)
 	reads from \a offset if given (and updates it), else from the file
 	position.
 */
+// #pragma mark - R19: splice, tee, vmsplice
+
+
+#define LX_SPLICE_F_ALL		0x0f	// MOVE, NONBLOCK, MORE, GIFT
+
+
+//! Whether \a fd is a pipe (or FIFO); a negative Haiku error if no fd.
+static status_t
+fd_is_pipe(int fd)
+{
+	struct stat st;
+	status_t status = vfs_read_stat(fd, NULL, false, &st, false);
+	if (status != B_OK)
+		return status;
+	return S_ISFIFO(st.st_mode) ? 1 : 0;
+}
+
+
+/*!	R19: splice() by copying, as Renga has no pipe buffers to move pages
+	between. One end must be a pipe (EINVAL otherwise, and for both ends on
+	the same pipe), a pipe end takes no offset (ESPIPE). Like Linux, one
+	call moves what one read gives (up to 64 KiB), so a pipe is read once
+	and the call never blocks again for more; callers loop. Labelled: the
+	flags are accepted but SPLICE_F_NONBLOCK does not make the pipe side
+	non-blocking (the descriptors' own O_NONBLOCK does); if the output
+	takes less than was read from a pipe, the rest is lost (a file or
+	socket output takes all of a blocking write).
+*/
+int64
+renguin_sys_splice(int inFD, uint64 inOffsetAddress, int outFD,
+	uint64 outOffsetAddress, uint64 length, uint32 flags)
+{
+	if ((flags & ~(uint32)LX_SPLICE_F_ALL) != 0)
+		return -LX_EINVAL;
+
+	status_t inPipe = fd_is_pipe(inFD);
+	status_t outPipe = fd_is_pipe(outFD);
+	if (inPipe < 0 || outPipe < 0)
+		return -LX_EBADF;
+	if (!inPipe && !outPipe)
+		return -LX_EINVAL;
+	if ((inPipe && inOffsetAddress != 0) || (outPipe && outOffsetAddress != 0))
+		return -LX_ESPIPE;
+	if (inPipe && outPipe) {
+		struct stat inStat, outStat;
+		if (vfs_read_stat(inFD, NULL, false, &inStat, false) == B_OK
+			&& vfs_read_stat(outFD, NULL, false, &outStat, false) == B_OK
+			&& inStat.st_dev == outStat.st_dev
+			&& inStat.st_ino == outStat.st_ino) {
+			return -LX_EINVAL;
+		}
+	}
+	if (length == 0)
+		return 0;
+
+	off_t inPosition = -1;
+	off_t outPosition = -1;
+	if (inOffsetAddress != 0) {
+		int64 offset;
+		if (renguin_copy_in(&offset, inOffsetAddress, sizeof(offset)) != B_OK)
+			return -LX_EFAULT;
+		if (offset < 0)
+			return -LX_EINVAL;
+		inPosition = offset;
+	}
+	if (outOffsetAddress != 0) {
+		int64 offset;
+		if (renguin_copy_in(&offset, outOffsetAddress, sizeof(offset))
+				!= B_OK) {
+			return -LX_EFAULT;
+		}
+		if (offset < 0)
+			return -LX_EINVAL;
+		outPosition = offset;
+	}
+
+	renguin_scratch scratch;
+	renguin_scratch_init(&scratch);
+	size_t chunk = 64 * 1024;
+	uint64 bounce = 0;
+	while (chunk >= 512
+		&& (bounce = renguin_scratch_alloc(&scratch, chunk)) == 0) {
+		chunk /= 4;
+	}
+	if (bounce == 0)
+		return -LX_EFAULT;
+
+	size_t want = min_c(chunk, (size_t)min_c(length, (uint64)0x7ffff000));
+	ssize_t got = _user_read(inFD, inPosition, (void*)(addr_t)bounce, want);
+	if (got <= 0)
+		return renguin_encode(got);
+
+	ssize_t put = 0;
+	status_t error = B_OK;
+	while (put < got) {
+		ssize_t written = _user_write(outFD,
+			outPosition >= 0 ? outPosition + put : -1,
+			(const void*)(addr_t)(bounce + put), got - put);
+		if (written <= 0) {
+			error = written < 0 ? written : B_IO_ERROR;
+			break;
+		}
+		put += written;
+	}
+	if (put < got && !inPipe && inPosition < 0) {
+		// give back what was read from the file position but not written
+		_user_seek(inFD, put - got, SEEK_CUR);
+	}
+
+	if (inOffsetAddress != 0) {
+		int64 offset = inPosition + put;
+		if (renguin_copy_out(inOffsetAddress, &offset, sizeof(offset))
+				!= B_OK) {
+			return -LX_EFAULT;
+		}
+	}
+	if (outOffsetAddress != 0) {
+		int64 offset = outPosition + put;
+		if (renguin_copy_out(outOffsetAddress, &offset, sizeof(offset))
+				!= B_OK) {
+			return -LX_EFAULT;
+		}
+	}
+	if (put > 0) {
+		renguin_cancel_restart();
+		return put;
+	}
+	return renguin_encode(error);
+}
+
+
+/*!	R19: tee() duplicates a pipe's data into another pipe without
+	consuming it, which needs a look at a pipe's buffer without reading it;
+	Haiku's pipes offer none. Two pipes: ENOSYS (refused on purpose; its
+	few users fall back to splice() or read() and write()). Anything else:
+	EINVAL, as on Linux.
+*/
+int64
+renguin_sys_tee(int inFD, int outFD, uint64 length, uint32 flags)
+{
+	if ((flags & ~(uint32)LX_SPLICE_F_ALL) != 0)
+		return -LX_EINVAL;
+	status_t inPipe = fd_is_pipe(inFD);
+	status_t outPipe = fd_is_pipe(outFD);
+	if (inPipe < 0 || outPipe < 0)
+		return -LX_EBADF;
+	if (!inPipe || !outPipe)
+		return -LX_EINVAL;
+	return -LX_ENOSYS;
+}
+
+
+/*!	R19: vmsplice() as writev() into a pipe's write end, or readv() from its
+	read end (Linux's copy fallback; SPLICE_F_GIFT changes nothing). A
+	descriptor that is no pipe is EBADF, as on Linux.
+*/
+int64
+renguin_sys_vmsplice(int fd, uint64 iov, uint64 count, uint32 flags)
+{
+	if ((flags & ~(uint32)LX_SPLICE_F_ALL) != 0)
+		return -LX_EINVAL;
+	status_t pipe = fd_is_pipe(fd);
+	if (pipe <= 0)
+		return -LX_EBADF;
+	int openMode = _user_fcntl(fd, F_GETFL, 0);
+	if (openMode < 0)
+		return renguin_encode(openMode);
+	switch (openMode & O_ACCMODE) {
+		case O_WRONLY:
+			return renguin_sys_writev(fd, iov, count);
+		case O_RDONLY:
+			return renguin_sys_readv(fd, iov, count);
+		default:
+			return -LX_EBADF;
+	}
+}
+
+
 int64
 renguin_sys_sendfile(int outFD, int inFD, uint64 offsetAddress, uint64 count)
 {

@@ -192,6 +192,24 @@ programs += [ RenguinLinuxProgram libc-futex-waitv : libc-futex-waitv.c
 # linux_waits and linux_wakes (posix_compat/futex_test.cpp runs it)
 programs += [ RenguinLinuxProgram libc-futex-native : libc-futex-native.c
 	: libc : -static ] ;
+# batch 19 (R19 PR 1): calls refused on purpose with Linux's errno, and
+# adjtimex, clock_adjtime, protection keys and I/O priorities
+programs += [ RenguinLinuxProgram libc-coverage : libc-coverage.c
+	: libc : -static ] ;
+# batch 19 (R19): /proc/<pid>/oom_score_adj keeps what is written
+programs += [ RenguinLinuxProgram libc-oom : libc-oom.c : libc : -static ] ;
+# batch 19 (R19): setpgid() returns 0, as on Linux (found by LTP)
+programs += [ RenguinLinuxProgram libc-pgid : libc-pgid.c : libc : -static ] ;
+# batch 19 (R19 PR 2): POSIX message queues on Renga's native ones
+programs += [ RenguinLinuxProgram libc-mqueue : libc-mqueue.c
+	: libc : -static ] ;
+# batch 19 (R19 PR 3): getdents, restart_syscall, execveat, sched_getattr
+# and sched_setattr
+programs += [ RenguinLinuxProgram libc-calls19 : libc-calls19.c
+	: libc : -static ] ;
+# batch 19 (R19 PR 4): splice, tee and vmsplice
+programs += [ RenguinLinuxProgram libc-splice : libc-splice.c
+	: libc : -static ] ;
 # batch 17 (PR C): Renguin's scratch space is the kernel's only: racing
 # threads cannot change a checked path or name before the kernel reads it
 # (docs/design/renguin-security-model.md section 6.4).
@@ -450,6 +468,29 @@ actions BuildRenguinLibseccompTests
 }
 BuildRenguinLibseccompTests $(libseccompTests) : $(libseccompInputs) ;
 
+# A pinned subset of the Linux Test Project's system call tests (batch 19,
+# R19; root/build-ltp-tests.sh, which documents them): LTP's release and
+# Alpine's musl-dev and linux-headers pinned in root/ltp.pins, the tests
+# named in root/ltp.list, static against musl. renga-* images only (about
+# 80 MB extracted; LTP is GPL-2.0-or-later and those harness images are
+# never distributed); renguin_ltp_test runs them (renguin_ltp.subset).
+actions BuildRenguinLtpTests
+{
+	sh $(2[1]) $(1) "$(HOST_CC)" $(2[2]) $(2[3]) $(RENGUIN_ROOT_CACHE)
+}
+local ltpTests ;
+if $(HAIKU_RENGA_IMAGE) {
+	ltpTests = <renguin-linux>renguin-ltp-tests.tar.gz ;
+	MakeLocate $(ltpTests) : $(outputDir) ;
+	local ltpInputs = <renguin-root>build-ltp-tests.sh <renguin-root>ltp.pins
+		<renguin-root>ltp.list ;
+	SEARCH on $(ltpInputs) = $(rootDir) ;
+	Depends $(ltpTests) : $(ltpInputs) ;
+	RENGUIN_ROOT_CACHE on $(ltpTests)
+		= [ FDirName $(HAIKU_DOWNLOAD_DIR) renguin-linux-root ] ;
+	BuildRenguinLtpTests $(ltpTests) : $(ltpInputs) ;
+}
+
 local expected = <renguin-linux-src>expected.txt ;
 SEARCH on $(expected) = $(linuxDir) ;
 
@@ -534,10 +575,17 @@ Application renguin_test :
 	: be [ TargetLibstdc++ ]
 ;
 
+# batch 19 (R19): the LTP subset (renguin_ltp.subset)
+Application renguin_ltp_test :
+	renguin_ltp_test.cpp
+	: be [ TargetLibstdc++ ]
+;
+
 if $(CE_HARNESS) && $(TARGET_ARCH) = x86_64 {
 	AddFilesToHaikuImage system non-packaged data renguin-tests
 		: $(programs) $(expected) $(ifuncNative) ;
-	AddFilesToHaikuImage system non-packaged bin ce-tests : renguin_test ;
+	AddFilesToHaikuImage system non-packaged bin ce-tests : renguin_test
+		renguin_ltp_test ;
 	ExtractArchiveToHaikuImage system non-packaged compat linux
 		: $(linuxRoot) ;
 	ExtractArchiveToHaikuImage system non-packaged compat linux
@@ -548,6 +596,10 @@ if $(CE_HARNESS) && $(TARGET_ARCH) = x86_64 {
 		: $(libseccompTests) ;
 	ExtractArchiveToHaikuImage system non-packaged data renguin-tests
 		: $(i386LibcTests) ;
+	if $(ltpTests) {
+		ExtractArchiveToHaikuImage system non-packaged data renguin-ltp
+			: $(ltpTests) ;
+	}
 	if $(chromiumRoot) {
 		ExtractArchiveToHaikuImage system non-packaged compat linux
 			: $(chromiumRoot) ;

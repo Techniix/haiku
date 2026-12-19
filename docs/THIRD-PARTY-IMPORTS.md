@@ -88,6 +88,10 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
   `3rdparty/ce/tests/renguin/root/libseccomp.pins` (batch 17, R1c) is one more: Debian 13's libseccomp
   2.6.0 source tarball and `libseccomp-dev` (LGPL-2.1), from which `build-libseccomp-tests.sh` builds
   libseccomp's live tests into harness images only; no libseccomp code enters the tree.
+  `3rdparty/ce/tests/renguin/root/ltp.pins` (batch 19, R19) likewise: the Linux Test Project's release
+  20260930 (GPL-2.0-or-later) with Alpine's musl-dev and linux-headers, from which
+  `build-ltp-tests.sh` builds the `ltp.list` subset into renga-* harness images only; no LTP code
+  enters the tree.
 - Batch 17 R5 PR B (Flatpak): nothing imported. xdg-dbus-proxy (LGPL-2.1+), dbus (AFL-2.1 or
   GPL-2.0+) and GnuPG 2.4 with libgcrypt, npth and libksba (GPL-3.0+ and LGPL) reach the Linux root
   as `flatpak.pins` packages, in harness images only. The Manager's Flatpak tab runs Alpine's flatpak

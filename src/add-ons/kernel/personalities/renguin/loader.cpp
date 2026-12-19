@@ -1352,6 +1352,9 @@ renguin_load(foreign_exec_args* args)
 	// R13b: personality() stays across the exec (Linux clears only flags
 	// that Renguin does not accept)
 	data->persona = creds.valid ? creds.persona : RENGUIN_PER_LINUX;
+	// R19: and so does oom_score_adj (0 for a program a native one starts)
+	data->oom_score_adj = creds.valid ? creds.oom_score_adj : 0;
+	data->oom_score_adj_min = creds.valid ? creds.oom_score_adj_min : 0;
 	// PR #103 review (finding 3): from the decision whether the team is
 	// traced (renguin_exec_apply_creds() ignores set-uid bits then) through
 	// the commit of its credentials and data, no ATTACH or TRACEME
