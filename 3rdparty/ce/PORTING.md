@@ -1583,6 +1583,12 @@ Since: `744fa9b4`. Tests: `appserver_fd_test.cpp` (every image).
     `B_GPU_SURFACE_FLIP` in `gpu_surface_info::flags` while it can be. Any
     window over it, or the cursor shown, puts it back to composition at
     once. Hide the cursor in a full-screen program to get scanout.
+  - **Step 3c (scanout per output):** with several outputs side by side,
+    a surface whose view covers exactly one output (a window the size of
+    that output, at its place in the screen) is flipped on that output
+    alone; windows on the other outputs leave it so. An output that is a
+    mirror, or is mirrored, is never flipped. `gpu_surface_info::output`
+    is still the screen's ID.
 
 Tests: `gpu_interfaces_test` (every image: version 1 offsets kept, C
 compilation, surface creation), `gpu_surface_test` (every image: step 3a

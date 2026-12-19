@@ -68,6 +68,10 @@ The maintainer's request (relay M-36), Quasar's parts. Every item is in Renga's 
 
 ## Latest
 
+### 2026-12-19: GPU item step 3c, scanout per output (`batch/21-gpu-scanout-heads`)
+
+- With several outputs, app_server calls `flip()` and `disable_plane()` with the head of the output the surface covers (`screen_output_info::index`, the accelerant's output number), one owner per head. Your table must keep heads independent: a flip or `disable_plane()` on one head must not touch another's scanout, and events carry the head. Mirrored outputs are never flipped. QEMU Tested with two virtio-gpu outputs.
+
 ### 2026-12-19: GPU item step 3b, scanout (`batch/21-gpu-scanout`)
 
 - app_server now drives `GpuPresent` v2: a full-screen `GpuSurface` (one output, nothing over it, cursor not drawn by app_server) is flipped through `import_buffer()` and `flip()`, then `PRESENTED` with mode `FLIPPED` on `B_GPU_EVENT_FLIP_COMPLETE`; any window over it gives `disable_plane()` and composition. QEMU Tested with the virtio-gpu accelerant, the reference for your table (`src/add-ons/accelerants/virtio/gpupresent.cpp`).
