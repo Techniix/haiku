@@ -12,9 +12,9 @@
 	                              version 1), and syncobj_module.h keeps the
 	                              v1 functions in place
 	  gpu_interfaces.c_headers    the headers compile as C
-	  gpu_interfaces.surface_stub gpu_surface_create() answers
-	                              B_NOT_SUPPORTED until presentation lands,
-	                              and B_BAD_VALUE for bad arguments
+	  gpu_interfaces.surface_create gpu_surface_create() makes a surface
+	                              (step 3a; before it, B_NOT_SUPPORTED),
+	                              and answers B_BAD_VALUE for bad arguments
 */
 
 
@@ -153,8 +153,11 @@ main()
 	snprintf(detail, sizeof(detail), "create %s (surface %p); no view %s; "
 		"unknown flags %s", strerror(created), surface, strerror(badView),
 		strerror(badFlags));
-	result("surface_stub", created == B_NOT_SUPPORTED && surface == NULL
+	// step 3a: a surface is made now (gpu_surface_test tests it)
+	result("surface_create", created == B_OK && surface != NULL
 		&& badView == B_BAD_VALUE && badFlags == B_BAD_VALUE, detail);
+	if (created == B_OK)
+		gpu_surface_delete(surface);
 
 	window->Lock();
 	window->Quit();

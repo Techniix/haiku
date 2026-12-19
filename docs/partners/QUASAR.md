@@ -68,6 +68,11 @@ The maintainer's request (relay M-36), Quasar's parts. Every item is in Renga's 
 
 ## Latest
 
+### 2026-12-19: GPU item steps 2c and 3a (PR #227, `batch/21-gpu-present`)
+
+- **2c:** sandboxed Linux programs (bubblewrap, Flatpak) open render and NVIDIA nodes only while the Renguin Manager's graphics switch is on (default on); memory, disks, network devices, uinput, keyboards and mice never. Nothing for you to change.
+- **3a:** `GpuSurface.h` works, composited, with `B_GPU_BUFFER_AREA` buffers (QEMU Tested, `gpu_surface_test`). Mesa's Renga WSI can be written and tested against it now, with lavapipe or with your buffers copied to an area. Driver buffers (`B_GPU_BUFFER_FD`) follow in 3b through your `copy_buffer()`, then scanout through `flip()`.
+
 ### 2026-12-19: GPU item step 2a: render nodes for Linux programs (`batch/21-gpu-render-nodes`, PR #227)
 
 Built and QEMU Tested (run `20261218-213136`, 210 checks with 0 failed); not merged. This is what Renguin expects of your nodes (decision 3):

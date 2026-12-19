@@ -193,6 +193,39 @@ names (`/dev/nvidiactl`, `/dev/graphics/nvidia<N>`).
   built with this step and reviewed before the Manager's `dri` permission stops being marked "not
   confined".
 
+## Presentation (step 3, design 2026-12-19)
+
+Branch `batch/21-gpu-present`. Three parts, each tested before the next:
+
+- **3a, composited presentation, any display.** `GpuSurface` works end to end without a GPU, so Mesa's
+  Renga WSI (decision 2) and a software Vulkan driver can use it in QEMU.
+  - **Buffers:** `B_GPU_BUFFER_AREA`, linear `B_RGB32`/`B_RGBA32`, in a cloneable area of the client's own
+    team. app_server clones it read-only, after checking the owner team and that `offset + bytes_per_row *
+    height` fits, and wraps it in a `ServerBitmap` subclass (no copy). `B_GPU_BUFFER_FD` answers
+    `B_NOT_SUPPORTED` until 3b (it needs the accelerant's `copy_buffer()`).
+  - **Showing:** a present makes the buffer the view's bitmap (scaled to the view) and invalidates the
+    view, from the window's own thread (an internal message to its `ServerWindow`). The buffer is on
+    screen when that update ends (`Window::EndUpdate()`), which sends `B_GPU_SURFACE_PRESENTED` (mode
+    `COMPOSITED`, time, a per-surface count) and `RELEASED` for the buffer it replaced. A present that is
+    replaced before its update gets `DISCARDED` and `RELEASED`. The view should not draw itself: its
+    content is the surface's.
+  - **Messages:** every call goes over the application's thread-safe link (`AppServerLink`), so a render
+    thread presents without the window's lock. Events come back over a `SOCK_SEQPACKET` socket pair: libbe
+    keeps one end as the event descriptor and hands the other to app_server with `app_server_send_fd()`;
+    one event per message.
+  - **Sync:** libbe waits for `wait_fd` and the acquire point before sending a present (correct, not yet
+    pipelined); app_server signals the release point with the `RELEASED` event.
+  - **Lifetime:** a surface ends with the view, the window or the application (`LOST`, every buffer
+    released).
+- **3b, scanout.** The virtio-gpu accelerant implements `GpuPresent` v2 for area buffers (a host resource
+  backed by the area's pages, `SET_SCANOUT`), so a full-screen view flips without a copy (mode `FLIPPED`).
+  Driver buffers (`B_GPU_BUFFER_FD`) are composited through `copy_buffer()`.
+- **3c.** Overlay planes, per-output events and `B_GPU_EVENT_DEVICE_LOST` (fall back to composition).
+
+Reused: Haiku's view bitmap drawing (`View::Draw()`), its update sessions and `ServerBitmap`; F-58's descriptor
+passing. Nothing outside fit: Wayland's `wl_surface` model (attach, commit, release) is what the events
+mirror, but app_server has no Wayland server inside.
+
 ## Sequence (proposal for batch 20)
 
 1. Quasar answers 1-6 in its `RENGA-REQUESTS.md`, and this document records the result.
@@ -204,7 +237,8 @@ names (`/dev/nvidiactl`, `/dev/graphics/nvidia<N>`).
    test node, Built and QEMU Tested 2026-12-19 (`renguin.libc-drm`); 2b `/sys/class/drm` and the PCI device, Built and
    QEMU Tested 2026-12-19; 2c the device-class allowlist for confined sandboxes (security model 6.2) with
    its review, Built 2026-12-19.
-5. Presentation (M-35 step 3): `GpuPresent` v2 in app_server and `GpuSurface` behind it, tested on
+5. Presentation (M-35 step 3; section above): 3a composited, Built and QEMU Tested 2026-12-19
+   (`gpu_surface_test`); then `GpuPresent` v2 in app_server and `GpuSurface` behind it, tested on
    virtio-gpu in QEMU and then on the maintainer's RTX 5070 (Hardware Tested only there).
 
 Results stay "QEMU Tested" until the maintainer's hardware confirms them.

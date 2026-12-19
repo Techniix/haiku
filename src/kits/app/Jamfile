@@ -29,6 +29,10 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 
 		UsePrivateSystemHeaders ;
 
+		# Renga (GPU item step 3a): <drm/drm_syncobj.h> for acquire points
+		ObjectSysHdrs [ FGristFiles GpuSurface.cpp ]
+			: [ FDirName $(HAIKU_TOP) headers compatibility gnu ] ;
+
 		MergeObject <libbe!$(architecture)>app_kit.o :
 			AppDefs.cpp
 			Application.cpp

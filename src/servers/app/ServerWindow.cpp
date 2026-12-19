@@ -28,6 +28,8 @@
 
 #include "ServerWindow.h"
 
+#include "GpuSurfaceServer.h"
+
 #include <syslog.h>
 #include <new>
 
@@ -204,6 +206,9 @@ ServerWindow::~ServerWindow()
 	STRACE(("ServerWindow(%s@%p):~ServerWindow()\n", fTitle, this));
 
 	BPrivate::gDefaultTokens.RemoveToken(fServerToken);
+
+	// Renga (GPU item step 3a): its surfaces are lost with it
+	fGpuSurfaces.Unset();
 
 	if (fIsDirectlyAccessing && fDesktop != NULL) {
 		// Renga (batch 7): a direct window that never stopped
@@ -1085,11 +1090,34 @@ ServerWindow::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 		case AS_BEGIN_UPDATE:
 			DTRACE(("ServerWindow %s: Message AS_BEGIN_UPDATE\n", Title()));
 			fWindow->BeginUpdate(fLink);
+			// Renga (GPU item step 3a): presents invalidated before this
+			// session are drawn in it
+			if (fGpuSurfaces.IsSet() && fWindow->InUpdate())
+				fGpuSurfaces->BeginUpdate();
 			break;
 
 		case AS_END_UPDATE:
+		{
 			DTRACE(("ServerWindow %s: Message AS_END_UPDATE\n", Title()));
+			bool wasInUpdate = fWindow->InUpdate();
 			fWindow->EndUpdate();
+			// Renga (GPU item step 3a): on screen now
+			if (fGpuSurfaces.IsSet() && wasInUpdate)
+				fGpuSurfaces->EndUpdate();
+			break;
+		}
+
+		// Renga (GPU item step 3a): <add-ons/graphics/GpuSurface.h>
+		case AS_GPU_SURFACE_CREATE:
+		case AS_GPU_SURFACE_DELETE:
+		case AS_GPU_SURFACE_GET_INFO:
+		case AS_GPU_SURFACE_IMPORT:
+		case AS_GPU_SURFACE_RELEASE_BUFFER:
+		case AS_GPU_SURFACE_PRESENT:
+			if (!fGpuSurfaces.IsSet())
+				fGpuSurfaces.SetTo(new(std::nothrow) GpuSurfaceList(this));
+			if (fGpuSurfaces.IsSet())
+				fGpuSurfaces->HandleMessage(code, link);
 			break;
 
 		case AS_GET_MOUSE:
@@ -1296,6 +1324,10 @@ ServerWindow::_DispatchViewMessage(int32 code,
 					(void**)&view) == B_OK
 				&& _HasOwnView(view)) {
 				View* parent = view->Parent();
+
+				// Renga (GPU item step 3a): surfaces of it or below it
+				if (fGpuSurfaces.IsSet())
+					fGpuSurfaces->ViewRemoving(view);
 
 				DTRACE(("ServerWindow %s: AS_VIEW_DELETE view: %p, "
 					"parent: %p\n", fTitle, view, parent));
