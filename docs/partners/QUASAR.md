@@ -68,6 +68,11 @@ The maintainer's request (relay M-36), Quasar's parts. Every item is in Renga's 
 
 ## Latest
 
+### 2026-12-19: GPU item step 3b, scanout (`batch/21-gpu-scanout`)
+
+- app_server now drives `GpuPresent` v2: a full-screen `GpuSurface` (one output, nothing over it, cursor not drawn by app_server) is flipped through `import_buffer()` and `flip()`, then `PRESENTED` with mode `FLIPPED` on `B_GPU_EVENT_FLIP_COMPLETE`; any window over it gives `disable_plane()` and composition. QEMU Tested with the virtio-gpu accelerant, the reference for your table (`src/add-ons/accelerants/virtio/gpupresent.cpp`).
+- What app_server needs of your table: `event_fd()` readable while events are queued, `FLIP_COMPLETE` with the flip's `user_data`, `disable_plane()` taking effect at once, `release_buffer()` working while shown. `B_GPU_BUFFER_FD` buffers through your `copy_buffer()` come next, tested with your driver: nothing in QEMU has GPU memory.
+
 ### 2026-12-19: GPU item steps 2c and 3a (PR #227, `batch/21-gpu-present`)
 
 - **2c:** sandboxed Linux programs (bubblewrap, Flatpak) open render and NVIDIA nodes only while the Renguin Manager's graphics switch is on (default on); memory, disks, network devices, uinput, keyboards and mice never. Nothing for you to change.
