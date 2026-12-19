@@ -3,6 +3,7 @@
 **Last updated:** 2026-12-13
 **Branch of record:** `ce/main` of [Techniix/haiku](https://github.com/Techniix/haiku/tree/ce/main), head `c5368a04` (980 non-merge commits on top of upstream `4197d30f`, `hrev60381`)
 **Document owner:** Renga maintainer (GitHub: Techniix)
+**Commitments:** every committed item and maintainer idea, with state and evidence, is tracked in [docs/COMMITMENTS.md](docs/COMMITMENTS.md) (relay M-35); check it before starting any piece.
 
 ## How to read and maintain this document
 
