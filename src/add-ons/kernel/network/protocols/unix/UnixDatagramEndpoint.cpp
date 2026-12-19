@@ -99,7 +99,7 @@ UnixDatagramEndpoint::Close()
 }
 
 
-status_t
+void
 UnixDatagramEndpoint::Free()
 {
 	TRACE("[%" B_PRId32 "] %p->UnixDatagramEndpoint::Free()\n",
@@ -109,8 +109,6 @@ UnixDatagramEndpoint::Free()
 
 	ASSERT(fReceiveFifo == NULL);
 	ASSERT(fTargetEndpoint == NULL);
-
-	return B_OK;
 }
 
 

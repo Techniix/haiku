@@ -28,8 +28,8 @@ LeafDirectory::~LeafDirectory()
 {
 	delete fDataMap;
 	delete fLeafMap;
-	delete fDataBuffer;
-	delete fLeafBuffer;
+	delete[] fDataBuffer;
+	delete[] fLeafBuffer;
 }
 
 
@@ -357,8 +357,8 @@ LeafDirectory::Lookup(const char* name, size_t length, xfs_ino_t* ino)
 
 	hashLowerBound<ExtentLeafEntry>(leafEntry, left, right, hashValueOfRequest);
 
-	while (B_BENDIAN_TO_HOST_INT32(leafEntry[left].hashval)
-			== hashValueOfRequest) {
+	while (B_BENDIAN_TO_HOST_INT32(leafEntry[left].hashval) == hashValueOfRequest
+			&& left <= right) {
 
 		uint32 address = B_BENDIAN_TO_HOST_INT32(leafEntry[left].address);
 		if (address == 0) {

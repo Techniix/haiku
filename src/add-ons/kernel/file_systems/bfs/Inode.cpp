@@ -504,7 +504,7 @@ Inode::Inode(Volume* volume, ino_t id)
 	fCache(NULL),
 	fMap(NULL)
 {
-	PRINT(("Inode::Inode(volume = %p, id = %" B_PRIdINO ") @ %p\n",
+	FUNCTION_START(("Inode::Inode(volume = %p, id = %" B_PRIdINO ") @ %p\n",
 		volume, id, this));
 
 	rw_lock_init(&fLock, "bfs inode");
@@ -538,7 +538,7 @@ Inode::Inode(Volume* volume, Transaction& transaction, ino_t id, mode_t mode,
 	fCache(NULL),
 	fMap(NULL)
 {
-	PRINT(("Inode::Inode(volume = %p, transaction = %p, id = %" B_PRIdINO
+	FUNCTION_START(("Inode::Inode(volume = %p, transaction = %p, id = %" B_PRIdINO
 		") @ %p\n", volume, &transaction, id, this));
 
 	rw_lock_init(&fLock, "bfs inode");
@@ -576,7 +576,7 @@ Inode::Inode(Volume* volume, Transaction& transaction, ino_t id, mode_t mode,
 
 Inode::~Inode()
 {
-	PRINT(("Inode::~Inode() @ %p\n", this));
+	FUNCTION_START(("Inode::~Inode() @ %p\n", this));
 
 	file_cache_delete(FileCache());
 	file_map_delete(Map());
@@ -687,6 +687,14 @@ Inode::UpdateNodeFromDisk()
 
 	memcpy(&fNode, node.Node(), sizeof(bfs_inode));
 	fNode.flags &= HOST_ENDIAN_TO_BFS_INT32(INODE_PERMANENT_FLAGS);
+
+	if (fCache != NULL)
+		file_cache_set_size(fCache, fNode.data.Size());
+	if (fMap != NULL) {
+		file_map_set_size(fMap, fNode.data.Size());
+		file_map_invalidate(fMap, 0, fNode.data.Size());
+	}
+
 	return B_OK;
 }
 
@@ -1265,7 +1273,7 @@ Inode::WriteAttribute(Transaction& transaction, const char* name, int32 type,
 	off_t pos, const uint8* buffer, size_t* _length, bool* _created)
 {
 	if (pos < 0)
-		return B_BAD_VALUE;
+		RETURN_ERROR(B_BAD_VALUE);
 
 	// needed to maintain the index
 	uint8 oldBuffer[MAX_INDEX_KEY_LENGTH];
@@ -1293,7 +1301,7 @@ Inode::WriteAttribute(Transaction& transaction, const char* name, int32 type,
 		NodeGetter node(fVolume);
 		status = node.SetToWritable(transaction, this);
 		if (status != B_OK)
-			return status;
+			RETURN_ERROR(status);
 
 		recursive_lock_lock(&fSmallDataLock);
 
@@ -1366,7 +1374,7 @@ Inode::WriteAttribute(Transaction& transaction, const char* name, int32 type,
 		NodeGetter node(fVolume);
 		status = node.SetToWritable(transaction, this);
 		if (status != B_OK)
-			return status;
+			RETURN_ERROR(status);
 
 		status = _AddSmallData(transaction, node, name, type, pos, buffer,
 			*_length);
@@ -1416,8 +1424,13 @@ Inode::WriteAttribute(Transaction& transaction, const char* name, int32 type,
 		// initializing the index failed - it will just update the live
 		// queries in this case
 		if (pos < length || (uint64)pos < (uint64)oldLength) {
-			index.Update(transaction, name, type, oldData, oldLength,
-				indexBuffer, length, this);
+			status_t indexStatus = index.Update(transaction, name, type,
+				oldData, oldLength, indexBuffer, length, this);
+			if (indexStatus == B_BAD_VALUE) {
+				// Just remove the key instead.
+				index.Update(transaction, name, type,
+					oldData, oldLength, NULL, 0, this);
+			}
 		}
 	}
 
@@ -1735,7 +1748,7 @@ Inode::FindBlockRun(off_t pos, block_run& run, off_t& offset) const
 			}
 		}
 
-		return B_ENTRY_NOT_FOUND;
+		RETURN_ERROR(B_ENTRY_NOT_FOUND);
 	}
 	return fVolume->ValidateBlockRun(run);
 }
@@ -2430,13 +2443,15 @@ Inode::_ShrinkStream(Transaction& transaction, off_t size)
 	status_t status;
 
 	if (data->MaxDoubleIndirectRange() > size) {
-		off_t* maxDoubleIndirect = &data->max_double_indirect_range;
+		off_t maxDoubleIndirect = data->max_double_indirect_range;
 			// gcc 4 work-around: "error: cannot bind packed field
 			// 'data->data_stream::max_double_indirect_range' to 'off_t&'"
 		status = _FreeStaticStreamArray(transaction, 0, data->double_indirect,
-			size, data->MaxIndirectRange(), *maxDoubleIndirect);
+			size, data->MaxIndirectRange(), maxDoubleIndirect);
 		if (status != B_OK)
 			return status;
+
+		data->max_double_indirect_range = maxDoubleIndirect;
 
 		if (size <= data->MaxIndirectRange()) {
 			fVolume->Free(transaction, data->double_indirect);
@@ -2457,12 +2472,12 @@ Inode::_ShrinkStream(Transaction& transaction, off_t size)
 
 			block_run* array = (block_run*)cached.WritableBlock();
 
-			off_t* maxIndirect = &data->max_indirect_range;
-				// gcc 4 work-around: "error: cannot bind packed field
-				// 'data->data_stream::max_indirect_range' to 'off_t&'"
+			off_t maxIndirect = data->max_indirect_range;
 			if (_FreeStreamArray(transaction, array, fVolume->BlockSize()
-					/ sizeof(block_run), size, offset, *maxIndirect) != B_OK)
+					/ sizeof(block_run), size, offset, maxIndirect) != B_OK)
 				return B_IO_ERROR;
+
+			data->max_indirect_range = maxIndirect;
 		}
 		if (data->max_direct_range == data->max_indirect_range) {
 			fVolume->Free(transaction, data->indirect);
@@ -2473,13 +2488,13 @@ Inode::_ShrinkStream(Transaction& transaction, off_t size)
 
 	if (data->MaxDirectRange() > size) {
 		off_t offset = 0;
-		off_t *maxDirect = &data->max_direct_range;
-			// gcc 4 work-around: "error: cannot bind packed field
-			// 'data->data_stream::max_direct_range' to 'off_t&'"
+		off_t maxDirect = data->max_direct_range;
 		status = _FreeStreamArray(transaction, data->direct, NUM_DIRECT_BLOCKS,
-			size, offset, *maxDirect);
+			size, offset, maxDirect);
 		if (status != B_OK)
 			return status;
+
+		data->max_direct_range = maxDirect;
 	}
 
 	data->size = HOST_ENDIAN_TO_BFS_INT64(size);
