@@ -217,6 +217,8 @@ static const SettingInfo kSettings[] = {
 	{ "appearance", "Colours", "colors theme" },
 	{ "appearance", "Fonts", "text size" },
 	{ "appearance", "Shortcut key (Ctrl or Alt)", "command control" },
+	{ "appearance", "Composited desktop", "compositor shadow rounded corners "
+		"transparent see-through" },
 	{ "backgrounds", "Desktop background", "wallpaper" },
 	{ "shortcuts", "Keyboard shortcuts", "hotkeys" },
 	{ "memory", "Swap file", "virtual memory" },

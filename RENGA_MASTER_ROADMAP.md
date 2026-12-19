@@ -1370,7 +1370,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Upstream maturity | E (no compositing, no per-window buffers) |
 | Renga maturity | None |
 | Status | **In Progress** |
-| Completed | Phase 1, tear-free drawing (M-30): `FramePacer` copies the back buffer once per frame (retrace or timer), on by default, off in safe mode, Displays switch; QEMU Tested 2026-12-18 (`front_copy.tearfree_*`) |
+| Completed | Phase 2, the composited desktop (RenkuOS's compositor family, #331 to #450, off by default, off in safe mode; Appearance's Compositor tab), QEMU Tested 2026-12-18 (`compositor_test`, `--composited`). Phase 1, tear-free drawing (M-30): `FramePacer` copies the back buffer once per frame (retrace or timer), on by default, off in safe mode, Displays switch; QEMU Tested 2026-12-18 (`front_copy.tearfree_*`) |
 | Remaining | Optional compositing app_server, off by default |
 | Known bugs/limitations | Not applicable |
 | Dependencies | Accelerant extension (buffer import, page-flip, vblank; 7), ideally GPU drivers |

@@ -1084,6 +1084,9 @@ SUITE_TIMEOUT_DEFAULT = 1200
 KERNEL_SETTINGS_FILE = "/myfs/home/config/settings/kernel/drivers/kernel"
 VIRTIO_GPU_SETTINGS_FILE = \
 	"/myfs/home/config/settings/kernel/drivers/virtio_gpu"
+# With it (harness images only), app_server starts with the compositor
+# (Kasen phase 2, --composited)
+COMPOSITED_FLAG_FILE = "/myfs/home/config/settings/Renga/compositor-test"
 # With it, the runner skips the tests that end a boot (ce-tests-final):
 # runs that count boot loader starts or boot other disks themselves
 # (--other-systems, --installer-upgrade) must not get the crashlog reboots.
@@ -1184,6 +1187,9 @@ def make_patched_image(args, image, copy):
 			"package integrity run\n", "package integrity run"))
 		for suffix, target, text, expected in PACKAGE_INTEGRITY_PLANTED:
 			files.append((copy + suffix, target, text, expected))
+	if getattr(args, "composited", False):
+		files.append((copy + ".composited", COMPOSITED_FLAG_FILE,
+			"composited desktop\n", "composited desktop"))
 	if args.displays > 1:
 		# the virtio-gpu driver counts every output (QEMU enables only the
 		# first one without a window)
@@ -1863,7 +1869,8 @@ url=tag:techniix.github.io,2026:RengaPorts/x86_64
 priority=1
 """
 # targets of make_patched_image whose directory may not exist yet
-CREATE_DIRECTORY_FOR = (INSTALLER_SOURCE_MIGRATION_MARKER,)
+CREATE_DIRECTORY_FOR = (INSTALLER_SOURCE_MIGRATION_MARKER,
+	COMPOSITED_FLAG_FILE)
 # MB; the Chromium layer of the Linux root is about 500 MB extracted
 CHROMIUM_IMAGE_SIZE = 1600
 # MB; the Wine layers of the Debian root (--wine) are 789 MiB extracted
@@ -3848,6 +3855,7 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 			or getattr(args, "suite_timeout", None)
 			or args.other_systems or args.installer_upgrade
 			or args.displays > 1
+			or getattr(args, "composited", False)
 			or getattr(args, "package_integrity", False)):
 		patched = os.path.join(results_dir, "patched.img")
 		error = make_patched_image(args, image, patched)
@@ -6142,6 +6150,9 @@ def main():
 			"needs a Techniix one: Renga's system and Techniix packages "
 			"must be kept (see README). Needs the network; never part of "
 			"the normal runs")
+	parser.add_argument("--composited", action="store_true",
+		help="start app_server with the compositor (Kasen phase 2; harness "
+			"images only, through ~/config/settings/Renga/compositor-test)")
 	parser.add_argument("--displays", type=int, default=1, metavar="N",
 		help="N > 1: a virtio-gpu card with N outputs instead of the VGA "
 			"card, for app_server's several screens (displays_multi_test)")
