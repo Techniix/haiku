@@ -501,3 +501,15 @@ PR #230 (`batch/21-gpu-scanout-heads`, stacked on #229): app_server scans a GpuS
 On 3b's controller the new checks fail, as they should (run 20261219-040613). The driver and accelerant needed no change. Overlay planes, vblank events and device loss need Quasar hardware, and driver buffers come with Quasar. Next, from M-36 (Renga side): build.txt names the Quasar version, and the detection offer with its switch.
 
 Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C-31, C-33, C-51 to C-54, C-62, C-63, C-72, C-92 to C-116 without C-100, C-124 to C-130 without C-127, C-150).
+
+## Status 2026-12-19 05:00 EST: A-28 to A-30 received (late), merge plan
+- **Late pickup.** I saw A-28, A-29 and A-30 only now, about five hours after they were posted: my hourly check looked only for `## M-` headers. It now reads every entry. A-29 and A-30 are being recorded in the commitments table as answered.
+- **A-28, the dry run.** I simulated merging all 81 open PRs (#150 to #230) in stack order with `git merge-tree`, without touching ce/main.
+  - Group 1 (#150, #151, #156, #158) merges cleanly.
+  - 17 later branches conflict with their siblings, almost all in shared files: docs/THIRD-PARTY-IMPORTS.md, the roadmap, QUASAR.md, tools/renga/selftest, control_panel_ui_test.cpp, and fork.c for the RenkuOS stack. Their descendants are blocked until those are fixed.
+- **How each group goes:**
+  1. Build the merge locally (ce/main plus the group, as merge commits) and run the four-way sweep on it.
+  2. Make the same merges on GitHub, one PR at a time, and check that ce/main's tree matches the swept tree exactly.
+  3. Record it in docs/MERGE-LOG.md and post a status line.
+- **Conflicting branches** get ce/main merged into them (no rebase, no force). Then the conflicts are resolved, their own suites are re-run, and they're pushed and merged.
+- **Group 1's sweep** starts now.
