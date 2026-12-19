@@ -566,3 +566,12 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
   - The fix (an atomic acquire) and a regression test are written. They get tested, then merged right after this as a fix PR, before group 2.
   - Upstream Haiku has the same code, so you may want to report it in your own words.
 - **Stale rows** (computed from the table): C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 to C-31 C-33 C-51 to C-54 C-62 C-63 C-72 C-92 to C-99 C-101 to C-116 C-124 to C-126 C-150.
+
+## Status 2026-12-19 15:00 EST: C-162 (the mt7921e KDL), PR #231
+- **PR #231** (fix/net-socket-acquire) fixes two network stack races on the receive path, which a device's consumer thread runs:
+  1. **`socket_acquire()` could take a reference to a socket already being deleted.** Upstream's new check (in ce/main since #150) turns that into "illegal usage of GetUnchecked", so it is the likely cause of your KDL. The photo has no stack trace, and QEMU has not hit this window (a few instructions wide), so this part is a fix by reading the code, not by reproduction.
+  2. **A connection reset arriving while the connection is being accepted removed the socket from its listener's list twice.** The new regression test found this one. On the old code it stops the kernel in 5 of 5 runs at 2 or 4 CPUs; with the fix it passes at 1, 2 and 4 CPUs. A speed test, with its many short connections, could plausibly hit this one on your PC too.
+- **Upstream Haiku** has both races, if you want to report them in your own words.
+- **Next:** PR #231 merges after its four-way sweep (running now), before merge group 2.
+- **A request for the next KDL on real hardware:** if the debugger prompt (kdebug>) is still up, please type `bt` and photograph the stack trace. That tells exactly which path it was.
+- **Stale rows** (computed from the table): C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 to C-31 C-33 C-51 to C-54 C-62 C-63 C-72 C-92 to C-99 C-101 to C-116 C-124 to C-126 C-150.
