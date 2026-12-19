@@ -86,6 +86,10 @@ struct syncobj_fence {
 
 	syncobj_fence_callback*	callbacks;
 
+	// driver fences (v2): who made it and what it keeps
+	const void*				owner;
+	syncobj_driver_data		driverData;
+
 	syncobj_fence*			nextFree;
 		// work list while being freed or signalled
 };
@@ -1401,6 +1405,15 @@ find_ioctl(uint32 op)
 }
 
 
+static char sSwSyncOwner;
+	// the test driver whose fences sw_sync makes
+static syncobj_fence* api_create_driver_fence(const char* driverName,
+	const char* timelineName, const void* owner,
+	const syncobj_driver_data* data);
+static status_t driver_fence_data_locked(syncobj_fence* fence,
+	const void* owner, syncobj_driver_data* _data);
+
+
 static status_t
 sw_sync_ioctl(syncobj_file* file, uint32 op, void* buffer)
 {
@@ -1412,7 +1425,11 @@ sw_sync_ioctl(syncobj_file* file, uint32 op, void* buffer)
 			return B_BAD_ADDRESS;
 		data.name[sizeof(data.name) - 1] = '\0';
 
-		syncobj_fence* fence = fence_create("sw_sync", data.name);
+		// a test driver's fence (RENGA_SYNCOBJ_IOC_DRIVER_DATA)
+		syncobj_driver_data driverData = {};
+		driverData.value[0] = data.value;
+		syncobj_fence* fence = api_create_driver_fence("sw_sync", data.name,
+			&sSwSyncOwner, &driverData);
 		SwPoint* point = (SwPoint*)calloc(1, sizeof(SwPoint));
 		if (fence == NULL || point == NULL) {
 			fence_release(fence);
@@ -1468,6 +1485,29 @@ sw_sync_ioctl(syncobj_file* file, uint32 op, void* buffer)
 		return B_OK;
 	}
 
+	if (op == RENGA_SYNCOBJ_IOC_DRIVER_DATA) {
+		renga_syncobj_driver_data data;
+		if (copy_from(&data, buffer, sizeof(data), !kernel) != B_OK)
+			return B_BAD_ADDRESS;
+
+		RecursiveLocker locker(sLock);
+		SyncObj* object = file_lookup_locked(file, data.handle);
+		if (object == NULL)
+			return B_ENTRY_NOT_FOUND;
+		syncobj_fence* fence = object_find_locked(object, data.point);
+		if (fence == NULL)
+			return B_BAD_VALUE;
+		syncobj_driver_data driverData = {};
+		data.status = driver_fence_data_locked(fence, &sSwSyncOwner,
+			&driverData);
+		data.value = data.status == B_OK ? driverData.value[0] : 0;
+		locker.Unlock();
+
+		if (copy_to(buffer, &data, sizeof(data), !kernel) != B_OK)
+			return B_BAD_ADDRESS;
+		return B_OK;
+	}
+
 	return B_DEV_INVALID_IOCTL;
 }
 
@@ -1488,7 +1528,8 @@ syncobj_ioctl(syncobj_file* file, uint32 op, void* buffer, size_t length)
 {
 	if (file == NULL)
 		return B_BAD_VALUE;
-	if (op == SW_SYNC_IOC_CREATE_FENCE || op == SW_SYNC_IOC_INC)
+	if (op == SW_SYNC_IOC_CREATE_FENCE || op == SW_SYNC_IOC_INC
+		|| op == RENGA_SYNCOBJ_IOC_DRIVER_DATA)
 		return sw_sync_ioctl(file, op, buffer);
 
 	const IoctlEntry* entry = find_ioctl(op);
@@ -1725,11 +1766,17 @@ api_create_sync_file(syncobj_fence* fence, const char* name, bool closeOnExec)
 //	#pragma mark - module
 
 
+static int32 sModuleUsers = 0;
+
+
 static status_t
 syncobj_std_ops(int32 op, ...)
 {
 	switch (op) {
 		case B_MODULE_INIT:
+			// v1 and v2 share the state: initialise it once
+			if (atomic_add(&sModuleUsers, 1) != 0)
+				return B_OK;
 			recursive_lock_init(&sLock, "syncobj");
 			sChanged.Init(&sChanged, "syncobj changed");
 			sEventfdWatches = NULL;
@@ -1739,6 +1786,8 @@ syncobj_std_ops(int32 op, ...)
 
 		case B_MODULE_UNINIT:
 			// B_KEEP_LOADED: only reached at shutdown
+			if (atomic_add(&sModuleUsers, -1) != 1)
+				return B_OK;
 			if (sFenceCount != 0) {
 				dprintf("syncobj: %" B_PRId32 " fences still alive\n",
 					sFenceCount);
@@ -1750,6 +1799,90 @@ syncobj_std_ops(int32 op, ...)
 }
 
 
+//	#pragma mark - driver fences (v2)
+
+
+static syncobj_fence*
+api_create_driver_fence(const char* driverName, const char* timelineName,
+	const void* owner, const syncobj_driver_data* data)
+{
+	if (owner == NULL)
+		return NULL;
+	syncobj_fence* fence = fence_create(driverName, timelineName);
+	if (fence == NULL)
+		return NULL;
+	fence->owner = owner;
+	if (data != NULL)
+		fence->driverData = *data;
+	return fence;
+}
+
+
+static status_t
+driver_fence_data_locked(syncobj_fence* fence, const void* owner,
+	syncobj_driver_data* _data)
+{
+	if (fence->signaled)
+		return B_NOT_ALLOWED;
+	if (fence->isChain) {
+		// a timeline point: its own fence, once every earlier point has
+		// signalled (parents[1]; parents[0] is the previous point). A
+		// pending composite keeps both parent links until it signals
+		// itself, so look at whether they have signalled.
+		syncobj_fence* previous = fence->parents[0] != NULL
+			? fence->parents[0] : fence->chainPrevious;
+		if (previous != NULL && !previous->signaled)
+			return B_BUSY;
+		fence = fence->parents[1];
+		if (fence == NULL || fence->signaled)
+			return B_NOT_ALLOWED;
+		if (fence->isChain || fence->parents[0] != NULL
+			|| fence->parents[1] != NULL)
+			return B_ENTRY_NOT_FOUND;
+	}
+	if (fence->owner == NULL || fence->owner != owner)
+		return B_ENTRY_NOT_FOUND;
+	*_data = fence->driverData;
+	return B_OK;
+}
+
+
+static status_t
+api_get_driver_fence_data(syncobj_fence* fence, const void* owner,
+	syncobj_driver_data* _data)
+{
+	if (fence == NULL || owner == NULL || _data == NULL)
+		return B_BAD_VALUE;
+	RecursiveLocker locker(sLock);
+	return driver_fence_data_locked(fence, owner, _data);
+}
+
+
+#define SYNCOBJ_FUNCTIONS \
+	file_open, \
+	file_close, \
+	is_syncobj_ioctl, \
+	syncobj_ioctl, \
+\
+	fence_create, \
+	fence_acquire, \
+	fence_release, \
+	api_signal_fence, \
+	api_fence_status, \
+	api_wait_fence, \
+	api_add_fence_callback, \
+	api_remove_fence_callback, \
+\
+	api_find_fence, \
+	api_replace_fence, \
+\
+	api_get_sync_file_fence, \
+	api_create_sync_file, \
+\
+	api_create_driver_fence, \
+	api_get_driver_fence_data
+
+
 static syncobj_module_info sSyncObjModule = {
 	{
 		B_SYNCOBJ_MODULE_NAME,
@@ -1757,30 +1890,24 @@ static syncobj_module_info sSyncObjModule = {
 			// descriptors and drivers' objects point into this module
 		syncobj_std_ops
 	},
+	SYNCOBJ_FUNCTIONS
+};
 
-	file_open,
-	file_close,
-	is_syncobj_ioctl,
-	syncobj_ioctl,
 
-	fence_create,
-	fence_acquire,
-	fence_release,
-	api_signal_fence,
-	api_fence_status,
-	api_wait_fence,
-	api_add_fence_callback,
-	api_remove_fence_callback,
-
-	api_find_fence,
-	api_replace_fence,
-
-	api_get_sync_file_fence,
-	api_create_sync_file
+// The same table under the v2 name, for drivers that need the driver-fence
+// functions (see syncobj_module.h)
+static syncobj_module_info sSyncObjModuleV2 = {
+	{
+		B_SYNCOBJ_MODULE_V2_NAME,
+		B_KEEP_LOADED,
+		syncobj_std_ops
+	},
+	SYNCOBJ_FUNCTIONS
 };
 
 
 module_info* modules[] = {
 	(module_info*)&sSyncObjModule,
+	(module_info*)&sSyncObjModuleV2,
 	NULL
 };

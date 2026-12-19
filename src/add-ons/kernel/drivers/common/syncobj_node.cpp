@@ -96,14 +96,14 @@ init_hardware()
 status_t
 init_driver()
 {
-	return get_module(B_SYNCOBJ_MODULE_NAME, (module_info**)&sSyncObj);
+	return get_module(B_SYNCOBJ_MODULE_V2_NAME, (module_info**)&sSyncObj);
 }
 
 
 void
 uninit_driver()
 {
-	put_module(B_SYNCOBJ_MODULE_NAME);
+	put_module(B_SYNCOBJ_MODULE_V2_NAME);
 }
 
 
