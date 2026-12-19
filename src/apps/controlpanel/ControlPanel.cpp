@@ -76,6 +76,7 @@
 
 #include <AppServerLink.h>
 #include <FrontCopyInfo.h>
+#include <WindowPrivate.h>
 #include <ServerProtocol.h>
 #include <boot_state_file.h>
 #include <package/manager/RengaBoundary.h>
@@ -411,6 +412,14 @@ public:
 		if (link.FlushWithReply(code) == B_OK && code == B_OK
 			&& link.Read(&stats, sizeof(stats)) == B_OK)
 			SetValue(stats.pacing != B_TEAR_FREE_OFF);
+
+		// Kasen phase 2: the compositor paces its own frames
+		if (is_composited_desktop()) {
+			SetValue(1);
+			SetEnabled(false);
+			SetToolTip(B_TRANSLATE("The composited desktop always draws "
+				"tear-free."));
+		}
 	}
 
 	virtual void MessageReceived(BMessage* message)

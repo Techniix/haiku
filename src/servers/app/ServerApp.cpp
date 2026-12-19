@@ -3724,6 +3724,9 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			status_t status;
 			if (enabled && HWInterface::IsSafeMode())
 				status = B_NOT_ALLOWED;
+			else if (fDesktop->GetCompositor() != NULL)
+				status = B_NOT_ALLOWED;
+					// Kasen phase 2: the compositor paces its own frames
 			else if (enabled && !interface->IsDoubleBuffered())
 				status = B_UNSUPPORTED;
 			else

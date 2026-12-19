@@ -550,8 +550,16 @@ Desktop::Init()
 	HWInterface()->SetDamageListener(fScreenCapture);
 	// The compositor builds the screen in the back buffer, which not every kind
 	// of screen has. Safe mode is the way back if it doesn't work on a machine.
-	if (fSettings->CompositedDesktop() && HWInterface()->IsDoubleBuffered()
-		&& !_IsSafeMode()) {
+	// Renga (Kasen phase 2): harness images (the data/ce-harness marker)
+	// also turn it on with ~/config/settings/Renga/compositor-test, which
+	// ce-test.py --composited writes, since the appearance settings are a
+	// flattened message the harness can't write
+	bool harnessComposited
+		= access("/boot/system/non-packaged/data/ce-harness", F_OK) == 0
+			&& access("/boot/home/config/settings/Renga/compositor-test",
+				F_OK) == 0;
+	if ((fSettings->CompositedDesktop() || harnessComposited)
+		&& HWInterface()->IsDoubleBuffered() && !_IsSafeMode()) {
 		fCompositor.SetTo(new(std::nothrow) Compositor(this));
 		if (fCompositor.IsSet() && fCompositor->InitCheck() != B_OK)
 			fCompositor.Unset();
