@@ -1167,3 +1167,15 @@ labellen(const u_char *lp)
 }
 
 /*! \file */
+
+/*
+ * Renga: upstream's nameser.h now maps these names to __ns_* (517ba8a933),
+ * so libnetwork exports only the __ns_* symbols. Keep the plain names that
+ * earlier builds exported (add-only ABI).
+ */
+#undef ns_name_pton2
+#undef ns_name_unpack2
+extern __typeof(__ns_name_pton2) ns_name_pton2
+	__attribute__((weak, alias("__ns_name_pton2")));
+extern __typeof(__ns_name_unpack2) ns_name_unpack2
+	__attribute__((weak, alias("__ns_name_unpack2")));
