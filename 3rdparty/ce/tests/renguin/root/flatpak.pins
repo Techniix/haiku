@@ -62,7 +62,7 @@ main zstd-libs-1.6.0-r1.apk 69243fd7b0633f20fee47ccf566ecfe2802a7a9d18700f10abc5
 main dbus-1.16.6-r0.apk 05e53992467543a5f74f640b2c10e3ba8d1e0fc9cc50f97be3f8f20a47bcb433
 main dbus-libs-1.16.6-r0.apk 10b9c934c3265e6f7dbb3796a5fe7002205961e90312b3f3433644bdeb17026b
 community xdg-dbus-proxy-0.1.9-r0.apk 6cb89ffec2f8ec428706ba95b4a5477c683271af44aac9da4ad41fb4d1919d4a
-main busybox-static-1.37.0-r32.apk 97273277973f6290d6fa1aaf1480d21bef04f5c6ed176517e83ba8ad7129881a
+main busybox-static-1.37.0-r35.apk c20eb385b7b283b15141ffbe78c9bbe8684a6fda9c4a28f0c0a9052e1c46d8da
 main gpg-2.4.9-r1.apk 1e89d877891d8ae01e68abde2144a2749395bce143a1ed4a6a3f569d4f9df758
 main gnupg-gpgconf-2.4.9-r1.apk bb4bc4670567fe9880deac2ed0984a317f65ba8650c0c8deaa6494f2100bca9f
 main gnupg-keyboxd-2.4.9-r1.apk 0308bd31e5776b0881908e6bc84ac010bbd8d18da29ccf737e90c1b4dee9a2bd
