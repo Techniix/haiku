@@ -420,3 +420,24 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - Known failure, not from this PR: multi.primary in displays_multi_test (--displays 2): Deskbar doesn't move to the new primary output (its frame reads 0,0-0,0). It fails the same way with ce/main's code. I'll look at it next.
 - 2026-12-18 (local session): multi.primary explained: the renga-* images start with no Deskbar, so the test saw an empty Deskbar frame. displays_multi_test now starts the Deskbar itself (PR #223, test only; renga-raw --displays 2: 28/0, QEMU Tested).
 - 2026-12-18 (local session): Kasen phase 2 is PR #224 (stacked on #214): RenkuOS's composited desktop, off by default, off in safe mode, Appearance tab. The transparent-window API is private (Q-K2). New harness option --composited and compositor_test. QEMU Tested: composited app_server suites 104/0, composited on two displays 39/0, plain runs unchanged. I followed RenkuOS's linear history, so phase 3's first effects (shadow and corner options, glow, see-through dragging, transparent windows) came in with phase 2, all behind their own switches. The 8 waiting branches the maintainer listed were already pushed (PRs #215-#222).
+
+- 2026-12-19 (local session), M-35/M-36 status:
+  - GPU item step 1 (interfaces) is PR #225: `GpuPresent.h` v2, the new client API `GpuSurface.h` (stubs until presentation) and syncobj driver fences for Quasar's GPU-side waits. QEMU Tested, 42 checks with 0 failed. Quasar's 2026-12-14 answers are recorded as agreed in gpu-stack.md.
+  - M-36's Quasar parts are in QUASAR.md "Maintainer direction" (in the same PR).
+  - The commitments table and the first reconciliation are PR #226 (`docs/COMMITMENTS.md`, 152 rows: 87 Not started, 10 In progress, 10 Built, 33 QEMU Tested, 0 Hardware Tested, 12 Done).
+  - Next: GPU step 2 (render nodes for Renguin), then the Renga side of M-36 (detection offer, RengaPorts delivery, offline repository, build.txt).
+  - STALE rows: 69, listed in `docs/COMMITMENTS.md`. The main ones are the batch 19 items (F-69 remainder, patch-removal pass), the batch 20 items (M-21 Linux-audio tests; Quasar's R-7 to R-15 Renga sides; USB on Devices and drivers), batch 21's snapping and tiling (M-17/M-24), F-38 and the Gamepads page (A-25).
+
+- Q-26 (2026-12-19): nothing has merged to ce/main since 2026-12-14. 75 PRs (#150-#225) are open, many stacked 10 to 20 deep, so nothing from batches 19-21 can be Done or reach an image.
+  - Recommendation: merge in stack order, starting with the batch 19 and 20 roots (#150, #151, #156, #158). I can write a merge-order list with each PR's gate results.
+  - Working answer: I write that list next to the table and keep stacking meanwhile.
+
+- Q-27 (2026-12-19): items with no batch.
+  - Renguin R11 (V4L2 webcams), R15 (Steam launching a game), R16's WoW64/Proton part, the rest of R17 (native feel), and A-12's one-click Wine install were planned for batch 18 and appear in no later batch.
+  - About 419 RenkuOS ledger rows (groups a-d, including 73 "option" rows) lost their batch when M-22 replaced those groups.
+  - Recommendation: carry the Renguin items into batch 22. Treat the ledger rows not in M-22's list as "not planned" (kept in the ledger, revisited at each RenkuOS rescan) unless you name some.
+  - Working answer: as recommended, recorded in the table.
+
+- Q-28 (2026-12-19): carrying unfinished batch 19 and 20 items (F-69 remainder, the patch-removal pass, M-21's Linux-audio tests, USB on Devices and drivers, Quasar's R-7 to R-15 Renga sides) into batch 21 after the GPU steps, each with this reason: the GPU item and Kasen took priority under M-35 and M-22.
+  - Working answer: yes. The R-requests go in with GPU step 3, where they belong.
+  - Also: "Kasen phase 1" meant two things, M-17's snapping and tiling, and the tear-free drawing in #214. From now on, the compositor's steps are "Kasen compositor phases 1-5", and M-17/M-24's snapping and tiling is "Kasen desktop phase 1".
