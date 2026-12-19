@@ -25,6 +25,13 @@
 	                                  executable, from its app_info, is
 	                                  find_directory(B_SYSTEM_SERVERS_
 	                                  DIRECTORY)/registrar
+	  pulse_identity.gone             once the child has quit, its stream
+	                                  leaves the mixer within 5 s and the
+	                                  child's team is gone: nothing of it
+	                                  stays to play into later tests (a
+	                                  full renga-raw run failed media
+	                                  latency and click checks after this
+	                                  test, relay A-28 merge group 1)
 
 	On the old mixer the stream was shown as the Linux program "impostor".
 */
@@ -231,8 +238,28 @@ main(int argc, char** argv)
 
 	write(fds[1], "quit\n", 5);
 	close(fds[1]);
-	int status;
-	waitpid(child, &status, 0);
+	int status = 0;
+	pid_t waited = waitpid(child, &status, 0);
+
+	// the child's stream must go with it
+	BString goneSignature;
+	BString goneName;
+	bool lingering = true;
+	start = system_time();
+	while (system_time() - start < 5000000) {
+		lingering = find_stream(child, goneSignature, goneName);
+		if (!lingering)
+			break;
+		snooze(100000);
+	}
+	team_info teamInfo;
+	bool teamGone = get_team_info(child, &teamInfo) != B_OK;
+	report("gone", waited == child && WIFEXITED(status)
+			&& WEXITSTATUS(status) == 0 && !lingering && teamGone,
+		"child exit %d, stream %s after %.1f s, team %s",
+		WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+		lingering ? "still listed" : "gone",
+		(system_time() - start) / 1000000.0, teamGone ? "gone" : "still there");
 
 	printf("CE-SUITE %s DONE failures=%d\n", SUITE, sFailures);
 	return sFailures == 0 ? 0 : 1;
