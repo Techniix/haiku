@@ -437,3 +437,12 @@ Maintainer: the recommended defaults (gamepads, sound and the graphics card on; 
 2. Ask on first use instead of silently refusing, for classes that are off by default (camera, video capture): "<App> wants to use the camera: Allow once / Always allow / Don't allow", through Renga's existing permission prompt and CapturePrivacy rules, remembered as the app's override; a switch to turn prompting off (then the default applies silently).
 3. A "Reset to recommended" button; changes take effect for newly started apps, and the Manager says so.
 4. Command-line equivalent (renguinctl or the Manager's CLI); tests for default, override, prompt (allow once, always, deny) and reset; screenshots on the relay. Add it to the commitments table.
+
+## M-37 (2026-12-19 14:55 UTC): a simple Quasar hardware test kit, with an installer package
+Maintainer: keep it small. Pass to Quasar through docs/partners/QUASAR.md ("Maintainer direction"), high priority; Renga helps only where Quasar asks.
+1. Quasar builds a test kit for the batch 19 preview image (2026.12.16-batch19-audio-preview) on the maintainer's PC:
+   - Quasar's installer package (the hpkg set plus Quasar Setup as far as it exists; install, verify, uninstall), built in its Renga build VM;
+   - one test script (renga-test.sh run) that writes a single report file to the Renga Desktop (for example `~/Desktop/quasar-report-<date>.txt` plus a .tar.gz of logs if needed). No automatic rebooting, no writing to Windows drives.
+2. Put the finished kit on the Windows side where the maintainer can copy it to a USB stick: `C:\Quasar\kit\` (WSL path /mnt/c/Quasar/kit/), with a short README.txt: numbered steps (copy to Renga, install, reboot if needed, run the script, where the report appears, how to uninstall if the display is broken, including booting with safe mode / "Native drivers only").
+3. Tell the maintainer where to put the report afterwards for Quasar to read: `C:\Quasar\reports\` (WSL /mnt/c/Quasar/reports/). Quasar checks that folder each time it is nudged and reads any new report, records the results as hardware results (his run, his PC), and files Renga requests from them.
+4. Post a status line when the kit is ready (path, kit version, steps count); the cloud session will pass it on.
