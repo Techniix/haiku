@@ -415,3 +415,18 @@ Ownership: Quasar owns its package, installer app, verification and Graphics set
    c. Offline: the Renga image carries the Quasar packages as optional, not installed (a local repository on the image), so installing works without a network; the Renga installer offers "Install recommended drivers" when it sees a supported GPU. Default: offered, not forced; the plain framebuffer/VESA path stays available and is what safe mode uses.
    d. build.txt names the Quasar version carried, if any.
 4. Tests: install, verify, repair and uninstall in QEMU with a stubbed GPU (no real card), including leftover cleanup from a fake old install and a forced verification failure that must roll back; hardware verification goes into the RTX 5070 test plan (M-27).
+
+## A-28 (2026-12-19 04:20 UTC): Q-26, the architect merges PRs itself
+Maintainer: "Can't it handle this? I want it to work autonomously." The architect merges PRs into ce/main itself, protected paths included. This replaces M-34's "approval at merge time": the maintainer no longer reviews each PR. Rules, so this stays safe:
+1. Merge in stack order (roots first: #150, #151, #156, #158, then each stack bottom-up), one PR at a time, with GitHub's merge (no squash of others' history, no rebase of pushed branches, never force).
+2. A PR merges only when its own tests passed and, for each group merged, the four-way sweep (default, smp2, uefi, renga-raw) passes on the merged ce/main; known-flaky checks follow the existing rules. If the sweep fails, fix forward or revert the offending merge with `git revert` (never rewrite ce/main), and say so in a status line.
+3. Keep a merge log (docs/MERGE-LOG.md or the commitments table): PR, merged commit, sweep run, protected paths. A status line after each group.
+4. Never touch master, upstream tags, or other people's branches; never delete remote branches (leave merged ones in place).
+5. After the batch 19-21 backlog is merged and swept, build and publish-ready the next image as usual (build.txt lists what it contains, the HPET fix and Linux audio included).
+6. If auto mode refuses a merge, do not work around it: post the exact narrow permission rule (for `gh pr merge` on Techniix/haiku, never ce/main pushes) for the maintainer, and carry on with other work.
+
+## A-29: Q-27, as recommended
+Maintainer: carry Renguin R11 (V4L2 webcams), R15 (Steam launching a game), R16's WoW64/Proton part, the rest of R17 (native feel) and A-12's one-click Wine install into batch 22; RenkuOS ledger rows outside M-22's list are "not planned" (kept in the ledger, revisited at each rescan).
+
+## A-30: Q-28, yes
+Maintainer: carry the unfinished batch 19 and 20 items into batch 21 after the GPU steps, with the stated reason; R-requests with GPU step 3. Naming: "Kasen compositor phases 1-5" and "Kasen desktop phase 1" as proposed.
