@@ -1,0 +1,1339 @@
+renga-hwcheck report 20261219-1249
+Read-only. Net test: no
+
+================================================================
+== Build and system
+================================================================
+
+### uname -a
+Haiku unknown R1~beta6+development hrev60381+1733 (Renga bf96ad32  x86_64 x86_64 Haiku
+(exit 0)
+
+### uptime
+ 12:49:41  up   0:05,  0 users,  load average: 0.50, 0.46, 0.22
+(exit 0)
+
+### sysinfo
+Kernel name: kernel_x86_64 built on: Dec 15 2026 22:59:57 version 0xa01
+12 AMD Ryzen 5 7600X, revision a60f12 running at 4700MHz
+
+CPU #0: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 4987.342
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #1: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 4912.044
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #2: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 5173.182
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #3: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 4299.860
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #4: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 3395.358
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #5: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 4954.565
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #6: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 4285.226
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #7: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 3761.259
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #8: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 4681.105
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #9: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 5027.148
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #10: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 4863.282
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+CPU #11: "AMD Ryzen 5 7600X 6-Core Processor             "
+	Frequency: 3815.264
+	Signature: 0xa60f12; Type 0, family 25, model 1, stepping 2
+	Features: 0x178bfbff
+		FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT
+		PSE36, CFLUSH, MMX, FXSTR, SSE, SSE2, HTT
+	Extended Features (0x00000001): 0x7ed8320b
+		SSE3, PCLMULDQ, MONITOR, SSSE3, FMA, CX16, SSE4.1, SSE4.2, MOVEB, POPCNT, AES, XSAVE, OSXSAVE, AVX, F16C, RDRND
+	Extended Features (0x80000001): 0x2fd3fbff
+		SCE, NX, AMD-MMX, FXSR, FFXSR, GBPAGES, RDTSCP, 64
+	Extended Features (0x80000007): 0x00006799
+		TS, TTP, TM, HWPS, ITSC, CPB, EFRO
+	Extended Features (0x80000008): 0x791ef257
+		CLZERO, IRPERF, XSAVEPTR, AMD_IBPB, AMD_IBRS, AMD_STIBP, AMD_SSBD
+	Extended Features (0x00000007): 0xf1bf97a9 0x00405fce 0x10000010
+		FSGSBASE, BMI1, AVX2, SMEP, BMI2, Enhanced REP MOVSB/STOSB, INVPCID, RDT-M, RDT-A, AVX512F, AVX512DQ, RDSEED, ADX, SMAP, AVX512_IFMA, CLFLUSHOPT
+		CLWB, AVX512CD, SHA, AVX512BW, AVX512VL
+		AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, RDPID
+		Fast Short REP MOV, L1D_FLUSH
+
+	Inst TLB: 2M/4M-byte pages, 64 entries, fully associative
+	Data TLB: 2M/4M-byte pages, 72 entries, fully associative
+	Inst TLB: 4K-byte pages, 64 entries, fully associative
+	Data TLB: 4K-byte pages, 72 entries, fully associative
+	L1 inst cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L1 data cache: 32 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+	L2 cache: 1024 KB, 8-way set associative, 1 lines/tag, 64 bytes/line
+
+31350693888 bytes free      (used/max 2582659072 / 33933352960)
+                           (cached   1180024832)
+     63969 semaphores free (used/max       1567 /      65536)
+      3823 ports free      (used/max        273 /       4096)
+      3565 threads free    (used/max        531 /       4096)
+      2009 teams free      (used/max         39 /       2048)
+(exit 0)
+
+### df
+[1mVolume[0m
+ Type        Total      Free      Flags   Used%  Device
+----------- ---------- --------- ------- ------ -------------------
+[1m/boot             [0m
+        bfs  400.0 GiB 366.5 GiB QAM-P-W     8% /dev/disk/nvme/1/1      
+[1m/boot/system      [0m
+  packagefs          0         0 QAM-P--   100%                         
+[1m/boot/home/config [0m
+  packagefs          0         0 QAM-P--   100%                         
+[1m/1.9 TiB NT File System volume 
+                  [0m
+       ntfs    1.8 TiB  18.8 GiB ----P-W    99% /dev/disk/nvme/0/2      
+(exit 0)
+
+================================================================
+== Devices
+================================================================
+
+### listdev
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14d8: Unknown
+
+device Generic system peripheral (IOMMU) [8|6|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14d9: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14da: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14db: Unknown
+
+device Display controller (VGA compatible controller, VGA controller) [3|0|0]
+  vendor 10de: NVIDIA Corporation
+  device 2f04: Unknown
+
+device Multimedia controller (Audio device) [4|3|0]
+  vendor 10de: NVIDIA Corporation
+  device 2f80: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14db: Unknown
+
+device Mass storage controller (Non-Volatile memory controller, NVM Ex [1|8|2]
+  vendor 15b7: Sandisk Corp
+  device 5017: WD Black SN770 / PC SN740 256GB / PC SN560 (DRAM-less) NVMe SSD
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14da: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14db: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f4: 600 Series Chipset PCIe Switch Upstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Network controller (Ethernet controller) [2|0|0]
+  vendor 10ec: Realtek Semiconductor Co., Ltd.
+  device 8125: RTL8125 2.5GbE Controller
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Network controller [2|80|0]
+  vendor 14c3: MEDIATEK Corp.
+  device 0616: MT7922 802.11ax PCI Express Wireless Network Adapter
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Serial bus controller (USB controller, XHCI) [c|3|30]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f7: 600 Series Chipset USB 3.2 Controller
+
+   device Hub (Unused, Full speed (or root) hub) [9|0|0]
+     vendor 0000: Unknown
+     device 0000: Unknown
+
+      device Human Interface Device (No Subclass, None) [3|0|0]
+        vendor 2dc8: 8BitDo
+        device 301c: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Mass storage controller (SATA controller, AHCI 1.0) [1|6|1]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f6: 600 Series Chipset SATA Controller
+
+   device (Defined at Interface level) () [0|0|0]
+     vendor 0000: Unknown
+     device 0000: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14db: Unknown
+
+device Mass storage controller (Non-Volatile memory controller, NVM Ex [1|8|2]
+  vendor 15b7: Sandisk Corp
+  device 5017: WD Black SN770 / PC SN740 256GB / PC SN560 (DRAM-less) NVMe SSD
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14da: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14da: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14da: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14dd: Unknown
+
+device (Unknown) (19:0:0) [13|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14de: Phoenix PCIe Dummy Function
+
+device Encryption controller [10|80|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 1649: Family 19h PSP/CCP
+
+device Serial bus controller (USB controller, XHCI) [c|3|30]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 15b6: Unknown
+
+   device Hub (Unused, Full speed (or root) hub) [9|0|0]
+     vendor 0000: Unknown
+     device 0000: Unknown
+
+device Serial bus controller (USB controller, XHCI) [c|3|30]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 15b7: Unknown
+
+   device Hub (Unused, Full speed (or root) hub) [9|0|0]
+     vendor 0000: Unknown
+     device 0000: Unknown
+
+      device Hub (Unused, Single TT) [9|0|1]
+        vendor 174c: ASMedia Technology Inc.
+        device 2074: ASM1074 High-Speed hub
+
+         device Human Interface Device (Boot Interface Subclass, Keyboard) [3|1|1]
+           vendor 2dc8: 8BitDo
+           device 5201: Unknown
+
+      device Human Interface Device (Boot Interface Subclass, Keyboard) [3|1|1]
+        vendor 248a: Maxxter
+        device ff12: Unknown
+
+      device Hub (Unused, Full speed (or root) hub) [9|0|0]
+        vendor 174c: ASMedia Technology Inc.
+        device 3074: ASM1074 SuperSpeed hub
+
+device Multimedia controller (Audio device) [4|3|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 15e3: Family 17h/19h HD Audio Controller
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14dd: Unknown
+
+device Serial bus controller (USB controller, XHCI) [c|3|30]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 15b8: Unknown
+
+   device Hub (Unused, Full speed (or root) hub) [9|0|0]
+     vendor 0000: Unknown
+     device 0000: Unknown
+
+device Serial bus controller (SMBus) [c|5|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 790b: FCH SMBus Controller
+
+device Bridge (ISA bridge) [6|1|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 790e: FCH LPC Bridge
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14e0: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14e1: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14e2: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14e3: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14e4: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14e5: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14e6: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14e7: Unknown
+(exit 0)
+
+### listusb
+2dc8:301c /dev/bus/usb/0/8 "8BitDo" "IDLE" ver. 0200
+0000:0000 /dev/bus/usb/0/hub "HAIKU Inc." "XHCI RootHub" ver. 0300
+0000:0000 /dev/bus/usb/1/hub "HAIKU Inc." "XHCI RootHub" ver. 0300
+2dc8:5201 /dev/bus/usb/2/0/2 "8BitDo" "8BitDo Retro Keyboard Receiver" ver. 0103
+174c:2074 /dev/bus/usb/2/0/hub "ASMedia Technology Inc." "ASM1074 High-Speed hub" ver. 0001
+248a:ff12 /dev/bus/usb/2/1 "Maxxter" "M3 Mouse" ver. 0103
+174c:3074 /dev/bus/usb/2/2/hub "ASMedia Technology Inc." "ASM1074 SuperSpeed hub" ver. 0001
+0000:0000 /dev/bus/usb/2/hub "HAIKU Inc." "XHCI RootHub" ver. 0300
+0000:0000 /dev/bus/usb/3/hub "HAIKU Inc." "XHCI RootHub" ver. 0300
+(exit 0)
+
+### ls -R /dev/graphics /dev/audio /dev/input /dev/net
+/dev/audio:
+hmulti
+
+/dev/audio/hmulti:
+hda
+
+/dev/audio/hmulti/hda:
+0
+1
+
+/dev/graphics:
+framebuffer
+nvidia0
+
+/dev/input:
+keyboard
+mouse
+uinput
+
+/dev/input/keyboard:
+usb
+
+/dev/input/keyboard/usb:
+0
+1
+2
+3
+4
+5
+
+/dev/input/mouse:
+usb
+
+/dev/input/mouse/usb:
+0
+1
+
+/dev/net:
+mt7921e
+rtl8125
+
+/dev/net/mt7921e:
+0
+
+/dev/net/rtl8125:
+0
+(exit 0)
+
+### ls -R /dev/disk
+/dev/disk:
+mmc
+nvme
+scsi
+virtual
+
+/dev/disk/mmc:
+
+/dev/disk/nvme:
+0
+1
+
+/dev/disk/nvme/0:
+0
+1
+2
+3
+raw
+
+/dev/disk/nvme/1:
+0
+1
+2
+3
+raw
+
+/dev/disk/scsi:
+0
+
+/dev/disk/scsi/0:
+0
+
+/dev/disk/scsi/0/0:
+0
+
+/dev/disk/scsi/0/0/0:
+0
+raw
+
+/dev/disk/virtual:
+ram
+
+/dev/disk/virtual/ram:
+control
+(exit 0)
+
+================================================================
+== Drivers in use
+================================================================
+
+### lkpictl status
+usage: lkpictl <command> [arguments]
+  drivers                    list LinuxKPI drivers and their state
+  hardware                   list PCI devices a LinuxKPI driver supports
+  status <driver>            ask the running driver for its status
+  wifi-stats [driver]        where a Wi-Fi link's speed goes (rates,
+                             aggregation, offloads, drops, data path)
+  log [-a] [driver]          LinuxKPI log lines (-a: include syslog.old)
+  diagnose                   explain known problems in the log
+  coverage                   LinuxKPI API coverage
+  settings <driver>          list settings and their values
+  set <driver> <key> <value> change a setting (applies at next load)
+  unset <driver> <key>       return a setting to its default
+  enable|disable <driver>    load the driver at boot, or not
+  report [file]              write a diagnostic report
+(exit 1)
+
+### lkpictl list
+usage: lkpictl <command> [arguments]
+  drivers                    list LinuxKPI drivers and their state
+  hardware                   list PCI devices a LinuxKPI driver supports
+  status <driver>            ask the running driver for its status
+  wifi-stats [driver]        where a Wi-Fi link's speed goes (rates,
+                             aggregation, offloads, drops, data path)
+  log [-a] [driver]          LinuxKPI log lines (-a: include syslog.old)
+  diagnose                   explain known problems in the log
+  coverage                   LinuxKPI API coverage
+  settings <driver>          list settings and their values
+  set <driver> <key> <value> change a setting (applies at next load)
+  unset <driver> <key>       return a setting to its default
+  enable|disable <driver>    load the driver at boot, or not
+  report [file]              write a diagnostic report
+(exit 1)
+
+================================================================
+== Display
+================================================================
+
+### screenmode
+Resolution: 3440 1440, 24 bits, 60 Hz
+(exit 0)
+
+================================================================
+== Network
+================================================================
+
+### ifconfig
+loop	Hardware type: Local Loopback, Address: none
+	inet addr: 127.0.0.1, Mask: 255.0.0.0
+	inet6 addr: ::1, Prefix Length: 128
+	MTU: 65536, Metric: 0, up loopback link
+	Receive: 0 packets, 0 errors, 0 bytes, 0 mcasts, 0 dropped
+	Transmit: 0 packets, 0 errors, 0 bytes, 0 mcasts, 0 dropped
+	Collisions: 0
+
+/dev/net/mt7921e/0
+	Hardware type: Ethernet, Address: 4c:82:a9:da:97:b7
+	Media type: 802.11n(g)
+	Network: Singleton Fiber, Address: 58:04:4f:df:f0:06, WPA2, PSK/CCMP
+	inet addr: 192.168.68.53, Bcast: 192.168.71.255, Mask: 255.255.252.0
+	MTU: 1500, Metric: 0, up broadcast link auto-configured
+	Receive: 118102 packets, 0 errors, 166884509 bytes, 0 mcasts, 0 dropped
+	Transmit: 58356 packets, 3 errors, 6480392 bytes, 0 mcasts, 0 dropped
+	Collisions: 0
+
+/dev/net/rtl8125/0
+	Hardware type: Ethernet, Address: d8:43:ae:50:ab:d1
+	inet addr: --, Bcast: --, Mask: --
+	MTU: 1500, Metric: 0, up broadcast
+	Receive: 0 packets, 0 errors, 0 bytes, 0 mcasts, 0 dropped
+	Transmit: 0 packets, 0 errors, 0 bytes, 0 mcasts, 0 dropped
+	Collisions: 0
+
+(exit 0)
+
+### route
+IPv4 routing table:
+    Destination         Netmask         Gateway Flags  Interface
+      127.0.0.1               -               - --HL-- loop
+  192.168.68.53               -               - --HL-- /dev/net/mt7921e/0
+   192.168.68.0   255.255.252.0               - ------ /dev/net/mt7921e/0
+      127.0.0.0       255.0.0.0               - ------ loop
+        0.0.0.0         0.0.0.0    192.168.68.1 D----- /dev/net/mt7921e/0
+
+IPv6 routing table:
+                            Destination                                     Gateway Flags  Interface
+                                    ::1                                           - --HL-- loop
+                                    ::1/128                                       - ------ loop
+
+(exit 0)
+
+### ping -c 4 1.1.1.1
+PING 1.1.1.1 (1.1.1.1): 56 data bytes
+64 bytes from 1.1.1.1: icmp_seq=0 ttl=57 time=23.643 ms
+64 bytes from 1.1.1.1: icmp_seq=1 ttl=57 time=28.504 ms
+64 bytes from 1.1.1.1: icmp_seq=2 ttl=57 time=23.740 ms
+64 bytes from 1.1.1.1: icmp_seq=3 ttl=57 time=26.075 ms
+
+--- 1.1.1.1 ping statistics ---
+4 packets transmitted, 4 packets received, 0.0% packet loss
+round-trip min/avg/max/stddev = 23.643/25.491/28.504/1.994 ms
+(exit 0)
+
+### ping -c 4 github.com
+PING github.com (140.82.113.4): 56 data bytes
+64 bytes from 140.82.113.4: icmp_seq=0 ttl=247 time=35.240 ms
+64 bytes from 140.82.113.4: icmp_seq=1 ttl=247 time=30.744 ms
+64 bytes from 140.82.113.4: icmp_seq=2 ttl=247 time=30.234 ms
+64 bytes from 140.82.113.4: icmp_seq=3 ttl=247 time=30.637 ms
+
+--- github.com ping statistics ---
+4 packets transmitted, 4 packets received, 0.0% packet loss
+round-trip min/avg/max/stddev = 30.234/31.714/35.240/2.045 ms
+(exit 0)
+
+================================================================
+== Renguin (Linux programs)
+================================================================
+
+### ls /boot/system/non-packaged/compat/linux
+bin
+dev
+etc
+home
+lib
+media
+mnt
+opt
+proc
+root
+run
+sbin
+srv
+sys
+usr
+var
+(exit 0)
+
+================================================================
+== Packages
+================================================================
+
+### ls /boot/system/packages
+administrative
+bash-5.3.015-1-x86_64.hpkg
+bc-1.07.1-2-x86_64.hpkg
+binutils-2.46.1-1-x86_64.hpkg
+brotli-1.2.0-1-x86_64.hpkg
+bzip2-1.0.8-3-x86_64.hpkg
+ca_root_certificates-2026_07_16-1-any.hpkg
+cairo-1.18.6-1-x86_64.hpkg
+check-0.15.2-1-x86_64.hpkg
+coreutils-9.11-2-x86_64.hpkg
+curl-8.21.0-1-x86_64.hpkg
+dav1d-1.5.4-2-x86_64.hpkg
+diffutils-3.12-1-x86_64.hpkg
+expat-2.11.0-1-x86_64.hpkg
+fdk_aac-2.0.2-4-x86_64.hpkg
+ffmpeg6-6.1.6-101-x86_64.hpkg
+findutils-4.9.0-3-x86_64.hpkg
+firefox-161.0-1-x86_64.hpkg
+fontconfig-2.18.2-2-x86_64.hpkg
+freetype-2.14.3-1-x86_64.hpkg
+fribidi-1.0.16-1-x86_64.hpkg
+game_music_emu-0.6.5-1-x86_64.hpkg
+gawk-5.3.0-1-x86_64.hpkg
+gcc_syslibs-15.3.0_2026_10_11-2-x86_64.hpkg
+gcc-15.3.0_2026_10_11-2-x86_64.hpkg
+gettext_libintl-1.0-1-x86_64.hpkg
+giflib-5.2.2-1-x86_64.hpkg
+glib2-2.90.1-9-x86_64.hpkg
+glu-9.0.0-8-x86_64.hpkg
+gmp-6.3.0-1-x86_64.hpkg
+graphite2-1.3.14-4-x86_64.hpkg
+grep-3.11-2-x86_64.hpkg
+gutenprint9-5.3.4-2-x86_64.hpkg
+gzip-1.14-1-x86_64.hpkg
+haiku_datatranslators-r1~beta6_hrev60381_1733-1-x86_64.hpkg
+haiku_devel-r1~beta6_hrev60381_1733-1-x86_64.hpkg
+haiku_loader-r1~beta6_hrev60381_1733-1-x86_64.hpkg
+haiku-r1~beta6_hrev60381_1733-1-x86_64.hpkg
+haikuwebkit-1.10.0-103-x86_64.hpkg
+harfbuzz-14.2.0-1-x86_64.hpkg
+icu74-74.1-6-x86_64.hpkg
+intel_wifi_firmwares-2025_02_11-1-any.hpkg
+jasper-2.0.33-2-x86_64.hpkg
+lame-3.100-4-x86_64.hpkg
+lcms-2.20-1-x86_64.hpkg
+less-668-1-x86_64.hpkg
+libass-0.17.5-2-x86_64.hpkg
+libavif1.0-1.4.2-1-x86_64.hpkg
+libedit-20230828_3.1-1-x86_64.hpkg
+libevent-2.1.13-1-x86_64.hpkg
+libexecinfo-1.1-6-x86_64.hpkg
+libffi-3.4.6-1-x86_64.hpkg
+libfontenc-1.1.4-2-x86_64.hpkg
+libglvnd_devel-1.7.0-101-x86_64.hpkg
+libglvnd-1.7.0-101-x86_64.hpkg
+libgpg_error-1.61-2-x86_64.hpkg
+libicns-0.8.1-9-x86_64.hpkg
+libiconv-1.19.1-1-x86_64.hpkg
+libidn2-2.0.5-4-x86_64.hpkg
+libjpeg_turbo-3.1.4.1-1-x86_64.hpkg
+libmd-1.1.0-1-x86_64.hpkg
+libogg-1.3.6-2-x86_64.hpkg
+libopenmpt-0.8.3-1-x86_64.hpkg
+libpcap-1.10.6-1-x86_64.hpkg
+libpcre-8.45-3-x86_64.hpkg
+libpcre2-10.45-1-x86_64.hpkg
+libpng16-1.6.59-1-x86_64.hpkg
+libpsl-0.21.5-1-x86_64.hpkg
+libraw-0.20.2-2-x86_64.hpkg
+libsdl2-2.32.74-101-x86_64.hpkg
+libsdl3-3.4.16-107-x86_64.hpkg
+libssh2-1.11.1-1-x86_64.hpkg
+libtheora-1.1.1-8-x86_64.hpkg
+libunibreak-5.1-1-x86_64.hpkg
+libunistring-1.3-1-x86_64.hpkg
+libvorbis-1.3.7-1-x86_64.hpkg
+libvpx-1.13.1-1-x86_64.hpkg
+libvpx1.16-1.16.0-1-x86_64.hpkg
+libwebp-1.6.0-3-x86_64.hpkg
+libxau-1.0.9-3-x86_64.hpkg
+libxcb-1.17.0-1-x86_64.hpkg
+libxdmcp-1.1.4-1-x86_64.hpkg
+libxfont2-2.0.5-2-x86_64.hpkg
+libxml2-2.15.3-1-x86_64.hpkg
+libxslt-1.1.45-2-x86_64.hpkg
+llvm21_libs-21.1.8-4-x86_64.hpkg
+mandoc-1.14.6-1-x86_64.hpkg
+media_helpers-0.1-1-x86_64.hpkg
+mesa_devel-26.3.0-102-x86_64.hpkg
+mesa_eglvnd-26.3.0-102-x86_64.hpkg
+mesa_lavapipe-26.3.0-102-x86_64.hpkg
+mesa-26.3.0-102-x86_64.hpkg
+mpc-1.2.1-2-x86_64.hpkg
+mpfr-4.2.2-1-x86_64.hpkg
+nano-9.1-1-x86_64.hpkg
+ncurses6-6.6-1-x86_64.hpkg
+netcat-1.10-4-x86_64.hpkg
+nghttp2-1.63.0-1-x86_64.hpkg
+noto_emoji_color-2.042-1-any.hpkg
+noto_emoji-20230311-2-any.hpkg
+noto_sans_cjk_jp-2.004-2-any.hpkg
+noto-20260201-1-any.hpkg
+nspr-4.39-1-x86_64.hpkg
+nss-3.133-1-x86_64.hpkg
+openjpeg-2.5.4-1-x86_64.hpkg
+openssh-10.4p1-1-x86_64.hpkg
+openssl3-3.5.7-1-x86_64.hpkg
+opus-1.3.1-2-x86_64.hpkg
+p7zip-17.05-2-x86_64.hpkg
+pe-2.5.0-1-x86_64.hpkg
+pixman-0.46.4-1-x86_64.hpkg
+ralink_wifi_firmwares-2023_08_04-1-any.hpkg
+rav1e-0.8.1-1-x86_64.hpkg
+readline-8.3.003-1-x86_64.hpkg
+realtek_wifi_firmwares-2019_01_02-1-any.hpkg
+renga_wayland-r1~beta6_hrev60381_1733-1-x86_64.hpkg
+sed-4.9-1-x86_64.hpkg
+sharutils-4.15.2-3-x86_64.hpkg
+snappy-1.2.2-2-x86_64.hpkg
+sounds_community_default-0.1-1-any.hpkg
+soxr-0.1.3-2-x86_64.hpkg
+speex-1.2.1-2-x86_64.hpkg
+speexdsp-1.2.1-1-x86_64.hpkg
+sqlite-3.53.4.0-1-x86_64.hpkg
+tar-1.35-2-x86_64.hpkg
+tcpdump-4.99.6-1-x86_64.hpkg
+tiff-4.7.0-1-x86_64.hpkg
+unzip-6.10c23-6-x86_64.hpkg
+vision-0.10.6-2-x86_64.hpkg
+vulkan_loader-1.4.367-1-x86_64.hpkg
+webpositive-r1~beta6_hrev60381_1733-1-x86_64.hpkg
+wget-1.24.5-2-x86_64.hpkg
+which-2.21-6-x86_64.hpkg
+woff2-1.0.2-3-x86_64.hpkg
+wpa_supplicant-2.11.haiku.1-1-x86_64.hpkg
+xkeyboard_config-2.41-1-x86_64.hpkg
+xwayland-24.1.15-100-x86_64.hpkg
+xz_utils-5.8.4-1-x86_64.hpkg
+zip-3.0-4-x86_64.hpkg
+zlib-1.3.2-1-x86_64.hpkg
+zstd-1.5.6-2-x86_64.hpkg
+(exit 0)
+
+### ls /boot/home/config/packages
+administrative
+libelf-0.8.13-4-x86_64.hpkg
+quasar_setup-570.133.07-1-x86_64.hpkg
+quasar-570.133.07-1-x86_64.hpkg
+spirv_tools-1.4.350.0-1-x86_64.hpkg
+(exit 0)
+
+================================================================
+== Kernel and crash messages
+================================================================
+
+### panics, KDL and crash lines in /var/log/syslog
+
+### last 300 lines of /var/log/syslog
+KERN: packagefs: [   79] Volume::_ChangeActivation(): 11 new packages, 0 old packages
+KERN: packagefs: [   79] package "media_helpers-0.1-1-x86_64.hpkg" activated
+KERN: packagefs: [   79] package "libvpx-1.13.1-1-x86_64.hpkg" activated
+KERN: packagefs: [   79] package "nspr-4.39-1-x86_64.hpkg" activated
+KERN: packagefs: [   79] package "noto_emoji-20230311-2-any.hpkg" activated
+KERN: packagefs: [   79] package "noto_emoji_color-2.042-1-any.hpkg" activated
+KERN: packagefs: [   79] package "libevent-2.1.13-1-x86_64.hpkg" activated
+KERN: packagefs: [   79] package "libffi-3.4.6-1-x86_64.hpkg" activated
+KERN: packagefs: [   79] package "glib2-2.90.1-9-x86_64.hpkg" activated
+KERN: packagefs: [   79] package "nss-3.133-1-x86_64.hpkg" activated
+KERN: packagefs: [   79] package "cairo-1.18.6-1-x86_64.hpkg" activated
+KERN: packagefs: [   79] package "firefox-161.0-1-x86_64.hpkg" activated
+KERN: package_daemon: [161110488:    79] boot state: the latest state is now state_2026-12-19_12:46:13
+KERN: package_daemon: [161519914:    79] Volume::_PackagesEntryCreated("media_helpers-0.1-1-x86_64.hpkg")
+KERN: package_daemon: [161528567:    79] KERN: Volume::_PackagesEntryCreated("nspr-4.39-1-x86_64.hpkg")
+KERN: package_daemon: [161536648:    79] KERN: Volume::_PackagesEntryCreated("libvpx-1.13.1-1-x86_64.hpkg")
+KERN: package_daemon: [161545084:    79] KERN: Volume::_PackagesEntryCreated("noto_emoji-20230311-2-any.hpkg")
+KERN: package_daemon: [161553777:    79] KERN: Volume::_PackagesEntryCreated("noto_emoji_color-2.042-1-any.hpkg")
+KERN: package_daemon: [161562734:    79] KERN: Volume::_PackagesEntryCreated("libevent-2.1.13-1-x86_64.hpkg")
+KERN: package_daemon: [161571344:    79] KERN: Volume::_PackagesEntryCreated("libffi-3.4.6-1-x86_64.hpkg")
+KERN: package_daemon: [161579690:    79] KERN: Volume::_PackagesEntryCreated("nss-3.133-1-x86_64.hpkg")
+KERN: package_daemon: [161587776:    79] KERN: Volume::_PackagesEntryCreated("glib2-2.90.1-9-x86_64.hpkg")
+KERN: package_daemon: [161596126:    79] KERN: Volume::_PackagesEntryCreated("cairo-1.18.6-1-x86_64.hpkg")
+KERN: package_daemon: [161604471:    79] KERN: Volume::_PackagesEntryCreated("firefox-161.0-1-x86_64.hpkg")
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq9' run #18432
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: mt7921e: interrupt #9216
+KERN: slab memory manager: created area 0xffffffffca801000 (382605)
+KERN: runtime_loader: Cannot open file libavcodec.so.63 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: runtime_loader: Cannot open file libavcodec.so.62 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: runtime_loader: Cannot open file libavcodec.so.61 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: set_memory_protection(area 387207): new commitment greater than cache size, recomputing
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: slab memory manager: created area 0xffffffffcb001000 (392142)
+KERN: linuxkpi: grouptask 'softirq7' run #19456
+KERN: slab memory manager: created area 0xffffffffd3801000 (407829)
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq5' run #20480
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: mt7921e: interrupt #10240
+KERN: linuxkpi: grouptask 'softirq0' run #21504
+KERN: runtime_loader: Cannot open file libavcodec.so.63 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: wlan_control: 9235, 15
+KERN: runtime_loader: Cannot open file libavcodec.so.62 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: wlan_control: 9235, 78
+KERN: runtime_loader: Cannot open file libavcodec.so.61 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: wlan_control: 9235, 80
+KERN: set_memory_protection(area 421316): new commitment greater than cache size, recomputing
+KERN: slab memory manager: created area 0xffffffffd4001000 (430416)
+KERN: linuxkpi: grouptask 'softirq7' run #22528
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: nvidia_gsp: open_gpu(256)
+KERN: nvidia-modeset: fences: GPU 0x100: semaphore surface stride 32, max submitted at 24
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: slab memory manager: created area 0xffffffffd4801000 (456047)
+KERN: hda_stream_start() offset 80
+KERN: mt7921e: interrupt #11264
+KERN: linuxkpi: grouptask 'softirq9' run #23552
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: runtime_loader: Cannot open file libavcodec.so.63 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: runtime_loader: Cannot open file libavcodec.so.62 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: runtime_loader: Cannot open file libavcodec.so.61 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: runtime_loader: Cannot open file libavcodec.so.63 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: runtime_loader: Cannot open file libavcodec.so.62 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: hda_stream_stop()
+KERN: runtime_loader: Cannot open file libavcodec.so.61 (needed by /boot/system/lib/libnspr4.so): No such file or directory
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq11' run #24576
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq6' run #25600
+KERN: mt7921e: interrupt #12288
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq10' run #26624
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: slab memory manager: created area 0xffffffffd5001000 (494710)
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq1' run #27648
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: mt7921e: interrupt #13312
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq4' run #28672
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: slab memory manager: created area 0xffffffffd5801000 (530869)
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq5' run #29696
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: mt7921e: interrupt #14336
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq5' run #30720
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq9' run #31744
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: mt7921e: interrupt #15360
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq7' run #32768
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq11' run #33792
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: mt7921e: interrupt #16384
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq5' run #34816
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq11' run #35840
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: mt7921e: interrupt #17408
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: linuxkpi: grouptask 'softirq1' run #36864
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: NvAccelerant::ProposeMode
+KERN: Last message repeated 2 times.
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+KERN: wlan_control: 9235, 15
+KERN: wlan_control: 9235, 78
+KERN: wlan_control: 9235, 80
+
+================================================================
+== Done
+================================================================
+Finished Sat Dec 19 12:49:47 GMT 2026

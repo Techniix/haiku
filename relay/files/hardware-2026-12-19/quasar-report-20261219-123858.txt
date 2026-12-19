@@ -1,0 +1,203 @@
+Quasar hardware test report
+===========================
+
+date: Sat Dec 19 12:38:58 GMT 2026
+test kit:    20261219-0f788aa1e9
+quasar:      0f788aa1e9
+mesa-nvk:    7fcdbc00df
+packages:    quasar-570.133.07-1-x86_64.hpkg quasar_setup-570.133.07-1-x86_64.hpkg 
+built on:    hrev60381+1235 (Renga e5060875  (2026-12-19T16:00Z)
+for image:   2026.12.16-batch19-audio-preview
+zink:        Renga's mesa package (see packages.txt)
+settings file (/boot/home/config/settings/kernel/drivers/nvidia_gsp):
+# Quasar driver settings (made by the Quasar test kit).
+# Remove "verbose true" for a quiet syslog.
+verbose true
+
+--- summary
+NOTE     GPU tests use NVK only (/boot/home/config/add-ons/vulkan/icd.d/nouveau_icd.x86_64.json)
+FAIL     tests-build
+FAIL     video-accel-probe (not in the test kit's bin/)
+FAIL     ddc-probe (not in the test kit's bin/)
+FAIL     display-report (not in the test kit's bin/)
+FAIL     retrace-probe (not in the test kit's bin/)
+FAIL     gpu-report (not in the test kit's bin/)
+FAIL     drm-node-probe (not in the test kit's bin/)
+FAIL     renga-surface-test (not in the test kit's bin/)
+PASS     quasar-setup-verify
+SKIPPED  obs-gl-probe (no OBS build found; pass --obs <bin dir>)
+SKIPPED  obs (no OBS build found; pass --obs <bin dir>)
+
+--- quasar-setup-verify
+Quasar Setup verification, 2026-12-19 12:39:05 (after the restart)
+Quasar, graphics driver for NVIDIA GPUs 570.133.07
+
+PASS          package         /boot/home/config/packages/quasar-570.133.07-1-x86_64.hpkg
+PASS          GPU             NVIDIA GeForce RTX 5070 at 0000:01:00.0
+PASS          firmware        /boot/home/config/data/firmware/nvidia/570.133.07
+PASS          kernel driver   /dev/nvidiactl and /dev/graphics/nvidia0
+PASS          driver errors   none in this boot's syslog
+PASS          accelerant      app_server runs nvidia_gsp.accelerant
+SKIPPED       Vulkan          vulkaninfo is not installed
+PASS          GL (Zink)       zink Vulkan 1.4(NVIDIA GeForce RTX 5070 (NVK GB205-A) (MESA_NVK)), 4.6 (Compatibility Profile) Mesa 26.3.0 (git-c330ab81de)
+PASS          render test     a triangle drawn and read back
+
+Result: working (exit 0)
+Saved: /boot/home/config/settings/quasar/verify-after-restart.txt
+
+--- uname
+Haiku unknown R1~beta6+development hrev60381+1733 (Renga bf96ad32  x86_64 x86_64 Haiku
+
+--- listdev
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14d8: Unknown
+
+device Generic system peripheral (IOMMU) [8|6|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14d9: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14da: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14db: Unknown
+
+device Display controller (VGA compatible controller, VGA controller) [3|0|0]
+  vendor 10de: NVIDIA Corporation
+  device 2f04: Unknown
+
+device Multimedia controller (Audio device) [4|3|0]
+  vendor 10de: NVIDIA Corporation
+  device 2f80: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14db: Unknown
+
+device Mass storage controller (Non-Volatile memory controller, NVM Ex [1|8|2]
+  vendor 15b7: Sandisk Corp
+  device 5017: WD Black SN770 / PC SN740 256GB / PC SN560 (DRAM-less) NVMe SSD
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14da: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14db: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f4: 600 Series Chipset PCIe Switch Upstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Network controller (Ethernet controller) [2|0|0]
+  vendor 10ec: Realtek Semiconductor Co., Ltd.
+  device 8125: RTL8125 2.5GbE Controller
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Network controller [2|80|0]
+  vendor 14c3: MEDIATEK Corp.
+  device 0616: MT7922 802.11ax PCI Express Wireless Network Adapter
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Serial bus controller (USB controller, XHCI) [c|3|30]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f7: 600 Series Chipset USB 3.2 Controller
+
+   device Hub (Unused, Full speed (or root) hub) [9|0|0]
+     vendor 0000: Unknown
+     device 0000: Unknown
+
+      device Human Interface Device (No Subclass, None) [3|0|0]
+        vendor 2dc8: 8BitDo
+        device 301c: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f5: 600 Series Chipset PCIe Switch Downstream Port
+
+device Mass storage controller (SATA controller, AHCI 1.0) [1|6|1]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 43f6: 600 Series Chipset SATA Controller
+
+   device (Defined at Interface level) () [0|0|0]
+     vendor 0000: Unknown
+     device 0000: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14db: Unknown
+
+device Mass storage controller (Non-Volatile memory controller, NVM Ex [1|8|2]
+  vendor 15b7: Sandisk Corp
+  device 5017: WD Black SN770 / PC SN740 256GB / PC SN560 (DRAM-less) NVMe SSD
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14da: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14da: Unknown
+
+device Bridge (Host bridge) [6|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14da: Unknown
+
+device Bridge (PCI bridge, Normal decode) [6|4|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14dd: Unknown
+
+device (Unknown) (19:0:0) [13|0|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 14de: Phoenix PCIe Dummy Function
+
+device Encryption controller [10|80|0]
+  vendor 1022: Advanced Micro Devices, Inc. [AMD]
+  device 1649: Family 19h PSP/CCP
+
+device Serial bus controller (USB controller, XHCI) [c|3|30]
+
+--- driver errors in the syslog (after/syslog.driver.txt; [!], Xid, PANIC)
