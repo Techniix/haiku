@@ -1285,6 +1285,21 @@ enum {
 uint32		renguin_linux_rdev(const struct stat& st);
 int			renguin_gpu_fd_kind(int fd);
 bool		renguin_gpu_linux_path_to_host(char* path, size_t size);
+struct renguin_drm_node {
+	uint32	minor;				// 128 + N
+	bool	pci;				// else shown under devices/virtual
+	char	slot[16];			// "0000:01:00.0"
+	uint16	vendor;
+	uint16	device;
+	uint16	subsystem_vendor;
+	uint16	subsystem_device;
+	uint8	revision;
+	uint32	class_code;			// base << 16 | sub << 8 | interface
+};
+int32		renguin_drm_nodes(renguin_drm_node* nodes, int32 maxCount);
+bool		renguin_drm_find_node(uint32 minor, renguin_drm_node* _node);
+void		renguin_drm_node_parent(const renguin_drm_node& node, char* path,
+				size_t size);
 
 bool		renguin_linux_pts_to_host(const char* path, char* hostPath,
 				size_t size);

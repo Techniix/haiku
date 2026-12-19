@@ -1585,8 +1585,16 @@ GPU item step 2 (2026-12-19, `docs/design/gpu-stack.md` "Render nodes for Linux 
 - Kernel: `devfs_get_device_name()` and `devfs_get_fd_device_name()` (private `<fs/devfs.h>`) name a devfs
   character device by node or descriptor.
 - Harness images carry `renga_drm_test`, a render node without a GPU at `/dev/dri/renderD191` (version,
-  capabilities, sync objects). Not yet: `/sys/class/drm` (step 2b), the device-class allowlist for confined
-  sandboxes (step 2c, before the Manager's `dri` permission counts as confined).
+  capabilities, sync objects).
+- **`/sys`** (step 2b): `class/drm/renderD<N>`, `dev/char/226:<N>` and `bus/pci/devices/<slot>` lead to
+  `devices/pci0000:00/<slot>/drm/renderD<N>` (`dev`, `uevent`, `device`, `subsystem`), and the PCI function
+  has `vendor`, `device`, `subsystem_vendor`, `subsystem_device`, `revision`, `class` and `uevent`
+  (`PCI_SLOT_NAME`, `PCI_ID`, `MODALIAS`), as `drmGetDevices2()` and Mesa's loader read them. Renguin finds
+  the PCI function by the node's `DRM_IOCTL_GET_UNIQUE` bus id (`"pci:0000:01:00.0"`), which render nodes
+  answer for that reason; a node without one is shown under `devices/virtual/drm`. PCI functions are listed
+  flat under `pci0000:00`, without bridges.
+- Not yet: the device-class allowlist for confined sandboxes (step 2c, before the Manager's `dri`
+  permission counts as confined).
 
 Tests: `renguin.libc-drm` (every image).
 

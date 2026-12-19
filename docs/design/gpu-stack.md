@@ -201,7 +201,8 @@ names (`/dev/nvidiactl`, `/dev/graphics/nvidia<N>`).
 3. Interfaces (M-35 step 1): `GpuPresent` v2, `GpuSurface.h`, `generic/syncobj/v2`. Built and QEMU Tested
    2026-12-19 (`gpu_interfaces_test`, `syncobj.driver_fence`).
 4. Render nodes (M-35 step 2): 2a names, device numbers, request pass-through tied to the driver and the
-   test node, Built and QEMU Tested 2026-12-19 (`renguin.libc-drm`); 2b `/sys/class/drm`; 2c the device-class
+   test node, Built and QEMU Tested 2026-12-19 (`renguin.libc-drm`); 2b `/sys/class/drm` and the PCI device, Built and
+   QEMU Tested 2026-12-19; 2c the device-class
    allowlist and the security review.
 5. Presentation (M-35 step 3): `GpuPresent` v2 in app_server and `GpuSurface` behind it, tested on
    virtio-gpu in QEMU and then on the maintainer's RTX 5070 (Hardware Tested only there).

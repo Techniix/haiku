@@ -777,6 +777,144 @@ list_inputs(entry_sink& sink, bool events)
 /*!	Lists the directory \a c[0..n-1] into \a sink. False if it is not a
 	directory of the tree.
 */
+// #pragma mark - GPU render nodes (drm.cpp, GPU item step 2b)
+
+
+static const int32 kMaxDrmNodes = 16;
+static const char* const kPCIAttributes[] = { "vendor", "device",
+	"subsystem_vendor", "subsystem_device", "revision", "class", "uevent",
+	NULL };
+
+
+//! The render node renderD<minor> named by \a name.
+static bool
+drm_node_named(const char* name, renguin_drm_node* _node)
+{
+	int32 minor;
+	return parse_prefixed(name, "renderD", &minor) && minor >= 128
+		&& renguin_drm_find_node((uint32)minor, _node);
+}
+
+
+//! The PCI slot \a slot with at least one render node, its first one.
+static bool
+drm_slot(const char* slot, renguin_drm_node* _node)
+{
+	renguin_drm_node nodes[kMaxDrmNodes];
+	int32 count = renguin_drm_nodes(nodes, kMaxDrmNodes);
+	for (int32 i = 0; i < count; i++) {
+		if (nodes[i].pci && strcmp(nodes[i].slot, slot) == 0) {
+			*_node = nodes[i];
+			return true;
+		}
+	}
+	return false;
+}
+
+
+/*!	Lists render nodes: all (\a slot NULL, \a virtualOnly false), those of
+	a PCI slot, or those not on PCI; as "renderD<N>" or "226:<N>".
+*/
+static bool
+list_drm(entry_sink& sink, const char* slot, bool virtualOnly, bool numbers,
+	uint8 type)
+{
+	renguin_drm_node nodes[kMaxDrmNodes];
+	int32 count = renguin_drm_nodes(nodes, kMaxDrmNodes);
+	bool any = false;
+	for (int32 i = 0; i < count; i++) {
+		if (slot != NULL
+			&& (!nodes[i].pci || strcmp(nodes[i].slot, slot) != 0))
+			continue;
+		if (virtualOnly && nodes[i].pci)
+			continue;
+		char name[24];
+		if (numbers)
+			snprintf(name, sizeof(name), "226:%" B_PRIu32, nodes[i].minor);
+		else
+			snprintf(name, sizeof(name), "renderD%" B_PRIu32, nodes[i].minor);
+		sink.Add(name, type);
+		any = true;
+	}
+	return any;
+}
+
+
+//! The PCI slots with render nodes, once each.
+static void
+list_drm_slots(entry_sink& sink, uint8 type)
+{
+	renguin_drm_node nodes[kMaxDrmNodes];
+	int32 count = renguin_drm_nodes(nodes, kMaxDrmNodes);
+	for (int32 i = 0; i < count; i++) {
+		if (!nodes[i].pci)
+			continue;
+		bool seen = false;
+		for (int32 j = 0; j < i; j++) {
+			if (nodes[j].pci && strcmp(nodes[j].slot, nodes[i].slot) == 0)
+				seen = true;
+		}
+		if (!seen)
+			sink.Add(nodes[i].slot, type);
+	}
+}
+
+
+static bool
+any_pci_drm()
+{
+	renguin_drm_node nodes[kMaxDrmNodes];
+	int32 count = renguin_drm_nodes(nodes, kMaxDrmNodes);
+	for (int32 i = 0; i < count; i++) {
+		if (nodes[i].pci)
+			return true;
+	}
+	return false;
+}
+
+
+static void
+read_drm_node(const renguin_drm_node& node, const char* leaf, sys_text& out)
+{
+	if (strcmp(leaf, "dev") == 0)
+		out.Printf("226:%" B_PRIu32 "\n", node.minor);
+	else if (strcmp(leaf, "uevent") == 0) {
+		out.Printf("MAJOR=226\nMINOR=%" B_PRIu32 "\nDEVNAME=dri/renderD%"
+			B_PRIu32 "\n", node.minor, node.minor);
+	}
+}
+
+
+static void
+read_pci(const renguin_drm_node& node, const char* leaf, sys_text& out)
+{
+	if (strcmp(leaf, "vendor") == 0)
+		out.Printf("0x%04x\n", node.vendor);
+	else if (strcmp(leaf, "device") == 0)
+		out.Printf("0x%04x\n", node.device);
+	else if (strcmp(leaf, "subsystem_vendor") == 0)
+		out.Printf("0x%04x\n", node.subsystem_vendor);
+	else if (strcmp(leaf, "subsystem_device") == 0)
+		out.Printf("0x%04x\n", node.subsystem_device);
+	else if (strcmp(leaf, "revision") == 0)
+		out.Printf("0x%02x\n", node.revision);
+	else if (strcmp(leaf, "class") == 0)
+		out.Printf("0x%06" B_PRIx32 "\n", node.class_code);
+	else if (strcmp(leaf, "uevent") == 0) {
+		// drivers/pci/pci-driver.c's pci_uevent(); no DRIVER= (Haiku's
+		// driver names mean nothing to Linux programs)
+		out.Printf("PCI_CLASS=%" B_PRIX32 "\nPCI_ID=%04X:%04X\n"
+			"PCI_SUBSYS_ID=%04X:%04X\nPCI_SLOT_NAME=%s\n"
+			"MODALIAS=pci:v%08Xd%08Xsv%08Xsd%08Xbc%02Xsc%02Xi%02X\n",
+			node.class_code, node.vendor, node.device, node.subsystem_vendor,
+			node.subsystem_device, node.slot, node.vendor, node.device,
+			node.subsystem_vendor, node.subsystem_device,
+			(unsigned)(node.class_code >> 16), (unsigned)((node.class_code >> 8)
+				& 0xff), (unsigned)(node.class_code & 0xff));
+	}
+}
+
+
 static bool
 list_components(const char** c, int n, entry_sink& sink)
 {
@@ -794,8 +932,21 @@ list_components(const char** c, int n, entry_sink& sink)
 		return n == 1;
 	if (strcmp(top, "bus") == 0) {
 		if (n == 1) {
+			sink.Add("pci", LX_DT_DIR);
 			sink.Add("usb", LX_DT_DIR);
 			return true;
+		}
+		if (strcmp(c[1], "pci") == 0) {
+			// bus/pci/devices: the PCI functions with render nodes
+			if (n == 2) {
+				sink.Add("devices", LX_DT_DIR);
+				return true;
+			}
+			if (n == 3 && strcmp(c[2], "devices") == 0) {
+				list_drm_slots(sink, LX_DT_LNK);
+				return true;
+			}
+			return false;
 		}
 		if (strcmp(c[1], "usb") != 0)
 			return false;
@@ -821,6 +972,7 @@ list_components(const char** c, int n, entry_sink& sink)
 	}
 	if (strcmp(top, "class") == 0) {
 		if (n == 1) {
+			sink.Add("drm", LX_DT_DIR);
 			sink.Add("input", LX_DT_DIR);
 			sink.Add("net", LX_DT_DIR);
 			sink.Add("sound", LX_DT_DIR);
@@ -829,6 +981,10 @@ list_components(const char** c, int n, entry_sink& sink)
 		}
 		if (n != 2)
 			return false;
+		if (strcmp(c[1], "drm") == 0) {
+			list_drm(sink, NULL, false, false, LX_DT_LNK);
+			return true;
+		}
 		if (strcmp(c[1], "input") == 0) {
 			list_inputs(sink, true);
 			return true;
@@ -867,6 +1023,7 @@ list_components(const char** c, int n, entry_sink& sink)
 				minor);
 			sink.Add(name, LX_DT_LNK);
 		}
+		list_drm(sink, NULL, false, true, LX_DT_LNK);
 		return true;
 	}
 	if (strcmp(top, "devices") != 0)
@@ -874,9 +1031,41 @@ list_components(const char** c, int n, entry_sink& sink)
 
 	// devices/
 	if (n == 1) {
+		if (any_pci_drm())
+			sink.Add("pci0000:00", LX_DT_DIR);
 		sink.Add("system", LX_DT_DIR);
 		sink.Add("usb", LX_DT_DIR);
 		sink.Add("virtual", LX_DT_DIR);
+		return true;
+	}
+	if (strcmp(c[1], "pci0000:00") == 0) {
+		// devices/pci0000:00/<slot>/drm/renderD<N> (flat: no bridges)
+		if (n == 2) {
+			list_drm_slots(sink, LX_DT_DIR);
+			return true;
+		}
+		renguin_drm_node node;
+		if (!drm_slot(c[2], &node))
+			return false;
+		if (n == 3) {
+			sink.AddList(kPCIAttributes, LX_DT_REG);
+			sink.Add("drm", LX_DT_DIR);
+			sink.Add("subsystem", LX_DT_LNK);
+			return true;
+		}
+		if (strcmp(c[3], "drm") != 0)
+			return false;
+		if (n == 4) {
+			list_drm(sink, c[2], false, false, LX_DT_DIR);
+			return true;
+		}
+		if (n != 5 || !drm_node_named(c[4], &node) || !node.pci
+			|| strcmp(node.slot, c[2]) != 0)
+			return false;
+		sink.Add("dev", LX_DT_REG);
+		sink.Add("uevent", LX_DT_REG);
+		sink.Add("device", LX_DT_LNK);
+		sink.Add("subsystem", LX_DT_LNK);
 		return true;
 	}
 	if (strcmp(c[1], "system") == 0) {
@@ -937,9 +1126,23 @@ list_components(const char** c, int n, entry_sink& sink)
 	if (strcmp(c[1], "virtual") != 0)
 		return false;
 	if (n == 2) {
+		entry_sink probe = { NULL, NULL, NULL, LX_DT_UNKNOWN };
+		if (list_drm(probe, NULL, true, false, LX_DT_DIR))
+			sink.Add("drm", LX_DT_DIR);
 		sink.Add("input", LX_DT_DIR);
 		sink.Add("net", LX_DT_DIR);
 		sink.Add("sound", LX_DT_DIR);
+		return true;
+	}
+	if (strcmp(c[2], "drm") == 0) {
+		if (n == 3)
+			return list_drm(sink, NULL, true, false, LX_DT_DIR);
+		renguin_drm_node node;
+		if (n != 4 || !drm_node_named(c[3], &node) || node.pci)
+			return false;
+		sink.Add("dev", LX_DT_REG);
+		sink.Add("uevent", LX_DT_REG);
+		sink.Add("subsystem", LX_DT_LNK);
 		return true;
 	}
 	if (strcmp(c[2], "input") == 0) {
@@ -1038,6 +1241,24 @@ link_components(const char** c, int n, char* target, size_t size)
 {
 	char prefix[64];
 	const char* leaf = c[n - 1];
+	if (n >= 2 && strcmp(c[0], "devices") == 0
+		&& strcmp(c[1], "pci0000:00") == 0) {
+		up(prefix, sizeof(prefix), n - 1);
+		if (n == 4 && strcmp(leaf, "subsystem") == 0) {
+			snprintf(target, size, "%sbus/pci", prefix);
+			return true;
+		}
+		if (n == 6 && strcmp(leaf, "subsystem") == 0) {
+			snprintf(target, size, "%sclass/drm", prefix);
+			return true;
+		}
+		if (n == 6 && strcmp(leaf, "device") == 0) {
+			// renderD<N>/device: the PCI function two levels up
+			strlcpy(target, "../..", size);
+			return true;
+		}
+		return false;
+	}
 	if (strcmp(leaf, "subsystem") == 0) {
 		up(prefix, sizeof(prefix), n - 1);
 		const char* subsystem = NULL;
@@ -1056,6 +1277,22 @@ link_components(const char** c, int n, char* target, size_t size)
 		// devices/virtual/input/input<N>/event<N>/device
 		snprintf(target, size, "../../%s", c[3]);
 		return true;
+	}
+	if (n == 3 && (strcmp(c[0], "class") == 0 || strcmp(c[0], "dev") == 0)) {
+		// class/drm/renderD<N> and dev/char/226:<N>
+		renguin_drm_node node;
+		int32 minor = -1;
+		if (strcmp(c[1], "drm") == 0)
+			parse_prefixed(leaf, "renderD", &minor);
+		else if (strncmp(leaf, "226:", 4) == 0)
+			parse_prefixed(leaf, "226:", &minor);
+		if (minor >= 128 && renguin_drm_find_node((uint32)minor, &node)) {
+			char parent[48];
+			renguin_drm_node_parent(node, parent, sizeof(parent));
+			snprintf(target, size, "../../devices/%s/drm/renderD%" B_PRIu32,
+				parent, node.minor);
+			return true;
+		}
 	}
 	if (n == 3 && strcmp(c[0], "class") == 0) {
 		int32 index;
@@ -1085,6 +1322,10 @@ link_components(const char** c, int n, char* target, size_t size)
 			}
 		}
 		return false;
+	}
+	if (n == 4 && strcmp(c[0], "bus") == 0 && strcmp(c[1], "pci") == 0) {
+		snprintf(target, size, "../../../devices/pci0000:00/%s", leaf);
+		return true;
 	}
 	if (n == 4 && strcmp(c[0], "bus") == 0) {
 		snprintf(target, size, "../../../devices/usb/%s", leaf);
@@ -1305,10 +1546,29 @@ read_components(const char** c, int n, sys_text& out)
 		}
 		return false;
 	}
+	if (strcmp(c[1], "pci0000:00") == 0) {
+		renguin_drm_node node;
+		if (n == 4 && drm_slot(c[2], &node)) {
+			read_pci(node, leaf, out);
+			return true;
+		}
+		if (n == 6 && drm_node_named(c[4], &node)) {
+			read_drm_node(node, leaf, out);
+			return true;
+		}
+		return false;
+	}
 	if (strcmp(c[1], "usb") == 0 && n == 4)
 		return read_usb(c[2], leaf, out);
 	if (strcmp(c[1], "virtual") != 0 || n < 5)
 		return false;
+	if (strcmp(c[2], "drm") == 0 && n == 5) {
+		renguin_drm_node node;
+		if (!drm_node_named(c[3], &node))
+			return false;
+		read_drm_node(node, leaf, out);
+		return true;
+	}
 	if (strcmp(c[2], "input") == 0)
 		return read_input(c, n, out);
 	if (strcmp(c[2], "net") == 0 && n == 5)

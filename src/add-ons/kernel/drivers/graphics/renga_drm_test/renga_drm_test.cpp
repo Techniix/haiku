@@ -21,7 +21,10 @@
 #include <KernelExport.h>
 #include <kernel.h>
 
+#include <stdio.h>
 #include <string.h>
+
+#include <PCI.h>
 
 #include <drm/drm_syncobj.h>
 #include <syncobj_module.h>
@@ -51,6 +54,13 @@ struct linux_drm_get_cap {
 
 #define LINUX_DRM_IOCTL_VERSION	_LINUX_IOWR('d', 0x00, \
 	struct linux_drm_version)
+struct linux_drm_unique {
+	uint64	unique_len;
+	uint64	unique;
+};
+
+#define LINUX_DRM_IOCTL_GET_UNIQUE	_LINUX_IOWR('d', 0x01, \
+	struct linux_drm_unique)
 #define LINUX_DRM_IOCTL_GET_CAP	_LINUX_IOWR('d', 0x0c, \
 	struct linux_drm_get_cap)
 
@@ -134,6 +144,33 @@ drm_test_control(void* cookie, uint32 op, void* buffer, size_t length)
 				"Renga render node without a GPU (harness)", user) != B_OK)
 			return B_BAD_ADDRESS;
 		return copy_out(buffer, &version, sizeof(version), user);
+	}
+
+	if (op == LINUX_DRM_IOCTL_GET_UNIQUE) {
+		// The bus id of the machine's first display controller, so /sys
+		// can show this node on a PCI device as a GPU's would be (QEMU's
+		// VGA or virtio-gpu); without one, an empty id (not on PCI).
+		char unique[32] = "";
+		pci_module_info* pci;
+		if (get_module(B_PCI_MODULE_NAME, (module_info**)&pci) == B_OK) {
+			pci_info info;
+			for (int32 i = 0; pci->get_nth_pci_info(i, &info) == B_OK; i++) {
+				if (info.class_base == PCI_display) {
+					snprintf(unique, sizeof(unique), "pci:0000:%02x:%02x.%x",
+						info.bus, info.device, info.function);
+					break;
+				}
+			}
+			put_module(B_PCI_MODULE_NAME);
+		}
+		linux_drm_unique request;
+		if ((user ? user_memcpy(&request, buffer, sizeof(request))
+				: (memcpy(&request, buffer, sizeof(request)), B_OK)) != B_OK)
+			return B_BAD_ADDRESS;
+		if (copy_field(&request.unique_len, request.unique, unique, user)
+				!= B_OK)
+			return B_BAD_ADDRESS;
+		return copy_out(buffer, &request, sizeof(request), user);
 	}
 
 	if (op == LINUX_DRM_IOCTL_GET_CAP) {

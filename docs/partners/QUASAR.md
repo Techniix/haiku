@@ -75,7 +75,7 @@ Built and QEMU Tested (run `20261218-213136`, 210 checks with 0 failed); not mer
 - **Names.** Publish the render node as devfs `dri/renderD<128+N>`. Linux programs see `/dev/nvidia<N>` for your `/dev/graphics/nvidia<N>`; `nvidiactl` and `nvidia-modeset` keep their names.
 - **Numbers.** Renguin's `stat()` shows Linux's numbers (226:128+N; 195:N, `nvidiactl` 255, `nvidia-modeset` 254), so NVIDIA's Linux user space and libdrm find the nodes as on Linux.
 - **Requests.** DRM requests (`'d'`) reach your render node unchanged, with Linux's numbers and LP64 layouts; NVIDIA's (`'F'`) reach your NVIDIA nodes. Neither reaches any other driver.
-- **For step 2b (`/sys/class/drm`):** please have the render node answer `DRM_IOCTL_VERSION` and `DRM_IOCTL_GET_UNIQUE` (`"pci:0000:01:00.0"`, Linux's form). Renguin uses the bus id to link `/sys/class/drm/renderD<N>` to the PCI device, which is what `drmGetDevices2()` and Mesa's loader read. File it as R-26 if that doesn't fit.
+- **Step 2b (`/sys/class/drm`), done the same day:** please have the render node answer `DRM_IOCTL_VERSION` and `DRM_IOCTL_GET_UNIQUE` (`"pci:0000:01:00.0"`, Linux's form). Renguin uses the bus id to link `/sys/class/drm/renderD<N>` to the PCI device, which is what `drmGetDevices2()` and Mesa's loader read. File it as R-26 if that doesn't fit.
 - The test node `renga_drm_test` (`/dev/dri/renderD191`, harness images only) shows the minimum: version, capabilities and sync objects through `generic/syncobj/v2`.
 
 ### 2026-12-19: GPU item step 1: the interfaces (relay M-35), `batch/21-gpu-interfaces`

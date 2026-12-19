@@ -10,13 +10,20 @@
  *  - DRM_IOCTL_VERSION and DRM_IOCTL_GET_CAP reach the driver;
  *  - sync objects work on the node's own descriptor;
  *  - a DRM request on another device's descriptor (/dev/syncobj, /dev/null)
- *    never reaches a driver: ENOTTY.
+ *    never reaches a driver: ENOTTY;
+ *  - /sys as drmGetDevices2() and Mesa's loader read it (step 2b):
+ *    /sys/dev/char/226:191 and /sys/class/drm/renderD191 lead to the node's
+ *    directory (dev, uevent), whose device is the PCI function (QEMU's
+ *    display controller: the test node reports its bus id) with
+ *    subsystem pci, PCI_SLOT_NAME and vendor and device in 0x%04x.
  * Linux's <drm/drm.h> values are written out, so the build host needs no
  * DRM headers. Prints one word per step; the first failure stops with a
  * message on stderr.
  */
 
 #include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -39,6 +46,37 @@ struct drm_syncobj_create { uint32_t handle, flags; };
 
 #define FAIL(what) do { fprintf(stderr, "%s: %s\n", what, strerror(errno)); \
 	return 1; } while (0)
+
+//! The first line of a /sys file, without its newline.
+static int
+sys_line(const char* path, char* line, size_t size)
+{
+	FILE* file = fopen(path, "r");
+	if (file == NULL)
+		return -1;
+	if (fgets(line, size, file) == NULL)
+		line[0] = '\0';
+	fclose(file);
+	line[strcspn(line, "\n")] = '\0';
+	return 0;
+}
+
+
+//! Whether /sys file \a path has a line starting with \a prefix.
+static int
+sys_has(const char* path, const char* prefix)
+{
+	FILE* file = fopen(path, "r");
+	if (file == NULL)
+		return 0;
+	char line[256];
+	int found = 0;
+	while (!found && fgets(line, sizeof(line), file) != NULL)
+		found = strncmp(line, prefix, strlen(prefix)) == 0;
+	fclose(file);
+	return found;
+}
+
 
 int
 main(void)
@@ -101,6 +139,31 @@ main(void)
 	close(null);
 	close(syncobj);
 	close(node);
+
+	// /sys, as libdrm walks it (drmGetDevice2(): dev/char, then device/)
+	char line[128];
+	char real[PATH_MAX];
+	if (sys_line("/sys/dev/char/226:191/dev", line, sizeof(line)) != 0
+		|| strcmp(line, "226:191") != 0)
+		FAIL("sys dev/char/226:191/dev");
+	if (!sys_has("/sys/class/drm/renderD191/uevent",
+			"DEVNAME=dri/renderD191"))
+		FAIL("sys class/drm uevent");
+	if (realpath("/sys/dev/char/226:191/device/subsystem", real) == NULL
+		|| strcmp(strrchr(real, '/'), "/pci") != 0) {
+		fprintf(stderr, "subsystem %s\n", real);
+		FAIL("sys device subsystem");
+	}
+	if (!sys_has("/sys/class/drm/renderD191/device/uevent", "PCI_SLOT_NAME="))
+		FAIL("sys PCI_SLOT_NAME");
+	if (sys_line("/sys/class/drm/renderD191/device/vendor", line,
+			sizeof(line)) != 0 || strlen(line) != 6
+		|| strncmp(line, "0x", 2) != 0)
+		FAIL("sys vendor");
+	if (sys_line("/sys/class/drm/renderD191/device/class", line,
+			sizeof(line)) != 0 || strncmp(line, "0x03", 4) != 0)
+		FAIL("sys class");
+	puts("sysfs");
 	puts("ok");
 	return 0;
 }
