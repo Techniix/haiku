@@ -697,11 +697,14 @@ socket_acquire(net_socket* _socket)
 	// endpoint protocol. We need to make sure the endpoint cannot acquire the
 	// socket anymore -- while not obvious, the endpoint protocol is responsible
 	// for the proper locking here.
-	if (socket->CountReferences() == 0)
-		return false;
-
-	socket->AcquireReference();
-	return true;
+	// Renga: the reference is taken only while the count is above zero, in
+	// one atomic step (WeakPointer::Get()). Checking CountReferences() first
+	// and calling AcquireReference() after let the last reference go in
+	// between: the count went from 0 back to 1 while the socket was being
+	// deleted (a use-after-free; with upstream's check in GetUnchecked() the
+	// KDL "illegal usage of GetUnchecked" in a device's consumer thread,
+	// mt7921e on real hardware, relay M-41).
+	return socket->GetWeakPointer()->Get() != NULL;
 }
 
 
@@ -856,6 +859,12 @@ socket_connected(net_socket* _socket)
 
 	MutexLocker _(parent->lock);
 
+	// Renga: the reference to the parent was taken without its lock; in the
+	// meantime, the parent may have dropped the socket (backlog trimmed).
+	// Only the parent's lock holder changes "parent".
+	if (socket->parent == NULL)
+		return B_BAD_VALUE;
+
 	parent->pending_children.Remove(socket);
 	parent->connected_children.Add(socket);
 	socket->is_connected = true;
@@ -883,6 +892,15 @@ socket_aborted(net_socket* _socket)
 		return B_BAD_VALUE;
 
 	MutexLocker _(parent->lock);
+
+	// Renga: TCP checks has_parent() and calls set_aborted() later, without
+	// the parent's lock; in between, accept() (socket_dequeue_connected())
+	// or a trimmed backlog may already have taken the socket from the
+	// parent's list. Removing it again failed DoublyLinkedList's assertion
+	// in a consumer thread (found by net_socket_acquire_test, 2026-12-19).
+	// Only the parent's lock holder changes "parent".
+	if (socket->parent == NULL)
+		return B_BAD_VALUE;
 
 	if (socket->is_connected)
 		parent->connected_children.Remove(socket);
