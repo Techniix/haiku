@@ -430,3 +430,10 @@ Maintainer: carry Renguin R11 (V4L2 webcams), R15 (Steam launching a game), R16'
 
 ## A-30: Q-28, yes
 Maintainer: carry the unfinished batch 19 and 20 items into batch 21 after the GPU steps, with the stated reason; R-requests with GPU step 3. Naming: "Kasen compositor phases 1-5" and "Kasen desktop phase 1" as proposed.
+
+## A-31 (2026-12-19 14:40 UTC): Q-29, recommended defaults, and user control
+Maintainer: the recommended defaults (gamepads, sound and the graphics card on; cameras and video capture off), plus a way to set it to the user's preference. The Renguin Manager's per-class switches already set the global defaults; add, from the cloud session:
+1. Per-application overrides in the Renguin Manager (and its Control Panel page): a list of sandboxed Linux apps seen so far (Flatpak app ID, Steam game, or program path), each with Default / Allow / Deny per device class.
+2. Ask on first use instead of silently refusing, for classes that are off by default (camera, video capture): "<App> wants to use the camera: Allow once / Always allow / Don't allow", through Renga's existing permission prompt and CapturePrivacy rules, remembered as the app's override; a switch to turn prompting off (then the default applies silently).
+3. A "Reset to recommended" button; changes take effect for newly started apps, and the Manager says so.
+4. Command-line equivalent (renguinctl or the Manager's CLI); tests for default, override, prompt (allow once, always, deny) and reset; screenshots on the relay. Add it to the commitments table.
