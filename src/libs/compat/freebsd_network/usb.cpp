@@ -24,6 +24,7 @@ extern "C" {
 #undef usb_endpoint_descriptor
 
 #include <USB3.h>
+#include <driver_choice.h>
 
 
 struct mtx sUSBLock;
@@ -229,6 +230,13 @@ _fbsd_init_hardware_uhub(driver_t* drivers[])
 
 		driver = __haiku_probe_drivers(&device, drivers);
 		if (driver == NULL)
+			continue;
+
+		// Driver choice, decision point 4 (docs/design/driver-choice.md
+		// 4.2): a device the policy gives another driver, or disables, is
+		// left alone
+		if (driver_policy_check_usb_id(gDriverName, udev.haiku_usb_device,
+				-1) != B_OK)
 			continue;
 
 		compat_usb_device* compat_device = (compat_usb_device*)malloc(sizeof(compat_usb_device));

@@ -12,6 +12,8 @@
 #include "usb_private.h"
 #include <USB_rle.h>
 
+#include <driver_choice.h>
+
 #define USB_MODULE_NAME "module"
 
 Stack *gUSBStack = NULL;
@@ -165,6 +167,29 @@ debug_clear_stall(int argc, char *argv[])
 }
 
 
+/*!	Driver choice (decision point 4): a USB device's IDs and port path,
+	for drivers that walk the devices themselves (FreeBSD compatibility).
+*/
+static status_t
+describe_usb_device(uint32 usbID, int interface, driver_policy_device* result)
+{
+	if (gUSBStack == NULL)
+		return B_NO_INIT;
+	BReference<Object> object(gUSBStack->GetObject(usbID), true);
+	if (!object.IsSet() || (object->Type() & USB_OBJECT_DEVICE) == 0)
+		return B_BAD_VALUE;
+	Device* device = (Device*)object.Get();
+
+	memset(result, 0, sizeof(*result));
+	result->bus = DRIVER_POLICY_BUS_USB;
+	result->vendor = device->DeviceDescriptor()->vendor_id;
+	result->product = device->DeviceDescriptor()->product_id;
+	result->interface = interface;
+	device->GetPortPath(result->location, sizeof(result->location));
+	return B_OK;
+}
+
+
 static int32
 bus_std_ops(int32 op, ...)
 {
@@ -188,6 +213,7 @@ bus_std_ops(int32 op, ...)
 			}
 
 			gUSBStack = stack;
+			driver_policy_set_usb_describer(&describe_usb_device);
 
 			add_debugger_command("get_usb_pipe_for_id",
 				&debug_get_pipe_for_id,
@@ -205,6 +231,7 @@ bus_std_ops(int32 op, ...)
 
 		case B_MODULE_UNINIT:
 			TRACE_MODULE("uninit\n");
+			driver_policy_set_usb_describer(NULL);
 			delete gUSBStack;
 			gUSBStack = NULL;
 

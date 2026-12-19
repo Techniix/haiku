@@ -15,6 +15,7 @@
 
 #define __HAIKU_PCI_BUS_MANAGER_TESTING 1
 #include <PCI.h>
+#include <driver_choice.h>
 #include <arch/generic/msi.h>
 #if defined(__i386__) || defined(__x86_64__)
 #include <arch/x86/msi.h>
@@ -189,6 +190,19 @@ pci_reserve_device(uchar virtualBus, uchar device, uchar function,
 	if (gPCI->ResolveVirtualBus(virtualBus, &domain, &bus) != B_OK)
 		return B_ERROR;
 
+	// Renga, driver choice (docs/design/driver-choice.md, decision point
+	// 1): the policy decides whether this driver may run the device; every
+	// reserving legacy driver already skips a device it cannot reserve
+	status = driver_policy_check_pci(driverName, domain, bus, device,
+		function,
+		gPCI->ReadConfig(domain, bus, device, function, PCI_vendor_id, 2),
+		gPCI->ReadConfig(domain, bus, device, function, PCI_device_id, 2),
+		gPCI->ReadConfig(domain, bus, device, function,
+			PCI_subsystem_vendor_id, 2),
+		gPCI->ReadConfig(domain, bus, device, function, PCI_subsystem_id, 2));
+	if (status != B_OK)
+		return status;
+
 	//TRACE(("%s(%d [%d:%d], %d, %d, %s, %p)\n", __FUNCTION__, virtualBus,
 	//	domain, bus, device, function, driverName, nodeCookie));
 
@@ -250,6 +264,8 @@ err3:
 err2:
 	gDeviceManager->put_node(node);
 err1:
+	// the policy allowed it, but another driver holds the device
+	driver_policy_released_pci(driverName, domain, bus, device, function);
 	TRACE(("pci_reserve_device for driver %s failed: %s\n", driverName,
 		strerror(status)));
 	return status;
@@ -327,6 +343,7 @@ pci_unreserve_device(uchar virtualBus, uchar device, uchar function,
 	// we'll get EBUSY here anyway...
 
 	gDeviceManager->put_node(node);
+	driver_policy_released_pci(driverName, domain, bus, device, function);
 	return B_OK;
 
 err3:

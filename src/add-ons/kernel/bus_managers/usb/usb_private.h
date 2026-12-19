@@ -588,7 +588,8 @@ virtual	status_t						ReportDevice(
 											uint32 supportDescriptorCount,
 											const usb_notify_hooks *hooks,
 											usb_driver_cookie **cookies,
-											bool added, bool recursive);
+											bool added, bool recursive,
+											const char *driverName = NULL);
 virtual	status_t						BuildDeviceName(char *string,
 											uint32 *index, size_t bufferSize,
 											Device *device);
@@ -606,6 +607,12 @@ virtual	status_t						BuildDeviceName(char *string,
 		device_node *					Node() const
 											{ return fNode; }
 		void							SetNode(device_node* node) { fNode = node; }
+
+		// Driver choice: "<bus>.<port>.<port>..." from the root hub (the
+		// bus is the bus manager's index in the stack, plus one); kept from
+		// the first call, as a removed device has left its hub already
+		void							GetPortPath(char *buffer,
+											size_t size);
 
 		// Convenience functions for standard requests
 virtual	status_t						SetFeature(uint16 selector);
@@ -628,6 +635,7 @@ private:
 		ControlPipe *					fDefaultPipe;
 		void *							fControllerCookie;
 		device_node*					fNode;
+		char							fPortPath[32];
 };
 
 
@@ -671,7 +679,8 @@ virtual	status_t						ReportDevice(
 											uint32 supportDescriptorCount,
 											const usb_notify_hooks *hooks,
 											usb_driver_cookie **cookies,
-											bool added, bool recursive);
+											bool added, bool recursive,
+											const char *driverName = NULL);
 virtual	status_t						BuildDeviceName(char *string,
 											uint32 *index, size_t bufferSize,
 											Device *device);

@@ -278,7 +278,8 @@ SEARCH on $(bootScripts) = [ FDirName $(HAIKU_TOP) data system boot ] ;
 AddFilesToPackage boot : $(bootScripts) ;
 
 local launchScripts = <data!launch>system <data!launch>crash_collector
-	<data!launch>bootstate <data!launch>repository_migration ;
+	<data!launch>bootstate <data!launch>repository_migration
+	<data!launch>driver_policy_settle ;
 SEARCH on $(launchScripts) = [ FDirName $(HAIKU_TOP) data launch ] ;
 AddFilesToPackage data launch : $(launchScripts) ;
 
@@ -355,6 +356,12 @@ local gamepadDatabase = <data!gamepad>gamecontrollerdb.txt ;
 SEARCH on $(gamepadDatabase)
 	= [ FDirName $(HAIKU_TOP) data system data gamepad ] ;
 AddFilesToPackage data gamepad : $(gamepadDatabase) ;
+
+# Renga (M-15): the PCI and USB ID databases, for device names in Devices
+# and drivers, lkpictl and Renga Doctor (libdriverchoice, DeviceNames.cpp).
+local idDatabases = <data!ids>pci.ids <data!ids>usb.ids ;
+SEARCH on $(idDatabases) = [ FDirName $(HAIKU_TOP) src data ids ] ;
+AddFilesToPackage data ids : $(idDatabases) ;
 
 local fontDir = [ FDirName $(HAIKU_TOP) data system data fonts ] ;
 local psFonts = [ Glob $(fontDir)/psfonts : *.afm *.pfb ] ;

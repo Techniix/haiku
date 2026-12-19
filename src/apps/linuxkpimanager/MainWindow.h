@@ -31,6 +31,8 @@ enum {
 	kMsgDiagSelected		= 'dgsl',
 	kMsgLogFilter			= 'lgfl',
 	kMsgSettingsChanged		= 'stch',
+	kMsgOpenDevicesPage		= 'odvp',
+		// Control Panel's "Devices and drivers" (driver choice)
 	kMsgSelectTab			= 'stab'
 		// "tab": string, the tab's name in English ("overview",
 		// "drivers", "hardware", "diagnostics", "log", "compatibility");

@@ -13,6 +13,13 @@ HAIKU_FBSD_WLAN_DRIVER_GLUE(mt7921e, lkpi, pci);
 HAIKU_DRIVER_REQUIREMENTS(FBSD_TASKQUEUES | FBSD_WLAN);
 NO_HAIKU_FBSD_MII_DRIVER();
 
+/* Driver choice (docs/design/driver-choice.md): LinuxKPI, the default for
+ * MT7921/MT7922 (version as in data/linuxkpi/drivers/mt7921e). */
+#include <driver_choice_info.h>
+driver_choice_info driver_choice = {
+	DRIVER_CHOICE_INFO_VERSION, "linuxkpi", "0.5-stage-e", false
+};
+
 /* Linux "mediatek/<file>" -> <file> in
  * /boot/system/[non-packaged/]data/firmware/mt7921e/ */
 HAIKU_FIRMWARE_VERSION(0);

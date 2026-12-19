@@ -6,22 +6,17 @@
 #define _DRIVER_OVERRIDE_H
 
 
-/*!	Which copy of a legacy driver the kernel loads when the system ships it
-	and a non-packaged (or user) add-on directory has one of the same name
-	(Renga, roadmap F-26 follow-up).
+/*!	Copies of a legacy driver (Renga, roadmap F-26).
 
-	Haiku loads the copy in the directory searched first: the user's
-	non-packaged, the user's, the system's non-packaged add-ons, then the
-	system's (packaged) ones. That lets a developer try a new build of a
-	driver without making a package, and Renga keeps it: a copy outside the
-	system package still wins if it is at least as new as the system's.
-	A copy that is older than the one the system package now carries is a
-	leftover from before the system shipped the driver (or shipped a newer
-	one), built against older kernel and compatibility code: the kernel uses
-	the system's copy instead and says so in the syslog.
+	Which copy of a driver runs is a policy value since driver choice
+	(docs/design/driver-choice.md section 3.4, legacy_drivers.cpp): the
+	copy the policy names ("driver <name> { copy non-packaged }"), else the
+	system's; a copy that is the only one installed is used. These helpers
+	map a driver path to the same driver in another add-ons directory, and
+	tell whether a chosen copy is older than the system's (a warning).
 
 	Header-only and free of kernel types, so that the path mapping can be
-	tested in userland (3rdparty/ce/tests/posix_compat/driver_override_test).
+	tested in userland (3rdparty/ce/tests/linuxkpi/driver_override_test).
 */
 
 

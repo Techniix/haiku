@@ -5,6 +5,8 @@ SubDir HAIKU_TOP src apps systemlogs ;
 
 UsePrivateHeaders shared ;
 UseBuildFeatureHeaders zlib ;
+# the notifier reads the driver policy (driver choice, crash strikes)
+UsePrivateHeaders driverchoice kernel ;
 
 Includes [ FGristFiles ReportArchive.cpp ]
 	: [ BuildFeatureAttribute zlib : headers ] ;
@@ -22,7 +24,7 @@ Application SystemLogs :
 # system/servers.
 Application crash_report_notifier :
 	CrashReportNotifier.cpp
-	: be localestub [ TargetLibstdc++ ]
+	: libdriverchoice.a be localestub [ TargetLibstdc++ ]
 	: CrashReportNotifier.rdef CrashReportNotifierIcon.rdef
 ;
 

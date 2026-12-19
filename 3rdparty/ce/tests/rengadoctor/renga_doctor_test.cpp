@@ -6,13 +6,20 @@
 /*!	Renga Doctor (batch 5): the one-click hardware report.
 
 	  renga_doctor.overview     the overview has a line for each area
-	                            (system, graphics, Linux drivers, boot,
+	                            (system, graphics, Linux drivers, drivers,
+	                            boot,
 	                            restore points, crash reports, boot volume),
 	                            each marked "ok" or "check"
 	  renga_doctor.collect      --collect writes the archive
 	  renga_doctor.archive      it holds overview.txt first, the logs, the
 	                            hardware listings, LinuxKPI, the boot state
 	                            and restore points, packages and README.txt
+	  renga_doctor.drivers      the "Drivers" line counts the devices and the
+	                            user's choices (harness images choose
+	                            edu_native for slot 1e and switch slot 1c
+	                            off), and
+	                            hardware/drivers.txt holds drivers list,
+	                            policy and history (driver choice)
 	  renga_doctor.window       the window opens; screenshot renga_doctor
 */
 
@@ -85,7 +92,8 @@ main()
 	int status;
 	BString overview = run("/boot/system/apps/RengaDoctor --overview 2>&1",
 		&status);
-	const char* areas[] = { "System", "Graphics", "Linux drivers", "Boot ",
+	const char* areas[] = { "System", "Graphics", "Linux drivers",
+		"Drivers ", "Boot ",
 		"Restore points", "Crash reports", "Boot volume" };
 	BString missing;
 	for (size_t i = 0; i < sizeof(areas) / sizeof(areas[0]); i++) {
@@ -112,7 +120,7 @@ main()
 		"hardware/listdev.txt", "hardware/linuxkpi.txt",
 		"hardware/screen.txt", "system/boot-state.txt",
 		"system/restore-points.txt", "system/packages.txt",
-		"network/ifconfig.txt", "README.txt" };
+		"network/ifconfig.txt", "hardware/drivers.txt", "README.txt" };
 	missing = "";
 	for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
 		if (listing.FindFirst(entries[i]) < 0)
@@ -123,6 +131,26 @@ main()
 	report("archive", missing.IsEmpty() && first >= 0
 			&& (logs < 0 || first < logs),
 		"missing: %s", missing.IsEmpty() ? "none" : missing.String());
+
+	BString driversLine;
+	int32 at = overview.FindFirst("Drivers ");
+	if (at >= 0) {
+		int32 lineStart = overview.FindLast("\n", at) + 1;
+		int32 lineEnd = overview.FindFirst("\n", at);
+		overview.CopyInto(driversLine, lineStart, (lineEnd < 0
+			? overview.Length() : lineEnd) - lineStart);
+	}
+	BString driversFile = run("unzip -p /boot/home/ce-renga-report.zip "
+		"hardware/drivers.txt 2>&1");
+	report("drivers", driversLine.FindFirst("device(s) with a driver, 1 "
+			"chosen by the user, 1 switched off") >= 0
+			&& driversFile.FindFirst("0000:00:1e.0") >= 0
+			&& driversFile.FindFirst("edu_native") >= 0
+			&& driversFile.FindFirst("policy: ") >= 0
+			&& driversFile.FindFirst("at 0000:00:1e.0: chosen edu_native")
+				>= 0,
+		"overview: \"%s\"; drivers.txt %" B_PRId32 " bytes",
+		driversLine.String(), driversFile.Length());
 	unlink(archive);
 
 	team_id team = -1;

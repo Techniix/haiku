@@ -1,6 +1,7 @@
 SubDir HAIKU_TOP src bin network ifconfig ;
 
 UsePrivateHeaders net ;
+UsePrivateHeaders driverchoice kernel shared ;
 
 UseHeaders [ FDirName $(HAIKU_TOP) src libs compat ] : true ;
 UseHeaders [ FDirName $(HAIKU_TOP) src libs compat freebsd_wlan ] : true ;
@@ -8,5 +9,5 @@ UseHeaders [ FDirName $(HAIKU_TOP) src libs compat freebsd_wlan ] : true ;
 Application ifconfig :
 	ifconfig.cpp
 	MediaTypes.cpp
-	: be network bnetapi [ TargetLibstdc++ ]
+	: libdriverchoice.a be network bnetapi [ TargetLibstdc++ ]
 ;

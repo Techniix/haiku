@@ -140,6 +140,17 @@ main(stage2_args *args)
 #ifndef __riscv
 		load_driver_settings(args, bootVolume.RootDirectory());
 #endif
+		// Renga, driver choice (docs/design/driver-choice.md 4.5): the
+		// starts since the last one that reached the desktop. With a driver
+		// switch "at next restart" pending, one unconfirmed start makes the
+		// kernel apply the previous driver policy; two apply the default
+		// drivers.
+		{
+			char bootInfo[64];
+			snprintf(bootInfo, sizeof(bootInfo), "failed_starts %" B_PRIu32
+				"\n", loader_state_failed_starts());
+			add_preloaded_driver_settings("driver_policy_boot", bootInfo);
+		}
 		status_t status;
 		while ((status = load_kernel(args, bootVolume)) < B_OK) {
 			// loading the kernel failed, so let the user choose another
