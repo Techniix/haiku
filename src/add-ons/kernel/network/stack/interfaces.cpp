@@ -966,11 +966,16 @@ Interface::SetDown()
 	2026-12-16; regression test net_interface_race_test). Here no bring-up
 	may start any more (_SetUp() checks fRemoving under sLock), and one
 	under way, or a SetDown(), ends first. The caller must not hold sLock.
+	Returns false, doing nothing, if another removal claimed it first: the
+	interface can be found while busy for its removal
+	(get_interface_for_removal()), so two may race.
 */
-void
+bool
 Interface::SetDownForRemoval()
 {
 	RecursiveLocker locker(sLock);
+	if (fRemoving)
+		return false;
 	fRemoving = true;
 	while (IsBusy()) {
 		locker.Unlock();
@@ -980,6 +985,7 @@ Interface::SetDownForRemoval()
 	locker.Unlock();
 
 	SetDown();
+	return true;
 }
 
 
@@ -1305,7 +1311,8 @@ add_interface(const char* name, net_domain_private* domain,
 void
 remove_interface(Interface* interface)
 {
-	interface->SetDownForRemoval();
+	if (!interface->SetDownForRemoval())
+		return;
 	interface->RemoveAddresses();
 
 	RecursiveLocker locker(sLock);
@@ -1491,6 +1498,32 @@ get_interface(net_domain* domain, const char* name)
 
 	Interface* interface = find_interface(name);
 	if (interface == NULL || interface->IsBusy())
+		return NULL;
+
+	// See comment in get_interface.
+	BReference<Interface> interfaceRef(interface);
+	locker.Unlock();
+
+	if (interface->CreateDomainDatalinkIfNeeded(domain) != B_OK)
+		return NULL;
+
+	return interfaceRef.Detach();
+}
+
+
+/*!	get_interface() for removing the whole interface: found while busy too.
+	get_interface() skips a busy interface, so with bring-ups and SetDown()s
+	under way on other threads a removal could be refused for a second and
+	more (net_interface_race_test, renga-raw); remove_interface() waits for
+	them itself (SetDownForRemoval()).
+*/
+Interface*
+get_interface_for_removal(net_domain* domain, const char* name)
+{
+	RecursiveLocker locker(sLock);
+
+	Interface* interface = find_interface(name);
+	if (interface == NULL)
 		return NULL;
 
 	// See comment in get_interface.

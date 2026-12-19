@@ -265,14 +265,19 @@ datalink_control(net_domain* _domain, int32 option, void* value,
 			if (user_memcpy(&request, value, sizeof(struct ifreq)) != B_OK)
 				return B_BAD_ADDRESS;
 
-			Interface* interface = get_interface(domain, request.ifr_name);
+			// the whole interface: found while busy too, remove_interface()
+			// waits for a bring-up or SetDown() under way
+			bool wholeInterface = request.ifr_addr.sa_family == AF_UNSPEC
+				|| request.ifr_addr.sa_len == 0;
+			Interface* interface = wholeInterface
+				? get_interface_for_removal(domain, request.ifr_name)
+				: get_interface(domain, request.ifr_name);
 			if (interface == NULL)
 				return B_BAD_VALUE;
 
 			status_t status = B_OK;
 
-			if (request.ifr_addr.sa_family != AF_UNSPEC
-				&& request.ifr_addr.sa_len != 0) {
+			if (!wholeInterface) {
 				status = interface->Control(domain, SIOCDIFADDR, request,
 					(ifreq*)value, *_length);
 			} else
