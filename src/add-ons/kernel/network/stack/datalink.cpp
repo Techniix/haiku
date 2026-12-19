@@ -730,6 +730,13 @@ interface_protocol_down(net_datalink_protocol* _protocol)
 	Interface* interface = (Interface*)protocol->interface;
 	net_device_interface* deviceInterface = interface->DeviceInterface();
 
+	// up_device_interface() counts and starts the reader thread under the
+	// receive lock, and down_device_interface() wants it held: without it a
+	// bring-up on another thread could start a second reader between the
+	// count and the wait, and the first one ran on after the device was
+	// freed (GPF in device_reader_thread, net_interface_race_test)
+	RecursiveLocker locker(deviceInterface->receive_lock);
+
 	if (deviceInterface->up_count == 0)
 		return;
 
