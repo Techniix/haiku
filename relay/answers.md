@@ -393,3 +393,4 @@ Maintainer: agreed.
   c. Before starting any piece: look it up in the table, `git log --all --grep`, branches, PRs and the ledgers, and write a "Prior work checked:" line in the PR body (what was searched, what was found). If it already exists, extend or finish it instead of starting over.
   d. Repeat (b) at every batch end, and post the table's summary (counts per state, plus every row that changed) on the relay.
   e. The cloud session will cross-check the table against the relay answers once a week and report any idea it cannot find in the table.
+- M-35 addendum 2 (2026-12-19 01:10 UTC), maintainer: the tracking must not derail progress. Finish the piece you are on first; then do the one-time harvest and reconciliation (addendum a and b) as one bounded job, without pausing the GPU item or Kasen for longer than it takes. After that, the per-piece "Prior work checked" line and the batch-end recheck are routine and light.
