@@ -465,3 +465,9 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
 - Q-29 (2026-12-19): defaults for the sandbox device classes (Renguin Manager switches).
   - Recommendation: gamepads, sound and the graphics card on; cameras and video capture off. The kernel list is a second lock: bubblewrap gives a Flatpak a class only when the app's own permission asks for it, and games under Steam need the three.
   - Working answer: as recommended, shipped in PR #227.
+
+- 2026-12-19 (local session), GPU step 3a is PR #228 (stacked on #227), QEMU Tested (run 20261219-003707, 49/0; run 20261219-003921 on renga-raw, appserver suite and largefont 183/0).
+  - `GpuSurface.h` now works end to end, composited, with buffers in areas: a program shows frames in a view, and gets "presented", "discarded" and "released" events and release points. Quasar's Mesa WSI can be built against it now (QUASAR.md updated).
+  - Next: 3b, full-screen scanout without a copy through the virtio-gpu accelerant, and GPU driver buffers through `copy_buffer()`.
+  - The four-way sweep is due before #225-#228 merge (ServerProtocol.h and libbe changed).
+  - Stale rows: unchanged (69 in `docs/COMMITMENTS.md`).
