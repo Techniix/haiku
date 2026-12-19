@@ -1623,6 +1623,13 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   `too_large_after_shrink` for a sender waiting while the receiver
   shrinks its buffer, `too_large_dgram` for SOCK_DGRAM), while a message
   that fits but has no room yet still waits (`fits_but_full_waits`).
+- **gpu_interfaces** (every image, `gpu_interfaces_test`; GPU item step
+  1, M-35): `add_only` (`GpuPresent.h` v2 keeps every version 1 field and
+  hook at its offset, checked at compile time), `c_headers` (the GPU
+  headers compile as C), `surface_stub` (`gpu_surface_create()` answers
+  `B_NOT_SUPPORTED` until presentation lands, `B_BAD_VALUE` for bad
+  arguments). The syncobj suite's `driver_fence` checks the v2 driver
+  fences (`generic/syncobj/v2`).
 - **appserver_fd** (every image, `appserver_fd_test`; roadmap F-58, the
   Quasar driver's R-1 prerequisite): descriptors sent to app_server with
   `BPrivate::app_server_send_fd()` (`headers/private/app/

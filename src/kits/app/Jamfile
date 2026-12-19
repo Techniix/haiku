@@ -62,6 +62,7 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 			Server.cpp
 			ServerLink.cpp
 			ServerFdTransfer.cpp
+			GpuSurface.cpp
 			ServerMemoryAllocator.cpp
 			TokenSpace.cpp
 			TypeConstants.cpp

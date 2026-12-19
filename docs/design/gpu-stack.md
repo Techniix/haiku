@@ -1,7 +1,8 @@
 # GPU stack: joint design with Quasar (draft for review)
 
-Status: DRAFT, 2026-12-13 (relay M-10 item 4). It must be agreed with Quasar before any batch 20 code is
-written. Quasar's review is requested in [docs/partners/QUASAR.md](../partners/QUASAR.md). Roadmap: `F-35`,
+Status: AGREED, 2026-12-19. Drafted 2026-12-13 (relay M-10 item 4), answered by Quasar 2026-12-14
+(`RENGA-REQUESTS.md`, "Quasar's answers to `docs/design/gpu-stack.md`"), recorded below and started under
+relay M-35 (interfaces first, then the render node, then presentation). Quasar's review is requested in [docs/partners/QUASAR.md](../partners/QUASAR.md). Roadmap: `F-35`,
 `F-47`, and the batch 20 item "GPU for Linux programs"
 ([renguin-completion.md](renguin-completion.md), section (b)).
 
@@ -110,13 +111,62 @@ them): one client per descriptor, per-client address spaces, deferred freeing, g
 exact-size four-argument ioctls. The radeon GFX8 driver itself is not taken (M-22 item 3). AMD and Intel go
 through LinuxKPI DRM (`F-35`).
 
+## Decisions as agreed (2026-12-19)
+
+Quasar agreed to decisions 1-6 with the answers below, and Renga accepts them; Quasar's five "design
+differently" points are settled here.
+
+1. **Presentation.** The client owns its buffers; app_server and the driver each hold a reference while they
+   use one, and a scanned-out buffer stays until the flip replacing it on that head has completed. Each
+   present reports *shown* (output, vblank count, time; `VK_KHR_present_wait`/`present_id`) or *discarded*,
+   and later *released* (the buffer may be written again), as events on a per-surface descriptor and, when
+   given, as a release point on a sync object. A window over a scanout buffer moves it to an overlay plane
+   when one is free, else to composition.
+2. **Vulkan surface.** A Renga platform in Mesa's common WSI (`src/vulkan/wsi`), used by every Vulkan
+   driver; no implicit layer. One extension name, agreed with X547, then registered with Khronos. RengaWsi
+   stays until the Mesa surface works on NVK. Quasar writes the Mesa side against `GpuSurface.h`.
+3. **Render nodes for Linux programs.** Quasar provides the nodes and Renguin passes them through:
+   `/dev/nvidiactl`, `/dev/nvidia<N>` and a minimal `/dev/dri/renderD128` (DRM version query, syncobj ioctls
+   through Renga's module, PRIME). A driver may supply its Linux user space as a Renguin GPU extension
+   matched to its kernel driver (Quasar's NVK-on-RM; Zink from the Linux root on top); Intel and AMD use the
+   Linux root's own Mesa on LinuxKPI DRM. Needs the security review before it is on by default.
+4. **Synchronisation.** `syncobj` timelines end to end, kept by Renga's module; Quasar attaches its GPU
+   fences to the module's points. Same-device waits stay on the GPU: a driver makes its fences with
+   `create_driver_fence()` and recognises them with `get_driver_fence_data()` (`generic/syncobj/v2`).
+5. **Multi-head.** Per-output flip queues and vblank events, each event naming its output; heads are
+   `MultiHead.h` outputs.
+6. **Video.** Last: Vulkan Video decode on NVK (H.264 first) through ffmpeg6 for `VideoAcceleration.h`
+   (R-14). Encode stays open; Quasar reports back first.
+
+Quasar's other points:
+- **Composition without a CPU copy.** app_server composites on the CPU (Kasen phase 2's compositor too), so
+  `GpuPresent` v2 adds `copy_buffer()`: the GPU's copy engine detiles a buffer into a linear system-memory
+  buffer that app_server composites. A GPU compositor is not part of this item; it is Kasen phase 5's
+  question, after presentation works.
+- **Release events:** in v2 (`B_GPU_EVENT_BUFFER_RELEASED`, `B_GPU_SURFACE_RELEASED`, release points).
+- **Hang recovery first.** NVK presentation is not called ready until Quasar recovers a hung channel without
+  taking app_server down; app_server handles `B_GPU_EVENT_DEVICE_LOST` by falling back to its frame buffer.
+
+## Interfaces, version 2 (step 1, 2026-12-19)
+
+Branch `batch/21-gpu-interfaces`. Add-only: every version 1 field and hook keeps its offset
+(`gpu_interfaces_test` checks it at compile time against a copy of version 1).
+
+| Interface | What is new |
+| --- | --- |
+| `<add-ons/graphics/GpuPresent.h>` v2 | Sync object acquire and release points per flip (`B_GPU_PRESENT_SYNCOBJ`); `B_GPU_EVENT_BUFFER_RELEASED`, `_DISCARDED` (`B_GPU_FLIP_MAILBOX`), `_COPY_COMPLETE`, `_DEVICE_LOST`; `copy_buffer()` into `B_GPU_BUFFER_AREA` buffers (`B_GPU_PRESENT_COPY`) |
+| `<add-ons/graphics/GpuSurface.h>` v1 (new, provisional) | The client half: `gpu_surface_create()` for a `BView`, import, present with present id, damage and sync points, an event descriptor with shown, discarded, released, resized and lost events. libbe has it; `gpu_surface_create()` answers `B_NOT_SUPPORTED` until step 3 |
+| `<drivers/syncobj_module.h>`, `generic/syncobj/v2` | `create_driver_fence()` and `get_driver_fence_data()`, which looks through a timeline point to its own fence once earlier points have signalled |
+
 ## Sequence (proposal for batch 20)
 
 1. Quasar answers 1-6 in its `RENGA-REQUESTS.md`, and this document records the result.
 2. Compare RenkuOS's radeon GFX8 render node (M-9) with this design: done 2026-12-18 (section above). It
    changes nothing in decisions 1-6.
-3. Land `GpuPresent` v2 in app_server, tested on virtio-gpu in QEMU and then on the maintainer's RTX 5070
-   (Hardware Tested only there).
-4. `/dev/dri` for Renguin, after its security review.
+3. Interfaces (M-35 step 1): `GpuPresent` v2, `GpuSurface.h`, `generic/syncobj/v2`. Built and QEMU Tested
+   2026-12-19 (`gpu_interfaces_test`, `syncobj.driver_fence`).
+4. Render nodes (M-35 step 2): Renguin passes Quasar's nodes through (decision 3), after its security review.
+5. Presentation (M-35 step 3): `GpuPresent` v2 in app_server and `GpuSurface` behind it, tested on
+   virtio-gpu in QEMU and then on the maintainer's RTX 5070 (Hardware Tested only there).
 
 Results stay "QEMU Tested" until the maintainer's hardware confirms them.

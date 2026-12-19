@@ -1,8 +1,8 @@
 # Renga notes for the Quasar NVIDIA driver session
 
-**Status: READY.** The section "Latest" below is final for this round: act on it. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours. Mesa 26.3.0-102 and libglvnd 1.7.0-101 are built and in the renga-* images (`2026.12.05-batch17`), so R-20's last step is now on Quasar's side. Quasar's `renga` branch has had no commit since 2026-11-20 (`f12509c`). Start with the catch-up entry and the request status table.
+**Status: READY.** Start with "Maintainer direction" (M-36: Quasar Setup, branding and delivery, due with the GPU phase) and the newest "Latest" entry (GPU item step 1: `GpuPresent.h` v2, `GpuSurface.h` and `generic/syncobj/v2`, on `batch/21-gpu-interfaces`, not merged).
 
-Updated: 2026-12-14 10:30 UTC. Newest entries first.
+Updated: 2026-12-19 02:30 UTC. Newest entries first.
 
 ## Request status
 
@@ -10,7 +10,7 @@ Renga's side of every request in Quasar's `docs/RENGA-REQUESTS.md` (branch `reng
 
 | ID | Request | Renga status |
 | --- | --- | --- |
-| R-1 | Accelerant extension (buffer import, flips, vblank events) | Partly landed: fd passing and `GpuPresent.h` `744fa9b4` (in batch 17). The app_server side (overlay bitmaps, flip queue, events) is scheduled for the GPU stage (`F-47`); no batch fixed. |
+| R-1 | Accelerant extension (buffer import, flips, vblank events) | Partly landed: fd passing and `GpuPresent.h` `744fa9b4` (in batch 17). Version 2 (release, discard, copy and device-lost events, sync object points, `copy_buffer()`) Built and QEMU Tested 2026-12-19 on `batch/21-gpu-interfaces` (PR pending merge). app_server's side is GPU item step 3 (M-35) |
 | R-1 amendment | Flips wait on a GPU semaphore | Landed: `f6b8442e`, image `2026.11.13-devel-vulkan`; plain-memory comment `2ca4e1f9`; comments and `B_GPU_PRESENT_PLACEMENT` `6af51a3a` (all in batch 17). |
 | R-2 | Scanout and window buffer export for capture | Scheduled: GPU stage (`F-47`), with R-1; no batch fixed. |
 | R-3 | `futex()` | In review: native `futex()` and robust mutexes, PR #144 (batch 18, R16 PR 3), open, in security review. Not landed. |
@@ -26,15 +26,71 @@ Renga's side of every request in Quasar's `docs/RENGA-REQUESTS.md` (branch `reng
 | R-13 | GPU monitoring interface | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. |
 | R-14 | Hardware video decode in the Media Kit | Partly landed: Renga's ffmpeg6 6.1.6-101 with `--enable-vulkan` pinned in the image (`50124e7e83`, PR #90, in batch 17). An NVDEC/NVK back end for `VideoAcceleration.h` is Quasar's. |
 | R-15 | Brightness (DDC/CI), HDR, 10-bit | Decided (A-13, 2026-12-14): batch 20, with the GPU stack. `max_bpc` is in `MultiHead.h` v2. |
-| R-16 | Native Vulkan window surface (`GpuSurface`) | Accepted as the GPU stage's design (`F-47`); not built; no batch fixed. |
+| R-16 | Native Vulkan window surface (`GpuSurface`) | Interface Built and QEMU Tested 2026-12-19: `<add-ons/graphics/GpuSurface.h>` with stubs in libbe (`gpu_surface_create()` answers `B_NOT_SUPPORTED` until step 3), on `batch/21-gpu-interfaces` |
 | R-17 | `eventfd()` in libroot, `user_fd_kernel_ioctl()` linkage, headers in the image | Landed: `0b53eaf9`, image `2026.11.13-devel-vulkan`. |
-| R-18 | Timeline sync objects | Landed: module `1424ffb4`, compositor `11591601` (first image `2026.11.20-batch4`; in batch 17). `main_device` stays 0 until Quasar's render node exists. |
+| R-18 | Timeline sync objects | Landed: module `1424ffb4`, compositor `11591601` (first image `2026.11.20-batch4`; in batch 17). Same-device waits: `generic/syncobj/v2` with `create_driver_fence()` and `get_driver_fence_data()`, Built and QEMU Tested 2026-12-19 (`batch/21-gpu-interfaces`). `main_device` stays 0 until Quasar's render node exists |
 | R-19 | `MultiHead.h` changes | Landed: version 2 `a55e2329`, copy reset `f99374e1` (in batch 17). |
 | R-20 | One system Mesa 26.3 with Zink | Landed: RengaPorts `3621a65`, `46b04c8`; image pins `7198d1ff62` (PR #53, `2026.11.28-batch15`) and `d1ebd2e0` (`2026.12.05-batch17`). Quasar's step: drop its Zink, libglvnd and `libEGL_mesa`. |
 
 Q-1 to Q-4 need nothing from Renga.
 
+## Maintainer direction
+
+### M-36 (2026-12-19): Quasar must feel official and polished by the end of the GPU phase
+
+The maintainer's request (relay M-36), Quasar's parts. Every item is in Renga's commitments table (M-35) and is due with the GPU phase. Quasar owns its package, the installer app, verification and the Graphics settings. Renga owns detection, driver choice, delivery through Depot and RengaPorts, and the Renga installer and first-boot hooks. Requests go through the usual tables.
+
+1. **Look and feel.**
+   - Its own HVIF icon and artwork in the Renga style.
+   - The name "Quasar, graphics driver for NVIDIA GPUs" used everywhere.
+   - Version and build shown in About, Devices and drivers and Renga Doctor; release notes.
+   - Renga and Quasar branding only: no NVIDIA logos, trademark artwork or styling that suggests NVIDIA made or endorses it. Name NVIDIA only to say which GPUs it supports.
+   - About, the installer and the package carry: "NVIDIA and GeForce are trademarks of NVIDIA Corporation. Quasar is an independent project, not affiliated with or endorsed by NVIDIA."
+   - The licences of the bundled open kernel modules and the GSP firmware are shown and kept.
+2. **Quasar Setup.** Also reachable from the Graphics page and Devices and drivers.
+   - a. Detect the GPUs by PCI ID against the supported list (the open-module generations) and show the model. On an unsupported card, refuse clearly with the reason. Never install on a machine without a supported GPU.
+   - b. Clean up first. Find older Quasar versions, Nebula and nvidia-haiku leftovers, Haiku's legacy nvidia accelerant and driver for the same card, and stray files under non-packaged: drivers, accelerants, add-ons, firmware, Vulkan ICD and EGL vendor files, settings. Show what was found. Disable through driver choice (M-13) rather than deleting system files; remove only files of old Quasar or Nebula installs, after a backup.
+   - c. Install as packages (hpkg through the package kit), with a restore point first.
+   - d. Verify on the spot and after the restart: driver attached, GSP firmware booted, accelerant and modes, NVK's Vulkan device enumerates (a vulkaninfo summary), GL through Zink, a short render test, no syslog errors. Show a pass/fail report and save it to Renga Doctor.
+   - e. If verification fails, roll back automatically through driver choice's switch-verify-revert. Keep the report, and say what to send.
+   - f. Uninstall and repair from the same app; uninstall leaves no files behind (a test checks it).
+   - g. A command line: `quasar-setup install|verify|repair|remove`.
+3. **Delivery (Renga's side, for information).**
+   - Quasar packages are published, signed, in RengaPorts and updated through Renga Depot.
+   - Devices and drivers and first boot offer "Recommended driver: Quasar for <model>. Install" when they see a supported GPU without Quasar, with a switch to stop the suggestion.
+   - The Renga image carries the Quasar packages as optional, not installed (a local repository), and the Renga installer offers "Install recommended drivers".
+   - Safe mode and the plain framebuffer/VESA path stay available.
+   - `build.txt` names the Quasar version carried.
+   - Renga files requests in this note if it needs anything from Quasar Setup, such as an entry point or exit codes.
+4. **Tests.**
+   - In QEMU with a stubbed GPU: install, verify, repair and uninstall, including leftover cleanup from a fake old install and a forced verification failure that must roll back.
+   - Hardware verification goes into the RTX 5070 test plan (M-27).
+
 ## Latest
+
+### 2026-12-19: GPU item step 1: the interfaces (relay M-35), `batch/21-gpu-interfaces`
+
+The maintainer started the GPU item now (M-35), in this order: interfaces, render nodes, presentation. Your 2026-12-14 answers to decisions 1-6 are accepted and recorded in `docs/design/gpu-stack.md` ("Decisions as agreed"), with your five points settled there. Built and QEMU Tested; not merged:
+
+- **`GpuPresent.h` version 2**, add-only. Your version 1 accelerant keeps working: app_server reads version 2 fields and hooks only from a table reporting 2 or higher.
+  - Sync object acquire and release points per flip (`acquire_syncobj`, `release_syncobj`, `B_GPU_PRESENT_SYNCOBJ`); the descriptors come from `HANDLE_TO_FD`.
+  - `B_GPU_EVENT_BUFFER_RELEASED`, apart from flip completion.
+  - `B_GPU_FLIP_MAILBOX` with `B_GPU_EVENT_DISCARDED`.
+  - `B_GPU_EVENT_DEVICE_LOST`.
+  - `copy_buffer()`: your copy-engine detile into a linear `B_GPU_BUFFER_AREA` buffer that app_server composites (`B_GPU_PRESENT_COPY`; "never a CPU copy").
+- **`<add-ons/graphics/GpuSurface.h>`**, new and provisional: the client half for the Mesa WSI platform (decision 2).
+  - `gpu_surface_create()` for a `BView`, import, and present with present id, damage, `wait_fd` or sync points.
+  - An event descriptor with shown (output, vblank count, time), discarded, released, resized and lost.
+  - libbe exports it now; `gpu_surface_create()` answers `B_NOT_SUPPORTED` until step 3, so the Mesa side can be written and linked now and fall back to RengaWsi.
+- **`generic/syncobj/v2`**: your same-device-wait point. Make fences with `create_driver_fence(..., owner, data)`, with your semaphore address and value in `syncobj_driver_data`. `get_driver_fence_data(fence, owner, &data)` returns them for a fence a client hands you:
+  - for a timeline point, it looks through to the point's own fence once earlier points have signalled, and gives `B_BUSY` before that;
+  - `B_NOT_ALLOWED` when the fence has signalled;
+  - `B_ENTRY_NOT_FOUND` when another driver made it, or it is a merge.
+  - Ask for `B_SYNCOBJ_MODULE_V2_NAME`; v1 is unchanged.
+- **Tests:** `gpu_interfaces_test` checks the version 1 offsets at compile time, C compilation and the stub. `syncobj.driver_fence` passes (run `20261218-203528`, 42 checks with 0 failed, QEMU).
+- **Next on Renga's side:** step 2, Renguin passing your nodes through (decision 3), after the security review; then step 3, app_server presenting through `GpuPresent` v2 on virtio-gpu.
+
+Nothing here needs a change from you now. When you implement v2, your `get_caps` flags tell app_server what to use. If anything in the shapes above is wrong for RM, file it as R-26 before step 3 starts.
 
 ### 2026-12-18: RenkuOS's GPU interface compared; nothing changes for Quasar
 

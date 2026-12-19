@@ -42,7 +42,11 @@
 	   this module. Use them to release a semaphore or schedule a DPC.
 
 	The module is "generic/syncobj/v1". The interface is add-only: new
-	functions are appended, and existing ones keep their meaning.
+	functions are appended, and existing ones keep their meaning. The same
+	table is also published as "generic/syncobj/v2" (2026-12-19, gpu-stack
+	decision 4, Quasar's same-device waits) once it has the driver-fence
+	functions at its end: a driver that calls them asks for v2, so on an
+	older system get_module() fails instead of calling past the table.
 */
 
 
@@ -56,6 +60,8 @@ extern "C" {
 
 
 #define B_SYNCOBJ_MODULE_NAME	"generic/syncobj/v1"
+#define B_SYNCOBJ_MODULE_V2_NAME	"generic/syncobj/v2"
+	/* the v1 table plus the driver-fence functions */
 
 
 typedef struct syncobj_fence syncobj_fence;
@@ -72,6 +78,13 @@ struct syncobj_fence_callback {
 	syncobj_fence_func		func;
 	void*					data;
 };
+
+/*!	What a driver keeps in a fence it made (v2): for instance the address
+	and value of the GPU semaphore that signals it. The module never looks
+	at it. */
+typedef struct syncobj_driver_data {
+	uint64		value[4];
+} syncobj_driver_data;
 
 /* find_fence() flags (the DRM wait flags with the same meaning) */
 #define B_SYNCOBJ_FIND_WAIT_FOR_SUBMIT	0x02
@@ -144,6 +157,26 @@ typedef struct syncobj_module_info {
 	int				(*create_sync_file)(syncobj_fence* fence,
 						const char* name, bool closeOnExec);
 		/* a new sync_file descriptor, or an error */
+
+	/* Driver fences (v2, "generic/syncobj/v2" only). A driver that makes
+	   its fences with create_driver_fence() can recognise them again in
+	   what a client asks it to wait for, and wait on the GPU instead of a
+	   CPU thread (gpu-stack decision 4). \a owner is any address unique to
+	   the driver (its module info, a device); it is only compared. */
+	syncobj_fence*	(*create_driver_fence)(const char* driverName,
+						const char* timelineName, const void* owner,
+						const syncobj_driver_data* data);
+		/* as create_fence(), with \a owner and a copy of \a data */
+	status_t		(*get_driver_fence_data)(syncobj_fence* fence,
+						const void* owner, syncobj_driver_data* _data);
+		/* For a fence from find_fence() or get_sync_file_fence(): the
+		   fence still to be waited for is looked up, looking through a
+		   timeline point to the fence the point was made from.
+		   B_OK and \a _data if \a owner made it; B_NOT_ALLOWED if it
+		   has signalled (nothing to wait for); B_BUSY if earlier points
+		   of the timeline are still pending (wait for them first, or on
+		   the CPU); B_ENTRY_NOT_FOUND if someone else made it, or it is
+		   a merge of several fences. */
 } syncobj_module_info;
 
 

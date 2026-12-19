@@ -36,6 +36,34 @@
 	Events (flip completion, vblank) are queued by the accelerant;
 	event_fd() is readable while any are queued, for select(), poll() and
 	epoll in app_server's own thread.
+
+	A head is an output as <add-ons/graphics/MultiHead.h> numbers them
+	(0 is the classic display); flip queues and vblank events are per head
+	(gpu-stack decision 5).
+
+	Version 2 (2026-12-19, docs/design/gpu-stack.md, decisions 1-6 as
+	agreed with Quasar on 2026-12-14). Add-only: every version 1 field and
+	hook keeps its place; app_server reads the version 2 fields of
+	gpu_flip_params and gpu_present_event, and calls the version 2 hooks,
+	only when the table's version is 2 or higher, and zero-fills them (-1
+	for descriptors) for an accelerant of version 1. Version 2 adds:
+	 - sync object timelines for a flip's acquire and release
+	   (B_GPU_PRESENT_SYNCOBJ; decision 4): descriptors made with
+	   DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD (see <drm/drm_syncobj.h>), so they
+	   work across the accelerant's and app_server's own device handles;
+	 - release events: B_GPU_EVENT_BUFFER_RELEASED when the display stops
+	   reading a buffer, apart from B_GPU_EVENT_FLIP_COMPLETE when the next
+	   one is shown (decision 1);
+	 - B_GPU_EVENT_DISCARDED for a queued flip replaced before it was
+	   shown (mailbox presentation);
+	 - copy_buffer(): the GPU copies a buffer into a linear buffer in
+	   system memory (B_GPU_BUFFER_AREA), which app_server composites, when
+	   a window has to be composited and the buffer can't be read by the
+	   CPU (video memory, tiled): never a CPU copy of GPU memory (Quasar's
+	   2026-12-14 answer);
+	 - B_GPU_EVENT_DEVICE_LOST: the device was reset or lost; every
+	   imported buffer and queued flip is gone, and app_server falls back
+	   to its frame buffer until the accelerant is set up again.
 */
 
 
@@ -45,12 +73,15 @@
 
 // get_accelerant_hook() feature code ('RGA', vendor neutral).
 #define B_GPU_PRESENT_HOOKS		0x52474100
-#define B_GPU_PRESENT_VERSION	1
+#define B_GPU_PRESENT_VERSION	2
 
 
 // gpu_buffer_desc::handle_type
 enum {
-	B_GPU_BUFFER_FD = 1		// handle is a file descriptor
+	B_GPU_BUFFER_FD = 1,	// handle is a file descriptor
+	B_GPU_BUFFER_AREA = 2	// version 2: handle is an area_id of the
+		// caller's team (linear, system memory; modifier 0); only as
+		// copy_buffer()'s target
 };
 
 // gpu_present_caps::flags
@@ -63,21 +94,41 @@ enum {
 		// anywhere on the head at their source size (gpu_flip_params::
 		// destination honoured, width and height equal to the source's);
 		// for hardware that can place an overlay but not scale it
-	B_GPU_PRESENT_SEMAPHORES	= 0x10	// flips wait on gpu_flip_params::
+	B_GPU_PRESENT_SEMAPHORES	= 0x10,	// flips wait on gpu_flip_params::
 		// acquire and write release in GPU memory (Quasar R-1 amendment)
+	// version 2
+	B_GPU_PRESENT_SYNCOBJ		= 0x20,	// flips take sync object timeline
+		// points (gpu_flip_params::acquire_syncobj, release_syncobj)
+	B_GPU_PRESENT_COPY			= 0x40,	// copy_buffer() works
+	B_GPU_PRESENT_RELEASE_EVENTS = 0x80	// B_GPU_EVENT_BUFFER_RELEASED and
+		// B_GPU_EVENT_DISCARDED are sent
 };
 
 // gpu_flip_params::flags
 enum {
 	B_GPU_FLIP_VSYNC	= 0x01,
 	B_GPU_FLIP_ASYNC	= 0x02,
-	B_GPU_FLIP_VRR		= 0x04
+	B_GPU_FLIP_VRR		= 0x04,
+	// version 2
+	B_GPU_FLIP_MAILBOX	= 0x08	// replaces a flip still queued for the
+		// head and plane (that one gets B_GPU_EVENT_DISCARDED) instead of
+		// queueing behind it
 };
 
 // gpu_present_event::type
 enum {
 	B_GPU_EVENT_FLIP_COMPLETE	= 1,
-	B_GPU_EVENT_VBLANK			= 2
+	B_GPU_EVENT_VBLANK			= 2,
+	// version 2
+	B_GPU_EVENT_BUFFER_RELEASED	= 3,	// gpu_present_event::buffer is no
+		// longer read by the display (its replacement's flip completed, or
+		// the plane was disabled); user_data is the flip's that showed it
+	B_GPU_EVENT_DISCARDED		= 4,	// a queued flip was replaced (mailbox)
+		// or dropped before it was shown; user_data is that flip's
+	B_GPU_EVENT_COPY_COMPLETE	= 5,	// a copy_buffer() finished; user_data
+		// is the copy's, error its result
+	B_GPU_EVENT_DEVICE_LOST		= 6		// error says why; every buffer id
+		// is gone
 };
 
 
@@ -140,11 +191,34 @@ typedef struct {
 									// buffer -1 for none
 	gpu_semaphore release;			// written when the buffer leaves the
 									// screen; buffer -1 for none
-		// A flip gives wait_fd or acquire, not both: wait_fd for drivers
-		// whose display waits on fences, acquire for drivers that set
-		// B_GPU_PRESENT_SEMAPHORES.
+		// A flip gives one of wait_fd, acquire and (version 2)
+		// acquire_syncobj: wait_fd for drivers whose display waits on
+		// fences, acquire for drivers that set B_GPU_PRESENT_SEMAPHORES,
+		// acquire_syncobj for drivers that set B_GPU_PRESENT_SYNCOBJ.
 	uint64		user_data;			// returned in the completion event
+
+	// version 2 (B_GPU_PRESENT_SYNCOBJ)
+	int			acquire_syncobj;	// -1, or a sync object descriptor:
+									// flip once acquire_point signalled
+	int			release_syncobj;	// -1, or a sync object descriptor:
+									// release_point is signalled when the
+									// display stops reading the buffer
+									// (with B_GPU_EVENT_BUFFER_RELEASED)
+	uint64		acquire_point;		// 0 = the binary fence
+	uint64		release_point;		// 0 = the binary fence
 } gpu_flip_params;
+
+// Version 2: a GPU copy (copy_buffer()), into a buffer app_server can read.
+typedef struct {
+	gpu_rect	source;				// pixels of the source buffer
+	int32		x;					// where they go in the target
+	int32		y;
+	int			wait_fd;			// as in gpu_flip_params
+	int			acquire_syncobj;	// -1, or a sync object descriptor: copy
+									// once acquire_point signalled
+	uint64		acquire_point;
+	uint64		user_data;			// returned in B_GPU_EVENT_COPY_COMPLETE
+} gpu_copy_params;
 
 
 typedef struct {
@@ -154,6 +228,11 @@ typedef struct {
 	uint64		user_data;
 	bigtime_t	time;				// system_time() of the event
 	uint64		sequence;			// vblank count
+
+	// version 2
+	uint32		buffer;				// B_GPU_EVENT_BUFFER_RELEASED: its id
+	status_t	error;				// B_GPU_EVENT_COPY_COMPLETE,
+									// B_GPU_EVENT_DEVICE_LOST
 } gpu_present_event;
 
 
@@ -174,6 +253,14 @@ typedef struct {
 	status_t	(*next_event)(gpu_present_event* event);
 	// R-2: the current scanout buffer of a head, as a new descriptor.
 	status_t	(*export_scanout)(uint32 head, gpu_buffer_desc* desc);
+
+	// version 2
+	// The GPU copies source (an imported buffer) into target (an imported
+	// B_GPU_BUFFER_AREA buffer, B_RGBA32 or B_RGB32) with format
+	// conversion and detiling; B_GPU_EVENT_COPY_COMPLETE follows. Returns
+	// once the copy is queued. B_GPU_PRESENT_COPY says it works.
+	status_t	(*copy_buffer)(uint32 source, uint32 target,
+					const gpu_copy_params* params);
 } gpu_present_hooks;
 
 

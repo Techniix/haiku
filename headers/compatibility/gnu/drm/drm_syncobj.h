@@ -157,4 +157,26 @@ struct sw_sync_create_fence_data {
 #define SW_SYNC_IOC_INC				_LINUX_IOW(SW_SYNC_IOC_MAGIC, 1, uint32_t)
 #endif
 
+/*
+ * Renga test request (/dev/syncobj only, 2026-12-19): sw_sync fences are
+ * made as driver fences of a test driver (syncobj_module.h v2,
+ * create_driver_fence(), with value[0] the fence's counter value), and this
+ * asks get_driver_fence_data() about the fence at \c point of \c handle,
+ * as a GPU driver would. \c status is its result (B_OK, B_NOT_ALLOWED,
+ * B_BUSY, B_ENTRY_NOT_FOUND); \c value is value[0] when B_OK.
+ */
+#ifndef RENGA_SYNCOBJ_IOC_DRIVER_DATA
+struct renga_syncobj_driver_data {
+	uint32_t	handle;
+	uint32_t	pad;
+	uint64_t	point;
+	int32_t		status;		/* out */
+	uint32_t	pad2;
+	uint64_t	value;		/* out */
+};
+
+#define RENGA_SYNCOBJ_IOC_DRIVER_DATA	_LINUX_IOWR('W', 0x40, \
+	struct renga_syncobj_driver_data)
+#endif
+
 #endif	/* _RENGA_DRM_SYNCOBJ_H */

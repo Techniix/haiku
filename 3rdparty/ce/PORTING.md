@@ -38,7 +38,7 @@ updates this file in the same commit.
 | `SOCK_SEQPACKET` UNIX sockets with `SCM_RIGHTS`; messages of 0 bytes; `MSG_CTRUNC` | `<sys/socket.h>` | libnetwork (nothing extra) | Empty messages lost, a too small control buffer failed `recvmsg()` | Fixed |
 | Screen capture without the front buffer: `BScreen::ReadBitmap()` and `BScreenCapture` read main memory; the pointer no longer stutters while recording | (behaviour) | | Front buffer under the exclusive lock (25-30 ms per frame on real GPUs) | Available (F-59; timing not yet measured on hardware) |
 | Drag bitmaps in the hardware cursor; optional largest-cursor query for accelerants | `<add-ons/graphics/HardwareCursor.h>` (`B_GET_CURSOR_MAX_SIZE`) | | Drag bitmap not shown with a hardware cursor | Available (F-59; not yet tried on hardware) |
-| Passing a file descriptor to app_server; GPU presentation table for accelerants (provisional) | `<ServerFdTransfer.h>` (private), `<add-ons/graphics/GpuPresent.h>` | libbe | Missing | Descriptor passing available; `GpuPresent.h` not used by app_server yet (GPU stage) |
+| Passing a file descriptor to app_server; GPU presentation table for accelerants and GPU surfaces for clients (provisional) | `<ServerFdTransfer.h>` (private), `<add-ons/graphics/GpuPresent.h>` (v2), `<add-ons/graphics/GpuSurface.h>` | libbe | Missing | Descriptor passing available; `GpuPresent.h` v2 and `GpuSurface.h` fixed (2026-12-19), not used by app_server yet (GPU item step 3); `gpu_surface_create()` answers `B_NOT_SUPPORTED` |
 | HDMI/DisplayPort audio | (driver `hda`) | | Missing | Stereo playback on the monitor's connector, named after it (not yet tried on hardware) |
 | Low-latency audio: small, fixed `BSoundPlayer` buffers and short sound card periods per application | `<SoundPlayer.h>`; `RENGA_AUDIO_LOW_LATENCY=1` | libmedia (nothing extra) | Missing (10 ms player buffers, 21-43 ms card periods) | Available |
 | Encoding and decoding audio and video by codec name (`MediaWriter`, `MediaReader`); VP8, VP9, Opus, Vorbis, AAC, MP3, FLAC encoders; seeking | `<MediaCodec.h>` (private header) | libmedia (nothing extra) | Only `BMediaFile`; no VP8/VP9/Opus encoders; AAC/MP3/Vorbis and float FLAC failed; no codec headers in Matroska/WebM/Ogg; audio seeking wrong | Available |
@@ -1553,12 +1553,31 @@ something ports call today.
 
 Since: `744fa9b4`. Tests: `appserver_fd_test.cpp` (every image).
 
+- **Version 2** (2026-12-19, `docs/design/gpu-stack.md` "Decisions as
+  agreed"), add-only: sync object acquire and release points per flip
+  (`B_GPU_PRESENT_SYNCOBJ`), release, discard (`B_GPU_FLIP_MAILBOX`),
+  copy-complete and device-lost events, and `copy_buffer()`, the GPU copy
+  into a linear `B_GPU_BUFFER_AREA` buffer that app_server composites. A
+  version 1 accelerant keeps working: app_server reads version 2 fields
+  and hooks only from a table of version 2 or higher.
+- **`<add-ons/graphics/GpuSurface.h>`** (public, provisional): the client
+  half, for Mesa's Renga WSI platform (decision 2): `gpu_surface_create()`
+  for a `BView`, buffer import, present (present id, damage, sync object
+  points, `wait_fd`) and an event descriptor (shown, discarded, released,
+  resized, lost). The structures start with their size. In libbe; until
+  app_server presents GPU buffers, `gpu_surface_create()` answers
+  `B_NOT_SUPPORTED`, so programs fall back.
+
+Tests: `gpu_interfaces_test` (every image: version 1 offsets kept, C
+compilation, the surface stub).
+
 ### GPU sync objects and sync_file (`/dev/syncobj`, for drivers)
 
 Renga's `generic/syncobj/v1` kernel module implements Linux's DRM sync objects (`DRM_IOCTL_SYNCOBJ_*`: binary and timeline, handle/fd export, sync_file import and export, wait with `WAIT_ALL`, `WAIT_FOR_SUBMIT` and `WAIT_AVAILABLE`, reset, signal, query, transfer, `SYNCOBJ_EVENTFD`) and `sync_file` descriptors (`poll()`, `SYNC_IOC_MERGE`, `SYNC_IOC_FILE_INFO`), with Linux's layouts and ioctl numbers.
 
 - Programs: `<drm/drm_syncobj.h>` and `<linux/sync_file.h>` (gnu compatibility headers). Open `/dev/syncobj`; handles belong to that descriptor. Time-outs are absolute `CLOCK_MONOTONIC` nanoseconds; a time-out fails with `ETIME`. `/dev/syncobj` also offers Linux's `sw_sync` CPU timeline (`SW_SYNC_IOC_CREATE_FENCE`, `SW_SYNC_IOC_INC`) for tests.
 - GPU drivers: `<syncobj_module.h>`. A render node forwards the requests `is_syncobj_ioctl()` accepts to `ioctl()`, with one `syncobj_file` per open descriptor; `create_fence()`, `signal_fence()`, `find_fence()` and `replace_fence()` connect submissions to sync objects.
+- Driver fences (2026-12-19, module `generic/syncobj/v2`, the v1 table plus two functions): `create_driver_fence()` makes a fence that keeps an owner and `syncobj_driver_data` (a GPU semaphore's address and value), and `get_driver_fence_data()` gives them back for a fence a client asks to wait on, looking through a timeline point once its earlier points have signalled. A driver then waits on the GPU, not a CPU thread (gpu-stack decision 4). Test: `syncobj.driver_fence`, through the test-only `RENGA_SYNCOBJ_IOC_DRIVER_DATA` request on `/dev/syncobj`, whose `sw_sync` fences are a test driver's.
 - Linux programs under Renguin: the same requests pass through unchanged.
 
 ### Hardware cursor during drags (for drivers)
