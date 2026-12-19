@@ -246,6 +246,7 @@ static const uint32 kMsgTestState = 'cpSt';
 	// reply: "focus", "page", "sidebar", "sidebar_visible", "results",
 	// "result_selected"
 static const uint32 kMsgTestKey = 'cpKy';
+static const uint32 kMsgTestColours = 'cpCl';
 	// "byte": a key for the focused view, as typed
 static const uint32 kMsgTestButton = 'cpBt';
 	// "view": a button's name; reply: "found", "label", "enabled",
@@ -607,9 +608,88 @@ public:
 	const std::string& Name() const { return fName; }
 	bool IsHome() const { return fHome; }
 
+	/*!	Batch 21: the label in lines that fit the list: what the restore
+		point was made for, then its date (a label is "<reason>, <date>"),
+		each wrapped by words if still wider than the list (a restore
+		point "Before replacing Renga packages" with its date and time was
+		cut off at 24 pt).
+	*/
+	virtual void Update(BView* owner, const BFont* font)
+	{
+		BStringItem::Update(owner, font);
+		fLines.MakeEmpty();
+		BString text(Text());
+		BString first = text;
+		BString rest;
+		int32 comma = text.FindFirst(", ");
+		if (comma > 0) {
+			text.CopyInto(first, 0, comma);
+			text.CopyInto(rest, comma + 2, text.Length() - comma - 2);
+		}
+		float spacing = be_control_look->DefaultLabelSpacing();
+		float available = owner->Bounds().Width() - 2 * spacing;
+		if (available < 100)
+			available = 1e6;
+			// not laid out yet: the reason and the date only
+		_Wrap(font, first, available);
+		if (!rest.IsEmpty())
+			_Wrap(font, rest, available);
+		float width = 0;
+		for (int32 i = 0; i < fLines.CountStrings(); i++)
+			width = std::max(width, font->StringWidth(fLines.StringAt(i)));
+		SetWidth(ceilf(width + 2 * spacing));
+		font_height height;
+		font->GetHeight(&height);
+		fLineHeight = ceilf(height.ascent + height.descent + height.leading);
+		fAscent = height.ascent;
+		SetHeight(fLineHeight * fLines.CountStrings()
+			+ be_control_look->DefaultItemSpacing() / 2);
+	}
+
+	virtual void DrawItem(BView* owner, BRect frame, bool complete)
+	{
+		rgb_color lowColor = owner->LowColor();
+		if (IsSelected() || complete) {
+			owner->SetLowColor(IsSelected()
+				? ui_color(B_LIST_SELECTED_BACKGROUND_COLOR)
+				: owner->ViewColor());
+			owner->FillRect(frame, B_SOLID_LOW);
+		}
+		float spacing = be_control_look->DefaultLabelSpacing();
+		float top = frame.top + be_control_look->DefaultItemSpacing() / 4;
+		for (int32 i = 0; i < fLines.CountStrings(); i++) {
+			owner->DrawString(fLines.StringAt(i).String(),
+				BPoint(frame.left + spacing, top + i * fLineHeight + fAscent));
+		}
+		owner->SetLowColor(lowColor);
+	}
+
 private:
+	void _Wrap(const BFont* font, const BString& text, float available)
+	{
+		BStringList words;
+		text.Split(" ", true, words);
+		BString line;
+		for (int32 i = 0; i < words.CountStrings(); i++) {
+			BString candidate = line;
+			if (!candidate.IsEmpty())
+				candidate << " ";
+			candidate << words.StringAt(i);
+			if (!line.IsEmpty() && font->StringWidth(candidate) > available) {
+				fLines.Add(line);
+				line = words.StringAt(i);
+			} else
+				line = candidate;
+		}
+		if (!line.IsEmpty())
+			fLines.Add(line);
+	}
+
 	std::string	fName;
 	bool		fHome;
+	BStringList	fLines;
+	float		fLineHeight = 0;
+	float		fAscent = 0;
 };
 
 
@@ -674,7 +754,7 @@ public:
 		fShowMenu = new BPrivate::WrappingCheckBox("showMenu", B_TRANSLATE(
 			"Show the boot menu every time the computer starts"),
 			new BMessage(kMsgBootMenuOption));
-		BPrivate::WrappingNote* timeoutLabel = new BPrivate::WrappingNote(
+		fTimeoutLabel = new BPrivate::WrappingNote(
 			"menuTimeoutLabel", B_TRANSLATE("Start the default entry after "
 				"(seconds):"));
 		fTimeout = new BSpinner("menuTimeout", NULL,
@@ -705,7 +785,7 @@ public:
 			.Add(fShowMenu)
 			.AddGroup(B_VERTICAL)
 				.SetInsets(B_USE_DEFAULT_SPACING, 0, 0, 0)
-				.Add(timeoutLabel)
+				.Add(fTimeoutLabel)
 				.AddGroup(B_HORIZONTAL)
 					.Add(fTimeout)
 					.AddGlue()
@@ -1058,6 +1138,8 @@ private:
 		fShowMenu->SetValue(show);
 		fTimeout->SetValue(show ? timeout : kDefaultBootMenuTimeout);
 		fTimeout->SetEnabled(show);
+		fTimeoutLabel->SetEnabled(show);
+			// piece 12: the label greys with its spinner (piece 8's item)
 		fDefaultField->SetEnabled(show);
 		bool volumeSystem = _Value(shown, "volume_system") != "off";
 		fVolumeSystem->SetValue(volumeSystem);
@@ -1181,6 +1263,7 @@ private:
 	BCheckBox*	fNativeMode;
 	BCheckBox*	fShowMenu;
 	BSpinner*	fTimeout;
+	BPrivate::WrappingNote*	fTimeoutLabel;
 	BPopUpMenu*	fDefaultMenu;
 	BMenuField*	fDefaultField;
 	BCheckBox*	fVolumeSystem;
@@ -4038,6 +4121,7 @@ public:
 			NULL, fPlacementMenu);
 
 		fColourMenu = new BPopUpMenu("backgroundColour");
+		// literal colour: the desktop colours offered, not the page's own
 		struct { const char* label; rgb_color colour; } kColours[] = {
 			{ B_TRANSLATE("Blue (standard)"), { 51, 102, 152, 255 } },
 			{ B_TRANSLATE("Dark blue"), { 24, 44, 76, 255 } },
@@ -5605,19 +5689,56 @@ scrolling(BView* page, float maxWidth)
 // #pragma mark - window
 
 
+/*!	Piece 12: a page's icon is its program's (the app it replaces or
+	opens), so each page shows the HVIF icon that program already has;
+	the two pages without a program take the nearest app's.
+*/
+static const char*
+page_icon_program(const PageInfo* page)
+{
+	if (strcmp(page->id, "power") == 0)
+		return "/boot/system/apps/PowerStatus";
+	if (strcmp(page->id, "workspaces") == 0)
+		return "/boot/system/apps/Workspaces";
+	return page->program;
+}
+
+
+static BBitmap*
+program_icon(const char* program)
+{
+	if (program == NULL)
+		return NULL;
+	entry_ref ref;
+	if (get_ref_for_path(program, &ref) != B_OK)
+		return NULL;
+	BSize size = be_control_look->ComposeIconSize(B_MINI_ICON);
+	BBitmap* icon = new BBitmap(BRect(0, 0, size.width - 1, size.height - 1),
+		B_RGBA32);
+	if (icon->InitCheck() != B_OK || BNodeInfo::GetTrackerIcon(&ref, icon,
+			(icon_size)size.IntegerWidth()) != B_OK) {
+		delete icon;
+		return NULL;
+	}
+	return icon;
+}
+
+
 class PageItem : public BStringItem {
 public:
 	PageItem(const PageInfo* page, uint32 level)
 		:
 		BStringItem(page != NULL ? tr(page->title) : "", level),
-		fPage(page)
+		fPage(page),
+		fIcon(page != NULL ? program_icon(page_icon_program(page)) : NULL)
 	{
 	}
 
 	PageItem(const char* category)
 		:
 		BStringItem(tr(category), 0),
-		fPage(NULL)
+		fPage(NULL),
+		fIcon(NULL)
 	{
 	}
 
@@ -5626,17 +5747,100 @@ public:
 		:
 		BStringItem(name, 1),
 		fPage(NULL),
-		fProgram(program)
+		fProgram(program),
+		fIcon(program_icon(program))
 	{
+	}
+
+	virtual ~PageItem()
+	{
+		delete fIcon;
 	}
 
 	const PageInfo* Page() const { return fPage; }
 	const char* Program() const { return fProgram.String(); }
 	bool IsCategory() const { return fPage == NULL && fProgram.IsEmpty(); }
+	bool HasIcon() const { return fIcon != NULL; }
+
+	//! Piece 12: the narrow sidebar shows the icons alone.
+	static void SetCompact(bool compact) { sCompact = compact; }
+	static bool IsCompact() { return sCompact; }
+
+	virtual void Update(BView* owner, const BFont* font)
+	{
+		BStringItem::Update(owner, font);
+		BSize size = be_control_look->ComposeIconSize(B_MINI_ICON);
+		if (Height() < size.height + 4)
+			SetHeight(size.height + 4);
+	}
+
+	virtual void DrawItem(BView* owner, BRect frame, bool complete)
+	{
+		if (IsCategory()) {
+			if (!sCompact)
+				BStringItem::DrawItem(owner, frame, complete);
+			else if (complete || IsSelected())
+				owner->FillRect(frame, B_SOLID_LOW);
+			return;
+		}
+		// the list view has set the text's colour as the high colour
+		// (the selected item's own): fill with the low colour instead
+		rgb_color lowColor = owner->LowColor();
+		if (complete || IsSelected()) {
+			owner->SetLowColor(IsSelected()
+				? ui_color(B_LIST_SELECTED_BACKGROUND_COLOR)
+				: owner->ViewColor());
+			owner->FillRect(frame, B_SOLID_LOW);
+			owner->SetLowColor(lowColor);
+		}
+		BSize size = be_control_look->ComposeIconSize(B_MINI_ICON);
+		float spacing = be_control_look->DefaultLabelSpacing();
+		if (fIcon != NULL) {
+			BPoint where(frame.left + spacing / 2,
+				floorf(frame.top + (frame.Height() - size.height) / 2));
+			owner->SetDrawingMode(B_OP_ALPHA);
+			owner->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
+			owner->DrawBitmap(fIcon, where);
+			owner->SetDrawingMode(B_OP_COPY);
+		}
+		if (sCompact)
+			return;
+		BRect text(frame);
+		text.left += size.width + spacing;
+		BStringItem::DrawItem(owner, text, true);
+	}
 
 private:
 	const PageInfo*	fPage;
 	BString			fProgram;
+	BBitmap*		fIcon;
+	static bool		sCompact;
+};
+
+
+bool PageItem::sCompact = false;
+
+
+/*!	Piece 12: the sidebar narrowed to icons names the page under the
+	pointer in a tool tip.
+*/
+class Sidebar : public BOutlineListView {
+public:
+	Sidebar()
+		:
+		BOutlineListView("sidebar")
+	{
+	}
+
+	virtual bool GetToolTipAt(BPoint point, BToolTip** _tip)
+	{
+		BStringItem* item = dynamic_cast<BStringItem*>(
+			ItemAt(IndexOf(point)));
+		if (!PageItem::IsCompact() || item == NULL)
+			return false;
+		SetToolTip(item->Text());
+		return BOutlineListView::GetToolTipAt(point, _tip);
+	}
 };
 
 
@@ -5836,6 +6040,26 @@ private:
 };
 
 
+/*!	Piece 12 (dark theme pass): the views under \a view whose background
+	is a fixed colour rather than a ui_color (or transparent); in a dark
+	theme they stay light. For the test's "dark_theme_pages" check.
+*/
+static void
+collect_fixed_colours(BView* view, BMessage& reply, int32& count)
+{
+	count++;
+	rgb_color colour = view->ViewColor();
+	if (view->ViewUIColor() == B_NO_COLOR && colour != B_TRANSPARENT_COLOR) {
+		BString entry;
+		entry.SetToFormat("%s (%d,%d,%d)", view->Name() != NULL
+			? view->Name() : "-", colour.red, colour.green, colour.blue);
+		reply.AddString("fixed", entry);
+	}
+	for (int32 i = 0; i < view->CountChildren(); i++)
+		collect_fixed_colours(view->ChildAt(i), reply, count);
+}
+
+
 class ControlPanelWindow : public BWindow {
 public:
 	ControlPanelWindow(const char* pageID)
@@ -5850,7 +6074,7 @@ public:
 		fSearch->SetToolTip(B_TRANSLATE("Search every setting (Command+F)"));
 		fSearch->TextView()->AddFilter(new SearchKeysFilter(this, false));
 
-		fSidebar = new BOutlineListView("sidebar");
+		fSidebar = new Sidebar();
 		fSidebar->SetSelectionMessage(new BMessage(kMsgPageSelected));
 		std::map<std::string, PageItem*> categories;
 		// the audit's tree (decision 2): kCategories in order
@@ -5884,6 +6108,7 @@ public:
 		// pixels and cut "Streaming and privacy" off at larger fonts
 		float sidebarWidth = 0;
 		float plain = be_plain_font->Size();
+		float iconWidth = be_control_look->ComposeIconSize(B_MINI_ICON).width;
 		float spacing = be_control_look->DefaultItemSpacing();
 		for (int32 i = 0; i < fSidebar->FullListCountItems(); i++) {
 			PageItem* item = dynamic_cast<PageItem*>(
@@ -5892,11 +6117,20 @@ public:
 				continue;
 			float width = be_plain_font->StringWidth(item->Text())
 				+ be_control_look->DefaultLabelSpacing() + plain
-				+ (item->OutlineLevel() + 1) * spacing;
+				+ (item->OutlineLevel() + 1) * spacing
+				+ (item->IsCategory() ? 0 : iconWidth
+					+ be_control_look->DefaultLabelSpacing());
 			sidebarWidth = std::max(sidebarWidth, width);
 		}
 		sidebarWidth = ceilf(sidebarWidth
 			+ be_control_look->GetScrollBarWidth(B_VERTICAL) + 4);
+		// piece 12: narrowed, the sidebar keeps the latches, one
+		// indentation and the icons
+		fCompactWidth = ceilf(plain + 2 * spacing + iconWidth
+			+ be_control_look->DefaultLabelSpacing()
+			+ be_control_look->GetScrollBarWidth(B_VERTICAL) + 4);
+		fSidebarWidth = sidebarWidth;
+		fSidebarScroll = sidebarScroll;
 		sidebarScroll->SetExplicitMinSize(BSize(sidebarWidth,
 			ceilf(plain * 16)));
 		sidebarScroll->SetExplicitMaxSize(BSize(sidebarWidth,
@@ -5953,6 +6187,13 @@ public:
 			width = std::min(saved.Width(), screen.Width() - 2 * inset);
 			height = std::min(saved.Height(),
 				screen.Height() - 2 * inset - 30);
+		}
+		// piece 12: on a screen too narrow for the sidebar with its names
+		// and the page beside it, the sidebar shows the icons alone
+		if (minimum.width > screen.Width() - 2 * inset) {
+			_SetCompact(true);
+			minimum = GetLayout()->MinSize();
+			width = std::min(width, screen.Width() - 2 * inset);
 		}
 		ResizeTo(std::max(width, minimum.width),
 			std::max(height, minimum.height));
@@ -6092,6 +6333,36 @@ public:
 					&& fSidebar->Bounds().Contains(BPoint(frame.left,
 						(frame.top + frame.bottom) / 2)));
 				reply.AddFloat("sidebar_top", fSidebar->Bounds().top);
+				// piece 12: icons, and the narrow sidebar
+				int32 pages = 0, icons = 0;
+				for (int32 i = 0; i < fSidebar->FullListCountItems(); i++) {
+					PageItem* page = dynamic_cast<PageItem*>(
+						fSidebar->FullListItemAt(i));
+					if (page == NULL || page->Page() == NULL)
+						continue;
+					pages++;
+					if (page->HasIcon())
+						icons++;
+				}
+				reply.AddInt32("sidebar_pages", pages);
+				reply.AddInt32("sidebar_icons", icons);
+				reply.AddBool("sidebar_compact", PageItem::IsCompact());
+				// the selected item's text, on the screen (left of it: the
+				// icon), for the check that the text is drawn
+				BSize iconSize = be_control_look->ComposeIconSize(
+					B_MINI_ICON);
+				BRect textFrame = fSidebar->ItemFrame(selected);
+				textFrame.left += iconSize.width
+					+ be_control_look->DefaultLabelSpacing()
+					+ (fSidebar->ItemAt(selected) != NULL
+						? fSidebar->ItemAt(selected)->OutlineLevel()
+							* be_control_look->DefaultItemSpacing() : 0);
+				reply.AddRect("sidebar_text_screen",
+					fSidebar->ConvertToScreen(textFrame
+						& fSidebar->Bounds()));
+				reply.AddFloat("sidebar_width",
+					fSidebarScroll != NULL ? fSidebarScroll->Frame().Width()
+						: -1);
 				BRect itemFrame = fSidebar->ItemFrame(selected);
 				BRect bounds = fSidebar->Bounds();
 				BString geometry;
@@ -6119,6 +6390,12 @@ public:
 				if (note != NULL) {
 					reply.AddString("label", note->Text());
 					reply.AddBool("visible", !note->IsHidden(note));
+					// piece 12: whether a note that labels a control is
+					// greyed with it
+					BPrivate::WrappingNote* wrapping
+						= dynamic_cast<BPrivate::WrappingNote*>(note);
+					reply.AddBool("enabled", wrapping == NULL
+						|| wrapping->IsEnabled());
 				}
 				if (button != NULL) {
 					reply.AddString("label", button->Label() != NULL
@@ -6164,6 +6441,18 @@ public:
 					reply.AddString("shown", shown != NULL
 						&& shown->Label() != NULL ? shown->Label() : "");
 				}
+				message->SendReply(&reply);
+				break;
+			}
+			case kMsgTestColours:
+			{
+				BMessage reply(B_REPLY);
+				int32 count = 0;
+				BLayoutItem* item = fCards->VisibleItem();
+				if (item != NULL && item->View() != NULL)
+					collect_fixed_colours(item->View(), reply, count);
+				reply.AddString("page", fCurrent.c_str());
+				reply.AddInt32("views", count);
 				message->SendReply(&reply);
 				break;
 			}
@@ -6423,8 +6712,29 @@ private:
 		fCards->SetVisibleItem((int32)0);
 	}
 
+	/*!	Piece 12: the sidebar narrowed to its icons (the latches, one
+		indentation and the icons; the names in tool tips), or with its
+		names. Its minimum and maximum width are the same either way, so
+		the layout never gives it a width in between.
+	*/
+	void _SetCompact(bool compact)
+	{
+		PageItem::SetCompact(compact);
+		float sidebar = compact ? fCompactWidth : fSidebarWidth;
+		fSidebarScroll->SetExplicitMinSize(BSize(sidebar,
+			fSidebarScroll->ExplicitMinSize().height));
+		fSidebarScroll->SetExplicitMaxSize(BSize(sidebar, B_SIZE_UNLIMITED));
+		fSearch->SetExplicitMaxSize(BSize(sidebar, B_SIZE_UNSET));
+		fSidebar->Invalidate();
+		printf("ControlPanel: sidebar %s\n", compact ? "icons only"
+			: "with names");
+	}
+
 	BTextControl*		fSearch;
 	BOutlineListView*	fSidebar;
+	BScrollView*		fSidebarScroll = NULL;
+	float				fSidebarWidth = 0;
+	float				fCompactWidth = 0;
 	BListView*			fResults;
 	std::vector<std::string> fResultPages;
 	BCardLayout*		fCards;
@@ -6472,6 +6782,7 @@ public:
 			case kMsgTestState:
 			case kMsgTestKey:
 			case kMsgTestButton:
+			case kMsgTestColours:
 				fWindow->PostMessage(message);
 				break;
 			default:
@@ -6531,6 +6842,8 @@ main(int argc, char** argv)
 		BRect frame = window->Frame();
 		printf("ControlPanel: window %.0fx%.0f\n", frame.Width() + 1,
 			frame.Height() + 1);
+		printf("ControlPanel: sidebar %s\n", PageItem::IsCompact()
+			? "icons only" : "with names");
 		window->Lock();
 		window->Quit();
 		return 0;

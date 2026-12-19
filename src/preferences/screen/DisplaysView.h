@@ -80,6 +80,7 @@ private:
 			void				_SelectDisplay(int32 index);
 			void				_FillModes();
 			void				_FillRefreshRates();
+			void				_UpdateModeChoice();
 			void				_UpdateGpuInfo();
 			void				_Apply();
 			void				_AskToKeep();
@@ -117,6 +118,7 @@ private:
 			BMenuField*			fResolutionField;
 			BPopUpMenu*			fRefreshMenu;
 			BMenuField*			fRefreshField;
+			BView*				fModesNote;
 			BMenuField*			fScaleField;
 			BMenuField*			fRotationField;
 			BCheckBox*			fPrimaryBox;
