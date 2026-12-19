@@ -555,3 +555,14 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
 ## Status 2026-12-19 14:25 EST: after the 13:37 reset (M-42 addenda 9-11)
 - **Nothing lost on Renga's side.** The reset cut off a git write: five empty loose objects. They were moved aside and fetched back from GitHub, and `git fsck --connectivity-only` is clean. All worktrees read cleanly, and no build outputs were written at the reset. The sweep that was starting resumed from its passed legs.
 - **Quasar:** the reports copied to C:\Quasar\reports\ match the relay's copies. Addenda 9 to 11 are in QUASAR.md (the resets may be the platform; clean GPU teardown at shutdown; a GPU reset at load after an unclean boot; check its own trees).
+
+## Status 2026-12-19 14:05 EST: merge group 1 is on ce/main (A-28)
+- **Merged:** #150 (upstream Haiku merge, 1e3dbbef1f), #151 (Renguin syscall coverage, 88be1aab5a), #156 (Linux audio R10 part 1, 60cd2f0af1), #158 (network interface race, 47bd17e77e). GitHub merge commits, one at a time.
+- **Sweep on that exact tree:** default 1890/1890, `--smp 2` 1890/1890, UEFI 1887/1887, renga-raw 2598/2598, selftest passed. ce/main's tree after the merges equals the swept tree (eaef8f9b63).
+- **Merge log** (docs/MERGE-LOG.md on docs/commitments): records the two fixes made on the way (#158's starving removal, #156's cleanup check) and the unexplained renga-raw media failures, which are recorded on #156.
+- **Important for C-162 (the mt7921e KDL):**
+  - "illegal usage of GetUnchecked" is upstream's new check (42849aa102), now on ce/main through #150.
+  - It catches a race in the network stack's `socket_acquire()`: a reference taken after the last one went, which brings back a socket being deleted. Before #150 that was a silent use-after-free; on your PC a speed test hit it.
+  - The fix (an atomic acquire) and a regression test are written. They get tested, then merged right after this as a fix PR, before group 2.
+  - Upstream Haiku has the same code, so you may want to report it in your own words.
+- **Stale rows:** C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 to C-31 C-33 C-51 to C-54 C-62 C-63 C-72 C-92 to C-116 (not C-100, C-104) C-124 to C-126 C-150 (as before, minus C-1 C-5 C-7 C-8 now Done, and the rows A-29/A-30 rescheduled).
