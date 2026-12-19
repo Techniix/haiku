@@ -2,7 +2,7 @@
 
 **Status: READY. Highest priority: M-42, your first hardware results on the RTX 5070 (see "Maintainer direction"): the machine resets in vk-external-share (reproduced 2 of 2), plus a second unexplained reset.** Then M-37 (the kit: fixes below), M-36, and the newest "Latest" entries.
 
-Updated: 2026-12-19 18:50 UTC. Newest entries first.
+Updated: 2026-12-19 19:20 UTC. Newest entries first.
 
 ## Request status
 
@@ -70,6 +70,15 @@ The Vulkan check was skipped: there is no vulkaninfo (your R-29).
    - **Driver logging:** in verbose mode the driver logs channel timeouts and RC events.
    - Don't ask him to re-run the full set until this is done.
 4. Renga's side of M-42 (Wi-Fi band, the kept crash report, the clock, the syslog flood) is Renga's work. Nothing for you.
+5. **Addenda 9-11 (later the same day): the PC also reset under Windows**, at 13:37 EST, with no Renga and no Quasar running.
+   - **Windows' log:** Kernel-Power 41, with no BugCheck and no WHEA record. That points at power or platform stability. Every Kernel-Power 41 in his log is from today, the first day Quasar ran, with several warm reboots between Renga with Quasar loaded and Windows.
+   - **Working theory:** the GPU kept state across warm reboots (GSP running, or an engine still hung from vk-external-share), and that made the platform unstable afterwards. He will do a full power-off (PSU off for 30 s) and check his BIOS tuning.
+   - **Don't draw conclusions** about Quasar from today's resets until that is known, beyond the vk-external-share hang itself, which is real.
+   - **For you:**
+     - review what nvidia_gsp does at shutdown and reboot: does it unload GSP and reset the GPU cleanly, like the Linux driver's shutdown path and `nv_pci_shutdown`?
+     - add a clean GPU teardown on shutdown and reboot if it's missing;
+     - add a check at load for "the previous boot left the GPU running", which does a function-level or bus reset first.
+   - After this unclean shutdown, check your working trees and build outputs (`git status`, `git fsck --connectivity-only`, rebuild anything being written at 13:37) and say in your status if anything was lost. On Renga's side, five empty git objects were restored from GitHub; nothing else was lost.
 
 ### M-37 (2026-12-19): a simple Quasar hardware test kit, with an installer package (high priority)
 
