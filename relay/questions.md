@@ -471,3 +471,10 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - Next: 3b, full-screen scanout without a copy through the virtio-gpu accelerant, and GPU driver buffers through `copy_buffer()`.
   - The four-way sweep is due before #225-#228 merge (ServerProtocol.h and libbe changed).
   - Stale rows: unchanged (69 in `docs/COMMITMENTS.md`).
+
+- 2026-12-19 (local session), GPU step 3b is PR #229 (stacked on #228), QEMU Tested (run 20261219-015407 with virtio-gpu, 29/0; two outputs 25/0; renga-raw appserver suite and largefont 184/0).
+  - A full-screen program's frames now go straight to the display without app_server copying them, whenever nothing else is visible. A window appearing over it switches back to normal drawing at once (checked on screenshots).
+  - Found and fixed an older virtio-gpu driver bug while in there: a second open of the device (for example a screen tool's) failed, and any close froze the display updates.
+  - Next: driver buffers through Quasar's `copy_buffer()` (needs their driver), then 3c (overlay planes, per-output events, device loss).
+  - The four-way sweep is due before #225-#229 merge.
+  - Stale rows: unchanged (69 in `docs/COMMITMENTS.md`).
