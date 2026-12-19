@@ -219,7 +219,32 @@ Branch `batch/21-gpu-present`. Three parts, each tested before the next:
     released).
 - **3b, scanout.** The virtio-gpu accelerant implements `GpuPresent` v2 for area buffers (a host resource
   backed by the area's pages, `SET_SCANOUT`), so a full-screen view flips without a copy (mode `FLIPPED`).
-  Driver buffers (`B_GPU_BUFFER_FD`) are composited through `copy_buffer()`.
+  Built 2026-12-19:
+  - **Driver:** `VIRTIO_GPU_IMPORT_BUFFER` (an area of the caller's team: its pages locked and attached
+    as the backing of a new 2D resource), `VIRTIO_GPU_FLIP` (`SET_SCANOUT` to it, or back to the frame
+    buffer; the frame buffer's 50 Hz transfer skips a flipped scanout), `VIRTIO_GPU_RELEASE_BUFFER`.
+    Imports end with the presenting team's close. Only the team of the first open (app_server) may import
+    and flip (`B_NOT_ALLOWED` otherwise), with at most 512 MiB locked. The driver now counts opens: only
+    the first sets the device up and only the last takes it down (before, a second open such as an
+    accelerant clone's failed, and a close stopped the frame buffer's updates).
+  - **Accelerant:** `GpuPresent` v2 for app_server only (not for clones). Flips are synchronous, so
+    `FLIP_COMPLETE` and `BUFFER_RELEASED` are queued at once; events through a pipe as `event_fd()`.
+    `copy_buffer()` is a CPU copy, right only because both buffers are system memory here. No vblank
+    events, no `export_scanout()`, no `B_GPU_PRESENT_SYNCOBJ` (app_server keeps signalling release points).
+  - **app_server:** one surface at a time is scanned out while nothing else can be seen: one output, the
+    view exactly the screen and its visible clipping the whole screen, the buffer the screen's size, no
+    cursor drawn into the frame buffer. Its presents become flips (the buffer is still made the view's
+    bitmap, not drawn); `FLIP_COMPLETE` (forwarded by a scanout thread to the window's port, with a
+    cookie) makes the present shown, `PRESENTED` mode `FLIPPED`. A present, a clipping change (end of
+    `Desktop::_RebuildClippingForAllWindows()`) or the cursor shown again that breaks a condition
+    disables the plane and redraws the view from its bitmap; presents are composited until the
+    conditions hold again. `gpu_surface_info` has `B_GPU_SURFACE_FLIP` while they hold.
+  - **Not yet:** a cursor shown again by a mouse move after `ObscureCursor()`, or a drag, does not end a
+    scanout until the next present; the first frame after the end shows the frame buffer as it was
+    until the view is redrawn.
+- **3b, driver buffers** (with Quasar): `B_GPU_BUFFER_FD` composited through the accelerant's
+  `copy_buffer()` into an area buffer, and flipped directly where the display can. No QEMU device has GPU
+  memory, so this is tested with Quasar's driver.
 - **3c.** Overlay planes, per-output events and `B_GPU_EVENT_DEVICE_LOST` (fall back to composition).
 
 Reused: Haiku's view bitmap drawing (`View::Draw()`), its update sessions and `ServerBitmap`; F-58's descriptor

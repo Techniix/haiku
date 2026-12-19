@@ -34,6 +34,7 @@
 
 #include <Accelerant.h>
 #include <HardwareCursor.h>
+#include <add-ons/graphics/GpuPresent.h>
 #include <Cursor.h>
 #include <Directory.h>
 #include <FindDirectory.h>
@@ -170,7 +171,8 @@ AccelerantHWInterface::AccelerantHWInterface()
 	fRectParamsCount(kDefaultParamsCount),
 	fBlitParams(new (nothrow) blit_params[kDefaultParamsCount]),
 	fBlitParamsCount(kDefaultParamsCount),
-	fMultiOutput(NULL)
+	fMultiOutput(NULL),
+	fGpuPresentHooks(NULL)
 {
 	fDisplayMode.virtual_width = 0;
 	fDisplayMode.virtual_height = 0;
@@ -373,6 +375,15 @@ AccelerantHWInterface::_OpenAccelerant(int device)
 
 	// Renga (batch 6): several outputs through <MultiHead.h> version 2
 	fMultiOutput = MultiOutput::Create(fAccelerantHook);
+
+	// Renga (GPU item step 3b): GpuSurface scanout, version 2 tables only
+	gpu_present_hooks* present = (gpu_present_hooks*)fAccelerantHook(
+		B_GPU_PRESENT_HOOKS, NULL);
+	if (present != NULL && present->version >= 2) {
+		fGpuPresentHooks = present;
+		syslog(LOG_INFO, "app_server: GpuPresent version %" B_PRIu32
+			"\n", present->version);
+	}
 	if (fMultiOutput != NULL) {
 		syslog(LOG_INFO, "app_server: %" B_PRId32 " outputs, one desktop "
 			"across them\n", fMultiOutput->CountOutputs());

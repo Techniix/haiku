@@ -47,6 +47,7 @@
 
 #include "AppServer.h"
 #include "ClickTarget.h"
+#include "GpuSurfaceServer.h"
 #include "DecorManager.h"
 #include "DesktopSettingsPrivate.h"
 #include "DrawingEngine.h"
@@ -3578,6 +3579,10 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
 			stillAvailableOnScreen.Exclude(&window->VisibleRegion());
 		}
 	}
+
+	// Renga (GPU item step 3b): a GpuSurface buffer on scanout stays only
+	// while nothing else can be seen
+	gpu_surface_check_scanout(this);
 }
 
 

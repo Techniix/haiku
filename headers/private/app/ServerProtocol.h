@@ -460,6 +460,10 @@ enum {
 		// present id, int32 release sync object token (-1: none), uint64
 		// release point, int32 damage count, that many gpu_rect; replies
 		// status_t
+	AS_GPU_SURFACE_SCANOUT_EVENT,
+		// Renga (GPU item step 3b), app_server to itself (its scanout thread
+		// to a window's): uint64 cookie, int32 surface, uint64 flip serial,
+		// uint32 B_GPU_EVENT_*, bigtime_t time, uint64 sequence; no reply
 
 	AS_LAST_CODE
 };

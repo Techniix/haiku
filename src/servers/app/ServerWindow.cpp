@@ -1119,6 +1119,11 @@ ServerWindow::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			if (fGpuSurfaces.IsSet())
 				fGpuSurfaces->HandleMessage(code, link);
 			break;
+		case AS_GPU_SURFACE_SCANOUT_EVENT:
+			// Renga (GPU item step 3b): from the scanout thread
+			if (fGpuSurfaces.IsSet())
+				fGpuSurfaces->HandleScanoutEvent(link);
+			break;
 
 		case AS_GET_MOUSE:
 		{

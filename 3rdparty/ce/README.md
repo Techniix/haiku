@@ -199,6 +199,10 @@ start of the run itself.
 
 ### Several screens
 
+`--gpu virtio` replaces the VGA card with a virtio-gpu card with one
+output of 1024x768, whose accelerant has `GpuPresent` version 2: GPU
+surfaces can be scanned out (`gpu_surface_test`).
+
 `--displays N` (N > 1) replaces the VGA card with a virtio-gpu card with N
 outputs of 1024x768 (`virtio-gpu-pci,max_outputs=N`). The image gets
 `all_outputs true` in the virtio_gpu driver settings, since QEMU enables
@@ -1637,7 +1641,16 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   on screen), `replaced` (RELEASED for the previous present), `mailbox`
   (a present replaced before an update is DISCARDED), `damage` (only the
   damage rectangle redrawn), `release_point` (signalled at release),
-  `lost` (the view removed).
+  `lost` (the view removed). Step 3b, a full-screen surface with the
+  cursor hidden: on the VGA card `scanout_absent` (composited, no FLIP
+  flag); with `--gpu virtio` (virtio-gpu, one output) `scanout_info`,
+  `scanout_flip` (PRESENTED as FLIPPED), `scanout_release`,
+  `scanout_covered` (a window over it: composited at once),
+  `scanout_back` and `scanout_cursor` (the cursor shown: composited),
+  plus the host checks `gpu_surface.scanout_shown` (the screenshot is the
+  client's buffer) and `gpu_surface.scanout_covered` (the frame buffer is
+  back, the buffer drawn around the window). Run it as
+  `ce-test.py --gpu virtio --only gpu_surface_test`.
 - **appserver_fd** (every image, `appserver_fd_test`; roadmap F-58, the
   Quasar driver's R-1 prerequisite): descriptors sent to app_server with
   `BPrivate::app_server_send_fd()` (`headers/private/app/
