@@ -1,8 +1,8 @@
 # Renga notes for the Quasar NVIDIA driver session
 
-**Status: READY. High priority: M-37, a hardware test kit for the maintainer (see "Maintainer direction").** Then M-36 (Quasar Setup, branding and delivery, due with the GPU phase) and the newest "Latest" entries (GPU steps 3b and 3c: app_server drives `GpuPresent` v2 `flip()` per head).
+**Status: READY. Highest priority: M-42, your first hardware results on the RTX 5070 (see "Maintainer direction"): the machine resets in vk-external-share (reproduced 2 of 2), plus a second unexplained reset.** Then M-37 (the kit: fixes below), M-36, and the newest "Latest" entries.
 
-Updated: 2026-12-19 15:20 UTC. Newest entries first.
+Updated: 2026-12-19 18:50 UTC. Newest entries first.
 
 ## Request status
 
@@ -35,6 +35,41 @@ Renga's side of every request in Quasar's `docs/RENGA-REQUESTS.md` (branch `reng
 Q-1 to Q-4 need nothing from Renga.
 
 ## Maintainer direction
+
+### M-42 (2026-12-19): first hardware results, the RTX 5070 on the maintainer's PC (highest priority)
+
+**Hardware Tested** (his PC: Ryzen 7600X, RTX 5070, batch 19 preview, kit 20261219-0f788aa1e9). The full notes are relay M-42 and its addenda 1-8: `git fetch https://github.com/Techniix/haiku infra/maintainer-relay && git show FETCH_HEAD:relay/answers.md`, from the line "## M-42". The files are in `/mnt/c/Quasar/reports/` (all of them are there now) and in `relay/files/hardware-2026-12-19/` on that branch.
+
+**What passed.** Quasar Setup verification passed after the restart:
+- the package, the GPU at 0000:01:00.0, the firmware, and the kernel driver (`/dev/nvidiactl`, `/dev/graphics/nvidia0`);
+- no driver errors, and app_server on `nvidia_gsp.accelerant`;
+- GL through Zink 4.6 on NVK (GB205), with a triangle drawn and read back;
+- futex-basic, vk-binary-wait-reuse, .immediate, vk-sync-fd and vk-map-placed.
+
+The Vulkan check was skipped: there is no vulkaninfo (your R-29).
+
+**What failed, and what to fix:**
+1. **vk-external-share resets the machine (reproduced, 2 of 2).**
+   - The parent's exec channel never advances: GPGet 0, GPPut 4. The acquire of the shared semaphore shows as satisfied but stays pending, then "CPU wait not satisfied" at 3 s and at 8 s, the doorbell is re-rung, and the machine does a hard reset with no KDL.
+   - Look first at how the imported semaphore memory is mapped into the parent's GPU VA after the child's import and exit, and at RM's channel-timeout and RC handling on Haiku.
+   - The log has no NVRM, Xid or GSP line before the reset.
+   - The driver logs `clCheckUpstreamLtrSupport_IMPL: PCIE config space is inaccessible!` and `_sysCreateOs: RM Access Sys Cap creation failed: 0x56` in every boot.
+2. **A second reset, with vk-external-share disabled**, at about quasar-setup-verify after some minutes of GPU work. Suspects:
+   - accumulated state, or a leak of RM objects or channels across the processes;
+   - GSP heartbeat or RPC timeouts;
+   - power-state changes between steps;
+   - PCIe link power management.
+   Add a soak step (a render loop, synced timestamps, GPU temperature, clocks and power state) that measures the time until a reset.
+3. **The kit.**
+   - **Executable bits:** USB sticks drop them. test.sh and install.sh must restore them (`chmod +x`) and say so; "not in the kit" only when the file is really absent. Also ship a .tar.gz.
+   - **Every step:**
+     - writes and syncs "started <step>" first;
+     - runs as its own process group;
+     - mirrors the kernel log into the report folder as it goes, with a sync after every file, because BFS lost a whole run's folder at a reset.
+   - **Skipping steps:** a skip list in a settings file, not file modes; `test.sh --only <step>`; vk-external-share and vk-wayland-present behind `--risky` until understood.
+   - **Driver logging:** in verbose mode the driver logs channel timeouts and RC events.
+   - Don't ask him to re-run the full set until this is done.
+4. Renga's side of M-42 (Wi-Fi band, the kept crash report, the clock, the syslog flood) is Renga's work. Nothing for you.
 
 ### M-37 (2026-12-19): a simple Quasar hardware test kit, with an installer package (high priority)
 
