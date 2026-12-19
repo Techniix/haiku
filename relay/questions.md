@@ -441,3 +441,10 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
 - Q-28 (2026-12-19): carrying unfinished batch 19 and 20 items (F-69 remainder, the patch-removal pass, M-21's Linux-audio tests, USB on Devices and drivers, Quasar's R-7 to R-15 Renga sides) into batch 21 after the GPU steps, each with this reason: the GPU item and Kasen took priority under M-35 and M-22.
   - Working answer: yes. The R-requests go in with GPU step 3, where they belong.
   - Also: "Kasen phase 1" meant two things, M-17's snapping and tiling, and the tear-free drawing in #214. From now on, the compositor's steps are "Kasen compositor phases 1-5", and M-17/M-24's snapping and tiling is "Kasen desktop phase 1".
+
+- 2026-12-19 (local session), GPU step 2a is PR #227 (stacked on #225), QEMU Tested 210/0.
+  - Linux programs under Renguin now find GPU render nodes as on Linux: `/dev/dri/renderD<N>`, Linux device numbers, and DRM and NVIDIA requests passed only to those drivers' descriptors.
+  - Harness images get a test render node without a GPU.
+  - QUASAR.md says what Renguin expects of Quasar's nodes.
+  - Next: 2b `/sys/class/drm`; 2c the device allowlist for confined sandboxes and its security review; then step 3, presentation.
+  - Stale rows: unchanged since the 02:30 status (69 in `docs/COMMITMENTS.md`, PR #226).
