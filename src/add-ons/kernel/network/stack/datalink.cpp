@@ -271,14 +271,19 @@ datalink_control(net_domain* _domain, int32 option, void* value,
 			if (user_memcpy(&request, value, sizeof(struct ifreq)) != B_OK)
 				return B_BAD_ADDRESS;
 
-			Interface* interface = get_interface(domain, request.ifr_name);
+			// the whole interface: found while busy too, remove_interface()
+			// waits for a bring-up or SetDown() under way
+			bool wholeInterface = request.ifr_addr.sa_family == AF_UNSPEC
+				|| request.ifr_addr.sa_len == 0;
+			Interface* interface = wholeInterface
+				? get_interface_for_removal(domain, request.ifr_name)
+				: get_interface(domain, request.ifr_name);
 			if (interface == NULL)
 				return B_BAD_VALUE;
 
 			status_t status = B_OK;
 
-			if (request.ifr_addr.sa_family != AF_UNSPEC
-				&& request.ifr_addr.sa_len != 0) {
+			if (!wholeInterface) {
 				status = interface->Control(domain, SIOCDIFADDR, request,
 					(ifreq*)value, *_length);
 			} else
@@ -743,6 +748,13 @@ interface_protocol_down(net_datalink_protocol* _protocol)
 	interface_protocol* protocol = (interface_protocol*)_protocol;
 	Interface* interface = (Interface*)protocol->interface;
 	net_device_interface* deviceInterface = interface->DeviceInterface();
+
+	// up_device_interface() counts and starts the reader thread under the
+	// receive lock, and down_device_interface() wants it held: without it a
+	// bring-up on another thread could start a second reader between the
+	// count and the wait, and the first one ran on after the device was
+	// freed (GPF in device_reader_thread, net_interface_race_test)
+	RecursiveLocker locker(deviceInterface->receive_lock);
 
 	if (deviceInterface->up_count == 0)
 		return;

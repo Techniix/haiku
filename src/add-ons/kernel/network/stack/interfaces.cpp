@@ -450,7 +450,8 @@ InterfaceAddress::_Init(net_interface* netInterface, net_domain* netDomain)
 Interface::Interface(const char* interfaceName,
 	net_device_interface* deviceInterface)
 	:
-	fBusy(false)
+	fBusy(false),
+	fRemoving(false)
 {
 	TRACE("Interface %p: new \"%s\", device interface %p\n", this,
 		interfaceName, deviceInterface);
@@ -964,6 +965,36 @@ Interface::SetDown()
 }
 
 
+/*!	SetDown() for remove_interface(). SetDown() does nothing while the
+	interface is busy or not up yet, so with an _SetUp() under way on
+	another thread a removal left the interface to come up afterwards, and
+	it was destroyed while up (ASSERT in ~Interface(), renga-raw gate
+	2026-12-16; regression test net_interface_race_test). Here no bring-up
+	may start any more (_SetUp() checks fRemoving under sLock), and one
+	under way, or a SetDown(), ends first. The caller must not hold sLock.
+	Returns false, doing nothing, if another removal claimed it first: the
+	interface can be found while busy for its removal
+	(get_interface_for_removal()), so two may race.
+*/
+bool
+Interface::SetDownForRemoval()
+{
+	RecursiveLocker locker(sLock);
+	if (fRemoving)
+		return false;
+	fRemoving = true;
+	while (IsBusy()) {
+		locker.Unlock();
+		snooze(1000);
+		locker.Lock();
+	}
+	locker.Unlock();
+
+	SetDown();
+	return true;
+}
+
+
 /*!	Called when a device lost its IFF_UP status. We will invalidate all
 	interface routes here.
 */
@@ -1085,13 +1116,28 @@ Interface::Dump() const
 status_t
 Interface::_SetUp()
 {
-	status_t status = up_device_interface(fDeviceInterface);
-	if (status != B_OK)
-		return status;
-
+	// Busy from before the device comes up, decided under sLock together
+	// with fRemoving: a removal (SetDownForRemoval()) either stops the
+	// bring-up before it starts or waits until it has ended.
+	// Up already, or another thread bringing it up or down: nothing to do
+	// here. Two bring-ups at once counted the device up twice
+	// (up_device_interface()), one SetDown() took one back, and the device
+	// stayed up with its reader thread after the interface was gone.
 	RecursiveLocker interfacesLocker(sLock);
+	if (fRemoving)
+		return B_DEVICE_NOT_FOUND;
+	if ((flags & IFF_UP) != 0)
+		return B_OK;
+	if (IsBusy())
+		return B_BUSY;
 	SetBusy(true);
 	interfacesLocker.Unlock();
+
+	status_t status = up_device_interface(fDeviceInterface);
+	if (status != B_OK) {
+		SetBusy(false);
+		return status;
+	}
 
 	// Propagate flag to all datalink protocols
 	DatalinkTable::Iterator iterator = fDatalinkTable.GetIterator();
@@ -1271,7 +1317,8 @@ add_interface(const char* name, net_domain_private* domain,
 void
 remove_interface(Interface* interface)
 {
-	interface->SetDown();
+	if (!interface->SetDownForRemoval())
+		return;
 	interface->RemoveAddresses();
 
 	RecursiveLocker locker(sLock);
@@ -1293,8 +1340,14 @@ interface_removed_device_interface(net_device_interface* deviceInterface)
 	RecursiveLocker locker(sLock);
 
 	Interface* interface = find_interface(deviceInterface->device->name);
-	if (interface != NULL)
-		remove_interface(interface);
+	if (interface == NULL)
+		return;
+
+	// remove_interface() may wait for a bring-up on another thread, which
+	// can need sLock: keep the interface with a reference, not with the lock
+	BReference<Interface> reference(interface);
+	locker.Unlock();
+	remove_interface(interface);
 }
 
 
@@ -1451,6 +1504,32 @@ get_interface(net_domain* domain, const char* name)
 
 	Interface* interface = find_interface(name);
 	if (interface == NULL || interface->IsBusy())
+		return NULL;
+
+	// See comment in get_interface.
+	BReference<Interface> interfaceRef(interface);
+	locker.Unlock();
+
+	if (interface->CreateDomainDatalinkIfNeeded(domain) != B_OK)
+		return NULL;
+
+	return interfaceRef.Detach();
+}
+
+
+/*!	get_interface() for removing the whole interface: found while busy too.
+	get_interface() skips a busy interface, so with bring-ups and SetDown()s
+	under way on other threads a removal could be refused for a second and
+	more (net_interface_race_test, renga-raw); remove_interface() waits for
+	them itself (SetDownForRemoval()).
+*/
+Interface*
+get_interface_for_removal(net_domain* domain, const char* name)
+{
+	RecursiveLocker locker(sLock);
+
+	Interface* interface = find_interface(name);
+	if (interface == NULL)
 		return NULL;
 
 	// See comment in get_interface.
