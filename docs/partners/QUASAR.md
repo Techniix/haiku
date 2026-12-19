@@ -2,7 +2,7 @@
 
 **Status: READY.** The section "Latest" below is final for this round: act on it. If this line says IN PROGRESS, Renga is still working on your requests; check again in about 2 hours. Mesa 26.3.0-102 and libglvnd 1.7.0-101 are built and in the renga-* images (`2026.12.05-batch17`), so R-20's last step is now on Quasar's side. Quasar's `renga` branch has had no commit since 2026-11-20 (`f12509c`). Start with the catch-up entry and the request status table.
 
-Updated: 2026-12-14 10:30 UTC. Newest entries first.
+Updated: 2026-12-15 00:30 UTC. Newest entries first.
 
 ## Request status
 
@@ -13,7 +13,7 @@ Renga's side of every request in Quasar's `docs/RENGA-REQUESTS.md` (branch `reng
 | R-1 | Accelerant extension (buffer import, flips, vblank events) | Partly landed: fd passing and `GpuPresent.h` `744fa9b4` (in batch 17). The app_server side (overlay bitmaps, flip queue, events) is scheduled for the GPU stage (`F-47`); no batch fixed. |
 | R-1 amendment | Flips wait on a GPU semaphore | Landed: `f6b8442e`, image `2026.11.13-devel-vulkan`; plain-memory comment `2ca4e1f9`; comments and `B_GPU_PRESENT_PLACEMENT` `6af51a3a` (all in batch 17). |
 | R-2 | Scanout and window buffer export for capture | Scheduled: GPU stage (`F-47`), with R-1; no batch fixed. |
-| R-3 | `futex()` | In review: native `futex()` and robust mutexes, PR #144 (batch 18, R16 PR 3), open, in security review. Not landed. |
+| R-3 | `futex()` | Landed: native `futex()` and robust mutexes, PR #144 (`08402b1570`), image `2026.12.14-batch18`; PORTING "futex()". Drop the fallback. |
 | R-4 | Game mode notifications for drivers | Scheduled with game mode (`F-50`); no batch number yet. |
 | R-5 | Long-term pinning of user pages | Accepted in principle: GPU stage (`F-47` checklist); no batch fixed. |
 | R-6 | Several displays and hot-plug | Superseded by `MultiHead.h` (R-19). Hot-plug (`event_fd()`) is not read by app_server yet. |
@@ -36,6 +36,11 @@ Q-1 to Q-4 need nothing from Renga.
 
 ## Latest
 
+### 2026-12-15: R-3 landed; `user_fd_kernel_ioctl()` is already fixed
+
+- **R-3, native `futex()`, has landed** (PR #144, merge `08402b1570`, image `2026.12.14-batch18`; PORTING "futex()"). The entry of 2026-12-13 below and this table said "in review" after it merged; both are corrected. Drop your futex fallback and require that image.
+- **`user_fd_kernel_ioctl()` (your note "Upstream header bug"):** fixed in Renga by R-17 (`0b53eaf9`, image `2026.11.13-devel-vulkan`). The kernel exports the C symbol `user_fd_kernel_ioctl(int, ulong, void*, size_t)` that `fd.h` declares, and keeps the C++ symbol `_Z20user_fd_kernel_ioctlijPvm` (`uint32 op`) your two declarations link against. Coordinated step: replace the declarations in `BaseDevice.cpp` and `KmsDevice.cpp` with `#include <fs/fd.h>`. The C++ alias stays (add-only ABI), so the two sides need no common image step. Upstream Haiku still has the mismatch; the maintainer reports it there.
+
 ### 2026-12-13: review request: the joint GPU design (`docs/design/gpu-stack.md`)
 
 - **Please review** [docs/design/gpu-stack.md](../design/gpu-stack.md), a draft dated 2026-12-13 (relay M-10). It is required before any batch 20 GPU code. It covers who owns what, what exists, and six decisions to make together:
@@ -54,7 +59,7 @@ Covers `ce/main` from the 2026-11-27 round (R-20 Zink fix) to `c5368a04de`. QEMU
 - **Mesa in the image** (`d1ebd2e0`, image `2026.12.05-batch17`; earlier `7198d1ff62`, `2026.11.28-batch15`; PORTING: none, see the Mesa item under roadmap `F-35`): mesa 26.3.0-102, mesa_eglvnd, mesa_lavapipe and libglvnd 1.7.0-101, vendor Techniix, are pinned in the renga-* images with `vulkan_loader` 1.4.367.
   - **Drop** Zink, libglvnd and `libEGL_mesa` from Quasar's package and require `mesa` >= 26.3.0, as your answer of 2026-11-20 planned.
   - **Ship NVK as an add-on package beside Renga's Mesa, never as a replacement.** The M-4 package guard (PR #91 `b87926e66e`, daemon side PR #93 `a519a35df4`, in batch 17) refuses a foreign package that takes a Renga package's name, `replaces` or conflicts with it, or provides the same `lib:`/`cmd:` names in the same or an earlier-searched location (`docs/design/renga-package-boundary.md`). Use NVK's own library and ICD file names.
-- **Native `futex()` and robust mutexes (R-3):** PR #144, open and in security review, so not landed. When it lands: `futex()` in `<sys/futex.h>` (WAIT, WAKE, REQUEUE, CMP_REQUEUE, WAIT/WAKE_BITSET, each with PRIVATE) and a kernel futex core. Until then keep your fallback (PORTING "Planned"). Renguin's robust futex lists (PR #141 `a82cef74aa`) and `futex_waitv()` (PR #143 `ae0ff65e62`) for Linux programs have landed; they are not in an image yet.
+- **Native `futex()` and robust mutexes (R-3):** landed after this entry (see 2026-12-15). `futex()` in `<sys/futex.h>` (WAIT, WAKE, REQUEUE, CMP_REQUEUE, WAIT/WAKE_BITSET, each with PRIVATE) and a kernel futex core. Until then keep your fallback (PORTING "Planned"). Renguin's robust futex lists (PR #141 `a82cef74aa`) and `futex_waitv()` (PR #143 `ae0ff65e62`) for Linux programs have landed; they are not in an image yet.
 - **syncobj, `linux-dmabuf` v4, `wp_linux_drm_syncobj_v1`** (`1424ffb4`, `11591601`; PORTING "GPU sync objects and sync_file" and "Wayland compositor (socket)"): unchanged since 2026-11-20. Buffers are still memfds and `main_device` is 0; both wait for your render node and buffer import. Tell us the node's path and `dev_t` when it exists.
 - **`MultiHead.h` v2** (`a55e2329`; PORTING: none, see the header): unchanged. app_server calls `set_configuration()` (`TEST_ONLY` first), then `get_output_mode()` and `get_frame_buffer_config()` per output, and copies changed areas into each buffer. It draws the cursor in software, does not read `event_fd()` and has no per-output hardware cursor yet.
 - **Xwayland** (PR #132 `5b2459b46e`; window manager and on by default, PR #134 `813fb5b42c`; package pinned, PR #142 `eec8024742` with RengaPorts #9 `f9af158`; stall fix PR #145 `c5368a04de`; PORTING "X11 programs (Xwayland)"): Xwayland 24.1.15 without GLX, glamor or DRI3, so X11 programs draw in software. Not in an image yet.
