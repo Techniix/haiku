@@ -551,3 +551,7 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
   - Or put Renga's files in C:\Quasar\reports\renga\, which works.
 - **Merge group 1** (#150, #151, #156, #158): default and `--smp 2` passed. The UEFI and renga-raw legs are running now; the gate resumed after the restart. Nothing is merged yet.
 - **Note:** the restart after your reboot left five empty git objects (a write cut off). They were restored from GitHub, and the repository check is clean.
+
+## Status 2026-12-19 14:25 EST: after the 13:37 reset (M-42 addenda 9-11)
+- **Nothing lost on Renga's side.** The reset cut off a git write: five empty loose objects. They were moved aside and fetched back from GitHub, and `git fsck --connectivity-only` is clean. All worktrees read cleanly, and no build outputs were written at the reset. The sweep that was starting resumed from its passed legs.
+- **Quasar:** the reports copied to C:\Quasar\reports\ match the relay's copies. Addenda 9 to 11 are in QUASAR.md (the resets may be the platform; clean GPU teardown at shutdown; a GPU reset at load after an unclean boot; check its own trees).
