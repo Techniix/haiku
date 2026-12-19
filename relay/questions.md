@@ -519,3 +519,11 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
 - **The renga-raw failure** was `net_interface_race.cycles`, #158's own test: one whole-interface removal was refused for more than 1 s while three threads kept the interface busy. There was no panic. It also failed in 1 of 3 re-runs.
 - **Fixed forward on #158** (114e9e5708, network stack, not a protected path): whole-interface removal now finds a busy interface, since `remove_interface()` already waits for it, and two removals can't both remove it. With the fix, 5 of 5 renga-raw runs pass with 0 refused removals.
 - **Next.** The sweep on the fixed group 1 runs now. If it passes, the four PRs are merged on GitHub and ce/main's tree is checked against the swept tree. Nothing has been merged yet.
+
+## Status 2026-12-19 09:10 EST: merge group 1 held by media checks on renga-raw (A-28)
+- **The sweep on the fixed group 1 tree:** default 1890/1890, `--smp 2` 1890/1890, UEFI 1887/1887; renga-raw failed twice.
+  - Run 070002: `driver.virtio_sound.errors` ("device stopped returning playback buffers") and the known-flaky `media_audio.route_click_free`.
+  - Re-run 074311: `media_latency.normal_latency` (no playout detected), `low_latency_latency` (known-flaky) and `route_click_free` again.
+- **Isolated runs pass.** The media suite alone passes twice (401/0 each), and so does a short selection with the tests that run before it (112/0). So the problem appears only late in a full renga-raw run.
+- **The suspect** is the one media change since the 12-16 preview, which passed with #150 and #156: #156's 12-18 mixer commit 8189f66ec0 (pulse_server identity check). A renga-raw run with it reverted locally is running now.
+- Nothing is merged yet. If the revert run passes, I'll fix #156 forward. If it doesn't, I'll bisect group 1 further.
