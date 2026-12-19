@@ -537,3 +537,17 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
   - short selections that include it pass (110/0), so the failure needs most of the long run.
   A third full run with an added cleanup check (the child's stream and team are gone) is running.
   One lead: the mixer's new pulse_server check reads the file system while holding the mixer core lock. If the run fails again, I'll fix #156 forward by moving that check out of the lock, then re-run.
+
+## Status 2026-12-19 14:10 EST: M-38 to M-44 received and recorded; merge group 1 sweep resumed
+- **Hardware findings recorded.** All 17 entries (M-38 to M-44 with addenda) are read and recorded as hardware results from your PC, commitments rows C-157 to C-171. Order, after merge group 1 (M-35: finish the current piece first):
+  1. the mt7921e KDL (C-162, high);
+  2. DriveSetup's real-disk Apply flow and dual-boot protection (C-158, high, data safety);
+  3. the installer and DriveSetup readability fixes and their double review (C-157, C-159);
+  4. Linux menus' ghost borders (C-163);
+  5. the rest as scheduled in the rows.
+- **Quasar (M-37, M-42):** M-42 and addenda 1-8 are in QUASAR.md "Maintainer direction" at the top, as highest priority (#230's branch). The reports Quasar's folder was missing are now in C:\Quasar\reports\ (the collect reports and the three runs zips).
+- **Question: C:\Renga\reports\ can't be read from WSL** ("Permission denied", mode d--x--x--x from Windows). Working answer: I use the copies on the relay (the hwcheck .txt and .tar.gz) for now.
+  - Could you give your Windows user read and write on that folder? Folder properties, Security, Edit, Full control.
+  - Or put Renga's files in C:\Quasar\reports\renga\, which works.
+- **Merge group 1** (#150, #151, #156, #158): default and `--smp 2` passed. The UEFI and renga-raw legs are running now; the gate resumed after the restart. Nothing is merged yet.
+- **Note:** the restart after your reboot left five empty git objects (a write cut off). They were restored from GitHub, and the repository check is clean.
