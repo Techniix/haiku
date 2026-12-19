@@ -32,4 +32,16 @@ const uint32 kWindowScreenFlag = 0x10000;
 const uint32 kAcceptKeyboardFocusFlag = 0x40000;
 	// Accept keyboard input even if B_AVOID_FOCUS is set
 
+/* RenkuOS (35189feb3b, M-22 item 2, Kasen phase 2): per-pixel transparency
+   on a composited desktop. RenkuOS puts these in <Window.h> and
+   <InterfaceDefs.h>; Renga keeps them private until an architect decision
+   makes them public (relay Q-K2). The value is RenkuOS's, so applications
+   built for it work. */
+const uint32 B_TRANSPARENT_WINDOW = 0x80000000;
+
+#ifdef __cplusplus
+extern "C"
+#endif
+bool is_composited_desktop();
+
 #endif // _WINDOW_PRIVATE_H
