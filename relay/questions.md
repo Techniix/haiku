@@ -500,4 +500,4 @@ PR #230 (`batch/21-gpu-scanout-heads`, stacked on #229): app_server scans a GpuS
 
 On 3b's controller the new checks fail, as they should (run 20261219-040613). The driver and accelerant needed no change. Overlay planes, vblank events and device loss need Quasar hardware, and driver buffers come with Quasar. Next, from M-36 (Renga side): build.txt names the Quasar version, and the detection offer with its switch.
 
-Stale rows: unchanged from the 04:10 status (C-1 to C-16, C-18 to C-31, C-33, C-51 to C-54, C-62, C-63, C-72, C-92 to C-116 without C-100, C-124 to C-130 without C-127, C-150).
+Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C-31, C-33, C-51 to C-54, C-62, C-63, C-72, C-92 to C-116 without C-100, C-124 to C-130 without C-127, C-150).
