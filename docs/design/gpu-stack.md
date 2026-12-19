@@ -242,10 +242,21 @@ Branch `batch/21-gpu-present`. Three parts, each tested before the next:
   - **Not yet:** a cursor shown again by a mouse move after `ObscureCursor()`, or a drag, does not end a
     scanout until the next present; the first frame after the end shows the frame buffer as it was
     until the view is redrawn.
+- **3c, scanout per output.** With several outputs (`<MultiHead.h>`), each head has its own owner: a
+  surface whose view covers exactly one output (its frame in screen coordinates, the visible clipping that
+  frame, the buffer and the view the output's mode size) is flipped on that head (`screen_output_info::
+  index`), with nothing required of the other outputs. An output that mirrors another, or is mirrored,
+  is not flipped (the mirror would go on showing the frame buffer). A clipping change checks every head;
+  a view moved to another output stops the old head's scanout, and its next present flips on the new one.
+  One output, or none listed (VGA), keeps 3b's rule (head 0, the whole screen). The cursor drawn into the
+  frame buffer still ends every scanout, wherever it is. Built 2026-12-19, QEMU Tested with
+  `--displays 2` (`gpu_surface.scanout_head_*`).
 - **3b, driver buffers** (with Quasar): `B_GPU_BUFFER_FD` composited through the accelerant's
   `copy_buffer()` into an area buffer, and flipped directly where the display can. No QEMU device has GPU
   memory, so this is tested with Quasar's driver.
-- **3c.** Overlay planes, per-output events and `B_GPU_EVENT_DEVICE_LOST` (fall back to composition).
+- **Later (Quasar hardware):** overlay planes, vblank events per output and `B_GPU_EVENT_DEVICE_LOST`
+  tested on a real device (app_server already falls back to composition on it; virtio-gpu never sends
+  it).
 
 Reused: Haiku's view bitmap drawing (`View::Draw()`), its update sessions and `ServerBitmap`; F-58's descriptor
 passing. Nothing outside fit: Wayland's `wl_surface` model (attach, commit, release) is what the events

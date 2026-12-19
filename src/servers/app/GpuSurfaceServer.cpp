@@ -25,6 +25,7 @@
 #include <View.h>
 
 #include <LinkSender.h>
+#include <ScreenOutputs.h>
 #include <ServerProtocol.h>
 
 #include "Desktop.h"
@@ -420,11 +421,47 @@ static uint64 sCookie;
 	// port, only app_server knows this
 static uint64 sNextSerial = 1;
 static std::vector<pending_flip> sPending;
-static GpuSurfaceList* sOwner;
-	// the list of the surface on scanout, NULL for none
-static int32 sOwnerSurface;
-static port_id sOwnerPort = -1;
+
+struct scanout_owner {
+	GpuSurfaceList*	list;
+		// of the surface on this head's scanout, NULL for none
+	int32			surface;
+	port_id			port;
+};
+
+static const int32 kMaxHeads = 16;
+	// step 3c: one owner per head (an accelerant output number)
+static scanout_owner sOwners[kMaxHeads];
 static int32 sScanoutActive;
+	// the number of heads with an owner
+
+
+//! With sScanoutLock held: the head \a list's surface \a id (0: any of
+//! them) is on, -1 for none.
+static int32
+scanout_owned_head(GpuSurfaceList* list, int32 id)
+{
+	for (int32 head = 0; head < kMaxHeads; head++) {
+		if (sOwners[head].list == list
+			&& (id == 0 || sOwners[head].surface == id)) {
+			return head;
+		}
+	}
+	return -1;
+}
+
+
+//! With sScanoutLock held.
+static void
+scanout_clear_owner(int32 head)
+{
+	if (sOwners[head].list == NULL)
+		return;
+	sOwners[head].list = NULL;
+	sOwners[head].surface = 0;
+	sOwners[head].port = -1;
+	atomic_add(&sScanoutActive, -1);
+}
 
 
 static void
@@ -445,17 +482,14 @@ scanout_send(const std::vector<scanout_message>& messages)
 }
 
 
-//! With sScanoutLock held.
+//! With sScanoutLock held: \a head shows the frame buffer again.
 static void
-scanout_stop_locked()
+scanout_stop_locked(int32 head)
 {
-	if (sOwner == NULL)
+	if (head < 0 || sOwners[head].list == NULL)
 		return;
-	sPresent->disable_plane(0, 0);
-	sOwner = NULL;
-	sOwnerSurface = 0;
-	sOwnerPort = -1;
-	atomic_set(&sScanoutActive, 0);
+	sPresent->disable_plane(head, 0);
+	scanout_clear_owner(head);
 }
 
 
@@ -500,14 +534,13 @@ scanout_thread(void*)
 						messages.push_back(discarded);
 					}
 					sPending.clear();
-					if (sOwner != NULL) {
-						message.port = sOwnerPort;
-						message.surface = sOwnerSurface;
+					for (int32 head = 0; head < kMaxHeads; head++) {
+						if (sOwners[head].list == NULL)
+							continue;
+						message.port = sOwners[head].port;
+						message.surface = sOwners[head].surface;
 						messages.push_back(message);
-						sOwner = NULL;
-						sOwnerSurface = 0;
-						sOwnerPort = -1;
-						atomic_set(&sScanoutActive, 0);
+						scanout_clear_owner(head);
 					}
 				}
 			}
@@ -542,6 +575,8 @@ scanout_init(Desktop* desktop)
 	if (sCookie == 0)
 		sCookie = (uint64)system_time() * 0x9e3779b97f4a7c15ULL + 1;
 
+	for (int32 head = 0; head < kMaxHeads; head++)
+		sOwners[head].port = -1;
 	sPresent = present;
 	sInterface = desktop->HWInterface();
 	thread_id thread = spawn_thread(scanout_thread, "gpu surface scanout",
@@ -555,40 +590,85 @@ scanout_init(Desktop* desktop)
 }
 
 
-/*!	Whether a \a width x \a height buffer of \a view could be scanned out:
-	nothing else can be seen. With sScanoutLock and the window locked.
+/*!	The head on which a \a width x \a height buffer of \a view could be
+	scanned out: nothing else can be seen on that output. -1 for none. With
+	sScanoutLock and the window locked.
+	One output (or none listed): head 0 shows the whole screen. Several
+	(step 3c): the output whose frame the view covers exactly, if it is
+	enabled, shows its own part of the screen and no other output mirrors it.
 */
-static bool
-scanout_possible(ServerWindow* serverWindow, View* view, uint32 width,
+static int32
+scanout_head(ServerWindow* serverWindow, View* view, uint32 width,
 	uint32 height)
 {
 	if (sPresent == NULL || view == NULL || serverWindow == NULL)
-		return false;
+		return -1;
 	Window* window = serverWindow->Window();
 	if (window == NULL || window->IsOffscreenWindow() || !window->IsVisible()
 		|| view->IsHidden()) {
-		return false;
+		return -1;
 	}
-	// one output (head 0), and no cursor in the frame buffer
-	if (sInterface->CountOutputs() > 1 || sInterface->CursorInFrameBuffer())
-		return false;
+	// the cursor drawn into the frame buffer would be hidden
+	if (sInterface->CursorInFrameBuffer())
+		return -1;
 	const ::Screen* screen = window->Screen();
 	if (screen == NULL)
-		return false;
-	BRect frame = screen->Frame();
-	uint32 screenWidth = frame.IntegerWidth() + 1;
-	uint32 screenHeight = frame.IntegerHeight() + 1;
-	IntRect bounds = view->Bounds();
-	if (width != screenWidth || height != screenHeight
-		|| (uint32)bounds.IntegerWidth() + 1 != screenWidth
-		|| (uint32)bounds.IntegerHeight() + 1 != screenHeight) {
-		return false;
-	}
+		return -1;
+
 	// forced: the view keeps its screen clipping until it draws, and
 	// Window::SetClipping() does not invalidate it
 	BRegion& clipping = view->ScreenAndUserClipping(
 		&window->VisibleContentRegion(), true);
-	return clipping.CountRects() == 1 && clipping.Frame() == frame;
+	if (clipping.CountRects() != 1)
+		return -1;
+	BRect covered = clipping.Frame();
+
+	int32 head = -1;
+	BRect frame;
+	uint32 outputWidth;
+	uint32 outputHeight;
+	int32 count = sInterface->CountOutputs();
+	if (count <= 1) {
+		head = 0;
+		frame = screen->Frame();
+		outputWidth = frame.IntegerWidth() + 1;
+		outputHeight = frame.IntegerHeight() + 1;
+	} else {
+		screen_output_info info;
+		for (int32 i = 0; i < count; i++) {
+			if (!sInterface->GetOutputInfo(i, info) || !info.enabled
+				|| info.mirror_of != 0xffffffff || info.frame != covered) {
+				continue;
+			}
+			head = info.index;
+			frame = info.frame;
+			outputWidth = info.width;
+			outputHeight = info.height;
+			break;
+		}
+		if (head < 0 || head >= kMaxHeads)
+			return -1;
+		// a mirror would go on showing the frame buffer
+		for (int32 i = 0; i < count; i++) {
+			if (sInterface->GetOutputInfo(i, info) && info.enabled
+				&& info.mirror_of == (uint32)head) {
+				return -1;
+			}
+		}
+		if ((uint32)frame.IntegerWidth() + 1 != outputWidth
+			|| (uint32)frame.IntegerHeight() + 1 != outputHeight) {
+			return -1;
+		}
+	}
+
+	IntRect bounds = view->Bounds();
+	if (width != outputWidth || height != outputHeight
+		|| (uint32)bounds.IntegerWidth() + 1 != outputWidth
+		|| (uint32)bounds.IntegerHeight() + 1 != outputHeight
+		|| covered != frame) {
+		return -1;
+	}
+	return head;
 }
 
 
@@ -633,17 +713,21 @@ scanout_release_bitmap(GpuSurfaceBitmap* bitmap)
 }
 
 
-//! Whether the surface \a id of \a list was on scanout; it is not now.
+//! Whether the surface \a id of \a list (0: any of them) was on scanout;
+//! it is not now.
 static bool
 scanout_stop(GpuSurfaceList* list, int32 id)
 {
 	if (atomic_get(&sScanoutActive) == 0)
 		return false;
 	BAutolock _(sScanoutLock);
-	if (sOwner != list || (id != 0 && sOwnerSurface != id))
-		return false;
-	scanout_stop_locked();
-	return true;
+	bool stopped = false;
+	int32 head;
+	while ((head = scanout_owned_head(list, id)) >= 0) {
+		scanout_stop_locked(head);
+		stopped = true;
+	}
+	return stopped;
 }
 
 
@@ -660,25 +744,30 @@ gpu_surface_check_scanout(Desktop* desktop)
 	if (atomic_get(&sScanoutActive) == 0)
 		return;
 	BAutolock _(sScanoutLock);
-	if (sOwner == NULL)
-		return;
-	ServerWindow* serverWindow = sOwner->GetWindow();
-	ServerGpuSurface* surface = sOwner->Find(sOwnerSurface);
-	View* view = surface != NULL ? surface->GetView() : NULL;
-	ServerBitmap* bitmap = view != NULL ? view->ViewBitmap() : NULL;
-	if (bitmap != NULL && scanout_possible(serverWindow, view,
-			bitmap->Width(), bitmap->Height())) {
-		return;
-	}
-	scanout_stop_locked();
+	for (int32 head = 0; head < kMaxHeads; head++) {
+		GpuSurfaceList* list = sOwners[head].list;
+		if (list == NULL)
+			continue;
+		ServerWindow* serverWindow = list->GetWindow();
+		ServerGpuSurface* surface = list->Find(sOwners[head].surface);
+		View* view = surface != NULL ? surface->GetView() : NULL;
+		ServerBitmap* bitmap = view != NULL ? view->ViewBitmap() : NULL;
+		// moved to another output: that one shows the frame buffer until
+		// the next present
+		if (bitmap != NULL && scanout_head(serverWindow, view,
+				bitmap->Width(), bitmap->Height()) == head) {
+			continue;
+		}
+		scanout_stop_locked(head);
 
-	// the frame buffer was not drawn while the buffer was scanned out
-	Window* window = serverWindow->Window();
-	if (view != NULL && window != NULL && window->IsVisible()) {
-		BRegion region(view->ScreenAndUserClipping(
-			&window->VisibleContentRegion(), true));
-		if (region.CountRects() > 0)
-			window->ProcessDirtyRegion(region);
+		// the frame buffer was not drawn while the buffer was scanned out
+		Window* window = serverWindow->Window();
+		if (view != NULL && window != NULL && window->IsVisible()) {
+			BRegion region(view->ScreenAndUserClipping(
+				&window->VisibleContentRegion(), true));
+			if (region.CountRects() > 0)
+				window->ProcessDirtyRegion(region);
+		}
 	}
 }
 
@@ -841,13 +930,14 @@ GpuSurfaceList::HandleMessage(int32 code, BPrivate::LinkReceiver& link)
 			}
 			info.flags = sync_node() >= 0 ? B_GPU_SURFACE_SYNCOBJ : 0;
 			{
-				// step 3b: a buffer of the view's size would be flipped
+				// steps 3b, 3c: a buffer of the view's size would be flipped
 				BAutolock _(sScanoutLock);
-				if (scanout_init(fWindow->Desktop())
-					&& scanout_possible(fWindow, surface->GetView(),
-						info.width, info.height)
-					&& (sOwner == NULL || (sOwner == this
-						&& sOwnerSurface == surface->ID()))) {
+				int32 head = scanout_init(fWindow->Desktop())
+					? scanout_head(fWindow, surface->GetView(), info.width,
+						info.height) : -1;
+				if (head >= 0 && (sOwners[head].list == NULL
+						|| (sOwners[head].list == this
+							&& sOwners[head].surface == surface->ID()))) {
 					info.flags |= B_GPU_SURFACE_FLIP;
 				}
 			}
@@ -970,11 +1060,12 @@ GpuSurfaceList::HandleMessage(int32 code, BPrivate::LinkReceiver& link)
 			bool scanoutEnded = false;
 			{
 				BAutolock _(sScanoutLock);
-				bool own = sOwner == this && sOwnerSurface == surface->ID();
-				if (scanout_init(fWindow->Desktop())
-					&& (sOwner == NULL || own)
-					&& scanout_possible(fWindow, view, bitmap->Width(),
-						bitmap->Height())
+				int32 owned = scanout_owned_head(this, surface->ID());
+				int32 head = scanout_init(fWindow->Desktop())
+					? scanout_head(fWindow, view, bitmap->Width(),
+						bitmap->Height()) : -1;
+				if (head >= 0 && (sOwners[head].list == NULL
+						|| head == owned)
 					&& scanout_import(bitmap)) {
 					gpu_flip_params params = {};
 					params.source.width = bitmap->Width();
@@ -990,12 +1081,17 @@ GpuSurfaceList::HandleMessage(int32 code, BPrivate::LinkReceiver& link)
 					pending_flip pending = { params.user_data,
 						fWindow->MessagePort(), surface->ID() };
 					sPending.push_back(pending);
-					if (sPresent->flip(0, 0, bitmap->fScanoutId, &params)
+					if (sPresent->flip(head, 0, bitmap->fScanoutId, &params)
 							== B_OK) {
-						sOwner = this;
-						sOwnerSurface = surface->ID();
-						sOwnerPort = fWindow->MessagePort();
-						atomic_set(&sScanoutActive, 1);
+						// moved from another output: that one shows the
+						// frame buffer again, drawn there as the window left
+						if (owned >= 0 && owned != head)
+							scanout_stop_locked(owned);
+						if (sOwners[head].list == NULL)
+							atomic_add(&sScanoutActive, 1);
+						sOwners[head].list = this;
+						sOwners[head].surface = surface->ID();
+						sOwners[head].port = fWindow->MessagePort();
 						ServerGpuSurface::flip_entry flip;
 						flip.serial = params.user_data;
 						flip.presentation = presentation;
@@ -1004,8 +1100,8 @@ GpuSurfaceList::HandleMessage(int32 code, BPrivate::LinkReceiver& link)
 					} else
 						sPending.pop_back();
 				}
-				if (!flipped && own) {
-					scanout_stop_locked();
+				if (!flipped && owned >= 0) {
+					scanout_stop_locked(owned);
 					scanoutEnded = true;
 				}
 			}

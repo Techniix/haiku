@@ -1650,7 +1650,15 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   plus the host checks `gpu_surface.scanout_shown` (the screenshot is the
   client's buffer) and `gpu_surface.scanout_covered` (the frame buffer is
   back, the buffer drawn around the window). Run it as
-  `ce-test.py --gpu virtio --only gpu_surface_test`.
+  `ce-test.py --gpu virtio --only gpu_surface_test`. Step 3c, with
+  `--displays 2` (two outputs side by side), a surface covering output 1
+  instead: `scanout_head_info`, `scanout_head_flip`, `scanout_head_other`
+  (a window on output 0: still flipped), `scanout_head_covered` (a window
+  on output 1: composited), `scanout_head_back`, `scanout_head_whole` (a
+  view over both outputs: composited), plus the host check
+  `gpu_surface.scanout_head_shown` (head 1 shows the buffer, head 0 the
+  desktop; a composited buffer looks the same, so the FLIPPED checks are
+  the ones that tell them apart).
 - **appserver_fd** (every image, `appserver_fd_test`; roadmap F-58, the
   Quasar driver's R-1 prerequisite): descriptors sent to app_server with
   `BPrivate::app_server_send_fd()` (`headers/private/app/

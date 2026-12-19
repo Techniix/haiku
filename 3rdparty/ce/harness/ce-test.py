@@ -5860,6 +5860,43 @@ def check_gpu_scanout(results_dir, report):
 	report.setdefault("host_checks", []).extend(checks)
 
 
+def check_gpu_scanout_heads(results_dir, report):
+	"""gpu_surface.scanout_head_shown (step 3c, --displays 2):
+	the buffer covering output 1 is what head 1 shows (all green but for at
+	most 1% of the pixels), and head 0 still shows the frame buffer (at
+	most 1% green)."""
+	check = {"name": "gpu_surface.scanout_head_shown", "pass": False}
+	try:
+		from PIL import Image
+
+		def green_share(name):
+			path = os.path.join(results_dir, "screen-%s.png" % name)
+			if not os.path.exists(path):
+				path = path[:-4] + ".ppm"
+			picture = Image.open(path).convert("RGB")
+			width, height = picture.size
+			pixels = picture.load()
+			green = sum(1 for y in range(0, height, 4)
+				for x in range(0, width, 4)
+				if all(abs(a - b) <= 8 for a, b
+					in zip(pixels[x, y], GPU_SCANOUT_GREEN)))
+			total = len(range(0, height, 4)) * len(range(0, width, 4))
+			return green, total
+
+		green0, total0 = green_share("gpu_scanout_head0")
+		green1, total1 = green_share("gpu_scanout_head1")
+		check["pass"] = green1 * 100 >= total1 * 99 and green0 * 100 <= total0
+		check["detail"] = "sampled pixels green: head 1 %d of %d (want 99%% " \
+			"or more), head 0 %d of %d (want 1%% or less)" % (green1, total1,
+			green0, total0)
+	except ImportError:
+		check["pass"] = True
+		check["detail"] = "not checked (no Pillow)"
+	except OSError as error:
+		check["detail"] = "no screenshot: %s" % error
+	report.setdefault("host_checks", []).append(check)
+
+
 def check_front_copy(results_dir, report):
 	"""front_copy.screen (batch 7): the screen itself after front_copy_test's
 	loads in each copy mode shows the view's colour (40, 120, 200) at its
@@ -6933,6 +6970,9 @@ def analyze(args, results_dir, report, available, progress):
 	if "gpu_surface_test" in selected and getattr(args, "gpu",
 			"vga") == "virtio" and args.displays <= 1:
 		check_gpu_scanout(where("gpu_surface_test"), report)
+	if "gpu_surface_test" in selected and args.displays > 1:
+		# --displays: virtio-gpu with that many outputs
+		check_gpu_scanout_heads(where("gpu_surface_test"), report)
 	if "front_copy_test" in selected and "usb" in args.pointer_devices:
 		check_front_copy(where("front_copy_test"), report)
 	if "wayland_test" in selected:
