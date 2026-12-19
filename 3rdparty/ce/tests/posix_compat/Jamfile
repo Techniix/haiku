@@ -207,3 +207,16 @@ if $(CE_HARNESS) {
 		libthread_tls_early.so libthread_tls_late.so libthread_tls_gone.so
 		libthread_tls_reuse.so libthread_tls_churn.so ;
 }
+
+# Regression test of a network stack race: socket_acquire() took a reference
+# after the last one had gone (KDL "illegal usage of GetUnchecked" on real
+# hardware, relay M-41).
+Application net_socket_acquire_test :
+	net_socket_acquire_test.cpp
+	: network
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: net_socket_acquire_test ;
+}
