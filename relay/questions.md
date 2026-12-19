@@ -565,4 +565,4 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
   - It catches a race in the network stack's `socket_acquire()`: a reference taken after the last one went, which brings back a socket being deleted. Before #150 that was a silent use-after-free; on your PC a speed test hit it.
   - The fix (an atomic acquire) and a regression test are written. They get tested, then merged right after this as a fix PR, before group 2.
   - Upstream Haiku has the same code, so you may want to report it in your own words.
-- **Stale rows:** C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 to C-31 C-33 C-51 to C-54 C-62 C-63 C-72 C-92 to C-116 (not C-100, C-104) C-124 to C-126 C-150 (as before, minus C-1 C-5 C-7 C-8 now Done, and the rows A-29/A-30 rescheduled).
+- **Stale rows** (computed from the table): C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 to C-31 C-33 C-51 to C-54 C-62 C-63 C-72 C-92 to C-99 C-101 to C-116 C-124 to C-126 C-150.
