@@ -1626,10 +1626,18 @@ than 256 KB of output) or runs longer than 300 s is stopped.
 - **gpu_interfaces** (every image, `gpu_interfaces_test`; GPU item step
   1, M-35): `add_only` (`GpuPresent.h` v2 keeps every version 1 field and
   hook at its offset, checked at compile time), `c_headers` (the GPU
-  headers compile as C), `surface_stub` (`gpu_surface_create()` answers
-  `B_NOT_SUPPORTED` until presentation lands, `B_BAD_VALUE` for bad
-  arguments). The syncobj suite's `driver_fence` checks the v2 driver
-  fences (`generic/syncobj/v2`).
+  headers compile as C), `surface_create` (`gpu_surface_create()` makes a
+  surface since step 3a, `B_BAD_VALUE` for bad arguments). The syncobj
+  suite's `driver_fence` checks the v2 driver fences
+  (`generic/syncobj/v2`).
+- **gpu_surface** (every image, `gpu_surface_test`; GPU item step 3a):
+  `GpuSurface.h` composited, with area buffers: `create` (one surface per
+  view), `info`, `import_refused` (another team's area, an image larger
+  than its area, a driver descriptor), `shown` (PRESENTED and the colour
+  on screen), `replaced` (RELEASED for the previous present), `mailbox`
+  (a present replaced before an update is DISCARDED), `damage` (only the
+  damage rectangle redrawn), `release_point` (signalled at release),
+  `lost` (the view removed).
 - **appserver_fd** (every image, `appserver_fd_test`; roadmap F-58, the
   Quasar driver's R-1 prerequisite): descriptors sent to app_server with
   `BPrivate::app_server_send_fd()` (`headers/private/app/

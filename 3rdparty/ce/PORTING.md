@@ -38,7 +38,7 @@ updates this file in the same commit.
 | `SOCK_SEQPACKET` UNIX sockets with `SCM_RIGHTS`; messages of 0 bytes; `MSG_CTRUNC` | `<sys/socket.h>` | libnetwork (nothing extra) | Empty messages lost, a too small control buffer failed `recvmsg()` | Fixed |
 | Screen capture without the front buffer: `BScreen::ReadBitmap()` and `BScreenCapture` read main memory; the pointer no longer stutters while recording | (behaviour) | | Front buffer under the exclusive lock (25-30 ms per frame on real GPUs) | Available (F-59; timing not yet measured on hardware) |
 | Drag bitmaps in the hardware cursor; optional largest-cursor query for accelerants | `<add-ons/graphics/HardwareCursor.h>` (`B_GET_CURSOR_MAX_SIZE`) | | Drag bitmap not shown with a hardware cursor | Available (F-59; not yet tried on hardware) |
-| Passing a file descriptor to app_server; GPU presentation table for accelerants and GPU surfaces for clients (provisional) | `<ServerFdTransfer.h>` (private), `<add-ons/graphics/GpuPresent.h>` (v2), `<add-ons/graphics/GpuSurface.h>` | libbe | Missing | Descriptor passing available; `GpuPresent.h` v2 and `GpuSurface.h` fixed (2026-12-19), not used by app_server yet (GPU item step 3); `gpu_surface_create()` answers `B_NOT_SUPPORTED` |
+| Passing a file descriptor to app_server; GPU presentation table for accelerants and GPU surfaces for clients (provisional) | `<ServerFdTransfer.h>` (private), `<add-ons/graphics/GpuPresent.h>` (v2), `<add-ons/graphics/GpuSurface.h>` | libbe | Missing | Descriptor passing available; `GpuPresent.h` v2 and `GpuSurface.h` fixed (2026-12-19), `GpuSurface.h` composited with area buffers since GPU step 3a (2026-12-19); driver buffers and scanout in step 3b |
 | HDMI/DisplayPort audio | (driver `hda`) | | Missing | Stereo playback on the monitor's connector, named after it (not yet tried on hardware) |
 | Low-latency audio: small, fixed `BSoundPlayer` buffers and short sound card periods per application | `<SoundPlayer.h>`; `RENGA_AUDIO_LOW_LATENCY=1` | libmedia (nothing extra) | Missing (10 ms player buffers, 21-43 ms card periods) | Available |
 | Encoding and decoding audio and video by codec name (`MediaWriter`, `MediaReader`); VP8, VP9, Opus, Vorbis, AAC, MP3, FLAC encoders; seeking | `<MediaCodec.h>` (private header) | libmedia (nothing extra) | Only `BMediaFile`; no VP8/VP9/Opus encoders; AAC/MP3/Vorbis and float FLAC failed; no codec headers in Matroska/WebM/Ogg; audio seeking wrong | Available |
@@ -1564,12 +1564,22 @@ Since: `744fa9b4`. Tests: `appserver_fd_test.cpp` (every image).
   half, for Mesa's Renga WSI platform (decision 2): `gpu_surface_create()`
   for a `BView`, buffer import, present (present id, damage, sync object
   points, `wait_fd`) and an event descriptor (shown, discarded, released,
-  resized, lost). The structures start with their size. In libbe; until
-  app_server presents GPU buffers, `gpu_surface_create()` answers
-  `B_NOT_SUPPORTED`, so programs fall back.
+  resized, lost). The structures start with their size. In libbe.
+  - **Step 3a (composited, any display):** buffers are `B_GPU_BUFFER_AREA`,
+    linear `B_RGB32`/`B_RGBA32`, in a `B_CLONEABLE_AREA` of the caller's
+    own team; app_server maps them read-only and draws the current one as
+    the view's content (scaled to the view; damage honoured at 1:1), so the
+    view should not draw itself. Each present gets `PRESENTED` (mode
+    `COMPOSITED`, when its window update reached the screen) or
+    `DISCARDED`, then `RELEASED`, with the release point signalled. Calls
+    may come from any thread without the window's lock (not two at once on
+    one surface). `B_GPU_BUFFER_FD` answers `B_NOT_SUPPORTED` until step
+    3b. libbe waits for `wait_fd` and the acquire point before sending a
+    present.
 
 Tests: `gpu_interfaces_test` (every image: version 1 offsets kept, C
-compilation, the surface stub).
+compilation, surface creation), `gpu_surface_test` (every image: step 3a
+end to end).
 
 ### GPU render nodes (for drivers, and Linux programs under Renguin)
 

@@ -3553,6 +3553,34 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			break;
 		}
 
+		// Renga (GPU item step 3a): the port of one of this application's
+		// windows, where its GPU surface messages go (GpuSurfaceServer.h)
+		case AS_GPU_SURFACE_WINDOW_PORT:
+		{
+			int32 token;
+			if (link.Read<int32>(&token) != B_OK) {
+				fLink.StartMessage(B_BAD_DATA);
+				fLink.Flush();
+				break;
+			}
+			port_id port = -1;
+			{
+				BAutolock locker(fWindowListLock);
+				for (int32 i = 0; i < fWindowList.CountItems(); i++) {
+					ServerWindow* window = fWindowList.ItemAt(i);
+					if (window->ClientToken() == token) {
+						port = window->MessagePort();
+						break;
+					}
+				}
+			}
+			fLink.StartMessage(port >= 0 ? B_OK : B_ENTRY_NOT_FOUND);
+			if (port >= 0)
+				fLink.Attach<port_id>(port);
+			fLink.Flush();
+			break;
+		}
+
 		// Renga (F-58): a descriptor the client sent, checked
 		case AS_CHECK_CLIENT_FD:
 		{
