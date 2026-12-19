@@ -513,3 +513,9 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
   3. Record it in docs/MERGE-LOG.md and post a status line.
 - **Conflicting branches** get ce/main merged into them (no rebase, no force). Then the conflicts are resolved, their own suites are re-run, and they're pushed and merged.
 - **Group 1's sweep** starts now.
+
+## Status 2026-12-19 06:20 EST: merge group 1 (A-28)
+- **First sweep.** The four-way sweep on ce/main plus #150, #151, #156 and #158, built locally, gave default 1890/1890, `--smp 2` 1890/1890, UEFI 1887/1887 and renga-raw 2596/2597.
+- **The renga-raw failure** was `net_interface_race.cycles`, #158's own test: one whole-interface removal was refused for more than 1 s while three threads kept the interface busy. There was no panic. It also failed in 1 of 3 re-runs.
+- **Fixed forward on #158** (114e9e5708, network stack, not a protected path): whole-interface removal now finds a busy interface, since `remove_interface()` already waits for it, and two removals can't both remove it. With the fix, 5 of 5 renga-raw runs pass with 0 refused removals.
+- **Next.** The sweep on the fixed group 1 runs now. If it passes, the four PRs are merged on GitHub and ce/main's tree is checked against the swept tree. Nothing has been merged yet.
