@@ -192,6 +192,20 @@ Application security_regress_test :
 	security_regress_test.cpp
 ;
 
+# Regression test of two network stack races on the receive path:
+# socket_acquire() took a reference after the last one had gone (KDL
+# "illegal usage of GetUnchecked" on real hardware, relay M-41), and
+# socket_aborted() removed a child socket that accept() had already taken.
+Application net_socket_acquire_test :
+	net_socket_acquire_test.cpp
+	: network
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: net_socket_acquire_test ;
+}
+
 # Regression test of a network stack race: an interface removed while
 # another thread brings it up (interfaces.cpp, 2026-12-16).
 Application net_interface_race_test :
@@ -206,17 +220,4 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged lib : libthread_tls_needed.so
 		libthread_tls_early.so libthread_tls_late.so libthread_tls_gone.so
 		libthread_tls_reuse.so libthread_tls_churn.so ;
-}
-
-# Regression test of a network stack race: socket_acquire() took a reference
-# after the last one had gone (KDL "illegal usage of GetUnchecked" on real
-# hardware, relay M-41).
-Application net_socket_acquire_test :
-	net_socket_acquire_test.cpp
-	: network
-;
-
-if $(CE_HARNESS) {
-	AddFilesToHaikuImage system non-packaged bin ce-tests
-		: net_socket_acquire_test ;
 }
