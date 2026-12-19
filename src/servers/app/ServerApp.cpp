@@ -26,6 +26,7 @@
 #include "CapturePrivacy.h"
 
 #include "FdTransferServer.h"
+#include "GpuSurfaceServer.h"
 
 #include <new>
 #include <stdio.h>
@@ -1059,6 +1060,13 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			if (fCursorHideLevel < 0)
 				fCursorHideLevel = 0;
 			fDesktop->HWInterface()->SetCursorVisible(fCursorHideLevel == 0);
+			if (gpu_surface_scanout_active()) {
+				// Renga (GPU item step 3b): a cursor drawn into the frame
+				// buffer ends a GpuSurface scanout
+				fDesktop->LockAllWindows();
+				gpu_surface_check_scanout(fDesktop);
+				fDesktop->UnlockAllWindows();
+			}
 			break;
 		}
 

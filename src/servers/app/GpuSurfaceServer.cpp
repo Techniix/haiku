@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -15,6 +16,9 @@
 #include <unistd.h>
 
 #include <drm/drm_syncobj.h>
+#include <add-ons/graphics/GpuPresent.h>
+
+#include <vector>
 
 #include <Autolock.h>
 #include <Region.h>
@@ -24,6 +28,7 @@
 #include <ServerProtocol.h>
 
 #include "Desktop.h"
+#include "HWInterface.h"
 #include "IntRect.h"
 #include "Screen.h"
 #include "ServerApp.h"
@@ -81,6 +86,9 @@ signal_syncobj(int fd, uint64 point)
 }
 
 
+static void scanout_release_bitmap(GpuSurfaceBitmap* bitmap);
+
+
 // #pragma mark - GpuSurfaceBitmap
 
 
@@ -89,7 +97,11 @@ GpuSurfaceBitmap::GpuSurfaceBitmap(const gpu_buffer_desc& desc, area_id clone,
 	:
 	ServerBitmap(BRect(0, 0, desc.width - 1, desc.height - 1), desc.format,
 		0, desc.bytes_per_row),
-	fClone(clone)
+	fScanoutId(0),
+	fScanoutGeneration(0),
+	fScanoutRefused(false),
+	fClone(clone),
+	fOffset((uint32)desc.offset)
 {
 	fBuffer = base + desc.offset;
 	fToken = -1;
@@ -98,6 +110,9 @@ GpuSurfaceBitmap::GpuSurfaceBitmap(const gpu_buffer_desc& desc, area_id clone,
 
 GpuSurfaceBitmap::~GpuSurfaceBitmap()
 {
+	// the accelerant first: it locks the clone's pages while imported
+	scanout_release_bitmap(this);
+
 	// not ServerBitmap's to free (it deletes fBuffer without fMemory)
 	fBuffer = NULL;
 	delete_area(fClone);
@@ -114,6 +129,7 @@ GpuSurfaceBitmap::Create(team_id team, const gpu_buffer_desc& desc,
 		return B_BAD_VALUE;
 	if ((desc.format != B_RGB32 && desc.format != B_RGBA32)
 		|| desc.modifier != 0 || desc.width == 0 || desc.height == 0
+		|| desc.offset > UINT32_MAX
 		|| desc.width > (uint32)kMaxDimension
 		|| desc.height > (uint32)kMaxDimension
 		|| desc.bytes_per_row < desc.width * 4
@@ -210,6 +226,12 @@ public:
 			void				RetireAll();
 			bool				InUse(uint32 buffer) const;
 
+	// step 3b: flips waiting for B_GPU_EVENT_FLIP_COMPLETE, oldest first
+	struct flip_entry {
+		uint64				serial;
+		gpu_presentation	presentation;
+	};
+
 			int32				fId;
 			View*				fView;
 			int					fEventFd;
@@ -218,6 +240,7 @@ public:
 			gpu_presentation	fApplied;
 			gpu_presentation	fInUpdate;
 			gpu_presentation	fShown;
+			std::vector<flip_entry> fFlips;
 			uint64				fSequence;
 			bool				fLostSent;
 };
@@ -316,6 +339,10 @@ ServerGpuSurface::RemoveBuffer(uint32 id)
 bool
 ServerGpuSurface::InUse(uint32 buffer) const
 {
+	for (size_t i = 0; i < fFlips.size(); i++) {
+		if (fFlips[i].presentation.buffer == buffer)
+			return true;
+	}
 	return (fApplied.IsValid() && fApplied.buffer == buffer)
 		|| (fInUpdate.IsValid() && fInUpdate.buffer == buffer)
 		|| (fShown.IsValid() && fShown.buffer == buffer);
@@ -354,7 +381,305 @@ ServerGpuSurface::RetireAll()
 {
 	Retire(fApplied, true);
 	Retire(fInUpdate, true);
+	while (!fFlips.empty()) {
+		gpu_presentation presentation = fFlips.front().presentation;
+		fFlips.erase(fFlips.begin());
+		Retire(presentation, true);
+	}
 	Retire(fShown, false);
+}
+
+
+// #pragma mark - scanout (step 3b)
+
+
+struct pending_flip {
+	uint64		serial;
+	port_id		port;
+	int32		surface;
+};
+
+struct scanout_message {
+	port_id		port;
+	int32		surface;
+	uint64		serial;
+	uint32		type;
+	bigtime_t	time;
+	uint64		sequence;
+};
+
+
+static BLocker sScanoutLock("gpu surface scanout");
+static bool sScanoutInitialized;
+static gpu_present_hooks* sPresent;
+static ::HWInterface* sInterface;
+static uint32 sGeneration = 1;
+	// bumped when the device is lost: every imported id is gone
+static uint64 sCookie;
+	// in AS_GPU_SURFACE_SCANOUT_EVENT: any team can write to a window's
+	// port, only app_server knows this
+static uint64 sNextSerial = 1;
+static std::vector<pending_flip> sPending;
+static GpuSurfaceList* sOwner;
+	// the list of the surface on scanout, NULL for none
+static int32 sOwnerSurface;
+static port_id sOwnerPort = -1;
+static int32 sScanoutActive;
+
+
+static void
+scanout_send(const std::vector<scanout_message>& messages)
+{
+	for (size_t i = 0; i < messages.size(); i++) {
+		const scanout_message& message = messages[i];
+		BPrivate::LinkSender link(message.port);
+		link.StartMessage(AS_GPU_SURFACE_SCANOUT_EVENT);
+		link.Attach<uint64>(sCookie);
+		link.Attach<int32>(message.surface);
+		link.Attach<uint64>(message.serial);
+		link.Attach<uint32>(message.type);
+		link.Attach<bigtime_t>(message.time);
+		link.Attach<uint64>(message.sequence);
+		link.Flush(1000000);
+	}
+}
+
+
+//! With sScanoutLock held.
+static void
+scanout_stop_locked()
+{
+	if (sOwner == NULL)
+		return;
+	sPresent->disable_plane(0, 0);
+	sOwner = NULL;
+	sOwnerSurface = 0;
+	sOwnerPort = -1;
+	atomic_set(&sScanoutActive, 0);
+}
+
+
+//! The accelerant's events, forwarded to the windows' threads.
+static status_t
+scanout_thread(void*)
+{
+	int fd = sPresent->event_fd();
+	while (true) {
+		struct pollfd poller = { fd, POLLIN, 0 };
+		if (poll(&poller, 1, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			return B_ERROR;
+		}
+		std::vector<scanout_message> messages;
+		{
+			BAutolock _(sScanoutLock);
+			gpu_present_event event;
+			while (sPresent->next_event(&event) == B_OK) {
+				scanout_message message = { -1, 0, event.user_data,
+					event.type, event.time, event.sequence };
+				if (event.type == B_GPU_EVENT_FLIP_COMPLETE
+					|| event.type == B_GPU_EVENT_DISCARDED) {
+					for (size_t i = 0; i < sPending.size(); i++) {
+						if (sPending[i].serial != event.user_data)
+							continue;
+						message.port = sPending[i].port;
+						message.surface = sPending[i].surface;
+						messages.push_back(message);
+						sPending.erase(sPending.begin() + i);
+						break;
+					}
+				} else if (event.type == B_GPU_EVENT_DEVICE_LOST) {
+					// every id is gone; flips never shown are discarded,
+					// and the owner's view is drawn again
+					sGeneration++;
+					for (size_t i = 0; i < sPending.size(); i++) {
+						scanout_message discarded = { sPending[i].port,
+							sPending[i].surface, sPending[i].serial,
+							B_GPU_EVENT_DISCARDED, event.time, 0 };
+						messages.push_back(discarded);
+					}
+					sPending.clear();
+					if (sOwner != NULL) {
+						message.port = sOwnerPort;
+						message.surface = sOwnerSurface;
+						messages.push_back(message);
+						sOwner = NULL;
+						sOwnerSurface = 0;
+						sOwnerPort = -1;
+						atomic_set(&sScanoutActive, 0);
+					}
+				}
+			}
+		}
+		scanout_send(messages);
+	}
+}
+
+
+//! With sScanoutLock held: the accelerant's table, NULL for none.
+static bool
+scanout_init(Desktop* desktop)
+{
+	if (sScanoutInitialized)
+		return sPresent != NULL;
+	sScanoutInitialized = true;
+	if (desktop == NULL)
+		return false;
+	gpu_present_hooks* present
+		= (gpu_present_hooks*)desktop->HWInterface()->GpuPresentHooks();
+	if (present == NULL || present->event_fd == NULL
+		|| present->next_event == NULL || present->flip == NULL
+		|| present->disable_plane == NULL || present->import_buffer == NULL
+		|| present->release_buffer == NULL || present->event_fd() < 0)
+		return false;
+
+	int random = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+	if (random >= 0) {
+		read(random, &sCookie, sizeof(sCookie));
+		close(random);
+	}
+	if (sCookie == 0)
+		sCookie = (uint64)system_time() * 0x9e3779b97f4a7c15ULL + 1;
+
+	sPresent = present;
+	sInterface = desktop->HWInterface();
+	thread_id thread = spawn_thread(scanout_thread, "gpu surface scanout",
+		B_DISPLAY_PRIORITY, NULL);
+	if (thread < 0) {
+		sPresent = NULL;
+		return false;
+	}
+	resume_thread(thread);
+	return true;
+}
+
+
+/*!	Whether a \a width x \a height buffer of \a view could be scanned out:
+	nothing else can be seen. With sScanoutLock and the window locked.
+*/
+static bool
+scanout_possible(ServerWindow* serverWindow, View* view, uint32 width,
+	uint32 height)
+{
+	if (sPresent == NULL || view == NULL || serverWindow == NULL)
+		return false;
+	Window* window = serverWindow->Window();
+	if (window == NULL || window->IsOffscreenWindow() || !window->IsVisible()
+		|| view->IsHidden()) {
+		return false;
+	}
+	// one output (head 0), and no cursor in the frame buffer
+	if (sInterface->CountOutputs() > 1 || sInterface->CursorInFrameBuffer())
+		return false;
+	const ::Screen* screen = window->Screen();
+	if (screen == NULL)
+		return false;
+	BRect frame = screen->Frame();
+	uint32 screenWidth = frame.IntegerWidth() + 1;
+	uint32 screenHeight = frame.IntegerHeight() + 1;
+	IntRect bounds = view->Bounds();
+	if (width != screenWidth || height != screenHeight
+		|| (uint32)bounds.IntegerWidth() + 1 != screenWidth
+		|| (uint32)bounds.IntegerHeight() + 1 != screenHeight) {
+		return false;
+	}
+	// forced: the view keeps its screen clipping until it draws, and
+	// Window::SetClipping() does not invalidate it
+	BRegion& clipping = view->ScreenAndUserClipping(
+		&window->VisibleContentRegion(), true);
+	return clipping.CountRects() == 1 && clipping.Frame() == frame;
+}
+
+
+//! With sScanoutLock held: the accelerant's id of \a bitmap.
+static bool
+scanout_import(GpuSurfaceBitmap* bitmap)
+{
+	if (bitmap->fScanoutGeneration == sGeneration)
+		return true;
+	if (bitmap->fScanoutRefused)
+		return false;
+	gpu_buffer_desc desc = {};
+	desc.handle_type = B_GPU_BUFFER_AREA;
+	desc.handle = bitmap->Clone();
+	desc.width = bitmap->Width();
+	desc.height = bitmap->Height();
+	desc.bytes_per_row = bitmap->BytesPerRow();
+	desc.format = bitmap->ColorSpace();
+	desc.modifier = 0;
+	desc.offset = bitmap->Offset();
+	uint32 id;
+	if (sPresent->import_buffer(&desc, &id) != B_OK) {
+		// a layout the display can't show: composited from now on
+		bitmap->fScanoutRefused = true;
+		return false;
+	}
+	bitmap->fScanoutId = id;
+	bitmap->fScanoutGeneration = sGeneration;
+	return true;
+}
+
+
+static void
+scanout_release_bitmap(GpuSurfaceBitmap* bitmap)
+{
+	if (bitmap->fScanoutGeneration == 0)
+		return;
+	BAutolock _(sScanoutLock);
+	if (sPresent != NULL && bitmap->fScanoutGeneration == sGeneration)
+		sPresent->release_buffer(bitmap->fScanoutId);
+	bitmap->fScanoutGeneration = 0;
+}
+
+
+//! Whether the surface \a id of \a list was on scanout; it is not now.
+static bool
+scanout_stop(GpuSurfaceList* list, int32 id)
+{
+	if (atomic_get(&sScanoutActive) == 0)
+		return false;
+	BAutolock _(sScanoutLock);
+	if (sOwner != list || (id != 0 && sOwnerSurface != id))
+		return false;
+	scanout_stop_locked();
+	return true;
+}
+
+
+bool
+gpu_surface_scanout_active()
+{
+	return atomic_get(&sScanoutActive) != 0;
+}
+
+
+void
+gpu_surface_check_scanout(Desktop* desktop)
+{
+	if (atomic_get(&sScanoutActive) == 0)
+		return;
+	BAutolock _(sScanoutLock);
+	if (sOwner == NULL)
+		return;
+	ServerWindow* serverWindow = sOwner->GetWindow();
+	ServerGpuSurface* surface = sOwner->Find(sOwnerSurface);
+	View* view = surface != NULL ? surface->GetView() : NULL;
+	ServerBitmap* bitmap = view != NULL ? view->ViewBitmap() : NULL;
+	if (bitmap != NULL && scanout_possible(serverWindow, view,
+			bitmap->Width(), bitmap->Height())) {
+		return;
+	}
+	scanout_stop_locked();
+
+	// the frame buffer was not drawn while the buffer was scanned out
+	Window* window = serverWindow->Window();
+	if (view != NULL && window != NULL && window->IsVisible()) {
+		BRegion region(view->ScreenAndUserClipping(
+			&window->VisibleContentRegion(), true));
+		if (region.CountRects() > 0)
+			window->ProcessDirtyRegion(region);
+	}
 }
 
 
@@ -480,6 +805,7 @@ GpuSurfaceList::HandleMessage(int32 code, BPrivate::LinkReceiver& link)
 				reply.StartMessage(B_ENTRY_NOT_FOUND);
 				break;
 			}
+			scanout_stop(this, id);
 			detach_view(surface, window);
 			fSurfaces.RemoveItem(surface, true);
 				// its presentations are released, its socket closed
@@ -514,6 +840,17 @@ GpuSurfaceList::HandleMessage(int32 code, BPrivate::LinkReceiver& link)
 				}
 			}
 			info.flags = sync_node() >= 0 ? B_GPU_SURFACE_SYNCOBJ : 0;
+			{
+				// step 3b: a buffer of the view's size would be flipped
+				BAutolock _(sScanoutLock);
+				if (scanout_init(fWindow->Desktop())
+					&& scanout_possible(fWindow, surface->GetView(),
+						info.width, info.height)
+					&& (sOwner == NULL || (sOwner == this
+						&& sOwnerSurface == surface->ID()))) {
+					info.flags |= B_GPU_SURFACE_FLIP;
+				}
+			}
 			info.preferred_format = B_RGB32;
 			reply.StartMessage(B_OK);
 			reply.Attach(&info, sizeof(info));
@@ -616,20 +953,73 @@ GpuSurfaceList::HandleMessage(int32 code, BPrivate::LinkReceiver& link)
 			// a present not drawn yet is replaced (mailbox; FIFO
 			// presentation waits for PRESENTED before the next one)
 			gpu_presentation replaced = surface->fApplied;
-			surface->fApplied = presentation;
+			surface->fApplied = gpu_presentation();
 			surface->Retire(replaced, true);
 
 			View* view = surface->GetView();
 			GpuSurfaceBitmap* bitmap = entry->bitmap.Get();
 			IntRect bounds = view->Bounds();
 			IntRect source(0, 0, bitmap->Width() - 1, bitmap->Height() - 1);
+			// the view's bitmap in either case: it is drawn when the
+			// scanout ends
 			view->SetViewBitmap(bitmap, source, bounds, B_FOLLOW_ALL_SIDES,
 				0);
 
+			// step 3b: flipped when nothing else can be seen
+			bool flipped = false;
+			bool scanoutEnded = false;
+			{
+				BAutolock _(sScanoutLock);
+				bool own = sOwner == this && sOwnerSurface == surface->ID();
+				if (scanout_init(fWindow->Desktop())
+					&& (sOwner == NULL || own)
+					&& scanout_possible(fWindow, view, bitmap->Width(),
+						bitmap->Height())
+					&& scanout_import(bitmap)) {
+					gpu_flip_params params = {};
+					params.source.width = bitmap->Width();
+					params.source.height = bitmap->Height();
+					params.destination = params.source;
+					params.flags = flags & (B_GPU_FLIP_VSYNC
+						| B_GPU_FLIP_ASYNC | B_GPU_FLIP_VRR
+						| B_GPU_FLIP_MAILBOX);
+					params.wait_fd = -1;
+					params.acquire_syncobj = -1;
+					params.release_syncobj = -1;
+					params.user_data = sNextSerial++;
+					pending_flip pending = { params.user_data,
+						fWindow->MessagePort(), surface->ID() };
+					sPending.push_back(pending);
+					if (sPresent->flip(0, 0, bitmap->fScanoutId, &params)
+							== B_OK) {
+						sOwner = this;
+						sOwnerSurface = surface->ID();
+						sOwnerPort = fWindow->MessagePort();
+						atomic_set(&sScanoutActive, 1);
+						ServerGpuSurface::flip_entry flip;
+						flip.serial = params.user_data;
+						flip.presentation = presentation;
+						surface->fFlips.push_back(flip);
+						flipped = true;
+					} else
+						sPending.pop_back();
+				}
+				if (!flipped && own) {
+					scanout_stop_locked();
+					scanoutEnded = true;
+				}
+			}
+			if (flipped) {
+				reply.StartMessage(B_OK);
+				break;
+			}
+			surface->fApplied = presentation;
+
 			// damage: only with the buffer at the view's size, where it
-			// maps 1:1 (the rest is as in the previous present)
+			// maps 1:1 (the rest is as in the previous present); all of
+			// it after a scanout, which left the frame buffer behind
 			BRegion region;
-			if (damageCount > 0 && bounds.IntegerWidth() + 1
+			if (damageCount > 0 && !scanoutEnded && bounds.IntegerWidth() + 1
 					== bitmap->Width()
 				&& bounds.IntegerHeight() + 1 == bitmap->Height()) {
 				for (int32 i = 0; i < damageCount; i++) {
@@ -719,6 +1109,7 @@ GpuSurfaceList::ViewRemoving(View* view)
 		}
 		if (!below)
 			continue;
+		scanout_stop(this, surface->ID());
 		// the view goes: every buffer released, the surface stays until
 		// the client deletes it
 		surface->RetireAll();
@@ -731,9 +1122,93 @@ GpuSurfaceList::ViewRemoving(View* view)
 void
 GpuSurfaceList::WindowGone()
 {
+	// first: the Desktop's checks look at the owner's window and views
+	scanout_stop(this, 0);
 	while (ServerGpuSurface* surface = fSurfaces.RemoveItemAt(0)) {
 		surface->RetireAll();
 		surface->SendLost(B_ENTRY_NOT_FOUND);
 		delete surface;
 	}
+}
+
+
+void
+GpuSurfaceList::HandleScanoutEvent(BPrivate::LinkReceiver& link)
+{
+	uint64 cookie;
+	int32 id;
+	uint64 serial;
+	uint32 type;
+	bigtime_t time;
+	uint64 sequence;
+	link.Read<uint64>(&cookie);
+	link.Read<int32>(&id);
+	link.Read<uint64>(&serial);
+	link.Read<uint32>(&type);
+	link.Read<bigtime_t>(&time);
+	if (link.Read<uint64>(&sequence) != B_OK || cookie != sCookie
+		|| sCookie == 0) {
+		return;
+	}
+	ServerGpuSurface* surface = _Find(id);
+	if (surface == NULL)
+		return;
+
+	if (type == B_GPU_EVENT_DEVICE_LOST) {
+		// the scanout ended without us: draw the view again
+		View* view = surface->GetView();
+		if (view != NULL) {
+			BRegion region((BRect)view->Bounds());
+			fWindow->Window()->InvalidateView(view, region);
+		}
+		return;
+	}
+
+	size_t index = 0;
+	while (index < surface->fFlips.size()
+		&& surface->fFlips[index].serial != serial) {
+		index++;
+	}
+	if (index == surface->fFlips.size())
+		return;
+
+	// the flips before it were replaced before they were shown
+	std::vector<gpu_presentation> replaced;
+	for (size_t i = 0; i < index; i++)
+		replaced.push_back(surface->fFlips[i].presentation);
+	gpu_presentation presentation = surface->fFlips[index].presentation;
+	surface->fFlips.erase(surface->fFlips.begin(),
+		surface->fFlips.begin() + index + 1);
+	for (size_t i = 0; i < replaced.size(); i++)
+		surface->Retire(replaced[i], true);
+
+	if (type != B_GPU_EVENT_FLIP_COMPLETE) {
+		surface->Retire(presentation, true);
+		return;
+	}
+
+	// shown: older composited presents never will be
+	if (surface->fInUpdate.IsValid()
+		&& surface->fInUpdate.present_id < presentation.present_id) {
+		surface->Retire(surface->fInUpdate, true);
+	}
+	if (surface->fApplied.IsValid()
+		&& surface->fApplied.present_id < presentation.present_id) {
+		surface->Retire(surface->fApplied, true);
+	}
+	gpu_presentation previous = surface->fShown;
+	surface->fShown = presentation;
+
+	const ::Screen* screen = fWindow->Window()->Screen();
+	gpu_surface_event event = {};
+	event.size = sizeof(event);
+	event.type = B_GPU_SURFACE_PRESENTED;
+	event.present_id = presentation.present_id;
+	event.buffer = presentation.buffer;
+	event.mode = B_GPU_SURFACE_FLIPPED;
+	event.output = screen != NULL ? screen->ID() : 0;
+	event.sequence = ++surface->fSequence;
+	event.time = time;
+	surface->Send(event);
+	surface->Retire(previous, false);
 }

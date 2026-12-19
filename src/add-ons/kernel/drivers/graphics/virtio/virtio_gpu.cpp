@@ -35,7 +35,26 @@ typedef struct {
 	size_t					framebufferSize;
 	uint32					width;
 	uint32					height;
+	int						flippedResource;
+		// Renga (GPU item step 3b): an imported buffer on screen instead
+		// of the frame buffer, 0 for none
 } virtio_gpu_display_info;
+
+
+// Renga (GPU item step 3b): an area of app_server's shown without a copy
+#define VIRTIO_GPU_MAX_IMPORTS		64
+#define VIRTIO_GPU_IMPORT_FIRST_ID	0x10000
+#define VIRTIO_GPU_MAX_IMPORTED		(512 * 1024 * 1024)
+	// bytes locked for imports at most
+
+typedef struct {
+	int32					resource;		// 0: a free slot
+	team_id					team;
+	void*					address;		// locked while imported
+	size_t					size;
+	uint32					width;
+	uint32					height;
+} virtio_gpu_import;
 
 
 typedef struct {
@@ -62,12 +81,26 @@ typedef struct {
 
 	area_id					sharedArea;
 	virtio_gpu_shared_info* sharedInfo;
+
+	virtio_gpu_import		imports[VIRTIO_GPU_MAX_IMPORTS];
+	int32					nextImportId;
+	size_t					importedSize;
+	team_id					presentTeam;
+		// the team of the first open (app_server): the only one that may
+		// import and flip; 0 for none
+	int32					openCount;
+		// Renga: only the first open sets the device up, only the last
+		// close takes it down (an accelerant clone's open and close used
+		// to reset it, and stop the frame buffer's updates)
 } virtio_gpu_driver_info;
 
 
 typedef struct {
 	virtio_gpu_driver_info*		info;
+	team_id						team;		// Renga: of the open
+	bool						last;		// Renga: the last one closed
 } virtio_gpu_handle;
+
 
 
 #include <stdio.h>
@@ -75,6 +108,7 @@ typedef struct {
 #include <stdlib.h>
 
 #include <fs/devfs.h>
+#include <team.h>
 
 #define ROUND_TO_PAGE_SIZE(x) (((x) + (B_PAGE_SIZE) - 1) & ~((B_PAGE_SIZE) - 1))
 
@@ -164,6 +198,51 @@ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, voi
 }
 
 
+/*!	Renga (GPU item step 3b): as virtio_gpu_send_cmd(), with \a extraSize
+	bytes at the physical address \a extra after the command (the device
+	reads the request across its descriptors): a backing list longer than
+	the command page.
+*/
+static status_t
+virtio_gpu_send_cmd_extra(virtio_gpu_driver_info* info, void* cmd,
+	size_t cmdSize, phys_addr_t extra, size_t extraSize, void* response,
+	size_t responseSize)
+{
+	struct virtio_gpu_ctrl_hdr* hdr
+		= (struct virtio_gpu_ctrl_hdr*)info->commandBuffer;
+	struct virtio_gpu_ctrl_hdr* responseHdr
+		= (struct virtio_gpu_ctrl_hdr*)response;
+
+	memcpy((void*)info->commandBuffer, cmd, cmdSize);
+	memset((void*)(info->commandBuffer + cmdSize), 0, responseSize);
+	hdr->flags |= VIRTIO_GPU_FLAG_FENCE;
+	hdr->fence_id = ++info->fenceId;
+
+	physical_entry entries[] {
+		{ info->commandPhysAddr, cmdSize },
+		{ extra, extraSize },
+		{ info->commandPhysAddr + cmdSize, responseSize },
+	};
+	if (!info->virtio->queue_is_empty(info->controlQueue))
+		return B_ERROR;
+
+	status_t status = info->virtio->queue_request_v(info->controlQueue,
+		entries, 2, 1, NULL);
+	if (status != B_OK)
+		return status;
+
+	acquire_sem(info->commandDone);
+
+	while (!info->virtio->queue_dequeue(info->controlQueue, NULL, NULL))
+		spin(10);
+
+	memcpy(response, (void*)(info->commandBuffer + cmdSize), responseSize);
+	if (responseHdr->fence_id != info->fenceId)
+		ERROR("response fence id not right\n");
+	return B_OK;
+}
+
+
 status_t
 virtio_gpu_get_display_info(virtio_gpu_driver_info* info)
 {
@@ -231,6 +310,9 @@ virtio_gpu_get_display_info(virtio_gpu_driver_info* info)
 				return B_NO_MEMORY;
 			}
 			TRACE("enabled and allocated");
+			// Renga (GPU item step 3b): every field starts at 0 (none
+			// flipped)
+			memset(info->displayInfo[i], 0, sizeof(virtio_gpu_display_info));
 			info->displayInfo[i]->framebufferArea = -1;
 		}
 
@@ -467,6 +549,10 @@ virtio_update_thread(void *arg)
 		for (int i = 0; i < VIRTIO_GPU_MAX_SCANOUTS; i++) {
 			if (info->displayInfo[i] == NULL)
 				continue;
+			// Renga (GPU item step 3b): a flipped buffer was sent to the
+			// host at its flip, and is not written while it is shown
+			if (info->displayInfo[i]->flippedResource != 0)
+				continue;
 			virtio_gpu_transfer_to_host_2d(info, info->displayInfo[i]->resourceId,
 				info->displayInfo[i]->width, info->displayInfo[i]->height);
 			virtio_gpu_flush_resource(info, info->displayInfo[i]->resourceId,
@@ -506,6 +592,8 @@ virtio_gpu_set_display_mode(virtio_gpu_driver_info* info, int scanout, display_m
 		return status;
 
 	displayInfo.resourceId = newResourceId;
+	displayInfo.flippedResource = 0;
+		// Renga (GPU item step 3b): a mode set shows the frame buffer
 	displayInfo.width = mode->virtual_width;
 	displayInfo.height = mode->virtual_height;
 
@@ -568,6 +656,196 @@ virtio_gpu_set_scanout_source(virtio_gpu_driver_info* info, uint32 scanout,
 		return status;
 	return virtio_gpu_flush_resource(info, from.resourceId, from.width,
 		from.height);
+}
+
+
+//	#pragma mark - Renga (GPU item step 3b): imported buffers
+
+
+static virtio_gpu_import*
+virtio_gpu_find_import(virtio_gpu_driver_info* info, int32 resource)
+{
+	for (int32 i = 0; i < VIRTIO_GPU_MAX_IMPORTS; i++) {
+		if (resource != 0 && info->imports[i].resource == resource)
+			return &info->imports[i];
+	}
+	return NULL;
+}
+
+
+/*!	A host resource backed by the pages of \a params' area, an area of the
+	calling team (app_server's clone of a client buffer). The pages stay
+	locked while it is imported. Called with the command lock held.
+*/
+static status_t
+virtio_gpu_import_buffer(virtio_gpu_driver_info* info,
+	virtio_gpu_import_buffer_params& params)
+{
+	if (params.width == 0 || params.height == 0 || params.width > 16384
+		|| params.height > 16384 || params.bytes_per_row != params.width * 4
+		|| (params.offset % 4) != 0) {
+		return B_BAD_VALUE;
+	}
+	area_info area;
+	if (get_area_info(params.area, &area) != B_OK)
+		return B_BAD_VALUE;
+	team_id team = team_get_current_team_id();
+	if (area.team != team)
+		return B_NOT_ALLOWED;
+	uint64 size = (uint64)params.bytes_per_row * params.height;
+	if (params.offset + size > area.size)
+		return B_BAD_VALUE;
+	if (info->importedSize + size > VIRTIO_GPU_MAX_IMPORTED)
+		return B_NO_MEMORY;
+
+	virtio_gpu_import* import = NULL;
+	for (int32 i = 0; i < VIRTIO_GPU_MAX_IMPORTS; i++) {
+		if (info->imports[i].resource == 0) {
+			import = &info->imports[i];
+			break;
+		}
+	}
+	if (import == NULL)
+		return B_NO_MEMORY;
+
+	void* address = (uint8*)area.address + params.offset;
+	status_t status = lock_memory_etc(team, address, size, 0);
+	if (status != B_OK)
+		return status;
+
+	// the pages, in as few runs as they make
+	uint32 maxRuns = size / B_PAGE_SIZE + 2;
+	physical_entry* runs = (physical_entry*)malloc(
+		sizeof(physical_entry) * maxRuns);
+	uint32 count = maxRuns;
+	if (runs == NULL)
+		status = B_NO_MEMORY;
+	else
+		status = get_memory_map_etc(team, address, size, runs, &count);
+
+	// the backing list, physically contiguous for the device
+	virtio_gpu_mem_entry* list = NULL;
+	area_id listArea = -1;
+	size_t listSize = ROUND_TO_PAGE_SIZE(sizeof(virtio_gpu_mem_entry)
+		* (count > 0 ? count : 1));
+	if (status == B_OK) {
+		listArea = create_area("virtio_gpu backing list", (void**)&list,
+			B_ANY_KERNEL_ADDRESS, listSize, B_CONTIGUOUS,
+			B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA);
+		if (listArea < 0)
+			status = listArea;
+	}
+	physical_entry listPhysical;
+	if (status == B_OK)
+		status = get_memory_map(list, B_PAGE_SIZE, &listPhysical, 1);
+
+	int32 resource = 0;
+	if (status == B_OK) {
+		for (uint32 i = 0; i < count; i++) {
+			list[i].addr = runs[i].address;
+			list[i].length = runs[i].size;
+			list[i].padding = 0;
+		}
+		if (info->nextImportId < VIRTIO_GPU_IMPORT_FIRST_ID)
+			info->nextImportId = VIRTIO_GPU_IMPORT_FIRST_ID;
+		resource = info->nextImportId++;
+		status = virtio_gpu_create_2d(info, resource, params.width,
+			params.height);
+		if (status == B_OK) {
+			struct virtio_gpu_resource_attach_backing backing = {};
+			struct virtio_gpu_ctrl_hdr response = {};
+			backing.hdr.type = VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING;
+			backing.resource_id = resource;
+			backing.nr_entries = count;
+			status = virtio_gpu_send_cmd_extra(info, &backing,
+				sizeof(backing), listPhysical.address,
+				sizeof(virtio_gpu_mem_entry) * count, &response,
+				sizeof(response));
+			if (status == B_OK
+				&& response.type != VIRTIO_GPU_RESP_OK_NODATA) {
+				ERROR("import: attach backing failed: %d\n", response.type);
+				status = B_ERROR;
+			}
+			if (status != B_OK)
+				virtio_gpu_unref(info, resource);
+		}
+	}
+	if (listArea >= 0)
+		delete_area(listArea);
+	free(runs);
+	if (status != B_OK) {
+		unlock_memory_etc(team, address, size, 0);
+		return status;
+	}
+
+	info->importedSize += size;
+	import->resource = resource;
+	import->team = team;
+	import->address = address;
+	import->size = size;
+	import->width = params.width;
+	import->height = params.height;
+	params.resource = resource;
+	return B_OK;
+}
+
+
+//! Shows \a resource on \a scanout, 0: its frame buffer. Command lock held.
+static status_t
+virtio_gpu_flip(virtio_gpu_driver_info* info, uint32 scanout, int32 resource)
+{
+	if (scanout >= VIRTIO_GPU_MAX_SCANOUTS || info->displayInfo[scanout] == NULL)
+		return B_BAD_INDEX;
+	virtio_gpu_display_info& display = *info->displayInfo[scanout];
+	if (resource == 0) {
+		status_t status = virtio_gpu_set_scanout(info, scanout,
+			display.resourceId, display.width, display.height);
+		display.flippedResource = 0;
+		if (status != B_OK)
+			return status;
+		virtio_gpu_transfer_to_host_2d(info, display.resourceId,
+			display.width, display.height);
+		return virtio_gpu_flush_resource(info, display.resourceId,
+			display.width, display.height);
+	}
+	virtio_gpu_import* import = virtio_gpu_find_import(info, resource);
+	if (import == NULL)
+		return B_BAD_VALUE;
+	status_t status = virtio_gpu_transfer_to_host_2d(info, resource,
+		import->width, import->height);
+	if (status == B_OK) {
+		status = virtio_gpu_set_scanout(info, scanout, resource,
+			import->width, import->height);
+	}
+	if (status == B_OK) {
+		status = virtio_gpu_flush_resource(info, resource, import->width,
+			import->height);
+	}
+	if (status == B_OK)
+		display.flippedResource = resource;
+	return status;
+}
+
+
+//! Gives an imported buffer back (off any scanout first). Command lock held.
+static status_t
+virtio_gpu_release_buffer(virtio_gpu_driver_info* info, int32 resource)
+{
+	virtio_gpu_import* import = virtio_gpu_find_import(info, resource);
+	if (import == NULL)
+		return B_BAD_VALUE;
+	for (uint32 i = 0; i < VIRTIO_GPU_MAX_SCANOUTS; i++) {
+		if (info->displayInfo[i] != NULL
+			&& info->displayInfo[i]->flippedResource == resource) {
+			virtio_gpu_flip(info, i, 0);
+		}
+	}
+	virtio_gpu_detach_backing(info, resource);
+	virtio_gpu_unref(info, resource);
+	unlock_memory_etc(import->team, import->address, import->size, 0);
+	info->importedSize -= import->size;
+	import->resource = 0;
+	return B_OK;
 }
 
 
@@ -674,6 +952,17 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
 		sizeof(virtio_gpu_handle));
 	if (handle == NULL)
 		return B_NO_MEMORY;
+	handle->info = info;
+	handle->team = team_get_current_team_id();
+	handle->last = false;
+	if (atomic_add(&info->openCount, 1) > 0) {
+		// Renga: set up by the first open (an app_server started again
+		// while a clone kept it open presents from now on)
+		if (info->presentTeam == 0)
+			info->presentTeam = handle->team;
+		*_cookie = handle;
+		return B_OK;
+	}
 
 	info->commandDone = create_sem(1, "virtio_gpu_command");
 	if (info->commandDone < B_OK)
@@ -752,7 +1041,8 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
 		goto error;
 	resume_thread(info->updateThread);
 
-	handle->info = info;
+	if (info->presentTeam == 0)
+		info->presentTeam = handle->team;
 
 	*_cookie = handle;
 	return B_OK;
@@ -769,6 +1059,7 @@ error:
 	info->sharedArea = -1;
 	delete_sem(info->commandDone);
 	info->commandDone = -1;
+	atomic_add(&info->openCount, -1);
 	free(handle);
 	return B_ERROR;
 }
@@ -781,6 +1072,19 @@ virtio_gpu_close(void* cookie)
 	CALLED();
 
 	virtio_gpu_driver_info* info = handle->info;
+	handle->last = atomic_add(&info->openCount, -1) == 1;
+	if (handle->team == info->presentTeam) {
+		// Renga (GPU item step 3b): app_server's buffers go with it
+		MutexLocker commandLocker(&info->commandLock);
+		for (int32 i = 0; i < VIRTIO_GPU_MAX_IMPORTS; i++) {
+			if (info->imports[i].resource != 0)
+				virtio_gpu_release_buffer(info, info->imports[i].resource);
+		}
+		info->presentTeam = 0;
+	}
+	if (!handle->last)
+		return B_OK;
+
 	info->updateThreadRunning = false;
 	delete_sem(info->commandDone);
 	info->commandDone  = -1;
@@ -794,6 +1098,11 @@ virtio_gpu_free(void* cookie)
 {
 	CALLED();
 	virtio_gpu_handle* handle = (virtio_gpu_handle*)cookie;
+	if (!handle->last) {
+		// Renga: the device stays set up for the other opens
+		free(handle);
+		return B_OK;
+	}
 
 	virtio_gpu_driver_info* info = handle->info;
 	int32 result;
@@ -900,6 +1209,57 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
 			MutexLocker commandLocker(&info->commandLock);
 			return virtio_gpu_set_scanout_source(info, params.scanout,
 				params.source);
+		}
+
+		// Renga (GPU item step 3b): <GpuPresent.h> for app_server only:
+		// another team could pin memory and put its own pixels on screen
+		case VIRTIO_GPU_IMPORT_BUFFER:
+		case VIRTIO_GPU_RELEASE_BUFFER:
+		case VIRTIO_GPU_FLIP:
+			if (team_get_current_team_id() != info->presentTeam)
+				return B_NOT_ALLOWED;
+			break;
+		default:
+			break;
+	}
+
+	switch (op) {
+		case VIRTIO_GPU_IMPORT_BUFFER:
+		{
+			virtio_gpu_import_buffer_params params;
+			if (length != sizeof(params))
+				return B_BAD_VALUE;
+			if (user_memcpy(&params, buffer, sizeof(params)) != B_OK)
+				return B_BAD_ADDRESS;
+			MutexLocker commandLocker(&info->commandLock);
+			status_t status = virtio_gpu_import_buffer(info, params);
+			if (status != B_OK)
+				return status;
+			if (user_memcpy(buffer, &params, sizeof(params)) != B_OK) {
+				virtio_gpu_release_buffer(info, params.resource);
+				return B_BAD_ADDRESS;
+			}
+			return B_OK;
+		}
+		case VIRTIO_GPU_RELEASE_BUFFER:
+		{
+			int32 resource;
+			if (length != sizeof(resource))
+				return B_BAD_VALUE;
+			if (user_memcpy(&resource, buffer, sizeof(resource)) != B_OK)
+				return B_BAD_ADDRESS;
+			MutexLocker commandLocker(&info->commandLock);
+			return virtio_gpu_release_buffer(info, resource);
+		}
+		case VIRTIO_GPU_FLIP:
+		{
+			virtio_gpu_flip_params params;
+			if (length != sizeof(params))
+				return B_BAD_VALUE;
+			if (user_memcpy(&params, buffer, sizeof(params)) != B_OK)
+				return B_BAD_ADDRESS;
+			MutexLocker commandLocker(&info->commandLock);
+			return virtio_gpu_flip(info, params.scanout, params.resource);
 		}
 		default:
 			ERROR("ioctl: unknown message %" B_PRIx32 "\n", op);

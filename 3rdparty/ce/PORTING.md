@@ -1576,6 +1576,13 @@ Since: `744fa9b4`. Tests: `appserver_fd_test.cpp` (every image).
     one surface). `B_GPU_BUFFER_FD` answers `B_NOT_SUPPORTED` until step
     3b. libbe waits for `wait_fd` and the acquire point before sending a
     present.
+  - **Step 3b (scanout):** where the accelerant has `GpuPresent` v2
+    (virtio-gpu so far), a surface whose view is the whole screen, with
+    nothing over it, one output and no cursor drawn by app_server, is
+    flipped without a copy: `PRESENTED` with mode `FLIPPED`, and
+    `B_GPU_SURFACE_FLIP` in `gpu_surface_info::flags` while it can be. Any
+    window over it, or the cursor shown, puts it back to composition at
+    once. Hide the cursor in a full-screen program to get scanout.
 
 Tests: `gpu_interfaces_test` (every image: version 1 offsets kept, C
 compilation, surface creation), `gpu_surface_test` (every image: step 3a

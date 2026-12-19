@@ -28,6 +28,29 @@
 	  gpu_surface.release_point  the release point of a present is
 	                           signalled when it is released
 	  gpu_surface.lost         the view removed: LOST, presents then fail
+
+	Scanout (step 3b), with a full-screen window and the cursor hidden. On
+	the VGA card (no GpuPresent table):
+	  gpu_surface.scanout_absent  no FLIP flag; presents are composited
+	With ce-test.py --gpu virtio (virtio-gpu, one output):
+	  gpu_surface.scanout_other_team  the driver's import and flip ioctls
+	                              are app_server's: another team's open
+	                              gets B_NOT_ALLOWED, and its open and close
+	                              leave the display working (the checks
+	                              after it)
+	  gpu_surface.scanout_info    the FLIP flag while nothing covers it
+	  gpu_surface.scanout_flip    a present is PRESENTED as FLIPPED (and the
+	                              screenshot gpu_scanout_flip is all green:
+	                              host check gpu_surface.scanout_shown)
+	  gpu_surface.scanout_release the next flip: FLIPPED, the first RELEASED
+	  gpu_surface.scanout_covered a window over it: no FLIP flag, presents
+	                              composited (screenshot gpu_scanout_covered,
+	                              taken before that present, shows the frame
+	                              buffer again: host check gpu_surface.
+	                              scanout_covered)
+	  gpu_surface.scanout_back    the window gone: flipped again
+	  gpu_surface.scanout_cursor  the cursor shown (drawn into the frame
+	                              buffer on virtio-gpu): composited
 */
 
 
@@ -49,6 +72,8 @@
 #include <Window.h>
 
 #include <add-ons/graphics/GpuSurface.h>
+
+#include <virtio_info.h>
 
 
 #define SUITE "gpu_surface"
@@ -75,23 +100,24 @@ result(const char* name, bool pass, const char* detail)
 //! A cloneable area filled with \a color (B_RGB32), and its descriptor.
 static area_id
 make_buffer(uint32 color, gpu_buffer_desc* desc, uint32 protection
-	= B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA)
+	= B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA, uint32 width = kWidth,
+	uint32 height = kHeight)
 {
-	size_t size = (kWidth * kHeight * 4 + B_PAGE_SIZE - 1)
+	size_t size = (width * height * 4 + B_PAGE_SIZE - 1)
 		& ~(B_PAGE_SIZE - 1);
 	uint32* bits;
 	area_id area = create_area("gpu surface test", (void**)&bits,
 		B_ANY_ADDRESS, size, B_NO_LOCK, protection);
 	if (area < 0)
 		return area;
-	for (uint32 i = 0; i < kWidth * kHeight; i++)
+	for (uint32 i = 0; i < width * height; i++)
 		bits[i] = color;
 	memset(desc, 0, sizeof(*desc));
 	desc->handle_type = B_GPU_BUFFER_AREA;
 	desc->handle = area;
-	desc->width = kWidth;
-	desc->height = kHeight;
-	desc->bytes_per_row = kWidth * 4;
+	desc->width = width;
+	desc->height = height;
+	desc->bytes_per_row = width * 4;
 	desc->format = B_RGB32;
 	return area;
 }
@@ -175,6 +201,217 @@ present_params(uint64 presentId)
 	params.acquire_syncobj = -1;
 	params.release_syncobj = -1;
 	return params;
+}
+
+
+//! Presents \a buffer as \a presentId; the PRESENTED event, or type 0.
+static gpu_surface_event
+present_and_wait(gpu_surface* surface, uint32 buffer, uint64 presentId,
+	char* log, size_t logSize)
+{
+	gpu_surface_present_params params = present_params(presentId);
+	gpu_surface_event presented = {};
+	if (gpu_surface_present(surface, buffer, &params) != B_OK) {
+		strlcat(log, " present failed", logSize);
+		return presented;
+	}
+	if (!wait_presented(surface, presentId, log, logSize, &presented))
+		memset(&presented, 0, sizeof(presented));
+	return presented;
+}
+
+
+static const char*
+mode_name(uint32 mode)
+{
+	switch (mode) {
+		case B_GPU_SURFACE_FLIPPED:
+			return "flipped";
+		case B_GPU_SURFACE_OVERLAY:
+			return "overlay";
+		case B_GPU_SURFACE_COMPOSITED:
+			return "composited";
+	}
+	return "none";
+}
+
+
+static bool
+has_flip_flag(gpu_surface* surface)
+{
+	gpu_surface_info info = {};
+	info.size = sizeof(info);
+	return gpu_surface_get_info(surface, &info) == B_OK
+		&& (info.flags & B_GPU_SURFACE_FLIP) != 0;
+}
+
+
+/*!	Step 3b: a full-screen surface is scanned out where the display can
+	(virtio-gpu here), and composited again as soon as anything else would
+	have to be seen. Colours as in ce-test.py's GPU_SCANOUT_*.
+*/
+static void
+scanout_checks()
+{
+	static const uint32 kGreen = 0xff20c060;
+	static const uint32 kSecondBlue = 0xff3050e0;
+	bool virtio = access("/dev/graphics/virtio/0", F_OK) == 0;
+	char detail[512];
+
+	BRect frame = BScreen().Frame();
+	uint32 width = frame.IntegerWidth() + 1;
+	uint32 height = frame.IntegerHeight() + 1;
+	be_app->HideCursor();
+	// floating above every normal window (and Deskbar); the covering
+	// window below is modal, above it
+	BWindow* window = new BWindow(frame, "GPU scanout",
+		B_NO_BORDER_WINDOW_LOOK, B_FLOATING_ALL_WINDOW_FEEL, B_NOT_MOVABLE
+			| B_NOT_RESIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS);
+	BView* view = new BView(window->Bounds(), "scanout", B_FOLLOW_ALL, 0);
+	view->SetViewColor(B_TRANSPARENT_COLOR);
+	window->AddChild(view);
+	window->Show();
+	snooze(500000);
+
+	gpu_surface* surface = NULL;
+	gpu_buffer_desc desc;
+	uint32 green = 0;
+	uint32 blue = 0;
+	area_id greenArea = make_buffer(kGreen, &desc, B_READ_AREA | B_WRITE_AREA
+		| B_CLONEABLE_AREA, width, height);
+	status_t status = gpu_surface_create(view, 0, &surface);
+	if (status == B_OK)
+		status = gpu_surface_import_buffer(surface, &desc, &green);
+	area_id blueArea = make_buffer(kSecondBlue, &desc, B_READ_AREA
+		| B_WRITE_AREA | B_CLONEABLE_AREA, width, height);
+	if (status == B_OK)
+		status = gpu_surface_import_buffer(surface, &desc, &blue);
+	if (status != B_OK) {
+		snprintf(detail, sizeof(detail), "set up: %s", strerror(status));
+		result(virtio ? "scanout_flip" : "scanout_absent", false, detail);
+	} else if (!virtio) {
+		bool flag = has_flip_flag(surface);
+		detail[0] = '\0';
+		gpu_surface_event presented = present_and_wait(surface, green, 101,
+			detail, sizeof(detail));
+		char log[640];
+		snprintf(log, sizeof(log), "%ux%u, FLIP flag %d, present %s (%s)",
+			width, height, flag, mode_name(presented.mode), detail);
+		result("scanout_absent", !flag && presented.type
+			== B_GPU_SURFACE_PRESENTED
+			&& presented.mode == B_GPU_SURFACE_COMPOSITED, log);
+	} else {
+		char log[640];
+
+		// the driver's scanout ioctls are app_server's only
+		int device = open("/dev/graphics/virtio/0", O_RDWR);
+		status_t flipStatus = B_ERROR;
+		status_t importStatus = B_ERROR;
+		if (device >= 0) {
+			virtio_gpu_flip_params flip = { 0, 0 };
+			flipStatus = ioctl(device, VIRTIO_GPU_FLIP, &flip, sizeof(flip))
+				== 0 ? B_OK : errno;
+			virtio_gpu_import_buffer_params import = {};
+			import.area = greenArea;
+			import.width = width;
+			import.height = height;
+			import.bytes_per_row = width * 4;
+			importStatus = ioctl(device, VIRTIO_GPU_IMPORT_BUFFER, &import,
+				sizeof(import)) == 0 ? B_OK : errno;
+			close(device);
+		}
+		snprintf(log, sizeof(log), "open %s, flip %s, import %s",
+			device >= 0 ? "ok" : strerror(errno), strerror(flipStatus),
+			strerror(importStatus));
+		result("scanout_other_team", device >= 0
+			&& flipStatus == B_NOT_ALLOWED && importStatus == B_NOT_ALLOWED,
+			log);
+		snooze(300000);
+
+		bool flag = has_flip_flag(surface);
+		snprintf(log, sizeof(log), "%ux%u, FLIP flag %d", width, height,
+			flag);
+		result("scanout_info", flag, log);
+
+		detail[0] = '\0';
+		gpu_surface_event first = present_and_wait(surface, green, 101,
+			detail, sizeof(detail));
+		snprintf(log, sizeof(log), "present %s, sequence %llu (%s)",
+			mode_name(first.mode), (unsigned long long)first.sequence,
+			detail);
+		result("scanout_flip", first.mode == B_GPU_SURFACE_FLIPPED, log);
+		snooze(300000);
+		printf("CE-HOST screenshot gpu_scanout_flip\n");
+		fflush(stdout);
+		snooze(1000000);
+
+		// the next flip releases the first buffer
+		detail[0] = '\0';
+		gpu_surface_event second = present_and_wait(surface, blue, 102,
+			detail, sizeof(detail));
+		gpu_surface_event event;
+		bool released = strstr(detail, "3:101/") != NULL;
+		while (!released && (event = next_event(surface, 1000000)).type
+				!= 0) {
+			released = event.type == B_GPU_SURFACE_RELEASED
+				&& event.present_id == 101;
+		}
+		snprintf(log, sizeof(log), "present %s, first released %d (%s)",
+			mode_name(second.mode), released, detail);
+		result("scanout_release", second.mode == B_GPU_SURFACE_FLIPPED
+			&& released, log);
+
+		// a window over it: the frame buffer is shown again at once
+		BWindow* cover = new BWindow(BRect(100, 100, 399, 299), "cover",
+			B_NO_BORDER_WINDOW_LOOK, B_MODAL_ALL_WINDOW_FEEL,
+			B_NOT_MOVABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS);
+		BView* grey = new BView(cover->Bounds(), "grey", B_FOLLOW_ALL, 0);
+		grey->SetViewColor(128, 128, 128);
+		cover->AddChild(grey);
+		cover->Show();
+		snooze(1000000);
+		bool coveredFlag = has_flip_flag(surface);
+		printf("CE-HOST screenshot gpu_scanout_covered\n");
+		fflush(stdout);
+		snooze(1000000);
+		detail[0] = '\0';
+		gpu_surface_event covered = present_and_wait(surface, green, 103,
+			detail, sizeof(detail));
+		snprintf(log, sizeof(log), "FLIP flag %d, present %s (%s)",
+			coveredFlag, mode_name(covered.mode), detail);
+		result("scanout_covered", !coveredFlag
+			&& covered.mode == B_GPU_SURFACE_COMPOSITED, log);
+
+		if (cover->Lock())
+			cover->Quit();
+		snooze(500000);
+		detail[0] = '\0';
+		gpu_surface_event back = present_and_wait(surface, blue, 104,
+			detail, sizeof(detail));
+		snprintf(log, sizeof(log), "present %s (%s)", mode_name(back.mode),
+			detail);
+		result("scanout_back", back.mode == B_GPU_SURFACE_FLIPPED, log);
+
+		be_app->ShowCursor();
+		snooze(300000);
+		detail[0] = '\0';
+		gpu_surface_event cursor = present_and_wait(surface, green, 105,
+			detail, sizeof(detail));
+		snprintf(log, sizeof(log), "present %s (%s)", mode_name(cursor.mode),
+			detail);
+		result("scanout_cursor", cursor.mode == B_GPU_SURFACE_COMPOSITED,
+			log);
+		be_app->HideCursor();
+	}
+
+	if (surface != NULL)
+		gpu_surface_delete(surface);
+	delete_area(greenArea);
+	delete_area(blueArea);
+	if (window->Lock())
+		window->Quit();
+	be_app->ShowCursor();
+	snooze(300000);
 }
 
 
@@ -430,6 +667,8 @@ main()
 	delete_area(blueArea);
 	window->Lock();
 	window->Quit();
+
+	scanout_checks();
 
 	printf("CE-SUITE %s DONE failures=%d\n", SUITE, sFailures);
 	return sFailures == 0 ? 0 : 1;

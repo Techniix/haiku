@@ -10,5 +10,6 @@ Addon virtio_gpu.accelerant :
 	hooks.cpp
 	mode.cpp
 	multihead.cpp
+	gpupresent.cpp
 	: libaccelerantscommon.a
 ;

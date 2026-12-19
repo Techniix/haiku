@@ -28,6 +28,18 @@
 	shown one replaced by the next shown gets B_GPU_SURFACE_RELEASED, with
 	its release sync object point signalled. A buffer still used by a later
 	present is not released for an earlier one.
+
+	Scanout (step 3b): when the accelerant has a <add-ons/graphics/
+	GpuPresent.h> table (version 2), one surface at a time is shown without
+	compositing while it is all that can be seen: one output, the view
+	exactly the screen and not covered, the buffer the screen's size, and
+	no cursor drawn into the frame buffer. Its presents are then flips
+	(still set as the view's bitmap, not drawn): flipping until the
+	accelerant's B_GPU_EVENT_FLIP_COMPLETE (forwarded to the window's port
+	by the scanout thread), then shown, with B_GPU_SURFACE_FLIPPED. The
+	first present, clipping change (Desktop) or cursor change (ServerApp)
+	that breaks a condition ends it: the plane is disabled and the view
+	drawn again, and presents are composited.
 */
 
 
@@ -52,11 +64,21 @@ public:
 									GpuSurfaceBitmap** _bitmap);
 	virtual						~GpuSurfaceBitmap();
 
+			area_id				Clone() const { return fClone; }
+			uint32				Offset() const { return fOffset; }
+
+	// step 3b: the accelerant's id of this buffer, valid while
+	// fScanoutGeneration is the scanout's (0: not imported)
+			uint32				fScanoutId;
+			uint32				fScanoutGeneration;
+			bool				fScanoutRefused;
+
 private:
 								GpuSurfaceBitmap(const gpu_buffer_desc& desc,
 									area_id clone, uint8* base);
 
 			area_id				fClone;
+			uint32				fOffset;
 };
 
 
@@ -78,6 +100,12 @@ public:
 			void				ViewRemoving(View* view);
 			void				WindowGone();
 
+	// step 3b: AS_GPU_SURFACE_SCANOUT_EVENT, from the scanout thread
+			void				HandleScanoutEvent(
+									BPrivate::LinkReceiver& link);
+			ServerGpuSurface*	Find(int32 id) const { return _Find(id); }
+			ServerWindow*		GetWindow() const { return fWindow; }
+
 			int32				CountSurfaces() const
 									{ return fSurfaces.CountItems(); }
 
@@ -88,6 +116,16 @@ private:
 			BObjectList<ServerGpuSurface, true> fSurfaces;
 			int32				fNextId;
 };
+
+
+class Desktop;
+
+/*!	Step 3b: whether the surface on scanout may stay there, after the
+	windows' clipping or the cursor changed; called with all windows locked
+	(Desktop::_RebuildClippingForAllWindows(), ServerApp's cursor calls).
+*/
+void gpu_surface_check_scanout(Desktop* desktop);
+bool gpu_surface_scanout_active();
 
 
 #endif	// GPU_SURFACE_SERVER_H

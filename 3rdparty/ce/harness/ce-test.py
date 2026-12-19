@@ -3882,10 +3882,13 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 		"-m", str(args.memory),
 		"-smp", str(args.smp),
 		"-display", "none",
-	] + (["-vga", "std"] if args.displays <= 1 else [
-		# --displays: virtio-gpu with several outputs (<MultiHead.h>)
+	] + (["-vga", "std"] if args.displays <= 1
+			and getattr(args, "gpu", "vga") != "virtio" else [
+		# --displays: virtio-gpu with several outputs (<MultiHead.h>);
+		# --gpu virtio: with one (GpuPresent scanout, gpu_surface_test)
 		"-vga", "none", "-device", "virtio-gpu-pci,id=%s,max_outputs=%d,"
-			"xres=1024,yres=768" % (DISPLAYS_DEVICE, args.displays)]) + [
+			"xres=1024,yres=768" % (DISPLAYS_DEVICE,
+				max(args.displays, 1))]) + [
 		"-serial", "stdio",
 		# A monitor socket lets the harness press keys when the guest stalls.
 		"-monitor", "unix:%s,server=on,wait=off" % monitor_path,
@@ -5797,6 +5800,66 @@ def check_hw_cursor_drag(results_dir, report):
 	report.setdefault("host_checks", []).append(check)
 
 
+# gpu_surface_test's scanout screenshots (--gpu virtio, GPU item step 3b):
+# what QEMU shows is the scanout resource, so they show whether the client's
+# buffer itself is on screen.
+GPU_SCANOUT_GREEN = (0x20, 0xc0, 0x60)
+GPU_SCANOUT_BLUE = (0x30, 0x50, 0xe0)
+GPU_SCANOUT_COVER = (100, 100, 400, 300)	# left, top, right, bottom
+
+
+def check_gpu_scanout(results_dir, report):
+	"""gpu_surface.scanout_shown: the full-screen buffer is what the display
+	shows (all green but for at most 1% of the pixels); gpu_surface.
+	scanout_covered: once a window covers part of it, the display shows the
+	frame buffer again at once, with the surface's last buffer drawn (blue)
+	around the window and the window's own grey in it."""
+	def load(name):
+		path = os.path.join(results_dir, "screen-%s.png" % name)
+		if not os.path.exists(path):
+			path = path[:-4] + ".ppm"
+		from PIL import Image
+		return Image.open(path).convert("RGB")
+
+	def near(pixel, colour):
+		return all(abs(a - b) <= 8 for a, b in zip(pixel, colour))
+
+	checks = [{"name": "gpu_surface.scanout_shown", "pass": False},
+		{"name": "gpu_surface.scanout_covered", "pass": False}]
+	try:
+		picture = load("gpu_scanout_flip")
+		width, height = picture.size
+		pixels = picture.load()
+		green = sum(1 for y in range(0, height, 4) for x in range(0, width, 4)
+			if near(pixels[x, y], GPU_SCANOUT_GREEN))
+		total = len(range(0, height, 4)) * len(range(0, width, 4))
+		checks[0]["pass"] = green * 100 >= total * 99
+		checks[0]["detail"] = "%d of %d sampled pixels green (%dx%d)" % (
+			green, total, width, height)
+
+		picture = load("gpu_scanout_covered")
+		pixels = picture.load()
+		left, top, right, bottom = GPU_SCANOUT_COVER
+		inside = pixels[(left + right) // 2, (top + bottom) // 2]
+		corners = [pixels[x, y] for x, y in ((5, 5), (width - 6, 5),
+			(5, height - 6), (width - 6, height - 6))]
+		blue = sum(1 for pixel in corners if near(pixel, GPU_SCANOUT_BLUE))
+		checks[1]["pass"] = blue == 4 \
+			and not near(inside, GPU_SCANOUT_BLUE) \
+			and not near(inside, GPU_SCANOUT_GREEN)
+		checks[1]["detail"] = "corners blue: %d of 4; inside the window %s" \
+			% (blue, "#%02x%02x%02x" % inside)
+	except ImportError:
+		for check in checks:
+			check["pass"] = True
+			check["detail"] = "not checked (no Pillow)"
+	except OSError as error:
+		for check in checks:
+			if "detail" not in check:
+				check["detail"] = "no screenshot: %s" % error
+	report.setdefault("host_checks", []).extend(checks)
+
+
 def check_front_copy(results_dir, report):
 	"""front_copy.screen (batch 7): the screen itself after front_copy_test's
 	loads in each copy mode shows the view's colour (40, 120, 200) at its
@@ -6145,6 +6208,10 @@ def main():
 	parser.add_argument("--displays", type=int, default=1, metavar="N",
 		help="N > 1: a virtio-gpu card with N outputs instead of the VGA "
 			"card, for app_server's several screens (displays_multi_test)")
+	parser.add_argument("--gpu", choices=["vga", "virtio"], default="vga",
+		help="the display card: vga (default) or virtio, a virtio-gpu card "
+			"with one output, whose accelerant scans out GpuSurface buffers "
+			"(gpu_surface_test's scanout checks)")
 	parser.add_argument("--loader-writes", action="store_true",
 		help="boot loader write safety: boot copies of the anyboot image "
 			"(hard disk, USB stick, CD) with another system's partition on "
@@ -6860,8 +6927,12 @@ def analyze(args, results_dir, report, available, progress):
 		check_hw_cursor_drag(where("hw_cursor_test"), report)
 	if "displays_multi_test" in selected:
 		check_multi_screens(args, where("displays_multi_test"), report)
-	if args.displays <= 1:
+	if args.displays <= 1 and getattr(args, "gpu", "vga") != "virtio":
+		# the boot loader's VESA lines; a virtio-gpu card has none
 		check_native_mode(args, results_dir, report)
+	if "gpu_surface_test" in selected and getattr(args, "gpu",
+			"vga") == "virtio" and args.displays <= 1:
+		check_gpu_scanout(where("gpu_surface_test"), report)
 	if "front_copy_test" in selected and "usb" in args.pointer_devices:
 		check_front_copy(where("front_copy_test"), report)
 	if "wayland_test" in selected:

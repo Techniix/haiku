@@ -176,6 +176,16 @@ public:
 									{ return false; }
 	virtual	status_t			ReloadOutputs() { return B_UNSUPPORTED; }
 
+	// Renga (GPU item step 3b): the accelerant's <add-ons/graphics/
+	// GpuPresent.h> table, version 2 or later (a gpu_present_hooks*);
+	// NULL: it has none
+	virtual	void*				GpuPresentHooks() const { return NULL; }
+	// Renga (GPU item step 3b): the cursor (or a drag bitmap with it) is
+	// drawn into the frame buffer, so a scanout of another buffer would
+	// hide it. Read without the lock: a hint, checked again when it changes.
+			bool				CursorInFrameBuffer() const
+									{ return _CursorFrame().IsValid(); }
+
 	// frame buffer access (you need to ReadLock!)
 			RenderingBuffer*	DrawingBuffer() const;
 	virtual	RenderingBuffer*	FrontBuffer() const = 0;

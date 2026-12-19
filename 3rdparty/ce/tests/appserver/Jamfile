@@ -60,9 +60,12 @@ Application gpu_interfaces_test :
 	: be [ TargetLibstdc++ ]
 ;
 
-# GPU presentation, composited (GPU item step 3a), see the source.
+# GPU presentation, composited (GPU item step 3a) and scanout (3b, the
+# virtio-gpu driver's ioctls), see the source.
 ObjectSysHdrs [ FGristFiles gpu_surface_test.cpp ]
-	: [ FDirName $(HAIKU_TOP) headers compatibility gnu ] ;
+	: [ FDirName $(HAIKU_TOP) headers compatibility gnu ]
+		[ FDirName $(HAIKU_TOP) headers private graphics virtio ]
+		[ FDirName $(HAIKU_TOP) headers private graphics common ] ;
 Application gpu_surface_test :
 	gpu_surface_test.cpp
 	: be [ TargetLibstdc++ ]
