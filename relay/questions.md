@@ -490,3 +490,14 @@ Four-way sweep `gpu21` (QEMU Tested) on batch/21-gpu-scanout at 640dc28d4c, the 
 The one failure was `virtio_sound.capture.phase2.record_cycles`: 3 overruns, where at most 1 is allowed. It isn't on KNOWN_FLAKY, and nothing in the stack touches audio. A retry with the same settings passed: run 20261219-035930, 85 checks, 0 failed, 0 overruns. It is reported on all five PRs and isn't added to the flaky list. Next: step 3c (scanout per output on multi-head virtio).
 
 Stale rows: C-1 C-2 C-3 C-4 C-5 C-6 C-7 C-8 C-10 C-11 C-12 C-13 C-14 C-15 C-16 C-18 C-19 C-20 C-21 C-22 C-23 C-24 C-25 C-26 C-27 C-28 C-29 C-30 C-31 C-33 C-51 C-52 C-53 C-54 C-62 C-63 C-72 C-92 C-93 C-94 C-95 C-96 C-97 C-98 C-99 C-101 C-102 C-103 C-104 C-105 C-106 C-107 C-108 C-109 C-110 C-111 C-112 C-113 C-114 C-115 C-116 C-124 C-125 C-126 C-128 C-129 C-130 C-150.
+
+## Status 2026-12-19 04:25 EST: GPU step 3c (C-17)
+PR #230 (`batch/21-gpu-scanout-heads`, stacked on #229): app_server scans a GpuSurface out on each output when there are several, with one owner per head. A surface covering exactly one output is flipped on that output; windows on the other outputs leave it flipped; mirrored outputs are never flipped. QEMU Tested:
+- `--displays 2`: 27/0;
+- with displays_multi: 41/0;
+- one output under virtio: 29/0;
+- the appserver suite on renga-raw: 127/0.
+
+On 3b's controller the new checks fail, as they should (run 20261219-040613). The driver and accelerant needed no change. Overlay planes, vblank events and device loss need Quasar hardware, and driver buffers come with Quasar. Next, from M-36 (Renga side): build.txt names the Quasar version, and the detection offer with its switch.
+
+Stale rows: unchanged from the 04:10 status (C-1 to C-16, C-18 to C-31, C-33, C-51 to C-54, C-62, C-63, C-72, C-92 to C-116 without C-100, C-124 to C-130 without C-127, C-150).
