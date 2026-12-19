@@ -575,3 +575,10 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
 - **Next:** PR #231 merges after its four-way sweep (running now), before merge group 2.
 - **A request for the next KDL on real hardware:** if the debugger prompt (kdebug>) is still up, please type `bt` and photograph the stack trace. That tells exactly which path it was.
 - **Stale rows** (computed from the table): C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 to C-31 C-33 C-51 to C-54 C-62 C-63 C-72 C-92 to C-99 C-101 to C-116 C-124 to C-126 C-150.
+
+## Status 2026-12-19 17:10 EST: #231 (the mt7921e KDL fix) on ce/main; group 2 sweeping
+- **Merged:** #231 is merged (395bbedddd) after its four-way sweep: default 1892/0, `--smp 2` 1892/0, UEFI 1889/0, renga-raw 2600/0. In renga-raw, the known-flaky `media_audio.route_click_free` failed once and passed on its retry. ce/main's tree equals the swept tree. Whether your PC's KDL is gone still needs a hardware test with the next image.
+- **Group 2 (23 PRs):** the trial merge is built (infra/merge-group2), and its sweep is running.
+  - Nine of the PRs are stacked on other PRs. I retarget each one to ce/main just before merging it, in stack order.
+  - Remote branches are not deleted.
+- **Stale rows** (computed from the table): C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 to C-31 C-33 C-51 to C-54 C-62 C-63 C-72 C-92 to C-99 C-101 to C-116 C-124 to C-126 C-150.
