@@ -448,3 +448,10 @@ Stacked as fork, then malloc, then udp, then tty. Each branch is merged forward;
   - QUASAR.md says what Renguin expects of Quasar's nodes.
   - Next: 2b `/sys/class/drm`; 2c the device allowlist for confined sandboxes and its security review; then step 3, presentation.
   - Stale rows: unchanged since the 02:30 status (69 in `docs/COMMITMENTS.md`, PR #226).
+
+- 2026-12-19 (local session), GPU step 2b is on PR #227, QEMU Tested (run 20261218-222931, renguin_test 191/0).
+  - Linux programs find a GPU through `/sys` as libdrm and Mesa's loader do: `class/drm`, `dev/char/226:N`, and each render node linked to its PCI function's attributes (vendor, device, class).
+  - Renguin learns the PCI function by asking the node for its bus id (DRM_IOCTL_GET_UNIQUE); QUASAR.md asks Quasar's node to answer it.
+  - C-17 updated in `docs/COMMITMENTS.md` (PR #226).
+  - Next: 2c, the device allowlist for confined sandboxes and its security review; then step 3, presentation.
+  - Stale rows: unchanged (69 in `docs/COMMITMENTS.md`).
