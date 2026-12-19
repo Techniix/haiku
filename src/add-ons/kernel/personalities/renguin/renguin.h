@@ -1276,6 +1276,16 @@ void		renguin_host_to_linux_path(char* path);
 // /dev/tt/<l><h> is /dev/pts/<n>, the master /dev/pt/<l><h> is /dev/ptmx.
 int			open_flags_to_haiku(uint64 flags);
 void		renguin_host_to_linux_device(char* path, size_t size);
+// GPU nodes (drm.cpp, GPU item step 2)
+enum {
+	RENGUIN_GPU_NONE = 0,
+	RENGUIN_GPU_DRI,		// /dev/dri/renderD<N>
+	RENGUIN_GPU_NVIDIA		// nvidiactl, nvidia-modeset, nvidia<N>
+};
+uint32		renguin_linux_rdev(const struct stat& st);
+int			renguin_gpu_fd_kind(int fd);
+bool		renguin_gpu_linux_path_to_host(char* path, size_t size);
+
 bool		renguin_linux_pts_to_host(const char* path, char* hostPath,
 				size_t size);
 	// strips the Linux root prefix from a host path, in place

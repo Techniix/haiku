@@ -165,7 +165,8 @@ stat_to_linux(const struct stat& source, linux_stat& dest)
 	dest.st_mode = source.st_mode & 0177777;
 	dest.st_uid = renguin_linux_id(source.st_uid);
 	dest.st_gid = renguin_linux_gid(source.st_gid);
-	dest.st_rdev = (uint32)source.st_rdev;
+	dest.st_rdev = renguin_linux_rdev(source);
+		// Linux's numbers for GPU nodes (drm.cpp)
 	dest.st_size = source.st_size;
 	dest.st_blksize = source.st_blksize;
 	dest.st_blocks = source.st_blocks;

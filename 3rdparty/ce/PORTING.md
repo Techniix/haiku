@@ -1571,6 +1571,25 @@ Since: `744fa9b4`. Tests: `appserver_fd_test.cpp` (every image).
 Tests: `gpu_interfaces_test` (every image: version 1 offsets kept, C
 compilation, the surface stub).
 
+### GPU render nodes (for drivers, and Linux programs under Renguin)
+
+GPU item step 2 (2026-12-19, `docs/design/gpu-stack.md` "Render nodes for Linux programs"):
+
+- **Drivers** publish their render node as devfs `dri/renderD<128+N>` (FreeBSD drm-kmod's names), and
+  forward the requests `is_syncobj_ioctl()` accepts to the syncobj module with one `syncobj_file` per open
+  descriptor. NVIDIA's nodes keep Quasar's names: `nvidiactl`, `nvidia-modeset`, `graphics/nvidia<N>`.
+- **Linux programs** under Renguin see the same `/dev/dri` paths, `/dev/nvidia<N>` for
+  `/dev/graphics/nvidia<N>`, and Linux's device numbers in `stat()`: 226 and `128+N` for render nodes, 195
+  for NVIDIA's (`nvidiactl` 255, `nvidia-modeset` 254). DRM requests (`'d'`) pass through unchanged only on
+  a render node's descriptor, NVIDIA's (`'F'`) only on NVIDIA's; elsewhere they fail with `ENOTTY`.
+- Kernel: `devfs_get_device_name()` and `devfs_get_fd_device_name()` (private `<fs/devfs.h>`) name a devfs
+  character device by node or descriptor.
+- Harness images carry `renga_drm_test`, a render node without a GPU at `/dev/dri/renderD191` (version,
+  capabilities, sync objects). Not yet: `/sys/class/drm` (step 2b), the device-class allowlist for confined
+  sandboxes (step 2c, before the Manager's `dri` permission counts as confined).
+
+Tests: `renguin.libc-drm` (every image).
+
 ### GPU sync objects and sync_file (`/dev/syncobj`, for drivers)
 
 Renga's `generic/syncobj/v1` kernel module implements Linux's DRM sync objects (`DRM_IOCTL_SYNCOBJ_*`: binary and timeline, handle/fd export, sync_file import and export, wait with `WAIT_ALL`, `WAIT_FOR_SUBMIT` and `WAIT_AVAILABLE`, reset, signal, query, transfer, `SYNCOBJ_EVENTFD`) and `sync_file` descriptors (`poll()`, `SYNC_IOC_MERGE`, `SYNC_IOC_FILE_INFO`), with Linux's layouts and ioctl numbers.
