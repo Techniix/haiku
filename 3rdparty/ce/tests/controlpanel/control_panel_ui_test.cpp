@@ -9,6 +9,11 @@
 	  control_panel.search_*         the search finds a setting by its name
 	                                 and by a synonym, on the right page
 	  control_panel.search_none      nothing for nonsense
+	  control_panel.search_newcomer_* a newcomer's words find the page
+	                                 ("change wallpaper", "dark mode",
+	                                 batch 21)
+	  control_panel.search_ranked    "keyboard layout": Keymap first
+	  control_panel.search_word_start "date" finds no "update"
 	  control_panel.keys_*           the search has the focus at start;
 	                                 Down, Escape and Return in it; arrow
 	                                 keys in the results only select
@@ -89,6 +94,49 @@ run(const char* command, int* _status = NULL)
 	if (_status != NULL)
 		*_status = status;
 	return output;
+}
+
+
+//! The first result of \a text is on \a page.
+static void
+first_check(const char* name, const char* text, const char* page)
+{
+	BString command;
+	command << kApp << " --search '" << text << "'";
+	int status;
+	BString output = run(command.String(), &status);
+	BString wanted;
+	wanted << page << "\t";
+	bool first = output.StartsWith(wanted);
+	output.ReplaceAll("\n", "; ");
+	report(name, status == 0 && first, "\"%s\" first on %s: %s", text, page,
+		output.String());
+}
+
+
+//! \a text finds something, and no result starts with \a bad1 or \a bad2.
+static void
+not_check(const char* name, const char* text, const char* bad1,
+	const char* bad2)
+{
+	BString command;
+	command << kApp << " --search '" << text << "'";
+	int status;
+	BString output = run(command.String(), &status);
+	bool clean = !output.IsEmpty();
+	int32 start = 0;
+	while (start < output.Length()) {
+		int32 end = output.FindFirst('\n', start);
+		if (end < 0)
+			end = output.Length();
+		BString line;
+		output.CopyInto(line, start, end - start);
+		if (line.StartsWith(bad1) || line.StartsWith(bad2))
+			clean = false;
+		start = end + 1;
+	}
+	output.ReplaceAll("\n", "; ");
+	report(name, status == 0 && clean, "\"%s\": %s", text, output.String());
 }
 
 
@@ -380,10 +428,33 @@ main()
 
 	// batch 7 (F-25): Windows and workspaces
 	search_check("search_snap", "snap", "workspaces", "Snap layouts");
+
+	// batch 21, Control Panel audit decision 4 (review 2's newcomer
+	// queries): filler words are left out, words match at word starts,
+	// page descriptions count, results are ranked
+	search_check("search_newcomer_wallpaper", "change wallpaper",
+		"backgrounds", "Desktop background");
+	search_check("search_newcomer_printer", "add printer", "printers",
+		"Printers");
+	search_check("search_newcomer_screensaver", "screensaver",
+		"screensaver", "Screen saver");
+	search_check("search_newcomer_dark_mode", "dark mode", "appearance",
+		"Appearance");
+	search_check("search_newcomer_file_manager", "file manager", "tracker",
+		"Tracker");
+	search_check("search_newcomer_sound_off", "turn off sound", "sounds",
+		"Sounds");
+	search_check("search_shortcut_key_page", "shortcut key", "keymap",
+		"Shortcut key");
+	first_check("search_ranked", "keyboard layout", "keymap");
+	not_check("search_word_start", "date", "boot\t", "software\t");
+
 	// the desktop's name (A-18, renga_desktop_name.h) finds its page;
-	// change the word here with the define
+	// change the word here with the define. It is one of the page's own
+	// words, so the result is the page (its title since the search's
+	// rework, batch 21), not one of its settings.
 	search_check("search_desktop_name", "kasen", "workspaces",
-		"Snap layouts");
+		"Windows and workspaces");
 	search_check("search_workspace_names", "workspace names", "workspaces",
 		"Workspace names");
 	shown = show_page(messenger, "workspaces");

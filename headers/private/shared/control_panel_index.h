@@ -21,7 +21,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,7 +51,8 @@ static const PageInfo kPages[] = {
 	{ "displays", "Hardware", "Displays",
 		"Arrangement, resolution, refresh rate, scale, rotation and the "
 		"graphics card.", "/boot/system/preferences/Screen",
-		"screen monitor resolution refresh display gpu graphics" },
+		"screen monitor resolution refresh display gpu graphics scaling dpi "
+		"brightness" },
 	{ "audio", "Hardware", "Audio",
 		"Outputs, inputs, per-application volume and routing.",
 		"/boot/system/preferences/Audio",
@@ -65,9 +68,11 @@ static const PageInfo kPages[] = {
 	{ "input", "Hardware", "Mouse, keyboard and touchpad",
 		"Pointer speed and acceleration, keyboard repeat.",
 		"/boot/system/preferences/Input",
-		"mouse pointer touchpad keyboard repeat acceleration" },
+		"mouse pointer touchpad keyboard repeat acceleration scroll natural "
+		"double-click click trackpad speed" },
 	{ "keymap", "Hardware", "Keymap", "The keyboard layout.",
-		"/boot/system/preferences/Keymap", "layout language keys" },
+		"/boot/system/preferences/Keymap", "layout language keys keyboard "
+		"input method switch qwerty azerty dvorak" },
 	{ "network", "Network", "Network",
 		"Wi-Fi, Ethernet, addresses and services.",
 		"/boot/system/preferences/Network",
@@ -82,7 +87,8 @@ static const PageInfo kPages[] = {
 		"capture permission recording" },
 	{ "notifications", "System", "Notifications",
 		"Which applications may show notifications, and for how long.",
-		"/boot/system/preferences/Notifications", "alerts popup dnd" },
+		"/boot/system/preferences/Notifications", "alerts popup dnd "
+		"do not disturb quiet" },
 	{ "boot", "System", "Boot and recovery",
 		"Restore points, automatic recovery, the boot menu.",
 		"/boot/system/preferences/BootMenu",
@@ -90,7 +96,8 @@ static const PageInfo kPages[] = {
 	{ "software", "System", "Software and repositories",
 		"Package repositories and updates.",
 		"/boot/system/preferences/Repositories",
-		"packages update repository haikudepot" },
+		"packages update updates upgrade repository haikudepot install "
+		"uninstall apps store softwareupdater system" },
 	{ "renguin", "System", "Linux programs (Renguin)",
 		"The Linux compatibility layer, the Linux root and its packages, "
 		"diagnostics.", "/boot/system/apps/RenguinManager",
@@ -99,13 +106,14 @@ static const PageInfo kPages[] = {
 		"Renga Doctor: one report with the hardware, drivers, logs and "
 		"crash reports, for a bug report.",
 		"/boot/system/apps/RengaDoctor",
-		"doctor bug report diagnostics logs crash support" },
+		"doctor bug report diagnostics logs crash support problem help "
+		"feedback" },
 	{ "welcome", "System", "Welcome",
 		"The first-login tour: network, drivers, software, Linux programs, "
 		"gamepads and the shortcut key.", "/boot/system/apps/Welcome",
 		"welcome tour setup first start getting started" },
 	{ "time", "System", "Date and time", "Time zone, clock and time sync.",
-		"/boot/system/preferences/Time", "clock timezone ntp date" },
+		"/boot/system/preferences/Time", "clock timezone time zone ntp date" },
 	{ "locale", "System", "Language and region",
 		"Language, formats and translations.",
 		"/boot/system/preferences/Locale",
@@ -115,7 +123,7 @@ static const PageInfo kPages[] = {
 	{ "appearance", "Appearance", "Appearance",
 		"Colours, fonts, the window style and scroll bars.",
 		"/boot/system/preferences/Appearance",
-		"theme colour color font decorator" },
+		"theme colour color font decorator dark light mode night accent" },
 	{ "workspaces", "Appearance", "Windows and workspaces",
 		"Snap layouts, the window menu, workspaces and their names.",
 		NULL,
@@ -123,20 +131,24 @@ static const PageInfo kPages[] = {
 		"overview arrange " RENGA_DESKTOP_NAME_LOWER " window menu" },
 	{ "backgrounds", "Appearance", "Backgrounds",
 		"The desktop background of each workspace.",
-		"/boot/system/preferences/Backgrounds", "wallpaper desktop image" },
+		"/boot/system/preferences/Backgrounds", "wallpaper desktop image "
+		"background picture photo" },
 	{ "deskbar", "Appearance", "Deskbar", "Deskbar's menu and options.",
 		"/boot/system/preferences/Deskbar", "taskbar panel menu" },
 	{ "tracker", "Appearance", "Tracker", "File manager options.",
-		"/boot/system/preferences/Tracker", "files folders desktop" },
+		"/boot/system/preferences/Tracker", "files folders desktop "
+		"file manager explorer finder" },
 	{ "shortcuts", "Appearance", "Shortcuts", "Keyboard shortcuts.",
 		"/boot/system/preferences/Shortcuts", "hotkeys keys" },
 	{ "screensaver", "Appearance", "Screen saver",
 		"The screen saver and its timeout.",
-		"/boot/system/preferences/ScreenSaver", "blank lock" },
+		"/boot/system/preferences/ScreenSaver", "blank lock screensaver "
+		"password idle sleep monitor off energy" },
 	{ "sounds", "Appearance", "Sounds", "The system's sound events.",
-		"/boot/system/preferences/Sounds", "beep events alerts" },
+		"/boot/system/preferences/Sounds", "beep events alerts mute "
+		"system sound silence" },
 	{ "printers", "Hardware", "Printers", "Printers and their drivers.",
-		"/boot/system/preferences/Printers", "print" },
+		"/boot/system/preferences/Printers", "print printer add" },
 	{ "bluetooth", "Hardware", "Bluetooth", "Bluetooth devices.",
 		"/boot/system/preferences/Bluetooth", "wireless headset pairing" },
 };
@@ -221,7 +233,7 @@ static const SettingInfo kSettings[] = {
 	{ "locale", "Language", "translation" },
 	{ "appearance", "Colours", "colors theme" },
 	{ "appearance", "Fonts", "text size" },
-	{ "appearance", "Shortcut key (Ctrl or Alt)", "command control" },
+	{ "keymap", "Shortcut key (Ctrl or Alt)", "command control" },
 	{ "backgrounds", "Desktop background", "wallpaper" },
 	{ "shortcuts", "Keyboard shortcuts", "hotkeys" },
 	{ "memory", "Swap file", "virtual memory" },
@@ -262,43 +274,142 @@ find_page(const char* id)
 }
 
 
-static inline bool
-contains_word(const char* haystack, const std::string& needle)
+/*!	The words of \a text, lower case, split at anything that is not a
+	letter or digit; and each word joined with the one or two after it, so
+	that "screensaver" finds "screen saver" and "wifi" finds "Wi-Fi".
+*/
+static inline std::vector<std::string>
+index_words(const char* text)
 {
-	return haystack != NULL && strcasestr(haystack, needle.c_str()) != NULL;
+	std::vector<std::string> words;
+	if (text == NULL)
+		return words;
+	std::string current;
+	for (const char* p = text; ; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (c != '\0' && (isalnum(c) || c >= 0x80))
+			current += (char)tolower(c);
+		else {
+			if (!current.empty())
+				words.push_back(current);
+			current.clear();
+			if (c == '\0')
+				break;
+		}
+	}
+	size_t count = words.size();
+	for (size_t i = 0; i + 1 < count; i++) {
+		words.push_back(words[i] + words[i + 1]);
+		if (i + 2 < count)
+			words.push_back(words[i] + words[i + 1] + words[i + 2]);
+	}
+	return words;
 }
 
 
-/*!	The settings matching \a text: every word of it must be found in the
-	setting's name, its synonyms, its page's title or the page's synonyms.
-	A page matching by itself is listed too, as its first setting.
+//! Whether a word of \a haystack starts with \a needle ("date" does not
+//! match "update", "wall" matches "wallpaper").
+static inline bool
+matches_word(const char* haystack, const std::string& needle)
+{
+	std::vector<std::string> words = index_words(haystack);
+	for (size_t i = 0; i < words.size(); i++) {
+		if (words[i].compare(0, needle.size(), needle) == 0)
+			return true;
+	}
+	return false;
+}
+
+
+//! The words a newcomer types around what they look for.
+static inline bool
+is_filler(const std::string& word)
+{
+	static const char* const kFiller[] = {
+		"a", "add", "an", "and", "change", "do", "for", "how", "i", "in",
+		"make", "my", "of", "off", "on", "set", "setting", "settings", "the",
+		"to", "turn", "want", "where", "with"
+	};
+	for (size_t i = 0; i < sizeof(kFiller) / sizeof(kFiller[0]); i++) {
+		if (word == kFiller[i])
+			return true;
+	}
+	return false;
+}
+
+
+/*!	The words of a query, without filler words; when only filler words
+	were typed ("turn off"), they are kept.
+*/
+static inline std::vector<std::string>
+query_words(const char* text)
+{
+	std::vector<std::string> all;
+	std::string current;
+	for (const char* p = text; ; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (c == ' ' || c == '\t' || c == '\0') {
+			if (!current.empty())
+				all.push_back(current);
+			current.clear();
+			if (c == '\0')
+				break;
+		} else if (isalnum(c) || c >= 0x80)
+			current += (char)tolower(c);
+			// "Wi-Fi" is typed as one word: "wifi"
+	}
+	std::vector<std::string> words;
+	for (size_t i = 0; i < all.size(); i++) {
+		if (!is_filler(all[i]))
+			words.push_back(all[i]);
+	}
+	return words.empty() ? all : words;
+}
+
+
+/*!	The settings and pages matching \a text, best first (Control Panel
+	audit, docs/design/control-panel-audit.md, decision 4). Every word of
+	the query (filler words like "change" or "turn" left out) must start a
+	word of the setting's name or synonyms, or of its page's title,
+	synonyms or description. A setting is listed only when at least one
+	word matched the setting itself; a page whose own text matches every
+	word is listed as the page. Results are ranked: a match in a setting's
+	name counts most, then its synonyms, the page title, the page's
+	synonyms and description.
 */
 static inline std::vector<std::pair<const PageInfo*, std::string> >
 search(const char* text)
 {
-	std::vector<std::string> words;
-	std::string current;
-	for (const char* p = text; ; p++) {
-		if (*p == ' ' || *p == '\0') {
-			if (!current.empty())
-				words.push_back(current);
-			current.clear();
-			if (*p == '\0')
-				break;
-		} else
-			current += *p;
-	}
-
 	std::vector<std::pair<const PageInfo*, std::string> > results;
+	std::vector<std::string> words = query_words(text);
 	if (words.empty())
 		return results;
+
+	struct Hit {
+		int score;
+		size_t order;
+		const PageInfo* page;
+		std::string name;
+	};
+	std::vector<Hit> hits;
 	for (size_t i = 0; i < sizeof(kPages) / sizeof(kPages[0]); i++) {
 		const PageInfo& page = kPages[i];
+		// a page that matches every word with its own text weighs as a
+		// setting would ("keyboard layout" is the Keymap page first, not a
+		// setting elsewhere that matched only "keyboard")
+		int pageScore = 0;
 		bool pageMatches = true;
 		for (size_t w = 0; w < words.size(); w++) {
-			if (!contains_word(page.title, words[w])
-				&& !contains_word(page.synonyms, words[w]))
+			int score = 0;
+			if (matches_word(page.title, words[w]))
+				score = 5;
+			else if (matches_word(page.synonyms, words[w]))
+				score = 4;
+			else if (matches_word(page.description, words[w]))
+				score = 2;
+			if (score == 0)
 				pageMatches = false;
+			pageScore += score;
 		}
 		bool listed = false;
 		for (size_t s = 0; s < sizeof(kSettings) / sizeof(kSettings[0]);
@@ -307,21 +418,42 @@ search(const char* text)
 			if (strcmp(setting.page, page.id) != 0)
 				continue;
 			bool matches = true;
+			bool own = false;
+			int score = 0;
 			for (size_t w = 0; w < words.size() && matches; w++) {
-				matches = contains_word(setting.name, words[w])
-					|| contains_word(setting.synonyms, words[w])
-					|| contains_word(page.title, words[w])
-					|| contains_word(page.synonyms, words[w]);
+				if (matches_word(setting.name, words[w])) {
+					score += 5;
+					own = true;
+				} else if (matches_word(setting.synonyms, words[w])) {
+					score += 4;
+					own = true;
+				} else if (matches_word(page.title, words[w]))
+					score += 3;
+				else if (matches_word(page.synonyms, words[w]))
+					score += 2;
+				else if (matches_word(page.description, words[w]))
+					score += 1;
+				else
+					matches = false;
 			}
-			if (matches) {
-				results.push_back(std::make_pair(&page,
-					std::string(setting.name)));
+			if (matches && own) {
+				Hit hit = { score, hits.size(), &page,
+					std::string(setting.name) };
+				hits.push_back(hit);
 				listed = true;
 			}
 		}
-		if (pageMatches && !listed)
-			results.push_back(std::make_pair(&page, std::string(page.title)));
+		if (pageMatches && !listed) {
+			// the page itself, ranked with what its own text matched
+			Hit hit = { pageScore, hits.size(), &page,
+				std::string(page.title) };
+			hits.push_back(hit);
+		}
 	}
+	std::stable_sort(hits.begin(), hits.end(),
+		[](const Hit& a, const Hit& b) { return a.score > b.score; });
+	for (size_t i = 0; i < hits.size(); i++)
+		results.push_back(std::make_pair(hits[i].page, hits[i].name));
 	return results;
 }
 
