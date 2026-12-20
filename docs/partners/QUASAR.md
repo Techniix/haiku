@@ -36,6 +36,27 @@ Q-1 to Q-4 need nothing from Renga.
 
 ## Maintainer direction
 
+### M-45 (2026-12-20): do not wait for the kit run (highest priority, now)
+
+The maintainer cannot run kit v3 for a day or two. Under M-7 nothing waits on a hardware run, so please carry on now with this work, in this order:
+
+1. **Clean GPU teardown and a check at load (M-42 addendum 11).**
+   - At shutdown and reboot: unload GSP and leave the engines idle.
+   - At load: check for a GPU left running by an earlier boot, and do a function-level or bus reset before anything else.
+2. **Kit v4, from the lessons of 12-19:**
+   - a skip list in a settings file;
+   - "started <step>", plus a sync, before every step;
+   - the kernel log mirrored into the report folder;
+   - vk-external-share kept, but run after the fork() fix's own test;
+   - `test.sh --only <step>`;
+   - a soak step that logs the GPU's state with timestamps.
+
+   Prove it end to end in QEMU and in the build VM.
+3. **R-30 (the OBS hang)** against the fork() fix. Then the M-27 checklist and the M-36 Quasar Setup items that are not yet Built.
+4. **Channel-timeout and RC logging** in verbose mode (M-42 addendum 8).
+
+Keep the kit on C: up to date; the maintainer runs the newest kit when he next can. Report progress in `RENGA-STATUS.md` as usual.
+
 ### M-42 (2026-12-19): first hardware results, the RTX 5070 on the maintainer's PC (highest priority)
 
 **Hardware Tested** (his PC: Ryzen 7600X, RTX 5070, batch 19 preview, kit 20261219-0f788aa1e9). The full notes are relay M-42 and its addenda 1-8: `git fetch https://github.com/Techniix/haiku infra/maintainer-relay && git show FETCH_HEAD:relay/answers.md`, from the line "## M-42". The files are in `/mnt/c/Quasar/reports/` (all of them are there now) and in `relay/files/hardware-2026-12-19/` on that branch.
