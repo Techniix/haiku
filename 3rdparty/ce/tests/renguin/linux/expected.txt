@@ -1,5 +1,6 @@
 # program|arguments|exit status|stdout (\n between lines, empty for none)
 hello||42|hello
+hello-unbranded||42|hello
 ebadf||9|
 enosys||38|
 exit||7|
@@ -47,12 +48,19 @@ libc-mountns2||0|tmpfs\nproc\ndevpts\nmqueue\npivot\npivotlocked\nchroot\nreveal
 libc-ns||0|pid_unshare\npid_isolation\npid_init\npid_zap\npid_proc\npid_tid\npid_setns\npid_clone\npid_errors\nfix_threads\nfix_sigign\nfix_sigqueue\nfix_timer\nfix_ids\nnative_signal\nthread_storm\nkill_all\nuts\nipc\nnet\ncgroup\nnet_unbound\nnet_race\nabstract\nipc_checks\nipc_teardown\nconnect_race\nnet_loopback\nnet_bwrap\ndepth 32 ENOSPC\nok
 libc-robust||0|thread\nnotrecoverable\nfork_shared\nwaiter\nsigkill\nexec\nraw\npending\nget\nok
 libc-futex-waitv||0|wake\neagain\ntimeout\nmax\neinval\nefault\nshared\nrestart\nok
+libc-coverage||0|eperm\nenosys\nsyslog\nadjtimex\npkey\nioprio\nok
+libc-oom||0|set\nfork\nexec\nerrors\nother\nok
+libc-pgid||0|self\nchild\nerrors\nok
+libc-mqueue||0|open\norder\nnonblock\ntimeout\nnotify\npoll\nerrors\nfork\nok
+libc-calls19||0|getdents\nrestart\nexecveat\nsched\nok
+libc-splice||0|to_pipe\nfrom_pipe\nerrors\nvmsplice\ntee\nok
 libc-pidfd||0|open\npoll\nwaitid\nsignal\nsiginfo\ngetfd\nclone\nerrors\nzombie\nclone_exit\nok
 libc-scratch||0|link_race\nstat_race\nchroot_race\nkwrite_race\nwindow\narea\nmemory\nok
 libc-ia32||0|compat\nint80_exit fault\nint80_write fault\nint80_mkdir fault\nint80_haiku_exit fault\nint80_32 fault\nint80_persona fault\nint80_32_persona fault\nsysenter_64 fault\nsysenter_32 fault\nsyscall32_exit fault\nsyscall32_write fault\nsyscall32_mkdir fault\nsyscall32_haiku_exit fault\nhandler32\nsigreturn_cs\nno_side_effects\nok
 libc-gp||0|gp_noncanonical\ngp_privileged\nss_noncanonical\nsegv_unmapped\nok
 libc-personality||0|query\nlinux32\nfork_exec\nback\nrefused\nupper\nok
 hello32||42|hello32
+hello32-unbranded||42|hello32
 i386-basic||0|ids\nuname\nmmap2\nbrk\nfiles\nenosys\nok
 libc-seccomp-i386||0|arch_kill\ni386_nr\nptrace_info\nint80_64\npersona\nok
 i386-regs||0|untraced

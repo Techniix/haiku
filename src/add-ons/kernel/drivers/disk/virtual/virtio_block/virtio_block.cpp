@@ -6,13 +6,14 @@
 
 #include <algorithm>
 
-#include <condition_variable.h>
-#include <kernel.h>
-#include <lock.h>
 #include <StackOrHeapArray.h>
 #include <util/AutoLock.h>
-#include <virtio.h>
 
+#include <condition_variable.h>
+#include <lock.h>
+#include <kernel.h>
+
+#include <virtio.h>
 #include "virtio_blk.h"
 
 
@@ -628,8 +629,9 @@ virtio_block_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
 				return B_BAD_ADDRESS;
 
 			if (iconData.icon_size >= (int32)sizeof(kDriveIcon)) {
-				if (user_memcpy(iconData.icon_data, kDriveIcon,
-						sizeof(kDriveIcon)) != B_OK)
+				if (!IS_USER_ADDRESS(iconData.icon_data)
+						|| user_memcpy(iconData.icon_data, kDriveIcon,
+							sizeof(kDriveIcon)) != B_OK)
 					return B_BAD_ADDRESS;
 			}
 

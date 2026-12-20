@@ -140,6 +140,7 @@ public:
 									size_t length);
 
 			void				SetDown();
+			bool				SetDownForRemoval();
 			void				WentDown();
 
 			recursive_lock&		Lock() { return fLock; }
@@ -170,6 +171,8 @@ private:
 private:
 			recursive_lock		fLock;
 			int32				fBusy;
+			bool				fRemoving;
+				// set under sLock by SetDownForRemoval(): no _SetUp() after
 			net_device_interface* fDeviceInterface;
 			AddressList			fAddresses;
 			DatalinkTable		fDatalinkTable;
@@ -194,6 +197,7 @@ status_t update_interface_address(InterfaceAddress* interfaceAddress,
 
 Interface* get_interface(net_domain* domain, uint32 index);
 Interface* get_interface(net_domain* domain, const char* name);
+Interface* get_interface_for_removal(net_domain* domain, const char* name);
 Interface* get_interface_for_device(net_domain* domain, uint32 index);
 Interface* get_interface_for_link(net_domain* domain, const sockaddr* address);
 InterfaceAddress* get_interface_address(const struct sockaddr* address);

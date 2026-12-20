@@ -1,0 +1,79 @@
+# The tests of ltp.list that do not pass under Renguin (batch 19, R19), from
+# run 20261214-040155 (renga-raw, QEMU): 206 of 379 passed, 72 failed, 101
+# skipped (TCONF). renguin_ltp.subset requires at least 205 passes: the
+# lower count of that run and run 20261214-035240, in which connect01 also
+# failed (it passes and fails from run to run). Each line: the test, then
+# LTP's reason (the first TFAIL or TBROK line), as renguin_ltp_test prints
+# them. A fix that makes one pass removes its line and raises the floor.
+accept/accept02 exit 2: accept02.c:53: TBROK: setsockopt(4, 0, 42, 0x2c0f78, 136) failed: ENOPROTOOPT (92)
+brk/brk01 exit 33: brk01.c:59: TFAIL: brk() failed to set address have 0x453000 expected 0x455fff
+brk/brk02 exit 33: brk02.c:58: TFAIL: Cannot expand brk() by page size: ENOENT (2)
+chdir/chdir02 exit 1: chdir02.c:23: TFAIL: chdir('/' * 1024) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1025) failed: ENAMETOOLONG (36) | chdir02.c:23: TFAIL: chdir('/' * 1026) faile
+clock_nanosleep/clock_nanosleep01 exit 1: clock_nanosleep01.c:212: TFAIL: returned -1, expected -1, expected errno: EOPNOTSUPP (95): EINVAL (22) | clock_nanosleep01.c:212: TFAIL: returned -1, expected
+clone/clone02 exit 1: clone02     1  TFAIL  :  clone02.c:140: clone() failed: TEST_ERRNO=ENOSYS(38): Function not implemented
+clone3/clone301 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
+close_range/close_range02 exit 2: close_range02.c:84: TBROK: clone failed: ENOSYS (38)
+connect/connect02 exit 2: tst_taint.c:43: TBROK: Failed to open FILE '/proc/sys/kernel/tainted' for reading: ENOENT (2)
+copy_file_range/copy_file_range01 exit 6: tst_device.c:450: TBROK: Failed to acquire device
+eventfd/eventfd01 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
+eventfd/eventfd02 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
+execve/execve01_child exit 2: tst_test.c:201: TBROK: LTP_IPC_PATH is not defined
+execveat/execveat01 exit 2: tst_test.c:1140: TBROK: Failed to copy resource 'execveat_child'
+execveat/execveat02 exit 2: tst_test.c:1140: TBROK: Failed to copy resource 'execveat_errno'
+faccessat/faccessat02 exit 1: faccessat02.c:38: TFAIL: faccessat(-1, TESTFILE, R_OK, 0) expected EBADF: ENOENT (2)
+fallocate/fallocate02 exit 1: fallocate02.c:80: TFAIL: fallocate(4, 0, 1024) succeeded
+fchdir/fchdir02 exit 1: fchdir02.c:17: TFAIL: fchdir(bad_fd) expected EBADF: EINVAL (22)
+fchmodat/fchmodat02 exit 1: fchmodat02.c:55: TFAIL: fchmodat() with invalid fd succeeded
+fdatasync/fdatasync02 exit 1: fdatasync02    2  TFAIL  :  fdatasync02.c:135: Unexpected results for file descriptor to a special file ; returned 0 (expected -1), errno 0 (expected 22)
+fsetxattr/fsetxattr02 exit 2: tst_kconfig.c:289: TBROK: Cannot parse kernel .config
+fstat/fstat02 exit 1: fstat02.c:33: TFAIL: stat_buf.st_nlink (1) != NLINK (2)
+fstat/fstat02_64 exit 1: fstat02.c:33: TFAIL: stat_buf.st_nlink (1) != NLINK (2)
+getgroups/getgroups01 exit 1: getgroups01    4  TFAIL  :  getgroups01.c:168: getgroups(NGROUPS,gidset) ret 3, does not contain gid 1000 (from getgid)
+getitimer/getitimer01 exit 1: getitimer01.c:54: TFAIL: value->it_value.tv_usec (1) != 0 (0) | getitimer01.c:54: TFAIL: value->it_value.tv_usec (1) != 0 (0)
+getpgid/getpgid02 exit 1: getpgid02.c:25: TFAIL: getpgid(-99) expected ESRCH: EINVAL (22)
+getpriority/getpriority02 exit 1: getpriority02.c:45: TFAIL: getpriority(1, -1) succeeds unexpectedly, returned 0 | getpriority02.c:45: TFAIL: getpriority(2, -1) succeeds unexpectedly, returned 0
+getsockname/getsockname01 exit 1: getsockname01.c:49: TFAIL: invalid socket buffer succeeded | getsockname01.c:49: TFAIL: invalid aligned salen succeeded
+getsockopt/getsockopt01 exit 1: getsockopt01.c:70: TFAIL: invalid option buffer expected EFAULT: EINVAL (22) | getsockopt01.c:70: TFAIL: invalid level expected EOPNOTSUPP: ENOPROTOOPT (92) | getsockop
+inotify/inotify02 exit 1: inotify02.c:166: TFAIL: get event: wd=1 mask=00000002 (expected 20) cookie=0     len=16 name="test_file1" (expected "test_file1") 0 | inotify02.c:166: TFAIL: get event: wd=1
+link/link02 exit 1: link02.c:36: TFAIL: link(oldpath,newpath) returned 0 but stat link counts do not match 1 1
+linkat/linkat01 exit 2: linkat01    1  TBROK  :  linkat01.c:252: Short read(7,0x7f1f8f8b1cfc,4) returned only 0 | linkat01    2  TBROK  :  linkat01.c:252: Remaining cases broken
+memfd_create/memfd_create01 exit 2: memfd_create01.c:66: TBROK: open(/proc/self/fd/4,578,0600) failed: EPERM (1)
+mincore/mincore01 exit 6: mincore01    1  TBROK  :  ../../../../include/old/tso_safe_macros.h:175: mincore01.c:176: mmap(0,16384,3,1,4,0) failed: errno=EINVAL(22): Invalid argument | mincore01    2  T
+mprotect/mprotect01 exit 2: mprotect01    3  TBROK  :  mprotect01.c:150: mmap failed | mprotect01    4  TBROK  :  mprotect01.c:150: Remaining cases broken
+mq_notify/mq_notify01 exit 1: mq_notify01.c:142: TFAIL: mq_notify failed unexpectedly, expected SUCCESS: EINVAL (22)
+mremap/mremap01 exit 1: mremap01.c:98: TFAIL: mremap failed: ENOMEM (12)
+msgctl/msgctl01 exit 1: msgctl01.c:115: TFAIL: msg_perm.mode = 00, expected 1b0
+msgsnd/msgsnd01 exit 1: msgsnd01.c:46: TFAIL: queue bytes or number of queues mismatched
+pidfd_send_signal/pidfd_send_signal01 exit 1: pidfd_send_signal01.c:59: TFAIL: pidfd_send_signal() failed: EBADF (9)
+pidfd_send_signal/pidfd_send_signal02 exit 1: pidfd_send_signal02.c:55: TFAIL: pidfd_send_signal() did not fail with EINVAL but: EBADF (9) | pidfd_send_signal02.c:55: TFAIL: pidfd_send_signal() did no
+ppoll/ppoll01 exit 1: ppoll01.c:279: TFAIL: revents=0x0007, expected=0x0005 | ppoll01.c:279: TFAIL: revents=0x0007, expected=0x0005
+prctl/prctl01 exit 1: prctl01.c:33: TFAIL: prctl(PR_GET_PDEATHSIG) failed: EINVAL (22)
+prctl/prctl02 exit 1: prctl02.c:155: TFAIL: prctl() succeeded unexpectedly
+read/read02 exit 1: read02.c:86: TFAIL: read() failed unexpectedly, expected EISDIR: EINVAL (22) | read02.c:86: TFAIL: read() failed unexpectedly, expected EFAULT: EACCES (13)
+readlinkat/readlinkat01 exit 2: readlinkat01.c:72: TBROK: open(readlink_symlink,2228224,0000) failed: ELOOP (40)
+readlinkat/readlinkat02 exit 1: readlinkat02.c:54: TFAIL: readlinkat(4, symlink_file, NULL, 0) succeeded | readlinkat02.c:54: TFAIL: readlinkat(-1, symlink_file, NULL, 256) invalid retval 9: SUCCESS (
+readv/readv02 exit 1: readv02.c:72: TFAIL: readv(4, 0x4330c0, 1) expected EINVAL: EFAULT (14) | readv02.c:72: TFAIL: readv(5, 0x433020, 1) expected EISDIR: EINVAL (22)
+recvmsg/recvmsg01 exit 1: recvmsg01.c:242: TFAIL: invalid socket length: expected EINVAL: EOPNOTSUPP (95) | recvmsg01.c:242: TFAIL: invalid MSG_OOB flag set: expected EINVAL: EOPNOTSUPP (95) | recvmsg
+renameat2/renameat201 exit 1: renameat201    1  TFAIL  :  renameat201.c:159: renameat2() got unexpected return value: expected: 17 - EEXIST: TEST_ERRNO=EINVAL(22): Invalid argument | renameat201    2
+renameat2/renameat202 exit 1: renameat202    1  TFAIL  :  renameat202.c:128: renameat2() failed unexpectedly: TEST_ERRNO=EINVAL(22): Invalid argument
+rt_sigaction/rt_sigaction01 signal 11: no TFAIL or TBROK line
+rt_sigprocmask/rt_sigprocmask01 signal 11: no TFAIL or TBROK line
+rt_sigqueueinfo/rt_sigqueueinfo01 exit 1: rt_sigqueueinfo01.c:70: TFAIL: rt_sigqueueinfo() failed: ESRCH (3)
+rt_sigsuspend/rt_sigsuspend01 exit 2: tst_test.c:1973: TBROK: Test killed by SIGSEGV!
+rt_sigtimedwait/rt_sigtimedwait01 exit 2: tse_sigwait.c:165: TBROK: kill(999,SIGTERM) failed: ESRCH (3)
+sched_get_priority_max/sched_get_priority_max01 exit 1: sched_get_priority_max01.c:40: TFAIL: SCHED_DEADLINE retval -1 != 0: EINVAL (22)
+sched_get_priority_min/sched_get_priority_min01 exit 1: sched_get_priority_min01.c:40: TFAIL: SCHED_DEADLINE retval -1 != 0: EINVAL (22)
+sched_setattr/sched_setattr02 exit 1: sched_setattr02.c:126: TFAIL: sched_setattr() with runtime exceeding deadline expected EINVAL: EPERM (1)
+semctl/semctl01 exit 3: semctl01.c:122: TFAIL: number of sleeping processes is not correct | semctl01.c:146: TBROK: Failed to open FILE '/proc/1058/stat' for reading: ENOENT (2)
+sendto/sendto01 exit 1: sendto01    4  TFAIL  :  sendto01.c:329: connected TCP ; returned -1 (expected 0), errno 106 (expected 14) | sendto01    5  TFAIL  :  sendto01.c:329: not connected TCP ; return
+setitimer/setitimer01 exit 3: setitimer01.c:80: TFAIL: ovalue->it_interval.tv_sec (0) != time_sec (9) | setitimer01.c:81: TFAIL: ovalue->it_interval.tv_usec (0) != time_usec (3) | tst_test.c:1969: TBR
+setsockopt/setsockopt01 exit 1: setsockopt01.c:104: TFAIL: setsockopt() returned unexpected error: EINVAL (22) | setsockopt01.c:93: TFAIL: setsockopt() succeeded unexpectedly
+shmctl/shmctl01 exit 2: shmctl01.c:233: TBROK: shmctl(1, 14, 0x7fc204dc69e0) failed: EINVAL (22)
+shmget/shmget03 exit 2: shmget03.c:37: TBROK: fopen(/proc/sysvipc/shm,r) failed: ENOENT (2)
+shutdown/shutdown02 exit 1: shutdown02.c:38: TFAIL: shutdown(*tc->socket, tc->flags) succeeded
+socket/socket01 exit 1: socket01.c:61: TFAIL: raw open as non-root returned -1 (expected -1)
+socketpair/socketpair01 exit 1: socketpair01.c:73: TFAIL: expected EINVAL(22): EOPNOTSUPP (95) | socketpair01.c:73: TFAIL: expected EPROTONOSUPPORT(93): EOPNOTSUPP (95) | socketpair01.c:73: TFAIL: exp
+symlinkat/symlinkat01 exit 1: symlinkat01    7  TFAIL  :  symlinkat01.c:199: symlinkat() surprisingly succeeded
+tgkill/tgkill02 exit 1: tgkill02.c:57: TFAIL: tgkill() should have failed with EAGAIN: SUCCESS (0)
+vmsplice/vmsplice01 exit 2: tst_test.c:1969: TBROK: Test killed! (timeout?)
+writev/writev01 exit 1: writev01.c:124: TFAIL: invalid iov_len, expected: -1 (EINVAL), got: -1 (EFAULT)

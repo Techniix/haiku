@@ -325,6 +325,90 @@ enum {
 	LINUX_timer_gettime		= 224,
 	LINUX_timer_getoverrun	= 225,
 	LINUX_timer_delete		= 226,
+	// R19: calls refused on purpose or answered without effect (see the
+	// dispatch below and COVERAGE.md)
+	LINUX_splice				= 275,
+	LINUX_tee					= 276,
+	LINUX_vmsplice				= 278,
+	LINUX_getdents				= 78,
+	LINUX_restart_syscall		= 219,
+	LINUX_sched_setattr			= 314,
+	LINUX_sched_getattr			= 315,
+	LINUX_execveat				= 322,
+	LINUX_mq_open				= 240,
+	LINUX_mq_unlink				= 241,
+	LINUX_mq_timedsend			= 242,
+	LINUX_mq_timedreceive		= 243,
+	LINUX_mq_notify				= 244,
+	LINUX_mq_getsetattr			= 245,
+	LINUX_syslog				= 103,
+	LINUX_ustat					= 136,
+	LINUX_sysfs					= 139,
+	LINUX_vhangup				= 153,
+	LINUX_sysctl				= 156,
+	LINUX_adjtimex				= 159,
+	LINUX_acct					= 163,
+	LINUX_settimeofday			= 164,
+	LINUX_swapon				= 167,
+	LINUX_swapoff				= 168,
+	LINUX_reboot				= 169,
+	LINUX_iopl					= 172,
+	LINUX_ioperm				= 173,
+	LINUX_init_module			= 175,
+	LINUX_delete_module			= 176,
+	LINUX_quotactl				= 179,
+	LINUX_io_setup				= 206,
+	LINUX_io_destroy			= 207,
+	LINUX_io_getevents			= 208,
+	LINUX_io_submit				= 209,
+	LINUX_io_cancel				= 210,
+	LINUX_lookup_dcookie		= 212,
+	LINUX_remap_file_pages		= 216,
+	LINUX_clock_settime			= 227,
+	LINUX_mbind					= 237,
+	LINUX_set_mempolicy			= 238,
+	LINUX_get_mempolicy			= 239,
+	LINUX_kexec_load			= 246,
+	LINUX_add_key				= 248,
+	LINUX_request_key			= 249,
+	LINUX_keyctl				= 250,
+	LINUX_ioprio_set			= 251,
+	LINUX_ioprio_get			= 252,
+	LINUX_migrate_pages			= 256,
+	LINUX_move_pages			= 279,
+	LINUX_perf_event_open		= 298,
+	LINUX_fanotify_init			= 300,
+	LINUX_fanotify_mark			= 301,
+	LINUX_clock_adjtime			= 305,
+	LINUX_kcmp					= 312,
+	LINUX_finit_module			= 313,
+	LINUX_kexec_file_load		= 320,
+	LINUX_bpf					= 321,
+	LINUX_userfaultfd			= 323,
+	LINUX_pkey_mprotect			= 329,
+	LINUX_pkey_alloc			= 330,
+	LINUX_pkey_free				= 331,
+	LINUX_io_pgetevents			= 333,
+	LINUX_io_uring_setup		= 425,
+	LINUX_io_uring_enter		= 426,
+	LINUX_io_uring_register		= 427,
+	LINUX_open_tree				= 428,
+	LINUX_move_mount			= 429,
+	LINUX_fsopen				= 430,
+	LINUX_fsconfig				= 431,
+	LINUX_fsmount				= 432,
+	LINUX_fspick				= 433,
+	LINUX_process_madvise		= 440,
+	LINUX_mount_setattr			= 442,
+	LINUX_quotactl_fd			= 443,
+	LINUX_landlock_create_ruleset	= 444,
+	LINUX_landlock_add_rule		= 445,
+	LINUX_landlock_restrict_self	= 446,
+	LINUX_memfd_secret			= 447,
+	LINUX_process_mrelease		= 448,
+	LINUX_set_mempolicy_home_node	= 450,
+	LINUX_cachestat				= 451,
+	LINUX_map_shadow_stack		= 453,
 };
 
 
@@ -662,6 +746,8 @@ translate_pid_arguments(int number, uint64* a1, uint64* a2)
 		case LINUX_sched_getparam:
 		case LINUX_sched_setparam:
 		case LINUX_sched_rr_get_interval:
+		case LINUX_sched_getattr:
+		case LINUX_sched_setattr:
 		case LINUX_prlimit64:
 		case LINUX_rt_sigqueueinfo:
 			first = a1;
@@ -759,6 +845,7 @@ replace_window_arguments(int number, uint64* arguments)
 		case LINUX_mlock:
 		case LINUX_munlock:
 		case LINUX_mlock2:
+		case LINUX_pkey_mprotect:
 			keep = (1 << 0) | (1 << 1);
 			break;
 		case LINUX_brk:
@@ -2510,6 +2597,141 @@ syscall_entry(struct iframe* frame, bool i386)
 		// No restartable-sequence support; glibc/musl fall back when told so.
 		case LINUX_rseq:
 			result = -LX_ENOSYS;
+			break;
+
+		// R19: what a Linux kernel answers an unprivileged program, or one
+		// built without the feature; no "unimplemented" syslog line.
+		// Privileged operations on the machine itself, which Renguin never
+		// grants (Renga's own tools do them): EPERM.
+		case LINUX_init_module: case LINUX_finit_module:
+		case LINUX_delete_module: case LINUX_kexec_load:
+		case LINUX_kexec_file_load: case LINUX_swapon: case LINUX_swapoff:
+		case LINUX_reboot: case LINUX_iopl: case LINUX_ioperm:
+		case LINUX_acct: case LINUX_vhangup: case LINUX_settimeofday:
+		case LINUX_clock_settime:
+			result = -LX_EPERM;
+			break;
+		// syslog(): Linux's dmesg_restrict; only SYSLOG_ACTION_CLOSE (0)
+		// and SYSLOG_ACTION_OPEN (1), no-ops, succeed.
+		case LINUX_syslog:
+			result = ((int32)a1 == 0 || (int32)a1 == 1) ? 0 : -LX_EPERM;
+			break;
+		// adjtimex()/clock_adjtime(): setting the clock is EPERM; a read
+		// (modes 0) is answered by renguin_sys_adjtimex().
+		case LINUX_adjtimex:
+			result = renguin_sys_adjtimex(LINUX_CLOCK_REALTIME_ID, a1);
+			break;
+		case LINUX_clock_adjtime:
+			result = renguin_sys_adjtimex((int32)a1, a2);
+			break;
+		// Kernel features Renga does not have; Linux built without them
+		// answers ENOSYS too, and their users fall back: Linux AIO
+		// (CONFIG_AIO; libaio users fall back to threads), io_uring,
+		// kernel keys (CONFIG_KEYS), BPF, perf events, fanotify,
+		// userfaultfd, NUMA memory policies, protection keys' allocation
+		// is ENOSPC (below), the mount API of Linux 5.2 (util-linux falls
+		// back to mount()), Landlock, secret memory, quotas, shadow
+		// stacks, cachestat, kcmp, process_madvise and process_mrelease,
+		// and the removed or obsolete sysctl, sysfs, ustat,
+		// lookup_dcookie and remap_file_pages; modify_ldt on x86-64
+		// (CONFIG_MODIFY_LDT_SYSCALL=n; the i386 one is R13b's).
+		case LINUX_io_setup: case LINUX_io_destroy: case LINUX_io_getevents:
+		case LINUX_io_submit: case LINUX_io_cancel: case LINUX_io_pgetevents:
+		case LINUX_io_uring_setup: case LINUX_io_uring_enter:
+		case LINUX_io_uring_register:
+		case LINUX_add_key: case LINUX_request_key: case LINUX_keyctl:
+		case LINUX_bpf: case LINUX_perf_event_open:
+		case LINUX_fanotify_init: case LINUX_fanotify_mark:
+		case LINUX_userfaultfd:
+		case LINUX_mbind: case LINUX_set_mempolicy: case LINUX_get_mempolicy:
+		case LINUX_migrate_pages: case LINUX_move_pages:
+		case LINUX_set_mempolicy_home_node:
+		case LINUX_open_tree: case LINUX_move_mount: case LINUX_fsopen:
+		case LINUX_fsconfig: case LINUX_fsmount: case LINUX_fspick:
+		case LINUX_mount_setattr:
+		case LINUX_landlock_create_ruleset: case LINUX_landlock_add_rule:
+		case LINUX_landlock_restrict_self:
+		case LINUX_memfd_secret: case LINUX_quotactl: case LINUX_quotactl_fd:
+		case LINUX_map_shadow_stack: case LINUX_cachestat: case LINUX_kcmp:
+		case LINUX_process_madvise: case LINUX_process_mrelease:
+		case LINUX_sysctl: case LINUX_sysfs: case LINUX_ustat:
+		case LINUX_lookup_dcookie: case LINUX_remap_file_pages:
+		case LINUX_modify_ldt:
+			result = -LX_ENOSYS;
+			break;
+		// Memory protection keys as on a CPU without them: no key can be
+		// allocated (ENOSPC), none freed (EINVAL), and pkey_mprotect()
+		// with key -1 is mprotect() (glibc and Linux define it so).
+		case LINUX_pkey_alloc:
+			result = ((uint32)a1 != 0) ? -LX_EINVAL : -LX_ENOSPC;
+			break;
+		case LINUX_pkey_free:
+			result = -LX_EINVAL;
+			break;
+		case LINUX_pkey_mprotect:
+			result = (int32)a4 == -1 ? renguin_sys_mprotect(a1, a2, a3)
+				: -LX_EINVAL;
+			break;
+		// R19: splice(), tee() and vmsplice() by copying (fsops.cpp)
+		case LINUX_splice:
+			result = renguin_sys_splice((int)a1, a2, (int)a3, a4, a5,
+				(uint32)a6);
+			break;
+		case LINUX_tee:
+			result = renguin_sys_tee((int)a1, (int)a2, a3, (uint32)a4);
+			break;
+		case LINUX_vmsplice:
+			result = renguin_sys_vmsplice((int)a1, a2, a3, (uint32)a4);
+			break;
+		// R19: the old getdents() with struct linux_dirent (file.cpp)
+		case LINUX_getdents:
+			result = renguin_sys_getdents((int)a1, a2, a3);
+			break;
+		// R19: restart_syscall() continues a call the kernel interrupted
+		// with ERESTART_RESTARTBLOCK; Renguin never answers that (its
+		// interrupted sleeps restart with their remaining time or end with
+		// EINTR), so there is nothing to continue: EINTR, as Linux answers
+		// a thread without a restart block.
+		case LINUX_restart_syscall:
+			result = -LX_EINTR;
+			break;
+		case LINUX_execveat:
+			result = renguin_sys_execveat((int64)(int32)a1, a2, a3, a4, a5);
+			break;
+		case LINUX_sched_getattr:
+			result = renguin_sys_sched_getattr((int64)(int32)a1, a2,
+				(uint32)a3, (uint32)a4);
+			break;
+		case LINUX_sched_setattr:
+			result = renguin_sys_sched_setattr((int64)(int32)a1, a2,
+				(uint32)a3);
+			break;
+		// R19: POSIX message queues on Renga's native ones (mqueue.cpp)
+		case LINUX_mq_open:
+			result = renguin_sys_mq_open(a1, a2, a3, a4);
+			break;
+		case LINUX_mq_unlink:
+			result = renguin_sys_mq_unlink(a1);
+			break;
+		case LINUX_mq_timedsend:
+			result = renguin_sys_mq_timedsend(a1, a2, a3, a4, a5);
+			break;
+		case LINUX_mq_timedreceive:
+			result = renguin_sys_mq_timedreceive(a1, a2, a3, a4, a5);
+			break;
+		case LINUX_mq_notify:
+			result = renguin_sys_mq_notify(a1, a2);
+			break;
+		case LINUX_mq_getsetattr:
+			result = renguin_sys_mq_getsetattr(a1, a2, a3);
+			break;
+		// I/O priorities: Haiku has none; the default (best effort, level
+		// 4) is reported and the classes a user may set are accepted.
+		case LINUX_ioprio_get:
+			result = renguin_sys_ioprio((int32)a1, (int32)a2, -1);
+			break;
+		case LINUX_ioprio_set:
+			result = renguin_sys_ioprio((int32)a1, (int32)a2, (int32)a3);
 			break;
 
 		default:
