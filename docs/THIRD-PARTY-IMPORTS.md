@@ -53,6 +53,7 @@ built in Techniix/RengaPorts carry their own licences in their recipes and are n
 | RenkuOS imports, batch 21 (M-22): UDP | RenkuOS/Source `main` | Cherry-picked with `-x`: `c59c191440` (#1039), `2b1634ffd6` (#1081) | `src/add-ons/kernel/network/protocols/udp/udp.cpp`; tests `src/tests/system/network/udp_bind_connected_test.cpp`, `udp_sendto_any_test.cpp` | MIT (the files' own headers) | Per-file headers |
 | RenkuOS imports, batch 21 (M-22): TCP window | RenkuOS/Source `main` | Cherry-picked with `-x`: `9426641ece`, `134c39272d` (#1041, two of its four commits) | `src/add-ons/kernel/network/protocols/tcp/TCPEndpoint.cpp`; tests `src/tests/add-ons/kernel/network/protocols/tcp/duplicate_ack_test.py`, `read_window_test.py` | MIT (the files' own headers) | Per-file headers |
 | RenkuOS imports, batch 21 (M-22): tty and pty | RenkuOS/Source `main` | Cherry-picked with `-x`: `7081744214`, `39f1307305`, `20292543a7`, `c5edda56fe` (#1078) | `src/add-ons/kernel/generic/tty/tty.cpp`, `src/add-ons/kernel/drivers/pty/driver.cpp`; tests `src/tests/add-ons/kernel/drivers/tty/pty_open_test.cpp`, `tty_termios_test.cpp` | MIT (the files' own headers) | Per-file headers |
+| RenkuOS imports, batch 21 (M-22): PCI IRQ routing | RenkuOS/Source `main` | Cherry-picked with `-x -m 1`: `b49db1ee36` (#972, merge commit, first parent) | `src/system/kernel/arch/generic/acpi_irq_routing_table.cpp` | MIT (Haiku's licence; the file's own header) | Per-file headers |
 
 ## Not imports (recorded so the line stays clear)
 

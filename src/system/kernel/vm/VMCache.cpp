@@ -865,6 +865,13 @@ VMCache::RemovePage(vm_page* page)
 		vm_page_set_state(page, PAGE_STATE_CACHED);
 	}
 
+	if (page->State() == PAGE_STATE_MODIFIED) {
+		// pages can't be in MODIFIED state unless inside a cache
+		// (assume callers don't care about remaining data)
+		page->modified = false;
+		vm_page_set_state(page, PAGE_STATE_CACHED);
+	}
+
 	pages.Remove(page);
 	page_count--;
 	page->SetCacheRef(NULL);
