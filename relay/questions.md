@@ -582,3 +582,15 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
   - Nine of the PRs are stacked on other PRs. I retarget each one to ce/main just before merging it, in stack order.
   - Remote branches are not deleted.
 - **Stale rows** (computed from the table): C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 to C-31 C-33 C-51 to C-54 C-62 C-63 C-72 C-92 to C-99 C-101 to C-116 C-124 to C-126 C-150.
+
+## Status 2026-12-19 20:50 EST: merge group 2 is on ce/main (23 PRs)
+- **Merged one at a time, in stack order:** #152 #157 #159 #161 #162 #164 #168 #189 #197 #198 #199 #200 #201 #203 #204 #205 #206 #207 #208 #209 #213 #221 #223.
+  - The stacked PRs were retargeted to ce/main just before each merge. No branches were deleted.
+  - ce/main's tree after the last merge equals the swept tree (0f7c649bb5).
+- **Sweep merge-group2c on that tree:** default 1923/0, `--smp 2` 1923/0, UEFI 1918/0, renga-raw 2647/0, selftest passed, no retries.
+- **Fixed on the way** (on the PR branches, before merging):
+  - #157: an Alpine pin had gone stale (busybox-static r32 to r35), so no image could build.
+  - #152: the new benchmark limits apply on one CPU only. At `--smp 2` each wake-up crosses CPUs; that is not a regression.
+  - #162: the new Displays test has nothing to test when UEFI's framebuffer offers one mode.
+- **Next:** 18 PRs conflict with the new ce/main (#153 #154 #155 #160 #163 #165 #166 #167 #176 #194 #210 #211 #212 #214 #218 #219 #220 #222), and 35 more are stacked on them. For each: merge ce/main into the branch, resolve, run its suites, push. Then they merge in groups with a sweep each. #226 (commitments) goes last, then the image (C-154).
+- **Stale rows** (computed from the table): C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 C-22 C-23 C-24 C-25 C-26 C-27 C-28 C-29 C-30 C-31 C-33 C-51 C-52 C-53 C-54 C-62 C-63 C-72 C-92 C-93 C-94 C-95 C-96 C-97 C-98 C-99 C-101 C-102 C-103 C-104 C-105 C-106 C-107 C-108 C-109 C-110 C-111 C-112 C-113 C-114 C-115 C-116 C-124 C-125 C-126 C-150
