@@ -230,11 +230,15 @@ put_fd(struct file_descriptor* descriptor)
 void
 close_fd(struct io_context* context, struct file_descriptor* descriptor)
 {
+	ASSERT(descriptor->open_count > 0);
+
 	// POSIX advisory locks need to be released when any file descriptor closes
 	if (fd_is_file(descriptor))
 		vfs_release_posix_lock(context, descriptor);
 
 	if (atomic_add(&descriptor->open_count, -1) == 1) {
+		ASSERT(atomic_test_and_set(&descriptor->open_count, INT16_MIN, 0) == 0);
+
 		vfs_unlock_vnode_if_locked(descriptor);
 
 		// Renga: the last reference to the open file description is gone,
@@ -330,7 +334,6 @@ get_open_fd(const struct io_context* context, int fd)
 		return NULL;
 
 	atomic_add(&descriptor->open_count, 1);
-
 	return descriptor;
 }
 
@@ -375,23 +378,22 @@ remove_fd(struct io_context* context, int fd)
 static int
 dup_fd(int fd, bool kernel)
 {
-	struct io_context* context = get_current_io_context(kernel);
-	struct file_descriptor* descriptor;
-	int status;
-
 	TRACE(("dup_fd: fd = %d\n", fd));
 
+	struct io_context* context = get_current_io_context(kernel);
+	WriteLocker locker(context->lock);
+
 	// Try to get the fd structure
-	descriptor = get_fd(context, fd);
+	struct file_descriptor* descriptor = get_fd(context, fd);
 	if (descriptor == NULL)
 		return B_FILE_ERROR;
 
 	// now put the fd in place
-	status = new_fd(context, descriptor);
+	int status = new_fd(context, descriptor);
 	if (status < 0) {
+		locker.Unlock();
 		put_fd(descriptor);
 	} else {
-		WriteLocker locker(context->lock);
 		fd_set_close_on_exec(context, status, false);
 		fd_set_close_on_fork(context, status, false);
 	}
@@ -485,15 +487,23 @@ dup_foreign_fd(team_id fromTeam, int fd, bool kernel)
 	BReference<Team> teamReference(team, true);
 
 	io_context* fromContext = team->io_context;
+	ReadLocker fromContextLocker(fromContext->lock);
 
 	// get the file descriptor
-	file_descriptor* descriptor = get_fd(fromContext, fd);
+	file_descriptor* descriptor = get_fd_locked(fromContext, fd);
 	if (descriptor == NULL)
 		return B_FILE_ERROR;
 	FileDescriptorPutter descriptorPutter(descriptor);
 
+	// We need the FD to stay open after we unlock the context.
+	inc_fd_open_count(descriptor);
+
+	fromContextLocker.Unlock();
+
 	// create a new FD in the target I/O context
 	int result = new_fd(get_current_io_context(kernel), descriptor);
+	close_fd(fromContext, descriptor);
+
 	if (result >= 0) {
 		// the descriptor reference belongs to the slot, now
 		descriptorPutter.Detach();
@@ -887,12 +897,13 @@ common_close_range(u_int minFd, u_int maxFd, int flags, bool kernel)
 	if (maxFd < minFd)
 		return B_BAD_VALUE;
 	struct io_context* context = get_current_io_context(kernel);
-	maxFd = min_c(maxFd, context->table_size - 1);
 	if ((flags & CLOSE_RANGE_CLOEXEC) == 0) {
+		maxFd = min_c(maxFd, context->table_size - 1);
 		for (u_int fd = minFd; fd <= maxFd; fd++)
 			close_fd_index(context, fd);
 	} else {
 		WriteLocker locker(context->lock);
+		maxFd = min_c(maxFd, context->table_size - 1);
 		for (u_int fd = minFd; fd <= maxFd; fd++) {
 			if (context->fds[fd] != NULL)
 				fd_set_close_on_exec(context, fd, true);

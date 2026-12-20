@@ -243,6 +243,7 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
 	wayland_compositor@x86_64
 	session_bus
 	session_bus_prompt
+	pulse_server
 ] ;
 
 SYSTEM_NETWORK_DEVICES =

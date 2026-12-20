@@ -43,6 +43,11 @@
 # 7. port-visible: renga-guard warns when a commit changes a port-visible
 #    interface (tools/renga/port-visible-paths) without PORTING.md and a
 #    partner note, and stops warning once both change (M-10).
+# 8. guard-upstream-identical: renga-guard's "git diff --check" skips a file
+#    whose content is identical to upstream's (RENGA_UPSTREAM), as an
+#    upstream merge brings it (A-16), and still fails on the same
+#    whitespace error in a file that differs from upstream, and on every
+#    file when there is no upstream ref. Before, the upstream file failed.
 # 9. buildvm-prepare: renga-buildvm prepare puts its boot job, the SSH keys
 #    and host keys into a stand-in image both with and without the
 #    harness's launch job. Before, an image built without the harness (no
@@ -285,6 +290,41 @@ case $out in *"port-visible interfaces: 1 changed, PORTING.md and a partner note
 *) pv_fail="${pv_fail:+$pv_fail; }still a warning with PORTING.md and a partner note" ;; esac
 check port-visible "$([ -z "$pv_fail" ] && echo 0 || echo 1)" "$pv_fail"
 
+# 8. guard-upstream-identical: a stand-in repository with the worktree's
+#    guard. Base: clean files. Upstream: a.txt with trailing whitespace.
+#    Head: base merged with upstream (a.txt as upstream has it), then
+#    b.txt with the same error, in a second commit.
+gu=$dir/guard
+mkdir -p "$gu/tools"
+iso_git git init -q -b main "$gu/repo"
+mkdir -p "$gu/repo/tools/renga"
+cp "$dir/wt/tools/renga/renga-guard" "$dir/wt/tools/renga/lib.sh" "$gu/repo/tools/renga/"
+printf 'src/system/kernel/\n' > "$gu/repo/tools/renga/protected-paths"
+gu_git() { iso_git git -C "$gu/repo" -c user.name=selftest -c user.email=selftest@invalid "$@"; }
+printf 'a\n' > "$gu/repo/a.txt"
+gu_git add -- tools a.txt && gu_git commit -q -m "base
+
+Co-Authored-By: selftest"
+gu_git branch -q base
+gu_git switch -q -c upstream
+printf 'a \n' > "$gu/repo/a.txt"
+gu_git commit -q -m upstream -- a.txt
+gu_git switch -q main
+gu_git merge -q --no-ff -m "merge upstream
+
+Co-Authored-By: selftest" upstream
+gu_guard() { (cd "$gu/repo" && iso_git env RENGA_UPSTREAM="$1" tools/renga/renga-guard --committed-only base 2>&1); }
+gu_fail=
+out=$(gu_guard upstream) || gu_fail="$gu_fail; merge alone failed: $(echo "$out" | grep -A1 'diff --check' | tr '\n' ' ')"
+out=$(gu_guard no-such-ref) && gu_fail="$gu_fail; without an upstream ref a.txt was not checked"
+printf 'b \n' > "$gu/repo/b.txt"
+gu_git add -- b.txt && gu_git commit -q -m "b
+
+Co-Authored-By: selftest"
+out=$(gu_guard upstream) && gu_fail="$gu_fail; b.txt (not upstream's) was not checked"
+case $out in *b.txt*) ;; *) gu_fail="$gu_fail; b.txt not named" ;; esac
+case $out in *a.txt:*) gu_fail="$gu_fail; a.txt (identical to upstream) was checked" ;; esac
+check guard-upstream-identical "$([ -z "$gu_fail" ] && echo 0 || echo 1)" "${gu_fail#; }"
 
 # 9. buildvm-prepare: two small BFS images made with bfs_shell, one like a
 # harness image (with system/settings/launch/ce-harness), one without the
