@@ -52,8 +52,10 @@ printf(const char *format, ...)
 	int length = vsnprintf(buffer, sizeof(buffer), format, args);
 	va_end(args);
 
-	_kern_write(STDERR_FILENO, 0, buffer, length);
+	if (length > (int)sizeof(buffer))
+		length = sizeof(buffer);
 
+	_kern_write(STDERR_FILENO, -1, buffer, length);
 	return length;
 }
 
@@ -73,8 +75,8 @@ dprintf(const char *format, ...)
 }
 
 #if __GNUC__ == 2
-extern "C" uint32
-__swap_int32(uint32 value)
+extern "C" uint32_t
+__swap_int32(uint32_t value)
 {
 	return value >> 24 | ((value >> 8) & 0xff00) | value << 24
 		| ((value << 8) & 0xff0000);

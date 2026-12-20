@@ -353,6 +353,9 @@ struct child_device_config {
 	uint8 hdmi_iboost_level:4;
 	uint8 dp_max_link_rate:3;
 	uint8 dp_max_link_rate_reserved:5;
+	uint8 efp_index;
+	uint32 edp_data_rate_override:12;
+	uint32 edp_data_rate_override_reserved:20;
 } __attribute__((packed));
 
 
@@ -1506,6 +1509,7 @@ struct intel_brightness_legacy {
 
 // Kaby Lake/Sunrisepoint
 #define BLC_PWM_PCH_CTL1				(0x8250 | REGS_SOUTH_SHARED) // Enable with bit 31
+#define BLM_PCH_OVERRIDE_ENABLE			(1 << 30)
 #define BLC_PWM_PCH_CTL2				(0x8254 | REGS_SOUTH_SHARED) // Duty Cycle and Period
 
 // Devices after Cannonlake have a new register layout, with separate registers for the period

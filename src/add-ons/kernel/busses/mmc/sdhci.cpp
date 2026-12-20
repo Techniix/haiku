@@ -115,12 +115,11 @@ SdhciBus::SdhciBus(struct registers* registers, uint8_t irq, bool poll)
 		fRegisters->capabilities.BaseClockFrequency(),
 		fRegisters->capabilities.TimeoutClockFrequency());
 	TRACE("Initial host control: %x\n", fRegisters->host_control.Bits());
-	TRACE("Initial host control 2: %x\n", fRegisters->host_control_2);
+	TRACE("Initial host control 2: %x\n", fRegisters->host_control_2.Bits());
 
 	if (fRegisters->host_controller_version.specVersion > 3) {
-		// TODO proper class for manipulating host_control_2
-		fRegisters->host_control_2 &= ~(1<<12);
-		TRACE("Host control 2 after disabling v4 DMA mode: %x\n", fRegisters->host_control_2);
+		fRegisters->host_control_2.DisableVersion4();
+		TRACE("Host control 2 after disabling v4 DMA mode: %x\n", fRegisters->host_control_2.Bits());
 	}
 
 	// Turn on the power supply to the card, if there is a card inserted
@@ -331,7 +330,7 @@ SdhciBus::ExecuteCommand(uint8_t command, uint32_t argument, uint32_t* response)
 
 	if (fCommandResult & SDHCI_INT_ERROR) {
 		// TODO is it a good idea to clear interrupts here from outside the interrupt handler?
-		fRegisters->interrupt_status |= fCommandResult;
+		fRegisters->interrupt_status = fCommandResult;
 		if (fCommandResult & SDHCI_INT_COMMAND_TIMEOUT) {
 			ERROR("Command execution timed out\n");
 			// At this point, the "command inhibit" bit is not set yet, it will be set only after
@@ -415,8 +414,8 @@ SdhciBus::SetClock(int kilohertz, bool allowAuto)
 {
 	if (allowAuto && (fRegisters->host_controller_version.specVersion > 2)) {
 		TRACE("Ignoring set_clock, controller support presets\n");
-		fRegisters->host_control_2 |= (1<<15);
-		TRACE("Host control 2 after enabling preset mode: %x\n", fRegisters->host_control_2);
+		fRegisters->host_control_2.EnablePresetValues();
+		TRACE("Host control 2 after enabling preset mode: %x\n", fRegisters->host_control_2.Bits());
 		return;
 	}
 
@@ -679,8 +678,8 @@ SdhciBus::RecoverError()
 	if (fRegisters->interrupt_status & 7)
 		fRegisters->software_reset.ResetCommandLine();
 
-	int16_t error_status = fRegisters->interrupt_status;
-	fRegisters->interrupt_status &= ~(error_status);
+	uint32_t error_status = fRegisters->interrupt_status;
+	fRegisters->interrupt_status = error_status & SDHCI_INT_ERROR_MASK;
 }
 
 
@@ -717,7 +716,7 @@ SdhciBus::HandleInterrupt()
 		else
 			TRACE("Card removed interrupt, but card is inserted\n");
 
-		fRegisters->interrupt_status |= SDHCI_INT_CARD_REM;
+		fRegisters->interrupt_status = SDHCI_INT_CARD_REM;
 		TRACE("Card removal interrupt handled\n");
 	}
 
@@ -731,7 +730,7 @@ SdhciBus::HandleInterrupt()
 		} else
 			TRACE("Card insertion interrupt, but card is removed\n");
 
-		fRegisters->interrupt_status |= SDHCI_INT_CARD_INS;
+		fRegisters->interrupt_status = SDHCI_INT_CARD_INS;
 		TRACE("Card presence interrupt handled\n");
 	}
 
@@ -740,7 +739,7 @@ SdhciBus::HandleInterrupt()
 		fCommandResult |= intmask;
 			// Save the status before clearing so the thread can handle it
 
-		fRegisters->interrupt_status |= (intmask & SDHCI_INT_CMD_MASK);
+		fRegisters->interrupt_status = (intmask & SDHCI_INT_CMD_MASK);
 
 		// Notify the thread
 		fInterruptNotifier.NotifyAll();
@@ -749,14 +748,14 @@ SdhciBus::HandleInterrupt()
 
 	if (intmask & SDHCI_INT_TRANSFER_MASK) {
 		fCommandResult |= intmask;
-		fRegisters->interrupt_status |= (intmask & SDHCI_INT_TRANSFER_MASK);
+		fRegisters->interrupt_status = (intmask & SDHCI_INT_TRANSFER_MASK);
 		fInterruptNotifier.NotifyAll();
 		TRACE("Transfer complete interrupt handled\n");
 	}
 
 	// handling bus power interrupt
 	if (intmask & SDHCI_INT_BUS_POWER) {
-		fRegisters->interrupt_status |= SDHCI_INT_BUS_POWER;
+		fRegisters->interrupt_status = SDHCI_INT_BUS_POWER;
 		TRACE("card is consuming too much power\n");
 	}
 
@@ -778,12 +777,12 @@ SdhciBus::_WorkerThread(void* cookie) {
 		uint32_t intmask = bus->fRegisters->interrupt_status;
 		if (intmask & SDHCI_INT_CMD_CMP) {
 			bus->fCommandResult = intmask;
-			bus->fRegisters->interrupt_status |= (intmask & SDHCI_INT_CMD_MASK);
+			bus->fRegisters->interrupt_status = (intmask & SDHCI_INT_CMD_MASK);
 			bus->fInterruptNotifier.NotifyAll();
 		}
 		if (intmask & SDHCI_INT_TRANS_CMP) {
 			bus->fCommandResult = intmask;
-			bus->fRegisters->interrupt_status |= SDHCI_INT_TRANS_CMP;
+			bus->fRegisters->interrupt_status = SDHCI_INT_TRANS_CMP;
 			bus->fInterruptNotifier.NotifyAll();
 		}
 		snooze(100);

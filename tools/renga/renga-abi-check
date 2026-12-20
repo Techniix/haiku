@@ -34,7 +34,12 @@
 # compared: changed class sizes, vtable order or semantics are not
 # detected (review still covers those).
 #
-# Exit status: 0 no removals; 1 removals (listed); 2 usage or missing input;
+# A removal the maintainer accepted is listed, with its reason, in
+# tools/renga/abi-accepted-removals (RENGA_ABI_ACCEPTED overrides the file):
+# it is counted and does not fail (A-15, 2026-12-14). That file is reviewed
+# like any protected-path change.
+#
+# Exit status: 0 no removals (or only accepted ones); 1 removals (listed); 2 usage or missing input;
 # 3 no stored list for the base (says how to make one).
 set -eu
 # shellcheck source=tools/renga/lib.sh
@@ -144,11 +149,27 @@ check_complete "$tmp/base" "the base" || exit 2
 symbols "$RENGA_OUTPUT" > "$tmp/new"
 check_complete "$tmp/new" "the current build" || exit 2
 
-LC_ALL=C comm -23 "$tmp/base" "$tmp/new" > "$tmp/removed"
+LC_ALL=C comm -23 "$tmp/base" "$tmp/new" > "$tmp/all-removed"
+
+# Accepted removals: "<lib> <symbol>" lines, each under a "reason:" line.
+accepted_file=${RENGA_ABI_ACCEPTED:-$RENGA_TOOLS/abi-accepted-removals}
+: > "$tmp/accepted"
+if [ -f "$accepted_file" ]; then
+	awk -v f="$accepted_file" '
+		/^[ \t]*(#|$)/ { next }
+		/^reason:[ \t]*[^ \t]/ { reason = 1; next }
+		NF == 2 && reason { print $1 " " $2; next }
+		{ printf "%s:%d: entry without a reason, or not \"<library> <symbol>\": %s\n", f, NR, $0 > "/dev/stderr"; bad = 1 }
+		END { exit bad }' "$accepted_file" | LC_ALL=C sort -u > "$tmp/accepted" \
+		|| { renga_note "fix $accepted_file"; exit 2; }
+fi
+LC_ALL=C comm -23 "$tmp/all-removed" "$tmp/accepted" > "$tmp/removed"
+accepted=$(LC_ALL=C comm -12 "$tmp/all-removed" "$tmp/accepted" | wc -l | tr -d ' ')
 LC_ALL=C comm -13 "$tmp/base" "$tmp/new" > "$tmp/added"
 removed=$(wc -l < "$tmp/removed" | tr -d ' ')
 added=$(wc -l < "$tmp/added" | tr -d ' ')
 echo "renga-abi-check: against $what: $added added, $removed removed"
+[ "$accepted" = 0 ] || echo "renga-abi-check: $accepted more removed, accepted in $accepted_file"
 if [ "$removed" -gt 0 ]; then
 	echo "renga-abi-check: FAIL, removed symbols (the ABI is add-only):"
 	head -n 30 "$tmp/removed" | sed 's/^/  /'

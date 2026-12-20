@@ -32,9 +32,11 @@
  *   /dev/pts entry. The directory is an empty ramfs directory in which the
  *   instance keeps one empty file per name ("ptmx", "0", ...) for readdir;
  *   mountns.cpp's walk never looks those up: it asks the instance.
- * - mqueue: an empty directory. Renguin has no POSIX message queues yet
- *   (mq_open() is ENOSYS), so the file system of the team's IPC namespace
- *   has none to show and none can be made in it (EPERM, section 7).
+ * - mqueue: an empty directory. Since R19, mq_open() works (mqueue.cpp,
+ *   on Renga's native queues, one global namespace shared with native
+ *   programs), but the queues are not shown here: the file system of the
+ *   team's IPC namespace has none to show and none can be made in it
+ *   (EPERM, section 7).
  *
  * Reuse (rule M-6): FreeBSD's tmpfs (sys/fs/tmpfs, BSD-2-Clause) is a
  * complete file system, but Haiku's own ramfs (MIT, in tree) already is a
