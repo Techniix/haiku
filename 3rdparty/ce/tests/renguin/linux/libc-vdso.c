@@ -147,22 +147,33 @@ test_getcpu(void)
 static void
 test_faster(void)
 {
+	// The best of 5 batches on each side: one batch is easily stretched by
+	// the host preempting QEMU (batch 20: a single batch once measured the
+	// vDSO at 782904 ns against 496209 ns for system calls)
 	struct timespec start, end, value;
 	const int kCount = 2000;
-	clock_gettime(CLOCK_MONOTONIC, &start);
-	for (int i = 0; i < kCount; i++)
-		clock_gettime(CLOCK_MONOTONIC, &value);
-	clock_gettime(CLOCK_MONOTONIC, &end);
-	long long fast = nsecs(&end) - nsecs(&start);
-	clock_gettime(CLOCK_MONOTONIC, &start);
-	for (int i = 0; i < kCount; i++)
-		syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &value);
-	clock_gettime(CLOCK_MONOTONIC, &end);
-	long long slow = nsecs(&end) - nsecs(&start);
+	const int kBatches = 5;
+	long long fast = -1, slow = -1;
+	for (int batch = 0; batch < kBatches; batch++) {
+		clock_gettime(CLOCK_MONOTONIC, &start);
+		for (int i = 0; i < kCount; i++)
+			clock_gettime(CLOCK_MONOTONIC, &value);
+		clock_gettime(CLOCK_MONOTONIC, &end);
+		long long took = nsecs(&end) - nsecs(&start);
+		if (fast < 0 || took < fast)
+			fast = took;
+		clock_gettime(CLOCK_MONOTONIC, &start);
+		for (int i = 0; i < kCount; i++)
+			syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &value);
+		clock_gettime(CLOCK_MONOTONIC, &end);
+		took = nsecs(&end) - nsecs(&start);
+		if (slow < 0 || took < slow)
+			slow = took;
+	}
 	fprintf(stderr, "vdso %lld ns, syscall %lld ns per call\n",
 		fast / kCount, slow / kCount);
-	CHECK(fast < slow, "vDSO %lld ns, system call %lld ns for %d reads",
-		fast, slow, kCount);
+	CHECK(fast < slow, "vDSO %lld ns, system call %lld ns for %d reads "
+		"(best of %d)", fast, slow, kCount, kBatches);
 	printf("faster\n");
 }
 

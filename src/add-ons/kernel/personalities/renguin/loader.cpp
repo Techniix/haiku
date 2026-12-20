@@ -395,17 +395,18 @@ needs_shared_libraries(int fd, const renguin_ehdr* ehdr,
 	Haiku's own executables carry no GNU ABI note and Haiku's runtime_loader
 	as interpreter (or none); EI_OSABI is 0, or 3 (GNU) when lld or GCC
 	used GNU extensions such as IFUNCs, which counts only for programs
-	without shared libraries. So they are never claimed. A
-	static musl program has none of the markers either; it needs the
-	renguin-brand tool, like FreeBSD's brandelf.
+	without shared libraries. So they are never claimed. A static musl or
+	Go program has none of the markers either; it is claimed by rule 4
+	when it is fully static (A-17), and renguin-brand (like FreeBSD's
+	brandelf) marks the others.
 */
 /*!	R13b: an i386 program is claimed when its interpreter is a known i386
 	Linux one (PR 5: ld-linux.so.2, ld-musl-i386), or, without an
 	interpreter (static, or static-pie with PT_DYNAMIC for its own
 	relocations), when it says it is Linux (OSABI Linux, or a GNU ABI note
-	saying Linux) or is unmarked, fully static and executed by a Linux
-	program (rule 4 below). Haiku has no 32-bit programs of its own on
-	x86-64, so nothing native is taken; an unknown interpreter is not.
+	saying Linux) or is unmarked and fully static (rule 4 below). Haiku has
+	no 32-bit programs of its own on x86-64, so nothing native is taken; an
+	unknown interpreter is not.
 */
 static status_t
 probe_i386_executable(const foreign_exec_args* args)
@@ -443,8 +444,7 @@ probe_i386_executable(const foreign_exec_args* args)
 	if (linuxNote || ehdr.e_ident[RENGUIN_EI_OSABI] == RENGUIN_ELFOSABI_LINUX)
 		return B_OK;
 	if (!dynamic && ehdr.e_type == RENGUIN_ET_EXEC
-		&& ehdr.e_ident[RENGUIN_EI_OSABI] == RENGUIN_ELFOSABI_SYSV
-		&& renguin_is_linux_team(args->team)) {
+		&& ehdr.e_ident[RENGUIN_EI_OSABI] == RENGUIN_ELFOSABI_SYSV) {
 		return B_OK;
 	}
 	return B_NOT_SUPPORTED;
@@ -514,16 +514,17 @@ probe_executable(const foreign_exec_args* args)
 	}
 
 	// 4. Fallback brand, like FreeBSD's kern.elf64.fallback_brand, but
-	// scoped: a fully static, unmarked program (no PT_INTERP, no
-	// PT_DYNAMIC) that a Linux program executes is taken to be Linux too;
-	// static musl programs carry no marker. Haiku's own programs never
-	// match: Haiku links executables with -shared (buildtools
-	// gcc/config/i386/haiku64.h LINK_SPEC), so they have no PT_INTERP, but
-	// they always have PT_DYNAMIC (every one needs libroot.so). Programs
-	// started from Haiku are never affected.
+	// scoped: a fully static, unmarked ET_EXEC program (no PT_INTERP, no
+	// PT_DYNAMIC) is taken to be Linux; static musl and Go programs carry
+	// no marker. Haiku's own programs never match: Haiku links executables
+	// with -shared (buildtools gcc/config/i386/haiku64.h LINK_SPEC), so
+	// they have no PT_INTERP, but they always have PT_DYNAMIC (every one
+	// needs libroot.so). Until A-17 (maintainer, 2026-12-14) this applied
+	// only when a Linux program executed it, so the same static program
+	// started from Terminal or Tracker ran as a Haiku program and crashed
+	// in its C library's start-up (R19's unbranded LTP programs).
 	if (!isDynamic && ehdr->e_type == RENGUIN_ET_EXEC
-		&& ehdr->e_ident[RENGUIN_EI_OSABI] == RENGUIN_ELFOSABI_SYSV
-		&& renguin_is_linux_team(args->team)) {
+		&& ehdr->e_ident[RENGUIN_EI_OSABI] == RENGUIN_ELFOSABI_SYSV) {
 		return B_OK;
 	}
 
@@ -686,11 +687,12 @@ map_segment(team_id teamID, int fd, const renguin_phdr* phdr, addr_t bias,
 	way round). An i386 ET_DYN image goes at the first free range from
 	\a i386Base up; R16 PR 4: an i386 interpreter at the highest free range
 	below \a i386Base (top-down, as Linux maps it), and only where there
-	is none, at the first free range from kI386MmapBase up.
+	is none, at the first free range from \a i386Fallback up (the team's
+	randomized mmap32_base, so the fallback keeps ASLR).
 */
 static status_t
 load_elf_image(Team* team, int fd, bool isInterpreter, bool want32,
-	addr_t i386Base, linux_image_info* info)
+	addr_t i386Base, addr_t i386Fallback, linux_image_info* info)
 {
 	memset(info, 0, sizeof(*info));
 
@@ -781,7 +783,7 @@ load_elf_image(Team* team, int fd, bool isInterpreter, bool want32,
 			// new team yet: the range stays free)
 			addr_t slot = renguin_find_free_topdown(team->id, i386Base,
 				kI386MmapBase, high - low);
-			base = (void*)(slot != 0 ? slot : kI386MmapBase);
+			base = (void*)(slot != 0 ? slot : i386Fallback);
 			spec = slot != 0 ? B_EXACT_ADDRESS : B_BASE_ADDRESS;
 		}
 		status = vm_reserve_address_range(team->id, &base, spec, high - low,
@@ -1386,7 +1388,7 @@ renguin_load(foreign_exec_args* args)
 	// R16 PR 4: top-down below this (the interpreter first)
 	data->mmap32_top = kI386MmapTop - i386_random_offset();
 	status_t status = load_elf_image(team, args->fd, false, false,
-		kI386ProgramBase + i386_random_offset(), &executable);
+		kI386ProgramBase + i386_random_offset(), 0, &executable);
 	if (status != B_OK)
 		return status;
 
@@ -1417,7 +1419,7 @@ renguin_load(foreign_exec_args* args)
 
 		linux_image_info interpreter;
 		status = load_elf_image(team, fd, true, executable.is32,
-			data->mmap32_top, &interpreter);
+			data->mmap32_top, data->mmap32_base, &interpreter);
 		if (status != B_OK) {
 			ERROR("loading interpreter %s failed: %s\n", hostPath,
 				strerror(status));

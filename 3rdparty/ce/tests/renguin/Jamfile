@@ -24,6 +24,19 @@ actions BuildRenguinRawProgram
 	printf '\003' | dd of=$(1) bs=1 seek=7 conv=notrunc status=none
 }
 
+# A-17 (batch 20): the same raw programs left unbranded (EI_OSABI 0, no
+# ABI note): fully static ET_EXEC, started by renguin_test's native shell,
+# so Renguin must claim them without a Linux parent team
+actions BuildRenguinRawUnbranded
+{
+	$(HOST_CC) $(RENGUIN_RAW_FLAGS) -I$(2:D) -o $(1) $(2)
+}
+
+actions BuildRenguinRaw32Unbranded
+{
+	$(HOST_CC) -m32 -nostdlib -static -ffreestanding -fno-pie -no-pie -O2 -fno-stack-protector -I$(2:D) -o $(1) $(2)
+}
+
 # batch 18 (R13b): i386 programs without libc (ELFCLASS32, EM_386,
 # static, non-PIE), branded Linux as the raw ones are
 actions BuildRenguinRaw32Program
@@ -71,6 +84,12 @@ rule RenguinLinuxProgram name : source : kind : flags
 	} else if $(kind) = raw32 {
 		Depends $(target) : <renguin-linux-src>sys32.h ;
 		BuildRenguinRaw32Program $(target) : $(sourceFile) ;
+	} else if $(kind) = raw-unbranded {
+		Depends $(target) : <renguin-linux-src>sys.h ;
+		BuildRenguinRawUnbranded $(target) : $(sourceFile) ;
+	} else if $(kind) = raw32-unbranded {
+		Depends $(target) : <renguin-linux-src>sys32.h ;
+		BuildRenguinRaw32Unbranded $(target) : $(sourceFile) ;
 	} else if $(kind) = raw32-lowentry {
 		BuildRenguinRaw32LowEntry $(target) : $(sourceFile) ;
 	} else if $(kind) = raw32-high {
@@ -196,6 +215,9 @@ programs += [ RenguinLinuxProgram libc-futex-native : libc-futex-native.c
 # adjtimex, clock_adjtime, protection keys and I/O priorities
 programs += [ RenguinLinuxProgram libc-coverage : libc-coverage.c
 	: libc : -static ] ;
+# batch 20 (R20): performance numbers (renguin_test bench.*; not in
+# expected.txt: its output is numbers)
+programs += [ RenguinLinuxProgram bench : bench.c : libc : -static -pthread ] ;
 # batch 19 (R19): /proc/<pid>/oom_score_adj keeps what is written
 programs += [ RenguinLinuxProgram libc-oom : libc-oom.c : libc : -static ] ;
 # batch 19 (R19): setpgid() returns 0, as on Linux (found by LTP)
@@ -264,6 +286,10 @@ for name in i386-files i386-time i386-net i386-ipc i386-signals i386-exec {
 	programs += [ RenguinLinuxProgram $(name) : $(name).c : raw32 ] ;
 }
 programs += [ RenguinLinuxProgram entry32-low : hello32.S : raw32-lowentry ] ;
+# A-17: unbranded fully static programs started from a native team
+programs += [ RenguinLinuxProgram hello-unbranded : hello.S : raw-unbranded ] ;
+programs += [ RenguinLinuxProgram hello32-unbranded : hello32.S
+	: raw32-unbranded ] ;
 # batch 18 (R13b PR 4): set_thread_area, get_thread_area, clone's
 # CLONE_SETTLS and modify_ldt (the per-CPU GDT's TLS entries and the LDT)
 for name in i386-tls i386-ldt {

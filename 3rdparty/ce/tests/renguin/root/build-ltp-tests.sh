@@ -145,9 +145,10 @@ grep -v '^#' "$list" | while read -r test; do
 	fi
 done
 # Branded as Linux programs (EI_OSABI 3, ELFOSABI_LINUX), as renguin-brand
-# and FreeBSD's brandelf do: musl adds no GNU ABI note, so an unmarked
-# static program is Renguin's only when a Linux program executes it
-# (loader.cpp, probe_executable()); renguin_ltp_test is a Haiku program.
+# and FreeBSD's brandelf do: musl adds no GNU ABI note. Since A-17 an
+# unmarked fully static program is Renguin's from any team (loader.cpp,
+# probe_executable(), rule 4), but the brand keeps the archive independent
+# of that rule; renguin_ltp_test is a Haiku program.
 for program in "$out"/*; do
 	printf '\003' | dd of="$program" bs=1 seek=7 count=1 conv=notrunc \
 		2>/dev/null
