@@ -599,3 +599,17 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
 - **Passed on to Quasar:** M-45 is now at the top of QUASAR.md's "Maintainer direction", on batch/21-gpu-scanout-heads (#230), the branch its watcher follows. The commit there is the nudge.
 - **Quasar's order:** a clean teardown and the at-load check; kit v4, proved in QEMU and the build VM; R-30 against the fork() fix and the M-27/M-36 items; then channel-timeout and RC logging. The kit on C: stays current.
 - **Renga meanwhile:** merging the PR backlog into ce/main for the next image. Groups 1 and 2 and #231 (the mt7921e KDL fix) are merged; 15 conflicting PRs are resolved so far. As you decided this evening, there is no interim image: the next one carries the whole backlog, including the GPU stack PRs, for your Linux gaming tests.
+
+## Q (2026-12-20 07:10 EST): merge the remaining 46 PRs through one integration branch? (A-28)
+- **Where things stand:**
+  - The 18 PRs that conflicted with ce/main after group 2 are resolved and pushed; each merges cleanly on its own.
+  - Group 3 (#153 #154 #163 #177 #194 #211 #212, which also merge cleanly in sequence) is being swept now.
+- **The problem:** the other 46 PRs conflict with each other once their siblings are in.
+  - **Control Panel stack, #169 to #196:** it sits on #167's branch from before ce/main was merged into it.
+  - **Sibling collisions:** the four import-table PRs; the five selftest PRs, which each add a check 9; and the GPU stack #225 to #230 (QUASAR.md, RenguinView.cpp, ce-test.py).
+  - Merging them one at a time (A-28) means, for each, merging in its parent or ce/main again, resolving and re-running its suites: about 35 rounds of about 20 minutes, plus a sweep per group. One to two days.
+- **Recommendation:** one integration branch, infra/merge-batch21-rest.
+  - **How:** it merges every remaining PR head in stack order with `--no-ff`, resolving each conflict once and keeping both sides' work, as in phase 3 so far. It runs the four-way sweep once and gets its own PR, merged with a merge commit.
+  - **What stays the same:** each PR's head commit becomes part of ce/main, so GitHub marks every PR as merged on its own. The history keeps every branch and commit, and MERGE-LOG lists every PR and its protected paths.
+  - **The cost:** single-PR granularity for reverts. A bad piece would be fixed forward or reverted by its own commits, not by one merge commit per PR.
+- **Working answer until you decide:** I continue the A-28 way, group by group. If you approve the integration branch, I switch to it for whatever is still open at that point.
