@@ -35,6 +35,7 @@
 #include "StorageUtils.h"
 #include "ThreadedProcessNode.h"
 #include "UninstallPackageProcess.h"
+#include "HoldPackageProcess.h"
 #include "UserDetailVerifierProcess.h"
 
 
@@ -173,6 +174,25 @@ ProcessCoordinatorFactory::CreateUninstallPackageActionCoordinator(Model* model,
 	return _CreateSingleProcessCoordinator("UninstallPackage",
 		new BMessage(MSG_PACKAGE_ACTION_DONE),
 		new UninstallPackageProcess(action.PackageName(), model));
+}
+
+
+/*static*/ ProcessCoordinator*
+ProcessCoordinatorFactory::CreateAutoremoveCoordinator(Model* model)
+{
+	return _CreateSingleProcessCoordinator("Autoremove",
+		new BMessage(MSG_PACKAGE_ACTION_DONE),
+		new UninstallPackageProcess(BString(), model));
+}
+
+
+/*static*/ ProcessCoordinator*
+ProcessCoordinatorFactory::CreateHoldPackageActionCoordinator(Model* model,
+	const HoldPackageAction& action)
+{
+	return _CreateSingleProcessCoordinator("HoldPackage",
+		new BMessage(MSG_PACKAGE_ACTION_DONE),
+		new HoldPackageProcess(action.PackageName(), model, action.Hold()));
 }
 
 

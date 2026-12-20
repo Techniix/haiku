@@ -10,6 +10,7 @@
 
 #include <ObjectList.h>
 #include <package/solver/Solver.h>
+#include <package/solver/SolverKeepInstalled.h>
 #include <package/solver/SolverProblemSolution.h>
 
 #include <solv/pool.h>
@@ -25,7 +26,8 @@ namespace BPackageKit {
 }
 
 
-class LibsolvSolver : public BSolver {
+class LibsolvSolver : public BSolver,
+	public BPackageKit::BPrivate::SolverKeepInstalled {
 public:
 								LibsolvSolver();
 	virtual						~LibsolvSolver();
@@ -60,6 +62,7 @@ public:
 									const BSolverPackageSpecifier** _unmatched
 										= NULL);
 	virtual	status_t			FullSync();
+	virtual	status_t			FullSync(const BStringList& keepInstalled);
 	virtual	status_t			VerifyInstallation(uint32 flags = 0);
 
 	virtual	int32				CountProblems() const;

@@ -40,6 +40,7 @@
 #include "Logger.h"
 #include "OpenPackageProcess.h"
 #include "PackageInfo.h"
+#include "PackageKitUtils.h"
 #include "PackageUtils.h"
 #include "ProblemWindow.h"
 #include "RengaBoundaryChoices.h"
@@ -194,6 +195,14 @@ PackageManager::_CollectPackageActionsForActivatedOrInstalled(
 
 	actionList.Add(
 		PackageActionRef(new UninstallPackageAction(package->Name(), packageTitle), true));
+
+	// Renga (RenkuOS #485): hold the package at this version, or release it
+	BStringList heldPackages;
+	BPackageManager::ReadHeldPackages(static_cast<BPackageInstallationLocation>(
+			PackageKitUtils::DeriveInstallLocation(package.Get())),
+		heldPackages);
+	actionList.Add(PackageActionRef(new HoldPackageAction(package->Name(),
+		!heldPackages.HasString(package->Name())), true));
 
 	// Add OpenPackageActions for each deskbar link found in the
 	// package

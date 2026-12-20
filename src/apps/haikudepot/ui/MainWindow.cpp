@@ -78,6 +78,7 @@ enum {
 	MSG_MANAGE_REPOS								= 'mmrp',
 	MSG_SOFTWARE_UPDATER							= 'mswu',
 	MSG_RENGA_UPDATE_ALL							= 'rgua',
+	MSG_RENGA_AUTOREMOVE							= 'rgar',
 	MSG_SETTINGS									= 'stgs',
 	MSG_LOG_IN										= 'lgin',
 	MSG_AUTHORIZATION_CHANGED						= 'athc',
@@ -732,6 +733,21 @@ MainWindow::MessageReceived(BMessage* message)
 			break;
 		}
 
+		case MSG_PKG_HOLD:
+		case MSG_PKG_UNHOLD:
+		{
+			HoldPackageAction action(message);
+			_AddProcessCoordinator(
+				ProcessCoordinatorFactory::CreateHoldPackageActionCoordinator(
+					&fModel, action));
+			break;
+		}
+
+		case MSG_RENGA_AUTOREMOVE:
+			_AddProcessCoordinator(
+				ProcessCoordinatorFactory::CreateAutoremoveCoordinator(&fModel));
+			break;
+
 		case MSG_PKG_CACHE_SCREENSHOT:
 		{
 			CacheScreenshotPackageAction action(message);
@@ -1035,6 +1051,10 @@ MainWindow::_BuildMenu(BMenuBar* menuBar)
 	// as a restore point
 	menu->AddItem(new BMenuItem(B_TRANSLATE("Update all" B_UTF8_ELLIPSIS),
 		new BMessage(MSG_RENGA_UPDATE_ALL)));
+	// Renga (RenkuOS #241/#242): "pkgman autoremove"
+	menu->AddItem(new BMenuItem(
+		B_TRANSLATE("Remove unneeded packages" B_UTF8_ELLIPSIS),
+		new BMessage(MSG_RENGA_AUTOREMOVE)));
 	menu->AddSeparatorItem();
 	menu->AddItem(
 		new BMenuItem(B_TRANSLATE("Settings" B_UTF8_ELLIPSIS), new BMessage(MSG_SETTINGS), ','));

@@ -33,6 +33,7 @@ private:
 
 			BCheckBox*			fCanShareAnonymousUsageDataCheckBox;
 			BCheckBox*			fRengaGuardCheckBox;
+			BCheckBox*			fAutoremoveCheckBox;
 									// Renga (M-4 PR 5): the package
 									// boundary's switch
 

@@ -12,6 +12,8 @@
 	  renga_depot.update_all   that menu has "Update all…" (a Terminal with
 	                           pkgman full-sync), next to "Check for
 	                           updates…"
+	  renga_depot.autoremove_menu  that menu has "Remove unneeded
+	                           packages…" (RenkuOS #241/#242, batch 21)
 	  renga_depot.source       the package list's repository column is
 	                           "Source"; its labels: "Haiku", "HaikuPorts",
 	                           "RengaPorts", other repositories by name
@@ -563,6 +565,10 @@ main()
 
 	report("update_all", has(reply, "menu_item", "Update all…")
 			&& has(reply, "menu_item", "Check for updates…"),
+		"menu: %s", joined(reply, "menu_item").String());
+
+	report("autoremove_menu",
+		has(reply, "menu_item", "Remove unneeded packages…"),
 		"menu: %s", joined(reply, "menu_item").String());
 
 	BString sources = joined(reply, "source");

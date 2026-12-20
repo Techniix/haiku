@@ -11,13 +11,23 @@
 #include <package/manager/PackageManager.h>
 
 #include <glob.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <errno.h>
 
 #include <set>
+#include <vector>
 
 #include <Catalog.h>
+#include <driver_settings.h>
 #include <Directory.h>
+#include <Entry.h>
+#include <File.h>
+#include <FindDirectory.h>
+#include <Path.h>
 #include <package/CommitTransactionResult.h>
 #include <package/DownloadFileRequest.h>
+#include <package/PackageInfoSet.h>
 #include <package/PackageRoster.h>
 #include <package/RefreshRepositoryRequest.h>
 #include <package/RepositoryCache.h>
@@ -32,7 +42,9 @@
 #include <package/ActivationTransaction.h>
 #include <package/DaemonClient.h>
 #include <package/manager/RengaBoundary.h>
+#include <package/PackagesDirectoryDefs.h>
 #include <package/manager/RepositoryBuilder.h>
+#include <package/solver/SolverKeepInstalled.h>
 
 #include "FetchFileJob.h"
 #include "FetchUtils.h"
@@ -180,6 +192,118 @@ version_matches(const BPackageResolvableExpression& expression,
 }
 
 
+// Names of the packages that were installed only to satisfy the dependencies
+// of other packages, one per line, in the administrative directory of the
+// installation location. Packages not listed count as explicitly installed.
+static const char* const kAutoInstalledPackagesFileName
+	= "auto_installed_packages";
+
+// Names of the packages held at the version installed, in the same way. What
+// the repositories have of them is left out, so that nothing replaces them.
+static const char* const kHeldPackagesFileName = "held_packages";
+
+
+static status_t
+get_administrative_file_path(BPackageInstallationLocation location,
+	const char* fileName, BPath& _path)
+{
+	directory_which packagesWhich;
+	switch (location) {
+		case B_PACKAGE_INSTALLATION_LOCATION_SYSTEM:
+			packagesWhich = B_SYSTEM_PACKAGES_DIRECTORY;
+			break;
+		case B_PACKAGE_INSTALLATION_LOCATION_HOME:
+			packagesWhich = B_USER_PACKAGES_DIRECTORY;
+			break;
+		default:
+			return B_BAD_VALUE;
+	}
+
+	status_t error = find_directory(packagesWhich, &_path);
+	if (error == B_OK)
+		error = _path.Append(PACKAGES_DIRECTORY_ADMIN_DIRECTORY);
+	if (error == B_OK)
+		error = _path.Append(fileName);
+	return error;
+}
+
+
+
+//!	The installed package of \a repository called \a name, or NULL (from
+//	RenkuOS ebb7569cdf, #354, which the hold commands use).
+static BSolverPackage*
+installed_package_named(BSolverRepository& repository, const BString& name)
+{
+	for (int32 i = 0; BSolverPackage* package = repository.PackageAt(i); i++) {
+		if (package->Info().Name() == name)
+			return package;
+	}
+	return NULL;
+}
+
+static void
+get_package_names(const BSolverRepository& repository, BStringList& _names)
+{
+	int32 count = repository.CountPackages();
+	for (int32 i = 0; i < count; i++) {
+		if (!_names.Add(repository.PackageAt(i)->Name()))
+			throw std::bad_alloc();
+	}
+}
+
+
+// Compares like the solver does: a required version without a revision stands
+// for all revisions of that version (e.g. "foo == 1.2" matches "foo 1.2-3").
+static int
+compare_to_required(const BPackageVersion& version,
+	const BPackageVersion& required)
+{
+	if (required.Revision() != 0 || version.Revision() == 0)
+		return version.Compare(required);
+
+	return BPackageVersion(version.Major(), version.Minor(), version.Micro(),
+		version.PreRelease(), 0).Compare(required);
+}
+
+
+// Returns whether a resolvable of the given version, which is compatible back
+// to compatibleVersion (if set), might satisfy the given expression. Errs on
+// the side of a match.
+static bool
+might_satisfy(const BPackageResolvableExpression& expression,
+	const BPackageVersion& version, const BPackageVersion& compatibleVersion)
+{
+	const BPackageVersion& required = expression.Version();
+	if (required.InitCheck() != B_OK || version.InitCheck() != B_OK)
+		return true;
+
+	// Like for the solver, a minimum version is only satisfied by a version
+	// that is still compatible with it (e.g. "lib:libavcodec >= 60.31" isn't
+	// satisfied by libavcodec 62.28, compatible >= 62).
+	bool hasCompatible = compatibleVersion.InitCheck() == B_OK;
+	const BPackageVersion& lowest = hasCompatible ? compatibleVersion : version;
+	switch (expression.Operator()) {
+		case B_PACKAGE_RESOLVABLE_OP_LESS:
+			return compare_to_required(lowest, required) < 0;
+		case B_PACKAGE_RESOLVABLE_OP_LESS_EQUAL:
+			return compare_to_required(lowest, required) <= 0;
+		case B_PACKAGE_RESOLVABLE_OP_EQUAL:
+			return compare_to_required(lowest, required) <= 0
+				&& compare_to_required(version, required) >= 0;
+		case B_PACKAGE_RESOLVABLE_OP_GREATER_EQUAL:
+			return compare_to_required(version, required) >= 0
+				&& (!hasCompatible
+					|| compare_to_required(compatibleVersion, required) <= 0);
+		case B_PACKAGE_RESOLVABLE_OP_GREATER:
+			return compare_to_required(version, required) > 0
+				&& (!hasCompatible
+					|| compare_to_required(compatibleVersion, required) <= 0);
+		default:
+			return true;
+	}
+}
+
+
 //! Whether a requested specifier (a select string) asks for \a info.
 static bool
 specifier_matches(const BSolverPackageSpecifier& specifier,
@@ -202,6 +326,33 @@ specifier_matches(const BSolverPackageSpecifier& specifier,
 			return true;
 		}
 	}
+	return false;
+}
+
+
+// Returns whether the package might satisfy the given expression, i.e. whether
+// the solver could have picked it for it. Errs on the side of a match, so that
+// in doubt a package is kept.
+static bool
+might_satisfy(const BPackageInfo& info,
+	const BPackageResolvableExpression& expression)
+{
+	BString name = expression.Name();
+	if (name.StartsWith("pkg:"))
+		name.Remove(0, 4);
+	if (info.Name() == name)
+		return might_satisfy(expression, info.Version(), BPackageVersion());
+
+	int32 count = info.ProvidesList().CountItems();
+	for (int32 i = 0; i < count; i++) {
+		const BPackageResolvable* provides = info.ProvidesList().ItemAt(i);
+		if (provides->Name() == name
+			&& might_satisfy(expression, provides->Version(),
+				provides->CompatibleVersion())) {
+			return true;
+		}
+	}
+
 	return false;
 }
 
@@ -307,6 +458,16 @@ BPackageManager::Init(uint32 flags)
 
 	// add other repositories
 	if ((flags & B_ADD_REMOTE_REPOSITORIES) != 0) {
+		// A package held in either location is held for both: a home package
+		// mustn't replace a held system package either.
+		_ReadPackageNames(B_PACKAGE_INSTALLATION_LOCATION_SYSTEM,
+			kHeldPackagesFileName, fHeldPackages);
+		BStringList homeHeld;
+		_ReadPackageNames(B_PACKAGE_INSTALLATION_LOCATION_HOME,
+			kHeldPackagesFileName, homeHeld);
+		if (!fHeldPackages.Add(homeHeld))
+			throw std::bad_alloc();
+
 		BPackageRoster roster;
 		BStringList repositoryNames;
 		error = roster.GetRepositoryNames(repositoryNames);
@@ -353,6 +514,13 @@ BPackageManager::Install(const BSolverPackageSpecifierList& packages, bool refre
 	Init(flags);
 	fRengaBoundary->specifiers = &packages;
 
+	// remember what was asked for and what is installed already, so that the
+	// packages pulled in only as dependencies can be told apart
+	BStringList requestedPackages;
+	_GetPackageNames(packages, requestedPackages);
+	BStringList installedPackages;
+	get_package_names(InstallationRepository(), installedPackages);
+
 	// solve
 	const BSolverPackageSpecifier* unmatchedSpecifier;
 	status_t error = fSolver->Install(packages, &unmatchedSpecifier);
@@ -370,9 +538,17 @@ BPackageManager::Install(const BSolverPackageSpecifierList& packages, bool refre
 
 	// install/uninstall packages
 	_AnalyzeResult();
-	_ConfirmChanges();
+	try {
+		_ConfirmChanges();
+	} catch (BNothingToDoException&) {
+		// Asking for a package that is already installed as a dependency
+		// still marks it as explicitly installed.
+		_UpdateAutoInstalledPackages(requestedPackages, installedPackages);
+		throw;
+	}
 	_ApplyPackageChanges();
 	fRengaBoundary->specifiers = NULL;
+	_UpdateAutoInstalledPackages(requestedPackages, installedPackages);
 }
 
 
@@ -404,28 +580,155 @@ BPackageManager::Uninstall(const BSolverPackageSpecifierList& packages)
 			DIE(error, "Failed to compute packages to uninstall");
 	}
 
-	// determine the inverse base package closure for the found packages
-// TODO: Optimize!
+	_UninstallPackages(foundPackages, IsAutoremoveOnUninstallEnabled());
+}
+
+
+static const char* const kAutoremoveSettingsFileName = "package-autoremove";
+
+
+/*static*/ bool
+BPackageManager::IsAutoremoveOnUninstallEnabled()
+{
+	BPath path;
+	if (find_directory(B_SYSTEM_SETTINGS_DIRECTORY, &path) != B_OK
+		|| path.Append(kAutoremoveSettingsFileName) != B_OK) {
+		return true;
+	}
+	void* handle = load_driver_settings(path.Path());
+	if (handle == NULL)
+		return true;
+	bool enabled = get_driver_boolean_parameter(handle, "on_uninstall", true,
+		true);
+	unload_driver_settings(handle);
+	return enabled;
+}
+
+
+/*static*/ status_t
+BPackageManager::SetAutoremoveOnUninstall(bool enabled)
+{
+	BPath path;
+	status_t error = find_directory(B_SYSTEM_SETTINGS_DIRECTORY, &path);
+	if (error != B_OK || (error = path.Append(kAutoremoveSettingsFileName))
+			!= B_OK) {
+		return error;
+	}
+
+	BString text;
+	text << "# Whether uninstalling also removes the dependencies nothing\n"
+		"# needs anymore (pkgman, Renga Depot)\n"
+		"on_uninstall " << (enabled ? "on" : "off") << "\n";
+
+	// written to a temporary file of its own, then renamed
+	BString temporary(path.Path());
+	temporary << ".XXXXXX";
+	char* temporaryPath = temporary.LockBuffer(0);
+	int fd = mkstemp(temporaryPath);
+	temporary.UnlockBuffer();
+	if (fd < 0)
+		return errno;
+	ssize_t written = write(fd, text.String(), text.Length());
+	if (written != text.Length())
+		error = written < 0 ? errno : B_IO_ERROR;
+	if (error == B_OK && fsync(fd) != 0)
+		error = errno;
+	close(fd);
+	if (error == B_OK && rename(temporary.String(), path.Path()) != 0)
+		error = errno;
+	if (error != B_OK)
+		unlink(temporary.String());
+	return error;
+}
+
+
+void
+BPackageManager::Autoremove()
+{
+	Init(B_ADD_INSTALLED_REPOSITORIES);
+
+	PackageList orphanedPackages;
+	_AddOrphanedPackages(orphanedPackages);
+	if (orphanedPackages.IsEmpty())
+		throw BNothingToDoException();
+
+	_UninstallPackages(orphanedPackages, true);
+}
+
+
+void
+BPackageManager::_UninstallPackages(PackageList& foundPackages,
+	bool removeOrphans)
+{
 	InstalledRepository& installationRepository = InstallationRepository();
-	bool foundAnotherPackage;
-	do {
-		foundAnotherPackage = false;
-		int32 count = installationRepository.CountPackages();
-		for (int32 i = 0; i < count; i++) {
-			BSolverPackage* package = installationRepository.PackageAt(i);
-			if (foundPackages.HasItem(package))
-				continue;
+	status_t error;
+	int32 disabledCount = 0;
+	for (;;) {
+		// Determine the inverse base package closure for the found packages
+		// and add the auto-installed packages nothing needs anymore, until
+		// neither adds another package.
+// TODO: Optimize!
+		int32 previousCount;
+		do {
+			previousCount = foundPackages.CountItems();
 
-			if (_FindBasePackage(foundPackages, package->Info()) >= 0) {
-				foundPackages.AddItem(package);
-				foundAnotherPackage = true;
-			}
+			bool foundAnotherPackage;
+			do {
+				foundAnotherPackage = false;
+				int32 count = installationRepository.CountPackages();
+				for (int32 i = 0; i < count; i++) {
+					BSolverPackage* package
+						= installationRepository.PackageAt(i);
+					if (foundPackages.HasItem(package))
+						continue;
+
+					if (_FindBasePackage(foundPackages, package->Info()) >= 0) {
+						foundPackages.AddItem(package);
+						foundAnotherPackage = true;
+					}
+				}
+			} while (foundAnotherPackage);
+
+			if (removeOrphans)
+				_AddOrphanedPackages(foundPackages);
+		} while (foundPackages.CountItems() != previousCount);
+
+		// remove the packages from the repository
+		for (; disabledCount < foundPackages.CountItems(); disabledCount++) {
+			installationRepository.DisablePackage(
+				foundPackages.ItemAt(disabledCount));
 		}
-	} while (foundAnotherPackage);
 
-	// remove the packages from the repository
-	for (int32 i = 0; BSolverPackage* package = foundPackages.ItemAt(i); i++)
-		installationRepository.DisablePackage(package);
+		// The packages that need the removed ones have to go as well, which
+		// may leave more auto-installed packages that nothing needs.
+		error = fSolver->VerifyInstallation(BSolver::B_VERIFY_ALLOW_UNINSTALL);
+		if (error != B_OK)
+			DIE(error, "Failed to compute packages to uninstall");
+
+		_HandleProblems();
+
+		BSolverResult result;
+		error = fSolver->GetResult(result);
+		if (error != B_OK)
+			DIE(error, "Failed to compute packages to uninstall");
+
+		bool foundDependentPackage = false;
+		for (int32 i = 0; const BSolverResultElement* element
+				= result.ElementAt(i); i++) {
+			BSolverPackage* package = element->Package();
+			if (element->Type() != BSolverResultElement::B_TYPE_UNINSTALL
+				|| package->Repository() != &installationRepository
+				|| foundPackages.HasItem(package)) {
+				continue;
+			}
+			if (!foundPackages.AddItem(package))
+				throw std::bad_alloc();
+			foundDependentPackage = true;
+		}
+
+		if (!foundDependentPackage)
+			break;
+	}
 
 	for (;;) {
 		error = fSolver->VerifyInstallation(BSolver::B_VERIFY_ALLOW_UNINSTALL);
@@ -465,6 +768,30 @@ BPackageManager::Uninstall(const BSolverPackageSpecifierList& packages)
 
 	_ConfirmChanges(true);
 	_ApplyPackageChanges(true);
+
+	// forget about the removed packages
+	for (int32 i = 0;
+			InstalledRepository* repository = fInstalledRepositories.ItemAt(i);
+			i++) {
+		BStringList autoInstalled;
+		_ReadPackageNames(repository->Location(),
+			kAutoInstalledPackagesFileName, autoInstalled);
+
+		bool changed = false;
+		PackageList& packagesToDeactivate = repository->PackagesToDeactivate();
+		for (int32 k = 0; BSolverPackage* package
+				= packagesToDeactivate.ItemAt(k); k++) {
+			changed |= autoInstalled.Remove(package->Name());
+		}
+
+		if (changed
+			&& _WritePackageNames(repository->Location(),
+				kAutoInstalledPackagesFileName,
+				autoInstalled) != B_OK) {
+			fUserInteractionHandler->Warn(B_OK, B_TRANSLATE("Failed to write "
+				"the list of auto-installed packages"));
+		}
+	}
 }
 
 
@@ -503,6 +830,15 @@ BPackageManager::Update(const BSolverPackageSpecifierList& packages,
 	fRengaBoundary->specifiers = &packages;
 	fRengaBoundary->updateMode = true;
 
+	// Requested packages that aren't installed yet are installed as well, new
+	// dependencies must be told apart from those. Updating a package doesn't
+	// change why it is installed, though.
+	BStringList installedPackages;
+	get_package_names(InstallationRepository(), installedPackages);
+	BStringList requestedPackages;
+	_GetPackageNames(packages, requestedPackages);
+	requestedPackages.Remove(installedPackages);
+
 	// solve
 	const BSolverPackageSpecifier* unmatchedSpecifier;
 	status_t error = fSolver->Update(packages, true,
@@ -523,6 +859,7 @@ BPackageManager::Update(const BSolverPackageSpecifierList& packages,
 	_ConfirmChanges();
 	_ApplyPackageChanges();
 	fRengaBoundary->specifiers = NULL;
+	_UpdateAutoInstalledPackages(requestedPackages, installedPackages);
 }
 
 
@@ -542,8 +879,28 @@ BPackageManager::FullSync(bool refresh)
 	Init(flags);
 	fRengaBoundary->updateMode = true;
 
+	BStringList installedPackages;
+	get_package_names(InstallationRepository(), installedPackages);
+
+	// What the repositories have of the held packages has been left out, so
+	// they are orphans to the solver, which may uninstall them when they are
+	// in the way. Locking them makes that a problem instead.
+	BStringList heldInstalled;
+	for (int32 i = 0; i < fHeldPackages.CountStrings(); i++) {
+		const BString& name = fHeldPackages.StringAt(i);
+		if (installed_package_named(InstallationRepository(), name) != NULL
+			&& !heldInstalled.Add(name)) {
+			throw std::bad_alloc();
+		}
+	}
+
 	// solve
-	status_t error = fSolver->FullSync();
+	// (BSolver's vtable is left alone, add-only ABI: the libsolv solver
+	// offers the full sync that keeps packages as a private interface.)
+	BPackageKit::BPrivate::SolverKeepInstalled* keeper
+		= dynamic_cast<BPackageKit::BPrivate::SolverKeepInstalled*>(fSolver);
+	status_t error = keeper != NULL && !heldInstalled.IsEmpty()
+		? keeper->FullSync(heldInstalled) : fSolver->FullSync();
 	if (error != B_OK) {
 		_ReportHiddenForeignCandidates(false);
 		DIE(error, "Failed to compute packages to synchronize");
@@ -555,6 +912,7 @@ BPackageManager::FullSync(bool refresh)
 	_AnalyzeResult();
 	_ConfirmChanges();
 	_ApplyPackageChanges();
+	_UpdateAutoInstalledPackages(BStringList(), installedPackages);
 }
 
 
@@ -582,6 +940,114 @@ BPackageManager::VerifyInstallation()
 
 	_ConfirmChanges();
 	_ApplyPackageChanges();
+}
+
+
+void
+BPackageManager::SetAutoInstalled(const char* const* packages,
+	int packageCount, bool autoInstalled)
+{
+	Init(B_ADD_INSTALLED_REPOSITORIES);
+
+	BSolverPackageSpecifierList specifiers;
+	if (!specifiers.AppendSpecifiers(packages, packageCount))
+		throw std::bad_alloc();
+
+	const BSolverPackageSpecifier* unmatchedSpecifier;
+	PackageList foundPackages;
+	status_t error = fSolver->FindPackages(specifiers,
+		BSolver::B_FIND_INSTALLED_ONLY, foundPackages, &unmatchedSpecifier);
+	if (error != B_OK) {
+		if (unmatchedSpecifier != NULL) {
+			DIE(error, "Failed to find a match for \"%s\"",
+				unmatchedSpecifier->SelectString().String());
+		} else
+			DIE(error, "Failed to find packages to mark");
+	}
+
+	BPackageInstallationLocation location = InstallationRepository().Location();
+	BStringList autoInstalledPackages;
+	_ReadPackageNames(location, kAutoInstalledPackagesFileName,
+		autoInstalledPackages);
+
+	bool changed = false;
+	for (int32 i = 0; BSolverPackage* package = foundPackages.ItemAt(i); i++) {
+		if (!autoInstalled) {
+			changed |= autoInstalledPackages.Remove(package->Name());
+		} else if (!autoInstalledPackages.HasString(package->Name())) {
+			if (!autoInstalledPackages.Add(package->Name()))
+				throw std::bad_alloc();
+			changed = true;
+		}
+	}
+
+	if (!changed)
+		throw BNothingToDoException();
+
+	error = _WritePackageNames(location, kAutoInstalledPackagesFileName,
+		autoInstalledPackages);
+	if (error != B_OK)
+		DIE(error, "Failed to write the list of auto-installed packages");
+}
+
+
+/*!	Holds installed packages at their version, or releases them. Held
+	packages aren't updated, replaced or reinstalled from a repository; a
+	package file can still be installed over them on purpose.
+*/
+void
+BPackageManager::SetHeld(const char* const* packages, int packageCount,
+	bool held)
+{
+	Init(B_ADD_INSTALLED_REPOSITORIES);
+
+	InstalledRepository& installationRepository = InstallationRepository();
+	BPackageInstallationLocation location = installationRepository.Location();
+	BStringList heldPackages;
+	_ReadPackageNames(location, kHeldPackagesFileName, heldPackages);
+
+	bool changed = false;
+	for (int i = 0; i < packageCount; i++) {
+		BString name(packages[i]);
+		if (!held) {
+			// also when it has been uninstalled since
+			changed |= heldPackages.Remove(name);
+			continue;
+		}
+
+		if (installed_package_named(installationRepository, name) == NULL)
+			DIE(B_ENTRY_NOT_FOUND, "%s isn't installed", name.String());
+		if (!heldPackages.HasString(name)) {
+			if (!heldPackages.Add(name))
+				throw std::bad_alloc();
+			changed = true;
+		}
+	}
+
+	if (!changed)
+		throw BNothingToDoException();
+
+	status_t error = _WritePackageNames(location, kHeldPackagesFileName,
+		heldPackages);
+	if (error != B_OK)
+		DIE(error, "Failed to write the list of held packages");
+}
+
+
+/*static*/ void
+BPackageManager::ReadHeldPackages(BPackageInstallationLocation location,
+	BStringList& _packages)
+{
+	_ReadPackageNames(location, kHeldPackagesFileName, _packages);
+}
+
+
+void
+BPackageManager::GetHeldPackages(BStringList& _packages)
+{
+	Init(B_ADD_INSTALLED_REPOSITORIES);
+	_ReadPackageNames(InstallationRepository().Location(),
+		kHeldPackagesFileName, _packages);
 }
 
 
@@ -1014,6 +1480,211 @@ BPackageManager::_FindBasePackage(const PackageList& packages,
 
 
 void
+BPackageManager::_AddOrphanedPackages(PackageList& packages)
+{
+	InstalledRepository& installationRepository = InstallationRepository();
+	BStringList autoInstalled;
+	_ReadPackageNames(installationRepository.Location(),
+		kAutoInstalledPackagesFileName, autoInstalled);
+	if (autoInstalled.IsEmpty())
+		return;
+
+	// Mark the auto-installed packages something still needs, starting from
+	// the packages that stay and weren't auto-installed. A package is needed,
+	// when a package that stays requires it, or when it supplements one (the
+	// solver installs supplementing packages, e.g. documentation, on its own).
+	// System packages never use home packages, so when working on the home
+	// location, only the home packages count.
+	std::vector<const BPackageInfo*> pendingPackages;
+	int32 count = installationRepository.CountPackages();
+	for (int32 i = 0; i < count; i++) {
+		BSolverPackage* package = installationRepository.PackageAt(i);
+		if (!packages.HasItem(package)
+			&& !autoInstalled.HasString(package->Name())) {
+			pendingPackages.push_back(&package->Info());
+		}
+	}
+
+	// The home packages aren't loaded when working on the system location,
+	// but they may depend on system packages all the same.
+	BPackageInfoSet homePackages;
+	if (installationRepository.Location()
+			== B_PACKAGE_INSTALLATION_LOCATION_SYSTEM
+		&& BPackageRoster().GetActivePackages(
+			B_PACKAGE_INSTALLATION_LOCATION_HOME, homePackages) == B_OK) {
+		BPackageInfoSet::Iterator it = homePackages.GetIterator();
+		while (it.HasNext())
+			pendingPackages.push_back(it.Next());
+	}
+
+	PackageList neededPackages;
+	while (!pendingPackages.empty()) {
+		const BPackageInfo* info = pendingPackages.back();
+		pendingPackages.pop_back();
+
+		for (int32 i = 0; i < count; i++) {
+			BSolverPackage* package = installationRepository.PackageAt(i);
+			if (packages.HasItem(package) || neededPackages.HasItem(package)
+				|| !autoInstalled.HasString(package->Name())) {
+				continue;
+			}
+
+			// Uninstalling a base package uninstalls the packages based on it
+			// as well, so never let a version mismatch decide on that.
+			bool needed = info->BasePackage() == package->Name();
+			int32 requiresCount = info->RequiresList().CountItems();
+			for (int32 k = 0; !needed && k < requiresCount; k++) {
+				needed = might_satisfy(package->Info(),
+					*info->RequiresList().ItemAt(k));
+			}
+
+			const BPackageInfo& packageInfo = package->Info();
+			int32 supplementsCount = packageInfo.SupplementsList().CountItems();
+			for (int32 k = 0; !needed && k < supplementsCount; k++) {
+				needed = might_satisfy(*info,
+					*packageInfo.SupplementsList().ItemAt(k));
+			}
+
+			if (!needed)
+				continue;
+			if (!neededPackages.AddItem(package))
+				throw std::bad_alloc();
+			pendingPackages.push_back(&packageInfo);
+		}
+	}
+
+	// all other auto-installed packages are orphaned
+	for (int32 i = 0; i < count; i++) {
+		BSolverPackage* package = installationRepository.PackageAt(i);
+		if (autoInstalled.HasString(package->Name())
+			&& !packages.HasItem(package)
+			&& !neededPackages.HasItem(package)) {
+			if (!packages.AddItem(package))
+				throw std::bad_alloc();
+		}
+	}
+}
+
+
+void
+BPackageManager::_GetPackageNames(const BSolverPackageSpecifierList& packages,
+	BStringList& _names)
+{
+	// Errors are ignored here, solving reports them in more detail.
+	PackageList foundPackages;
+	if (fSolver->FindPackages(packages, 0, foundPackages) != B_OK)
+		return;
+
+	for (int32 i = 0; BSolverPackage* package = foundPackages.ItemAt(i); i++) {
+		if (!_names.HasString(package->Name()) && !_names.Add(package->Name()))
+			throw std::bad_alloc();
+	}
+}
+
+
+void
+BPackageManager::_UpdateAutoInstalledPackages(
+	const BStringList& requestedPackages, const BStringList& installedPackages)
+{
+	InstalledRepository& installationRepository = InstallationRepository();
+	BStringList autoInstalled;
+	_ReadPackageNames(installationRepository.Location(),
+		kAutoInstalledPackagesFileName, autoInstalled);
+
+	// newly installed packages nobody asked for are dependencies
+	bool changed = false;
+	PackageList& packagesToActivate
+		= installationRepository.PackagesToActivate();
+	for (int32 i = 0; BSolverPackage* package = packagesToActivate.ItemAt(i);
+			i++) {
+		const BString& name = package->Name();
+		if (requestedPackages.HasString(name)
+			|| installedPackages.HasString(name)
+			|| autoInstalled.HasString(name)) {
+			continue;
+		}
+		if (!autoInstalled.Add(name))
+			throw std::bad_alloc();
+		changed = true;
+	}
+
+	for (int32 i = 0; i < requestedPackages.CountStrings(); i++)
+		changed |= autoInstalled.Remove(requestedPackages.StringAt(i));
+
+	if (changed
+		&& _WritePackageNames(installationRepository.Location(),
+			kAutoInstalledPackagesFileName, autoInstalled) != B_OK) {
+		fUserInteractionHandler->Warn(B_OK, B_TRANSLATE("Failed to write the "
+			"list of auto-installed packages"));
+	}
+}
+
+
+/*static*/ void
+BPackageManager::_ReadPackageNames(BPackageInstallationLocation location,
+	const char* fileName, BStringList& _packages)
+{
+	BPath path;
+	if (get_administrative_file_path(location, fileName, path) != B_OK)
+		return;
+
+	// no file means no packages
+	BFile file(path.Path(), B_READ_ONLY);
+	off_t size;
+	if (file.InitCheck() != B_OK || file.GetSize(&size) != B_OK || size == 0)
+		return;
+
+	BString content;
+	char* buffer = content.LockBuffer(size);
+	if (buffer == NULL)
+		throw std::bad_alloc();
+	ssize_t bytesRead = file.Read(buffer, size);
+	content.UnlockBuffer(bytesRead > 0 ? bytesRead : 0);
+
+	if (!content.Split("\n", true, _packages))
+		throw std::bad_alloc();
+}
+
+
+status_t
+BPackageManager::_WritePackageNames(BPackageInstallationLocation location,
+	const char* fileName, const BStringList& packages)
+{
+	BPath path;
+	status_t error = get_administrative_file_path(location, fileName, path);
+	if (error != B_OK)
+		return error;
+
+	BString content = packages.Join("\n");
+	if (!content.IsEmpty())
+		content << '\n';
+
+	// write to a temporary file first, so that the list is never cut short
+	BString temporaryPath(path.Path());
+	temporaryPath << ".tmp";
+	BFile file(temporaryPath.String(),
+		B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+	error = file.InitCheck();
+	if (error == B_OK) {
+		ssize_t written = file.Write(content.String(), content.Length());
+		if (written < 0)
+			error = written;
+		else if (written != content.Length())
+			error = B_IO_ERROR;
+	}
+	if (error == B_OK)
+		error = file.Sync();
+	file.Unset();
+	if (error == B_OK)
+		error = BEntry(temporaryPath.String()).Rename(path.Path(), true);
+
+	if (error != B_OK)
+		BEntry(temporaryPath.String()).Remove();
+	return error;
+}
+
+
+void
 BPackageManager::_AddInstalledRepository(InstalledRepository* repository)
 {
 	fInstallationInterface->InitInstalledRepository(*repository);
@@ -1067,6 +1738,14 @@ BPackageManager::_AddRemoteRepository(BPackageRoster& roster, const char* name,
 	// Renga: foreign candidates for installed Renga packages stay out of
 	// the solver (M-4)
 	_HideForeignCandidates(repository);
+
+	// Held packages stay at the version installed: nothing this repository
+	// has of them is considered.
+	for (int32 i = repository->CountPackages() - 1; i >= 0; i--) {
+		BSolverPackage* package = repository->PackageAt(i);
+		if (fHeldPackages.HasString(package->Name()))
+			repository->DeletePackage(package);
+	}
 
 	builder.AddToSolver(fSolver, false);
 }
