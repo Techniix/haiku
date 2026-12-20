@@ -99,6 +99,15 @@ check wants the configured start, one line per second and the timeout, after
 about the configured time. Every other run checks that no boot menu appears.
 Works with either firmware.
 
+`--boot-menu-script driver_safe_mode` (with `--boot-menu-timeout`) presses
+keys at the menu instead: `s` (safe mode options), `d` ("Default drivers"),
+Escape, `b`. `boot.menu` then wants the loader's "boot menu: safe mode option
+driver_default_drivers" line, and `driver_choice_test` runs only its
+`safe_mode_*` checks:
+
+    3rdparty/ce/harness/ce-test.py --only driver_choice_test --profile renga-raw \
+        --boot-menu-timeout 3 --boot-menu-script driver_safe_mode
+
 Every run attaches two absolute pointing devices next to QEMU's PS/2 mouse
 for the `pointer` suite: a USB tablet (`usb-tablet`, on a `qemu-xhci`
 controller unless `--usb-controller ehci|uhci|ohci` picks another) and a
@@ -596,6 +605,17 @@ and SDL's buffering, well under half a second. The default is 700/1300 Hz
 at amplitude 12000. `results.json` lists every tone written and how far QEMU
 read (`boot.capture_feed`).
 
+## USB driver choice reader
+
+Every run also attaches a second xhci controller (`ccidusb`, PCI slot 1b)
+with no devices on it. The driver_choice suite plugs QEMU's `usb-ccid`
+smartcard reader (08e6:4433) into its port 1 with `CE-HOST usb_ccid add` and
+pulls it out with `CE-HOST usb_ccid remove`. The fixed port keeps the
+reader's port path the same across plugs (QEMU hands out free ports
+round-robin), so a policy rule `at <port path>` matches it every time. Two
+harness-only test drivers want it: `usb_ccidtest` (default, by IDs) and
+`usb_ccidtest_alt` (alternative, by interface class).
+
 ## USB audio
 
 Every run attaches an xhci controller (`audiousb`) with no devices on it,
@@ -841,6 +861,13 @@ than 256 KB of output) or runs longer than 300 s is stopped.
 
 ## Current suites
 
+- **syslog_lines** (every image, `syslog_lines_test`, suite directory
+  `posix_compat`; batch 20, upstream bug 72): kernel output reaches
+  `/var/log/syslog` as whole lines. `whole_lines`: 200 numbered lines of
+  about 200 bytes in one `_kern_debug_output()` burst, each found whole and
+  once (the old sender cut lines at message ends, so syslog greps of
+  boot-time lines were flaky); `part_line_sent`: output without a newline
+  still reaches the syslog after the sender's 5 s timeout.
 - **disk_engine** (every image, `disk_engine_test`, suite directory
   `storage`; F-24 first part): Renga's shared disk-management engine
   through `rengadisk`, on a 64 MiB disk image file in the home folder

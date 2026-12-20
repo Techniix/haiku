@@ -146,6 +146,31 @@ printf '%s  %s\n' "$hash" "$iso" > "$iso.sha256"
 	echo "profile: renga-anyboot"
 	echo "revision: $revision_line"
 	[ -z "$sweep" ] || echo "sweep: $sweep"
+	# driver choice (docs/design/driver-choice.md 9): the drivers the image
+	# ships manifests for, the devices' default unless the user chooses
+	echo "drivers:"
+	for manifest in "$renga_root"/data/system/data/linuxkpi/drivers/* \
+			"$renga_root"/data/system/data/drivers/*; do
+		[ -f "$manifest" ] || continue
+		case $manifest in */linuxkpi/drivers/*) kind=LinuxKPI ;; *) kind= ;; esac
+		awk -v kind="$kind" '
+			function value(line) {
+				sub(/^[a-z_]+[ \t]+/, "", line); gsub(/"/, "", line)
+				return line
+			}
+			/^name[ \t]/ { name = value($0) }
+			/^kind[ \t]/ { kind = value($0) }
+			/^version[ \t]/ { version = value($0) }
+			/^class[ \t]/ { class = value($0) }
+			/^description[ \t]/ { description = value($0) }
+			END {
+				if (name != "")
+					printf "  %s: %s (%s %s), %s\n", class, name, kind,
+						version, description
+			}' "$manifest"
+	done
+	echo "  check which driver runs each device: drivers list (or Control"
+	echo "  Panel, Devices and drivers); switch: drivers use <location> <driver>"
 	if [ -n "$notes" ]; then
 		echo "notes:"
 		cat "$notes"

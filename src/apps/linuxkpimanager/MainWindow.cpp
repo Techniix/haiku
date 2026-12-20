@@ -28,6 +28,7 @@
 #include <MenuBar.h>
 #include <MenuItem.h>
 #include <Path.h>
+#include <Roster.h>
 #include <ScrollView.h>
 #include <SeparatorView.h>
 #include <StatusBar.h>
@@ -188,12 +189,12 @@ MainWindow::_BuildDrivers()
 	add_column(fDriverList, B_TRANSLATE("Driver"), 100);
 	add_column(fDriverList, B_TRANSLATE("Version"), 100);
 	add_column(fDriverList, B_TRANSLATE("Installed"), 90);
-	add_column(fDriverList, B_TRANSLATE("At boot"), 70);
+	add_column(fDriverList, B_TRANSLATE("In use"), 70);
 	add_column(fDriverList, B_TRANSLATE("Running"), 90);
 	fDriverList->SetSelectionMessage(new BMessage(kMsgDriverSelected));
 
 	fDriverDetails = make_text_view("driver details");
-	fBootButton = new BButton("boot", B_TRANSLATE("Disable at boot"),
+	fBootButton = new BButton("boot", B_TRANSLATE("Do not use"),
 		new BMessage(kMsgToggleBoot));
 	fSettingsButton = new BButton("settings",
 		B_TRANSLATE("Settings" B_UTF8_ELLIPSIS), new BMessage(kMsgOpenSettings));
@@ -232,7 +233,15 @@ MainWindow::_BuildHardware()
 		.SetInsets(B_USE_DEFAULT_SPACING)
 		.Add(new BStringView("hardware hint", B_TRANSLATE(
 			"PCI devices that a LinuxKPI driver supports.")))
-		.Add(fHardwareList);
+		.Add(fHardwareList)
+		.AddGroup(B_HORIZONTAL)
+			.Add(new BStringView("devices page hint", B_TRANSLATE(
+				"Which driver runs a device, and choosing another:")))
+			.AddGlue()
+			.Add(new BButton("devicesPage",
+				B_TRANSLATE("Devices and drivers" B_UTF8_ELLIPSIS),
+				new BMessage(kMsgOpenDevicesPage)))
+		.End();
 	return view;
 }
 
@@ -391,7 +400,7 @@ MainWindow::_FillOverview()
 			id->name.String(), dev->vendor, dev->device, d->name.String(),
 			!d->interfaces.IsEmpty() ? B_TRANSLATE("running")
 				: !d->Installed() ? B_TRANSLATE("not installed")
-				: !d->enabledAtBoot ? B_TRANSLATE("disabled at boot")
+				: !d->enabledAtBoot ? B_TRANSLATE("switched off")
 				: B_TRANSLATE("installed, no interface (see Diagnostics)"));
 		text << line << "\n";
 	}
@@ -442,14 +451,14 @@ void
 MainWindow::_FillDriverDetails()
 {
 	Driver* d = _SelectedDriver();
-	fBootButton->SetEnabled(d != NULL && d->Installed() && d->nonPackaged);
+	fBootButton->SetEnabled(d != NULL && d->Installed());
 	fSettingsButton->SetEnabled(d != NULL && !d->tunables.IsEmpty());
 	if (d == NULL) {
 		fDriverDetails->SetText(B_TRANSLATE("Select a driver."));
 		return;
 	}
-	fBootButton->SetLabel(d->enabledAtBoot ? B_TRANSLATE("Disable at boot")
-		: B_TRANSLATE("Enable at boot"));
+	fBootButton->SetLabel(d->enabledAtBoot ? B_TRANSLATE("Do not use")
+		: B_TRANSLATE("Use again"));
 
 	BString t;
 	t << d->description << "\n\n";
@@ -524,7 +533,7 @@ MainWindow::_FillHardware()
 		} else if (!d->interfaces.IsEmpty())
 			status = B_TRANSLATE("Working");
 		else if (!d->enabledAtBoot)
-			status = B_TRANSLATE("Driver disabled at boot");
+			status = B_TRANSLATE("Driver switched off");
 		else
 			status = B_TRANSLATE("Not running (see Diagnostics)");
 
@@ -616,32 +625,42 @@ MainWindow::_ToggleBoot()
 		return;
 	bool enable = !d->enabledAtBoot;
 
+	// driver choice (docs/design/driver-choice.md 4.6): an entry in the
+	// driver policy per device, shown in Control Panel's Drivers page
 	BString text;
 	if (enable) {
-		text.SetToFormat(B_TRANSLATE("Load %s when Haiku starts?\n\n"
-			"This takes effect at the next restart. If the computer does not "
-			"start afterwards, choose \"Disable user add-ons\" in the boot "
-			"menu's safe mode options and switch it off again here."),
+		text.SetToFormat(B_TRANSLATE("Use %s again?\n\n"
+			"The devices kept from it get their default driver back: a device "
+			"that had no driver at once, the others at the next restart."),
 			d->name.String());
+	} else if (d->activeFor.IsEmpty()) {
+		text.SetToFormat(B_TRANSLATE("%s runs no device now, so there is "
+			"nothing to stop."), d->name.String());
+		(new BAlert(B_TRANSLATE("Do not use"), text.String(),
+			B_TRANSLATE("OK"), NULL, NULL, B_WIDTH_AS_USUAL,
+			B_INFO_ALERT))->Go();
+		return;
 	} else {
-		text.SetToFormat(B_TRANSLATE("Stop loading %s when Haiku starts?\n\n"
-			"This takes effect at the next restart. The driver stays "
-			"installed."), d->name.String());
+		text.SetToFormat(B_TRANSLATE("Stop using %s?\n\n"
+			"The devices it runs (%s) get no driver: now if it can stop, "
+			"otherwise at the next restart. If a device has another driver, "
+			"choose it in Control Panel's Drivers page instead. The driver "
+			"stays installed."), d->name.String(),
+			d->activeFor.Join(", ").String());
 	}
-	BAlert* alert = new BAlert(B_TRANSLATE("Driver at boot"), text.String(),
-		B_TRANSLATE("Cancel"), enable ? B_TRANSLATE("Enable")
-			: B_TRANSLATE("Disable"), NULL, B_WIDTH_AS_USUAL,
+	BAlert* alert = new BAlert(B_TRANSLATE("Driver use"), text.String(),
+		B_TRANSLATE("Cancel"), enable ? B_TRANSLATE("Use again")
+			: B_TRANSLATE("Do not use"), NULL, B_WIDTH_AS_USUAL,
 		B_WARNING_ALERT);
 	alert->SetShortcut(0, B_ESCAPE);
 	if (alert->Go() != 1)
 		return;
 
-	BString error;
-	if (fCatalog.SetEnabledAtBoot(d, enable, error) != B_OK) {
-		(new BAlert(B_TRANSLATE("Driver at boot"), error.String(),
-			B_TRANSLATE("OK"), NULL, NULL, B_WIDTH_AS_USUAL,
-			B_STOP_ALERT))->Go();
-	}
+	BString message;
+	status_t status = fCatalog.SetDriverUse(d, enable, NULL, message);
+	(new BAlert(B_TRANSLATE("Driver use"), message.String(),
+		B_TRANSLATE("OK"), NULL, NULL, B_WIDTH_AS_USUAL,
+		status == B_OK ? B_INFO_ALERT : B_STOP_ALERT))->Go();
 	_FillDrivers();
 	_FillOverview();
 	_FillHardware();
@@ -709,6 +728,14 @@ MainWindow::MessageReceived(BMessage* message)
 			_ToggleBoot();
 			break;
 
+		case kMsgOpenDevicesPage:
+		{
+			// the Control Panel takes "--page <id>", running or not
+			const char* args[] = { "--page", "devices", NULL };
+			be_roster->Launch("application/x-vnd.Renga-ControlPanel", 2,
+				args);
+			break;
+		}
 		case kMsgOpenSettings:
 			if (Driver* d = _SelectedDriver())
 				(new SettingsWindow(d->name, BMessenger(this)))->Show();

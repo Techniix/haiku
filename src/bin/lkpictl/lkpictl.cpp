@@ -12,6 +12,8 @@
 
 #include <File.h>
 
+#include <DriverChoice.h>
+
 #include <lkpi_control.h>
 
 #include "LinuxKPIManage.h"
@@ -36,7 +38,11 @@ usage()
 		"  settings <driver>          list settings and their values\n"
 		"  set <driver> <key> <value> change a setting (applies at next load)\n"
 		"  unset <driver> <key>       return a setting to its default\n"
-		"  enable|disable <driver>    load the driver at boot, or not\n"
+		"  disable <driver> [--use <other>]\n"
+		"                             do not use the driver: each device it\n"
+		"                             runs gets <other>, or no driver\n"
+		"                             (the driver policy; \"drivers\" shows it)\n"
+		"  enable <driver>            undo disable\n"
 		"  report [file]              write a diagnostic report\n");
 }
 
@@ -54,17 +60,20 @@ need_driver(DriverCatalog& catalog, const char* name)
 static int
 cmd_drivers(DriverCatalog& catalog)
 {
-	printf("%-12s %-14s %-10s %-8s %-9s %s\n", "DRIVER", "VERSION",
-		"INSTALLED", "AT BOOT", "RUNNING", "DESCRIPTION");
+	printf("%-12s %-14s %-10s %-8s %-9s %-14s %s\n", "DRIVER", "VERSION",
+		"INSTALLED", "AT BOOT", "RUNNING", "ACTIVE FOR", "DESCRIPTION");
 	for (int32 i = 0; i < catalog.CountDrivers(); i++) {
 		Driver* d = catalog.DriverAt(i);
-		printf("%-12s %-14s %-10s %-8s %-9s %s\n", d->name.String(),
+		// ACTIVE FOR: the PCI devices the driver runs now (driver choice)
+		BString activeFor = d->activeFor.IsEmpty() ? BString("-")
+			: d->activeFor.Join(",");
+		printf("%-12s %-14s %-10s %-8s %-9s %-14s %s\n", d->name.String(),
 			d->version.String(),
 			!d->Installed() ? "no" : d->nonPackaged ? "yes" : "package",
 			d->enabledAtBoot ? "yes" : "no",
 			!d->interfaces.IsEmpty() ? "yes" : d->published ? "published"
 				: "no",
-			d->description.String());
+			activeFor.String(), d->description.String());
 	}
 	return 0;
 }
@@ -87,8 +96,16 @@ cmd_hardware(DriverCatalog& catalog)
 		if (d == NULL)
 			continue;
 		found++;
+		// the manifest's name, else the PCI ID database's (M-15)
+		BString name = id->name;
+		if (name.IsEmpty()) {
+			name = DriverChoice::DeviceName("pci", dev->vendor,
+				dev->device).c_str();
+		}
+		if (name.IsEmpty())
+			name = "-";
 		printf("%04x:%04x  %-28s %s  driver %s%s\n", dev->vendor, dev->device,
-			id->name.String(), PCIClassName(dev->classBase, dev->classSub),
+			name.String(), PCIClassName(dev->classBase, dev->classSub),
 			d->name.String(), d->Installed() ? "" : " (not installed)");
 		BStringList missing;
 		d->MissingFirmware(*id, missing);
@@ -304,19 +321,22 @@ main(int argc, char** argv)
 			d->name.String());
 		return 0;
 	}
-	if ((strcmp(cmd, "enable") == 0 || strcmp(cmd, "disable") == 0)
-		&& argc == 3) {
+	if ((strcmp(cmd, "enable") == 0 && argc == 3)
+		|| (strcmp(cmd, "disable") == 0 && (argc == 3
+			|| (argc == 5 && strcmp(argv[3], "--use") == 0)))) {
+		// driver choice (docs/design/driver-choice.md 4.6): entries in the
+		// driver policy per device, no longer the dev/ boot link
 		Driver* d = need_driver(catalog, argv[2]);
 		if (d == NULL)
 			return 1;
-		BString error;
-		if (catalog.SetEnabledAtBoot(d, cmd[0] == 'e', error) != B_OK) {
-			fprintf(stderr, "lkpictl: %s\n", error.String());
-			return 1;
-		}
-		printf("%s will %sload at the next restart.\n", d->name.String(),
-			cmd[0] == 'e' ? "" : "not ");
-		return 0;
+		bool use = cmd[0] == 'e';
+		const char* alternative = argc == 5 ? argv[4] : NULL;
+		BString message;
+		status_t status = catalog.SetDriverUse(d, use, alternative, message);
+		fputs(message.String(), status == B_OK ? stdout : stderr);
+		if (!message.EndsWith("\n"))
+			fputc('\n', status == B_OK ? stdout : stderr);
+		return status == B_OK ? 0 : 1;
 	}
 	if (strcmp(cmd, "report") == 0) {
 		BString report;

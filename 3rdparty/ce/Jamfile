@@ -49,6 +49,28 @@ if $(CE_HARNESS) {
 	# kernel debugger (F-51). Harness images only.
 	AddDriversToHaikuImage misc : <driver>kdl ;
 
+	# Driver choice (docs/design/driver-choice.md): edu_native, a native
+	# test driver for QEMU's edu device declared as an alternative to
+	# lkpi_pcitest, and a policy choosing it for the second edu device the
+	# harness attaches (driver_choice suite). Harness images only.
+	AddDriversToHaikuImage misc : <driver>edu_native ;
+	# The USB pair (decision point 3): usb_ccidtest (default, by IDs) and
+	# usb_ccidtest_alt (alternative, by interface class) for QEMU's usb-ccid
+	# reader, which the driver_choice suite plugs in and out.
+	AddDriversToHaikuImage misc : <driver>usb_ccidtest
+		<driver>usb_ccidtest_alt ;
+	# A second copy in the user's non-packaged add-ons, which Haiku's order
+	# prefers; the policy names the system non-packaged one (copies are a
+	# policy value, design section 3.4).
+	AddFilesToHaikuImage home config non-packaged add-ons kernel drivers bin
+		: <driver-user-copy>edu_native ;
+	AddSymlinkToHaikuImage home config non-packaged add-ons kernel drivers
+		dev misc : ../../bin/edu_native ;
+	local driverPolicy = <ce-harness-driver_choice>driver_policy ;
+	SEARCH on $(driverPolicy) = [ FDirName $(guestDir) driver_choice ] ;
+	AddFilesToHaikuImage home config settings kernel drivers
+		: $(driverPolicy) ;
+
 	# LinuxKPI_HaikuOS' test driver (written against the Linux API only):
 	# matched against QEMU's edu device, which the harness attaches, it
 	# tests the LinuxKPI core (linuxkpi suite, F-26). On real hardware it

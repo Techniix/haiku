@@ -1,0 +1,12 @@
+SubDir HAIKU_TOP src libs driverchoice ;
+
+# libdriverchoice: reads and writes the driver policy and switches drivers
+# (docs/design/driver-choice.md). Used by the drivers command and the
+# Control Panel page.
+
+UsePrivateHeaders driverchoice kernel shared ;
+
+StaticLibrary libdriverchoice.a :
+	DeviceNames.cpp
+	DriverChoice.cpp
+	;

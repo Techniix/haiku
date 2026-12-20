@@ -1,0 +1,9 @@
+# Renga, driver choice (docs/design/driver-choice.md 4.5, 5): once per start,
+# after the volumes are mounted, "drivers settle" verifies a driver switch
+# made "at next restart", makes a switch the kernel undid at boot permanent,
+# and removes policy entries whose chosen driver is not installed. Each action
+# is a line in /boot/system/var/log/drivers.log.
+job x-vnd.Renga-driver-policy-settle {
+	launch /bin/drivers settle
+	on initial_volumes_mounted
+}

@@ -39,6 +39,24 @@ case ${1:-} in
 ''|-*) renga_usage >&2; exit 64 ;;
 esac
 
+# The profile among the ce-test.py options: the media tests (installed in
+# ce-tests-media) are only on the renga-* images, and ce-test.py rejects
+# them for others.
+profile=
+want_profile=no
+for arg in "$@"; do
+	if [ $want_profile = yes ]; then
+		profile=$arg
+		want_profile=no
+	fi
+	case $arg in
+	--profile) want_profile=yes ;;
+	--profile=*) profile=${arg#--profile=} ;;
+	esac
+done
+media_too=yes
+case $profile in renga-*) ;; *) media_too=no ;; esac
+
 tests=$renga_root/3rdparty/ce/tests
 programs=
 while [ $# -gt 0 ]; do
@@ -49,6 +67,16 @@ while [ $# -gt 0 ]; do
 			found=$(sed -n 's/^[[:space:]]*Application[[:space:]]\{1,\}\([A-Za-z0-9_]*_test\)\([[:space:]].*\)\{0,1\}$/\1/p' \
 				"$tests/$word/Jamfile" | sort -u | tr '\n' ',')
 			[ -n "$found" ] || renga_die "suite $word has no test programs in its Jamfile"
+			if [ $media_too = no ]; then
+				# drop "bin ce-tests-media : <names> ;" (one or more lines)
+				media=$(tr '\n\t' '  ' < "$tests/$word/Jamfile" \
+					| grep -o 'bin[[:space:]]*ce-tests-media[[:space:]]*:[^;]*;' \
+					| sed 's/^bin[[:space:]]*ce-tests-media[[:space:]]*://; s/;$//' || true)
+				for name in $media; do
+					found=$(printf '%s' ",$found" | sed "s/,$name,/,/; s/^,//")
+				done
+				[ -n "$found" ] || { echo "renga-test: suite $word has only media tests (renga-* profiles); skipped" >&2; continue; }
+			fi
 			programs="$programs$found"
 		else
 			programs="$programs$word,"

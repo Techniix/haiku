@@ -15,6 +15,7 @@
 #include <generic_syscall_defs.h>
 #include <syscalls.h>
 
+#include <stdio.h>
 #include <string.h>
 
 
@@ -40,6 +41,8 @@ read_node(device_node_cookie node, BObjectList<PCIDevice, true>& devices)
 
 	char bus[64] = "";
 	PCIDevice dev = {};
+	uint32 domain = 0, pciBus = 0, pciDevice = 0, pciFunction = 0;
+	bool haveLocation = false;
 	bool haveVendor = false, haveDevice = false;
 
 	while (dm_call(DM_GET_NEXT_ATTRIBUTE, &attr, sizeof(attr)) == B_OK) {
@@ -63,11 +66,31 @@ read_node(device_node_cookie node, BObjectList<PCIDevice, true>& devices)
 		} else if (strcmp(attr.name, B_DEVICE_INTERFACE) == 0
 			&& attr.type == B_UINT16_TYPE) {
 			dev.classInterface = (uint8)attr.value.ui16;
+		} else if (strncmp(attr.name, "pci/", 4) == 0
+				// the PCI bus manager's location attributes (bus/PCI.h,
+				// B_PCI_DEVICE_*: kernel-side names)
+			&& (attr.type == B_UINT8_TYPE || attr.type == B_UINT32_TYPE)) {
+			uint32 value = attr.type == B_UINT8_TYPE ? attr.value.ui8
+				: attr.value.ui32;
+			if (strcmp(attr.name, "pci/domain") == 0)
+				domain = value;
+			else if (strcmp(attr.name, "pci/bus") == 0) {
+				pciBus = value;
+				haveLocation = true;
+			} else if (strcmp(attr.name, "pci/device") == 0)
+				pciDevice = value;
+			else if (strcmp(attr.name, "pci/function") == 0)
+				pciFunction = value;
 		}
 		attr.value.raw.data = data;
 		attr.value.raw.length = sizeof(data);
 	}
 
+	if (haveLocation) {
+		snprintf(dev.location, sizeof(dev.location), "%04" B_PRIx32 ":%02"
+			B_PRIx32 ":%02" B_PRIx32 ".%" B_PRIx32, domain, pciBus, pciDevice,
+			pciFunction);
+	}
 	if (strcmp(bus, "pci") == 0 && haveVendor && haveDevice)
 		devices.AddItem(new PCIDevice(dev));
 }

@@ -102,6 +102,10 @@ public:
 	BString			license;
 	BString			driverClass;
 	BString			publish;		// e.g. "net/mt7921e"
+	// driver choice manifest fields (docs/design/driver-choice.md 3.2)
+	BString			kind;			// "native", "linuxkpi", "ported"
+	BString			note;			// one line for the "Change driver" sheet
+	BString			testStatus;		// e.g. "QEMU Tested", "Hardware Tested"
 	BString			firmwareDir;
 	BStringList		dependencies;
 	BObjectList<DeviceId, true>		devices;
@@ -112,9 +116,11 @@ public:
 	BString			binaryPath;		// empty: not installed
 	BString			linkPath;		// boot-time link, if any
 	bool			nonPackaged;
-	bool			enabledAtBoot;	// dev/<publish> link exists
+	bool			enabledAtBoot;	// dev/<publish> link exists and the
+									// driver policy keeps no device from it
 	bool			published;		// /dev/<publish> exists now
 	BStringList		interfaces;		// "/dev/net/mt7921e/0", ...
+	BStringList		activeFor;		// PCI locations it runs now (policy)
 
 	Driver();
 
@@ -141,12 +147,20 @@ public:
 	Driver*			FindDriver(const char* name) const;
 	Driver*			FindDriverFor(uint16 vendor, uint16 device,
 						const DeviceId** id = NULL) const;
+	// every driver whose manifest names the device (driver choice
+	// candidates, for people and tools; the kernel never reads manifests)
+	void			FindDriversFor(uint16 vendor, uint16 device,
+						BObjectList<Driver, false>& drivers) const;
 
-	// Boot-time enable/disable. Only for non-packaged drivers: the link in
-	// non-packaged add-ons/kernel/drivers/dev/<publish>. Takes effect at the
-	// next restart (docs/MANAGER.md explains why not immediately).
+	// "Do not use this driver" and back, through the driver policy
+	// (docs/design/driver-choice.md 4.6): per device the driver runs, live
+	// where its driver can stop. alternative: the driver those devices get
+	// instead (NULL: they are disabled).
+	status_t		SetDriverUse(Driver* driver, bool use,
+						const char* alternative, BString& message);
 	status_t		SetEnabledAtBoot(Driver* driver, bool enabled,
 						BString& error);
+						// SetDriverUse() without an alternative
 
 	// Directories that were searched, for reports.
 	const BStringList& ManifestDirectories() const { return fManifestDirs; }
@@ -154,6 +168,7 @@ public:
 private:
 	status_t		_LoadManifest(const char* path);
 	void			_RefreshDriver(Driver* driver);
+	status_t		_EnsureBootLink(Driver* driver, BString& message);
 
 	BObjectList<Driver, true>	fDrivers;
 	BStringList					fManifestDirs;
@@ -168,6 +183,8 @@ struct PCIDevice {
 	uint8			classBase;
 	uint8			classSub;
 	uint8			classInterface;
+	// driver choice: "0000:00:1e.0", as the driver policy names devices
+	char			location[16];
 };
 
 // Walks the device manager tree (same syscalls as listdev).

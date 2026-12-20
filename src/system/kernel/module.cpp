@@ -2283,3 +2283,24 @@ put_module(const char* path)
 
 	return B_OK;
 }
+
+
+/*!	Renga, driver choice (docs/design/driver-choice.md): the address of
+	\a symbol in the image of the loaded module \a name (the caller holds a
+	reference to it). B_ENTRY_NOT_FOUND for built-in modules, modules not
+	loaded, and images without the symbol.
+*/
+extern "C" status_t
+module_get_image_symbol(const char* name, const char* symbol, void** _value)
+{
+	if (name == NULL || symbol == NULL)
+		return B_BAD_VALUE;
+	RecursiveLocker _(sModulesLock);
+	module* module = sModulesHash->Lookup(name);
+	if (module == NULL || module->ref_count <= 0
+		|| (module->flags & B_BUILT_IN_MODULE) != 0
+		|| module->module_image == NULL || module->module_image->image < 0)
+		return B_ENTRY_NOT_FOUND;
+	return get_image_symbol(module->module_image->image, symbol,
+		B_SYMBOL_TYPE_DATA, _value);
+}

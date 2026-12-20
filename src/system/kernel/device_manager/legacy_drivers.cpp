@@ -30,6 +30,8 @@
 #include <util/Stack.h>
 #include <vfs.h>
 
+#include <driver_choice.h>
+
 #include "AbstractModuleDevice.h"
 #include "devfs_private.h"
 
@@ -291,6 +293,13 @@ set_driver_operation(const char* operation, const char* path)
 }
 
 
+// Renga, driver choice: the driver whose image load_driver() is setting up
+// (its init_hardware() reserves devices before driver->image is set).
+// Set and cleared with sLock held.
+static legacy_driver* sLoadingDriver = NULL;
+static image_id sLoadingImage = -1;
+
+
 extern "C" bool
 legacy_driver_current_operation(const char** _operation, const char** _path)
 {
@@ -443,6 +452,8 @@ load_driver(legacy_driver* driver)
 
 	// Init the driver
 
+	sLoadingDriver = driver;
+	sLoadingImage = image;
 	set_driver_operation("init_hardware", driver->path);
 	if (get_image_symbol(image, "init_hardware", B_SYMBOL_TYPE_TEXT,
 			(void**)&init_hardware) == B_OK
@@ -465,6 +476,8 @@ load_driver(legacy_driver* driver)
 		goto error2;
 	}
 	set_driver_operation(NULL, NULL);
+	sLoadingDriver = NULL;
+	sLoadingImage = -1;
 
 	// resolve and cache those for the driver unload code
 	if (get_image_symbol(image, "uninit_driver", B_SYMBOL_TYPE_TEXT,
@@ -485,6 +498,8 @@ error2:
 		driver->uninit_hardware();
 
 error1:
+	sLoadingDriver = NULL;
+	sLoadingImage = -1;
 	if (driver->image < 0) {
 		unload_kernel_add_on(image);
 		driver->image = status;
@@ -567,14 +582,24 @@ get_priority(const char* path)
 	};
 	KPath pathBuffer;
 
-	for (uint32 index = 0; index < B_COUNT_OF(whichPath); index++) {
+	// RenkuOS #985 (cf586c2d90, MIT): the non-packaged directory lies
+	// inside the system one: look for the most specific directory first,
+	// and match whole path components only, or a non-packaged copy gets
+	// the system's priority.
+	for (int32 index = (int32)B_COUNT_OF(whichPath) - 1; index >= 0;
+			index--) {
 		if (__find_directory(whichPath[index], gBootDevice, false,
-			pathBuffer.LockBuffer(), pathBuffer.BufferSize()) == B_OK) {
+				pathBuffer.LockBuffer(), pathBuffer.BufferSize()) != B_OK) {
 			pathBuffer.UnlockBuffer();
-			if (strncmp(pathBuffer.Path(), path, pathBuffer.Length()) == 0)
-				return index;
-		} else
-			pathBuffer.UnlockBuffer();
+			continue;
+		}
+		pathBuffer.UnlockBuffer();
+
+		size_t length = pathBuffer.Length();
+		if (strncmp(pathBuffer.Path(), path, length) == 0
+			&& (path[length] == '/' || path[length] == '\0')) {
+			return index;
+		}
 	}
 
 	return -1;
@@ -592,6 +617,134 @@ get_leaf(const char* path)
 }
 
 
+/*!	Renga, driver choice: the directory class of \a path as a policy copy
+	(-1: none of the driver directories).
+*/
+static int32
+copy_class(const char* path)
+{
+	switch (get_priority(path)) {
+		case 0:
+			return DRIVER_POLICY_COPY_SYSTEM;
+		case 1:
+			return DRIVER_POLICY_COPY_NON_PACKAGED;
+		case 2:
+			return DRIVER_POLICY_COPY_USER;
+	}
+	return -1;
+}
+
+
+/*!	Renga, driver choice: the rank of the copy at \a path, which decides
+	between copies of one driver (higher wins): the copy the policy names,
+	then the system's, then the others in Haiku's order (user above
+	non-packaged). A copy that is the only one installed is used.
+*/
+static int32
+copy_rank(const char* path)
+{
+	int32 copy = copy_class(path);
+	if (copy < 0)
+		return -1;
+	if (copy == driver_policy_copy_for(get_leaf(path)))
+		return 10;
+	if (copy == DRIVER_POLICY_COPY_SYSTEM)
+		return 5;
+	return copy == DRIVER_POLICY_COPY_USER ? 2 : 1;
+}
+
+
+/*!	Renga, driver choice: the path of the same driver in the copy
+	directory \a which (the part from "/kernel/drivers/" on), if it is
+	installed there.
+*/
+static bool
+copy_path_in(directory_which which, const char* path, KPath& copyPath,
+	struct stat& copyStat)
+{
+	KPath addOns;
+	if (__find_directory(which, gBootDevice, false, addOns.LockBuffer(),
+			addOns.BufferSize()) != B_OK) {
+		addOns.UnlockBuffer();
+		return false;
+	}
+	addOns.UnlockBuffer();
+
+	if (!driver_system_copy_path(path, addOns.Path(), copyPath.LockBuffer(),
+			copyPath.BufferSize())) {
+		copyPath.UnlockBuffer();
+		return false;
+	}
+	copyPath.UnlockBuffer();
+	return ::stat(copyPath.Path(), &copyStat) == 0
+		&& S_ISREG(copyStat.st_mode);
+}
+
+
+/*!	Renga, driver choice: whether another installed copy than \a path is
+	to be used: the copy the policy names, or the system's if that one is
+	not installed. A chosen copy that is older than the system's is used,
+	with a warning (driver_override.h's check, now a guard).
+*/
+static bool
+wanted_copy_instead(const char* path, KPath& wantedPath,
+	struct stat& wantedStat)
+{
+	int32 copy = copy_class(path);
+	if (copy < 0)
+		return false;
+	const char* name = get_leaf(path);
+	int32 wanted = driver_policy_copy_for(name);
+
+	bool found = false;
+	if (wanted != copy) {
+		if (wanted == DRIVER_POLICY_COPY_NON_PACKAGED) {
+			found = copy_path_in(B_SYSTEM_NONPACKAGED_ADDONS_DIRECTORY, path,
+				wantedPath, wantedStat);
+		} else if (wanted == DRIVER_POLICY_COPY_USER) {
+			found = copy_path_in(B_USER_NONPACKAGED_ADDONS_DIRECTORY, path,
+					wantedPath, wantedStat)
+				|| copy_path_in(B_USER_ADDONS_DIRECTORY, path, wantedPath,
+					wantedStat);
+		}
+		if (!found && copy != DRIVER_POLICY_COPY_SYSTEM) {
+			// the named copy is missing (or none is named): the system's
+			found = copy_path_in(B_SYSTEM_ADDONS_DIRECTORY, path, wantedPath,
+				wantedStat);
+		}
+		if (found) {
+			static const char* const kCopyNames[] = {
+				"system", "non-packaged", "user"
+			};
+			int32 used = copy_class(wantedPath.Path());
+			dprintf("driver_policy: %s: using the %s copy, not \"%s\"%s\n",
+				name, used >= 0 ? kCopyNames[used] : "other", path,
+				used == wanted ? " (the policy's copy)"
+					: " (no policy entry names that copy)");
+		}
+	}
+
+	if (wanted != DRIVER_POLICY_COPY_SYSTEM
+		&& (found ? copy_class(wantedPath.Path()) : copy) == wanted) {
+		// the chosen copy runs: warn if it is older than the system's
+		const char* chosen = found ? wantedPath.Path() : path;
+		struct stat chosenStat;
+		KPath systemPath;
+		struct stat systemStat;
+		if (::stat(chosen, &chosenStat) == 0
+			&& copy_path_in(B_SYSTEM_ADDONS_DIRECTORY, chosen, systemPath,
+				systemStat)
+			&& driver_copy_is_older(chosenStat.st_mtim.tv_sec,
+				chosenStat.st_mtim.tv_nsec, systemStat.st_mtim.tv_sec,
+				systemStat.st_mtim.tv_nsec)) {
+			dprintf("driver_policy: %s: the chosen copy \"%s\" is older "
+				"than the system's\n", name, chosen);
+		}
+	}
+	return found;
+}
+
+
 static legacy_driver*
 find_driver(dev_t device, ino_t node)
 {
@@ -603,38 +756,6 @@ find_driver(dev_t device, ino_t node)
 	}
 
 	return NULL;
-}
-
-
-/*!	Renga: whether the system package's copy of the driver at \a path
-	(outside the system package) is newer, so that the system's is loaded
-	instead (see driver_override.h). On true, \a systemPath and
-	\a systemStat describe it.
-*/
-static bool
-system_copy_supersedes(const char* path, const struct stat& stat,
-	KPath& systemPath, struct stat& systemStat)
-{
-	KPath systemAddOns;
-	if (__find_directory(B_SYSTEM_ADDONS_DIRECTORY, gBootDevice, false,
-			systemAddOns.LockBuffer(), systemAddOns.BufferSize()) != B_OK) {
-		systemAddOns.UnlockBuffer();
-		return false;
-	}
-	systemAddOns.UnlockBuffer();
-
-	if (!driver_system_copy_path(path, systemAddOns.Path(),
-			systemPath.LockBuffer(), systemPath.BufferSize())) {
-		systemPath.UnlockBuffer();
-		return false;
-	}
-	systemPath.UnlockBuffer();
-
-	if (::stat(systemPath.Path(), &systemStat) != 0
-		|| !S_ISREG(systemStat.st_mode))
-		return false;
-	return driver_copy_is_older(stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec,
-		systemStat.st_mtim.tv_sec, systemStat.st_mtim.tv_nsec);
 }
 
 
@@ -655,23 +776,16 @@ add_driver(const char* path, image_id image)
 			return errno;
 	}
 
-	int32 priority = get_priority(path);
-
-	// Renga: a copy outside the system package that is older than the
-	// system's copy is a leftover (built before the system shipped this
-	// driver, against older kernel and compatibility code); use the
-	// system's. A newer copy, a developer's build, still wins.
-	KPath systemPath;
-	struct stat systemStat;
-	if (image < 0 && priority > 0
-		&& system_copy_supersedes(path, stat, systemPath, systemStat)) {
-		dprintf("devfs: \"%s\" is older than the system's copy \"%s\"; "
-			"using the system's (update or remove the older one to change "
-			"this)\n", path, systemPath.Path());
-		path = systemPath.Path();
-		stat = systemStat;
-		priority = get_priority(path);
+	// Renga, driver choice (design section 3.4): which copy of a driver
+	// runs is a policy value. The copy the policy names (the system's when
+	// none) is used whenever it is installed; the path is swapped to it.
+	KPath wantedPath;
+	struct stat wantedStat;
+	if (image < 0 && wanted_copy_instead(path, wantedPath, wantedStat)) {
+		path = wantedPath.Path();
+		stat = wantedStat;
 	}
+	int32 priority = image < 0 ? copy_rank(path) : get_priority(path);
 
 	RecursiveLocker _(sLock);
 
@@ -693,7 +807,14 @@ add_driver(const char* path, image_id image)
 		// (ie. common supersedes system).
 		//dprintf("new driver has priority %ld, old %ld\n", priority, driver->priority);
 		if (priority >= driver->priority) {
-			driver->binary_updated = true;
+			// Renga: only a file that changed is an update. Every directory
+			// rescan comes here; marking the driver updated each time made
+			// the next open of one of its devices reload it.
+			if (image >= 0 || stat.st_dev != driver->device
+				|| stat.st_ino != driver->node
+				|| stat.st_mtim.tv_sec != driver->last_modified.tv_sec
+				|| stat.st_mtim.tv_nsec != driver->last_modified.tv_nsec)
+				driver->binary_updated = true;
 			return B_OK;
 		}
 
@@ -776,6 +897,8 @@ reload_driver(legacy_driver* driver)
 
 		change_driver_watcher(driver->device, driver->node, true);
 	}
+	if (::stat(driver->path, &stat) == 0)
+		driver->last_modified = stat.st_mtim;
 
 	status_t status = load_driver(driver);
 	if (status != B_OK)
@@ -814,7 +937,7 @@ handle_driver_events(void* /*_fs*/, int /*iteration*/)
 					get_leaf(event->path));
 				if (driver == NULL)
 					legacy_driver_add(event->path);
-				else if (get_priority(event->path) >= driver->priority)
+				else if (copy_rank(event->path) >= driver->priority)
 					driver->binary_updated = true;
 				break;
 			}
@@ -828,7 +951,7 @@ handle_driver_events(void* /*_fs*/, int /*iteration*/)
 				legacy_driver* driver = sDriverHash->Lookup(
 					get_leaf(event->path));
 				if (driver != NULL
-					&& get_priority(event->path) >= driver->priority)
+					&& copy_rank(event->path) >= driver->priority)
 					driver->binary_updated = true;
 				break;
 			}
@@ -1392,7 +1515,14 @@ LegacyDevice::UninitDevice()
 	if (fDriver != NULL) {
 		if (--fDriver->devices_used == 0 && fDriver->devices.IsEmpty())
 			unload_driver(fDriver);
-		fDriver = NULL;
+		// Renga: keep the driver while the device is published, so that
+		// its next open is counted in devices_used again. Upstream cleared
+		// it at every last close: from then on the device's opens were not
+		// counted, and the driver could be unloaded or reloaded (a binary
+		// update, driver choice's UNBIND) with the device open. Driver
+		// records are never freed.
+		if (fRemovedFromParent)
+			fDriver = NULL;
 	}
 }
 
@@ -1623,4 +1753,115 @@ legacy_driver_init(void)
 		"info about a legacy device");
 
 	return B_OK;
+}
+
+
+// #pragma mark - Renga, driver choice
+
+
+/*!	Renga, driver choice: the declaration (driver_choice_info) of the legacy
+	driver \a name, if it is loaded or being loaded and exports one. Called
+	from pci_reserve_device() during the driver's init_hardware(), with
+	sLock held by this thread (recursive).
+*/
+extern "C" const driver_choice_info*
+legacy_driver_choice_info(const char* name)
+{
+	if (name == NULL || sDriverHash == NULL)
+		return NULL;
+	RecursiveLocker _(sLock);
+	image_id image = -1;
+	if (sLoadingDriver != NULL && strcmp(sLoadingDriver->name, name) == 0)
+		image = sLoadingImage;
+	else {
+		legacy_driver* driver = sDriverHash->Lookup(name);
+		if (driver != NULL)
+			image = driver->image;
+	}
+	if (image < 0)
+		return NULL;
+	driver_choice_info* info;
+	if (get_image_symbol(image, DRIVER_CHOICE_SYMBOL, B_SYMBOL_TYPE_DATA,
+			(void**)&info) != B_OK
+		|| info->version < DRIVER_CHOICE_INFO_VERSION)
+		return NULL;
+	return info;
+}
+
+
+/*!	Renga, driver choice: whether a legacy driver called \a name is
+	installed: drivers/bin/<name> in any driver directory the kernel
+	searches (the user's ones only without the safe-mode option).
+*/
+extern "C" bool
+legacy_driver_installed(const char* name)
+{
+	if (name == NULL || name[0] == '\0' || strchr(name, '/') != NULL)
+		return false;
+	const bool disableUserAddOns = get_safemode_boolean(
+		B_SAFEMODE_DISABLE_USER_ADD_ONS, false);
+	KPath path;
+	for (size_t i = 0; i < B_COUNT_OF(kDriverPaths); i++) {
+		if (i < 3 && disableUserAddOns)
+			continue;
+		if (__find_directory(kDriverPaths[i], gBootDevice, true,
+				path.LockBuffer(), path.BufferSize()) != B_OK) {
+			path.UnlockBuffer();
+			continue;
+		}
+		path.UnlockBuffer();
+		path.Append("kernel/drivers/bin");
+		path.Append(name);
+		struct stat st;
+		if (::stat(path.Path(), &st) == 0 && S_ISREG(st.st_mode))
+			return true;
+	}
+	return false;
+}
+
+
+/*!	Driver choice, UNBIND: stops the legacy driver \a name, which releases
+	its devices (its uninit hooks unreserve them). Refused with B_BUSY while
+	one of its devices is open. The driver stays known: REPROBE loads it
+	again.
+*/
+status_t
+legacy_driver_unbind(const char* name)
+{
+	RecursiveLocker locker(sLock);
+	legacy_driver* driver = sDriverHash->Lookup(name);
+	if (driver == NULL)
+		return B_ENTRY_NOT_FOUND;
+	if (driver->devices_used != 0)
+		return B_BUSY;
+
+	unpublish_driver(driver);
+	status_t status = unload_driver(driver);
+	dprintf("driver_policy: %s unbound%s\n", name,
+		status == B_NO_INIT ? " (it was not loaded)" : "");
+	return status == B_NO_INIT ? B_OK : status;
+}
+
+
+/*!	Driver choice, REPROBE: loads the legacy driver \a name again, so that
+	its init hooks reserve the devices the policy now allows it. A driver
+	that is loaded is unloaded first (B_BUSY while one of its devices is
+	open): a loaded driver does not reserve again on its own.
+*/
+status_t
+legacy_driver_reprobe(const char* name)
+{
+	RecursiveLocker locker(sLock);
+	legacy_driver* driver = sDriverHash->Lookup(name);
+	if (driver == NULL)
+		return B_ENTRY_NOT_FOUND;
+	if (driver->image >= 0) {
+		if (driver->devices_used != 0)
+			return B_BUSY;
+		unpublish_driver(driver);
+		unload_driver(driver);
+	}
+	status_t status = load_driver(driver);
+	dprintf("driver_policy: %s reprobed: %s\n", name, strerror(status));
+	return status;
 }

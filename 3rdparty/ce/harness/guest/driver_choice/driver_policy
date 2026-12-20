@@ -1,0 +1,30 @@
+# Driver choice (docs/design/driver-choice.md), harness images only: the
+# second QEMU edu device (slot 1e) runs edu_native, the native test driver
+# declared as an alternative; the first one keeps the default,
+# lkpi_pcitest (driver_choice suite). The NVMe controllers at slots 1c and
+# 1d test new-style drivers: one disabled, one with a chosen module that is
+# not installed (nvme_disk, the default, runs it).
+version 1
+
+# The copy of edu_native in /boot/system/non-packaged runs, not the one in
+# the user's non-packaged add-ons that Haiku's order would prefer.
+driver edu_native {
+	copy non-packaged
+}
+device pci 1234 11e8 at 0000:00:1e.0 {
+	state chosen
+	driver edu_native
+	since "2026-12-15T00:00:00Z"
+	reason "harness: driver choice test"
+}
+device pci 1b36 0010 at 0000:00:1c.0 {
+	state disabled
+	since "2026-12-15T00:00:00Z"
+	reason "harness: driver choice test, new-style drivers"
+}
+device pci 1b36 0010 at 0000:00:1d.0 {
+	state chosen
+	driver drivers/disk/renga_not_installed/driver_v1
+	since "2026-12-15T00:00:00Z"
+	reason "harness: driver choice test, chosen module missing"
+}

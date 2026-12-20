@@ -28,7 +28,8 @@ tools/renga/                          @none
 
 # --- Shared foundations: full four-way set -------------------------------
 src/system/kernel/                    @full
-src/system/kernel/debug/              @full crashlog kdl
+src/system/kernel/debug/              @full crashlog kdl syslog_lines
+headers/private/shared/driver_policy.h driver_choice linuxkpi
 src/system/boot/                      @full
 src/system/runtime_loader/            @full runtime_loader
 src/system/libroot/                   @full posix_compat
@@ -42,7 +43,9 @@ configure                             @full
 src/servers/app/                      @full appserver largefont
 src/add-ons/kernel/drivers/           @full
 src/add-ons/kernel/drivers/input/     @full pointer gamepad kdl crashlog
+src/add-ons/kernel/drivers/misc/usb_ccidtest driver_choice
 src/add-ons/kernel/bus_managers/      @full
+src/add-ons/kernel/bus_managers/usb/  @full kdl crashlog usb_audio uvc driver_choice
 src/add-ons/kernel/busses/            @full
 src/add-ons/kernel/busses/usb/        @full kdl crashlog usb_audio uvc
 src/add-ons/kernel/generic/           @full syncobj
@@ -115,11 +118,13 @@ src/bin/rengadisk/                    storage
 # --- Applications (every GUI change also runs largefont) ----------------
 src/apps/                             largefont
 src/apps/controlpanel/                controlpanel
+src/apps/controlpanel/DriversPage     driver_choice largefont
 src/apps/deskbar/                     deskbar
 src/apps/drivesetup/                  storage
 src/apps/installer/                   installer
 src/apps/haikudepot/                  package_priority
 src/apps/linuxkpimanager/             linuxkpi
+src/apps/linuxkpimanager/core/        driver_choice
 src/apps/linuxshell/                  renguin renguinmanager
 src/apps/networkstatus/               wifi
 src/apps/rengadoctor/                 rengadoctor
@@ -182,12 +187,16 @@ src/libs/gnu/                         posix_compat
 src/libs/bsd/                         posix_compat
 src/libs/                             @full
 src/bin/bootstate/                    bootstate
-src/bin/crash_collector/              crashlog
+src/bin/crash_collector/              crashlog driver_choice
 src/bin/desklink/                     media deskbar
 src/bin/linux/                        renguin renguinmanager
 src/bin/lkpictl/                      linuxkpi wifi
 src/bin/network/                      posix_compat
+src/bin/network/ifconfig/             driver_choice
 src/bin/pkgman/                       package_priority
 src/bin/                              @full
 src/data/                             @full
 data/                                 @full
+src/libs/driverchoice driver_choice
+src/bin/drivers driver_choice
+headers/private/driverchoice driver_choice

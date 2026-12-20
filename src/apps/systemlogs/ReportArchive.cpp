@@ -315,6 +315,11 @@ save_report_archive(const char* path, const char* firstName,
 		// LinuxKPI drivers (F-26): installed and running drivers, matching
 		// hardware, status of the running ones, settings, log diagnosis
 		{ "hardware/linuxkpi.txt", "/bin/lkpictl report 2>&1" },
+		// driver choice (docs/design/driver-choice.md 9): which driver runs
+		// each device and why, the user's choices, the last changes
+		{ "hardware/drivers.txt",
+			"/bin/drivers list 2>&1; echo; /bin/drivers policy 2>&1; echo; "
+			"/bin/drivers history 2>&1" },
 		// Renga, batch 5 (Renga Doctor): what else a hardware report needs
 		{ "hardware/screen.txt", "/bin/screenmode 2>&1" },
 		{ "hardware/audio-devices.txt", "/bin/ls -lR /dev/audio 2>&1" },
@@ -340,8 +345,9 @@ save_report_archive(const char* path, const char* firstName,
 		"crash/     kernel crash reports (kernel-*.txt) and application crash\n"
 		"           reports (app-*.txt) from /boot/system/var/log/crash\n"
 		"hardware/  the output of listdev, listusb -v, sysinfo, uname -a, df,\n"
-		"           lkpictl report (LinuxKPI drivers), screenmode and the audio\n"
-		"           and input devices\n"
+		"           lkpictl report (LinuxKPI drivers), drivers list, policy\n"
+		"           and history (drivers.txt), screenmode and the audio and\n"
+		"           input devices\n"
 		"network/   ifconfig\n"
 		"system/    the boot state and restore points (bootstate), the\n"
 		"           installed packages and the boot menu settings\n";

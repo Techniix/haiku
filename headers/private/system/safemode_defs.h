@@ -9,6 +9,10 @@
 #define B_SAFEMODE_4_GB_MEMORY_LIMIT		"4gb_memory_limit"
 #define B_SAFEMODE_256_TB_MEMORY_LIMIT		"256tb_memory_limit"
 #define B_SAFEMODE_DISABLE_USER_ADD_ONS		"disable_user_addons"
+#define B_SAFEMODE_DEFAULT_DRIVERS			"driver_default_drivers"
+	// Renga, driver choice: ignore the driver policy file
+#define B_SAFEMODE_NATIVE_DRIVERS_ONLY		"driver_native_only"
+	// Renga, driver choice: only drivers of kind "native" bind devices
 #define B_SAFEMODE_FAIL_SAFE_VIDEO_MODE		"fail_safe_video_mode"
 
 #define B_SAFEMODE_DISABLE_ACPI				"disable_acpi"

@@ -51,6 +51,11 @@
 # 9. partner-status: renga-guard warns when a partner note's "Request
 #    status" row still calls a merged pull request open, and stops once the
 #    row says it landed (M-11).
+# 10. image-drivers: build.txt has the "drivers:" section, a line per
+#    shipped driver manifest (driver choice, design section 9).
+# 11. test-media-profile: renga-test leaves a suite's ce-tests-media
+#    programs out for profiles other than renga-* (ce-test.py rejects them
+#    there) and keeps them for renga-*.
 #
 # Creates a temporary detached worktree of HEAD (or of RENGA_SELFTEST_REV,
 # to show a check failing on older scripts) and removes it again.
@@ -150,6 +155,24 @@ for case in "with:hrev60381+604 (Renga cc8f520b 2026-11-28)" "without:hrev60381+
 	esac
 done
 check image-revision "$status" "${detail:-}"
+
+# 10. image-drivers (the last image of check 4)
+text=$(git -C "$im/builds" show "build/2026.11.28-rev-without:build.txt" 2>/dev/null || true)
+if echo "$text" | grep -q '^drivers:$' \
+	&& echo "$text" | grep -q '^  network: mt7921e (LinuxKPI [^)]*), '; then
+	check image-drivers 0 ""
+else
+	check image-drivers 1 "build.txt: $(echo "$text" | grep -A2 '^drivers:' | tr '\n' '|')"
+fi
+
+# 11. test-media-profile
+plain=$(cd "$dir/wt" && tools/renga/renga-test --print driver_choice --profile default 2>&1 || true)
+raw=$(cd "$dir/wt" && tools/renga/renga-test --print driver_choice --profile renga-raw 2>&1 || true)
+case "$plain|$raw" in
+*driver_choice_ui_test*"|"*driver_choice_ui_test*) check test-media-profile 1 "default: $plain" ;;
+*"|"*driver_choice_ui_test*) check test-media-profile 0 "" ;;
+*) check test-media-profile 1 "renga-raw: $raw" ;;
+esac
 
 # 5. mirror-pins-list
 want=$(cd "$dir/wt" && { grep -hE '^[[:space:]]+[0-9a-f]{64}$' \

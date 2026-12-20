@@ -238,6 +238,9 @@ RENGUIN_MANAGER_SCREENSHOTS = ["renguin_manager"]
 CONTROL_PANEL_SCREENSHOTS = ["control_panel_search",
 	"control_panel_streaming", "control_panel_displays",
 	"control_panel_devices", "control_panel_workspaces"]
+# Driver choice's page and its "Change driver" sheet (driver_choice_ui).
+DRIVER_CHOICE_SCREENSHOTS = ["driver_choice_page", "driver_choice_disabled",
+	"driver_choice_struck", "driver_choice_sheet"]
 LINUXKPI_SCREENSHOTS = ["linuxkpi_overview", "linuxkpi_drivers",
 	"linuxkpi_hardware", "linuxkpi_compatibility",
 	"linuxkpi_settings_mt7921e"]
@@ -261,7 +264,7 @@ WATCHED_DRIVERS = ("virtio_sound", "virtio_block", "nvme_disk", "usb_audio")
 COMPILE_TARGETS = ["kernel_x86_64", "libroot.so", "libgnu.so",
 	"libnetwork.so", "libbsd.so", "libc_ext_test", "execinfo_test", "proc_test", "virtio_sound",
 	"vsnd_test", "affinity_test", "epoll_test", "eventfd_test", "getdents_test", "inotify_test", "memfd_test", "mqueue_test", "quic_udp_test", "shm_test", "signalfd_test", "socket_ext_test", "thread_atexit_test", "timerfd_test",
-	"ucontext_test", "user_locks_test", "vm_semantics_test", "tcp_keepalive_test", "tcp_close_test", "tcp_info_test", "tcp",
+	"ucontext_test", "user_locks_test", "vm_semantics_test", "tcp_keepalive_test", "tcp_close_test", "tcp_info_test", "syslog_lines_test", "tcp",
 	"virtio_block", "vblk_test", "nvme_disk", "nvme_test",
 	"package_priority_test", "packagefs_rollback_test", "packagefs", "libpackage.so", "shortcut_keys_test",
 	"input_server", "Terminal", "Keymap", "pointer_test", "usb_hid",
@@ -276,7 +279,9 @@ COMPILE_TARGETS = ["kernel_x86_64", "libroot.so", "libgnu.so",
 	"virtio_input", "<input>tablet", "<input>virtio",
 	"usb_audio", "usb", "<usb>xhci", "usb_audio_test",
 	"lkpi_pcitest", "linuxkpi_test", "fbsd_wlantest", "wlan_reload_test",
-	"driver_override_test", "mt7921e", "lkpictl",
+	"driver_override_test", "driver_policy_test", "driver_choice_test", "driver_choice_ui_test", "<driver>edu_native", "<driver-user-copy>edu_native", "drivers",
+	"<driver>usb_ccidtest", "<driver>usb_ccidtest_alt",
+	"mt7921e", "lkpictl",
 	"LinuxKPIManager", "linuxkpi_ui_test", "hda", "hda_eld_test",
 	"usb_webcam.media_addon", "uvc_test", "CodyCam",
 	"video_producer_demo.media_addon", "media_video_test",
@@ -569,6 +574,12 @@ POINTER_REL_MAX = 200
 # four times.
 USB_AUDIO_DEVICES = 10
 USB_AUDIO_CONTROLLER = "audiousb"
+# The driver_choice suite's USB device ("CE-HOST usb_ccid add|remove"):
+# QEMU's usb-ccid reader, always on port 1 of its own xHCI controller at a
+# fixed slot, so that its port path stays the same across plugs (QEMU hands
+# out a bus's free ports round-robin).
+USB_CCID_ID = "ceccid"
+USB_CCID_CONTROLLER = "ccidusb"
 
 # Sources whose TRACE() output --verbose turns on (via -sCE_TRACE=1).
 TRACE_SOURCES = [
@@ -1254,6 +1265,18 @@ def check_boot_menu(args, results_dir, report):
 		pass
 
 	seconds = args.boot_menu_timeout
+	if seconds and args.boot_menu_script:
+		# the script stops the countdown; its option must reach the kernel
+		want = {"driver_safe_mode":
+			"boot menu: safe mode option driver_default_drivers"}[
+				args.boot_menu_script]
+		report.setdefault("host_checks", []).append({"name": "boot.menu",
+			"pass": any(text == want for t, text in lines),
+			"detail": "%s: %s" % (args.boot_menu_script,
+				"\"%s\" logged" % want if any(text == want
+					for t, text in lines) else "no \"%s\"; last line: %s"
+					% (want, lines[-1][1] if lines else "none"))})
+		return
 	if not seconds:
 		report.setdefault("host_checks", []).append({"name": "boot.menu",
 			"pass": len(lines) == 0,
@@ -1593,6 +1616,8 @@ class BootMenuDriver(threading.Thread):
 				self._run_old_state()
 			elif self.firmware == "restore_pick":
 				self._run_restore_pick()
+			elif self.firmware == "driver_safe_mode":
+				self._run_driver_safe_mode()
 			else:
 				self._run_bios()
 		finally:
@@ -1628,6 +1653,18 @@ class BootMenuDriver(threading.Thread):
 				+ ("ret", "b"):
 			self._press(key)
 			time.sleep(0.5)
+
+	def _run_driver_safe_mode(self):
+		"""--boot-menu-script driver_safe_mode (driver choice, design
+		section 5): at the countdown open "Select safe mode options" (s),
+		mark "Default drivers" (d), back to the main menu (Escape),
+		continue booting (b)."""
+		if self._wait_for(r'boot menu: "Continue booting" in \d+ s', 0,
+				timeout=120)[0] is None:
+			return
+		for key in ("s", "d", "esc", "b"):
+			self._press(key)
+			time.sleep(0.3)
 
 	def _run_old_state(self):
 		"""--installer-upgrade, phase C: choose the newest older package
@@ -2299,6 +2336,15 @@ def check_restore_point_boots(args, results_dir, report):
 		"detail": "offered: %s; countdown chose it: %s" % (
 			offered.group(1) if offered else "no",
 			"yes" if chosen else "no")})
+	# driver choice (design 4.5): harness images ship a driver policy; the
+	# menu says it is not used, and the kernel runs the default drivers
+	notice = "boot menu: recovery: chosen drivers not used" in recovery
+	defaults = re.search(r"driver_policy: \d+ unconfirmed starts: the default "
+		r"drivers run this start", recovery) is not None
+	checks.append({"name": "restore_points.recovery_default_drivers",
+		"pass": notice and defaults,
+		"detail": "menu notice: %s; kernel default drivers: %s" % (
+			"yes" if notice else "no", "yes" if defaults else "no")})
 	started = re.search(r'boot state: start \d+ of "(state_[^"]*)" recorded',
 		recovery)
 	checks.append({"name": "restore_points.recovery_started",
@@ -3100,6 +3146,7 @@ class SerialReader(threading.Thread):
 		self.kdl_usb_keyboard = False	# KDL_USB_KEYBOARD attached
 		self.kdl_unattended = False		# the next entry restarts by itself
 		self.usb_audio_plugged = []		# their indices, still plugged in
+		self.usb_ccid_plugged = False	# the usb-ccid reader (usb_ccid)
 		self.done = threading.Event()
 		self.kdl = threading.Event()
 		self.finished = threading.Event()
@@ -3233,6 +3280,9 @@ class SerialReader(threading.Thread):
 		      plug a QEMU usb-audio device into the audio xhci controller
 		      (it records into usb-<n>.wav, n counting the adds) or pull
 		      the one plugged in last out (USB_AUDIO_DEVICES)
+		  CE-HOST usb_ccid add|remove
+		      plug QEMU's usb-ccid smartcard reader into port 1 of its own
+		      xhci controller or pull it out (driver_choice suite, USB)
 		  CE-HOST kdl_reboot
 		      the guest is about to enter the kernel debugger on purpose:
 		      answer the next entry with "reboot" instead of stopping the
@@ -3286,6 +3336,8 @@ class SerialReader(threading.Thread):
 					request["error"] = "no QMP socket"
 			elif accepted and words[0] == "usb_audio":
 				request["error"] = self._usb_audio(words[1])
+			elif accepted and words[0] == "usb_ccid":
+				request["error"] = self._usb_ccid(words[1])
 			elif accepted and words[0] == "kdl_reboot":
 				self.kdl_expected += 1
 			elif accepted and words[0] == "kdl_unattended":
@@ -3346,6 +3398,27 @@ class SerialReader(threading.Thread):
 			command = "device_del ceua%d" % index
 		if not monitor_command(self.monitor_path, command):
 			return "monitor command failed"
+		return None
+
+	def _usb_ccid(self, action):
+		"""Plugs QEMU's usb-ccid smartcard reader into port 1 of its
+		controller (USB_CCID_CONTROLLER) or pulls it out, through the monitor: the driver_choice
+		suite's USB device (two test drivers, docs/design/driver-choice.md).
+		Returns None or what went wrong."""
+		if self.monitor_path is None:
+			return "no monitor"
+		if action == "add":
+			if self.usb_ccid_plugged:
+				return "the usb-ccid reader is plugged in already"
+			command = "device_add usb-ccid,id=%s,bus=%s.0,port=1" \
+				% (USB_CCID_ID, USB_CCID_CONTROLLER)
+		else:
+			if not self.usb_ccid_plugged:
+				return "no usb-ccid reader plugged in"
+			command = "device_del %s" % USB_CCID_ID
+		if not monitor_command(self.monitor_path, command):
+			return "monitor command failed"
+		self.usb_ccid_plugged = action == "add"
 		return None
 
 	def _send(self, command, settle=1.0):
@@ -3568,6 +3641,8 @@ def host_request_allowed(words):
 			and int(words[1]) <= 20000 and int(words[2]) <= 20000 \
 			and int(words[3]) <= 32767
 	if len(words) == 2 and words[0] == "usb_audio":
+		return words[1] in ("add", "remove")
+	if len(words) == 2 and words[0] == "usb_ccid":
 		return words[1] in ("add", "remove")
 	if words == ["kdl_reboot"] or words == ["kdl_unattended"]:
 		return True
@@ -3923,6 +3998,13 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 		# check_linuxkpi()). A 24-bit DMA mask instead of 28 puts nearly
 		# all guest memory above it, so the DMA API must bounce.
 		"-device", "edu,dma_mask=0xffffff",
+		# A second edu device at a fixed slot: the image's driver policy
+		# chooses edu_native for it, lkpi_pcitest keeps the first one
+		# (driver_choice suite, docs/design/driver-choice.md).
+		"-device", "edu,addr=0x1e",
+		# The driver_choice suite's USB reader plugs into port 1 of this
+		# controller (USB_CCID_CONTROLLER, "CE-HOST usb_ccid").
+		"-device", "qemu-xhci,id=%s,addr=0x1b" % USB_CCID_CONTROLLER,
 		# QEMU's PCI test device: fbsd_wlantest, the net80211 test
 		# driver of harness images, attaches to it (wlan_reload suite)
 		"-device", "pci-testdev",
@@ -3969,6 +4051,23 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 			"-device", "nvme-ns,drive=%s,bus=nvme0,nsid=%d,"
 				"logical_block_size=%d,physical_block_size=%d"
 				% (name, nsid, block_size, block_size),
+		]
+	# Two more NVMe controllers for new-style drivers (driver_choice suite):
+	# the image's policy disables slot 1c and chooses a module that is not
+	# installed for slot 1d, which nvme_disk (the default) then runs. Slot
+	# Each has a small blank namespace: nvme_disk does not attach without
+	# one (the suite enables 1c at run time).
+	for slot in ("1c", "1d"):
+		policy_ns = os.path.join(results_dir, "nvme_policy%s.img" % slot)
+		with open(policy_ns, "wb") as scratch:
+			scratch.truncate(4 * 1024 * 1024)
+		qemu += [
+			"-device", "nvme,id=nvmepol%s,serial=rengapol%s,addr=0x%s"
+				% (slot, slot, slot),
+			"-drive", "file=%s,if=none,id=nvmepolns%s,format=raw,"
+				"snapshot=off" % (policy_ns, slot),
+			"-device", "nvme-ns,drive=nvmepolns%s,bus=nvmepol%s,nsid=1"
+				% (slot, slot),
 		]
 	if os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.W_OK):
 		qemu += ["-enable-kvm", "-cpu", "host"]
@@ -4019,6 +4118,8 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 		feeder, progress)
 	reader.kdl_usb_keyboard = kdl_usb_keyboards_wanted(args)
 	menuDriver = None
+	if menu_script is None and not tag:
+		menu_script = args.boot_menu_script
 	if menu_script is not None or (args.other_systems and not tag):
 		menuDriver = BootMenuDriver(menu_script or args.firmware,
 			monitor_path)
@@ -6163,6 +6264,11 @@ def main():
 		metavar="SECONDS",
 		help="boot a copy of the image with boot_menu_timeout SECONDS in its "
 			"kernel settings and check the boot loader's countdown")
+	parser.add_argument("--boot-menu-script", choices=["driver_safe_mode"],
+		help="with --boot-menu-timeout: play this script at the boot "
+			"loader's menu instead of letting the countdown run out "
+			"(driver_safe_mode: mark \"Default drivers\" in the safe mode "
+			"options)")
 	parser.add_argument("--other-systems", action="store_true",
 		help="attach a disk with other systems' loaders and boot records, "
 			"a slow USB drive with a removable medium's EFI loader, an empty "
@@ -6341,6 +6447,9 @@ def main():
 		parser.error(str(error))
 	if mesa_upgrade_selection_error(args) is not None:
 		parser.error(mesa_upgrade_selection_error(args))
+	if args.boot_menu_script and not args.boot_menu_timeout:
+		parser.error("--boot-menu-script needs --boot-menu-timeout (the "
+			"menu must be shown)")
 	if args.two_installs and (args.media == "cdrom"
 			or args.firmware != "uefi"):
 		parser.error("--two-installs tests the EFI boot loader's choice "
@@ -6418,6 +6527,7 @@ def main():
 		"package_integrity": args.package_integrity,
 		"loader_writes": args.loader_writes,
 		"boot_menu_timeout": args.boot_menu_timeout,
+		"boot_menu_script": args.boot_menu_script,
 		"pointer_devices": args.pointer_devices,
 		"usb_controller": args.usb_controller,
 		"compile_only": args.compile_only,
@@ -6953,6 +7063,8 @@ SCREENSHOT_CHECKS = [
 	("control_panel_ui_test", "CONTROL_PANEL_SCREENSHOTS",
 		"control_panel.screenshots"),
 	("linuxkpi_ui_test", "LINUXKPI_SCREENSHOTS", "linuxkpi_ui.screenshots"),
+	("driver_choice_ui_test", "DRIVER_CHOICE_SCREENSHOTS",
+		"driver_choice_ui.screenshots"),
 ]
 SCREENSHOT_CHECKS = [(test, globals()[names], check)
 	for test, names, check in SCREENSHOT_CHECKS]

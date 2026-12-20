@@ -7,11 +7,12 @@
 
 	The archive is System logs' "Save a report" (src/apps/systemlogs/
 	ReportArchive.cpp: logs, crash reports, listdev, listusb, sysinfo,
-	LinuxKPI drivers, screen, audio and input devices, network, boot state
-	and restore points, packages), with an overview first (overview.txt):
-	the system, the graphics driver, the LinuxKPI drivers, the boot state,
-	the crash reports and the disk, each line marked "ok" or "check", so
-	that whoever reads the report sees at once where to look.
+	LinuxKPI drivers, driver choice, screen, audio and input devices,
+	network, boot state and restore points, packages), with an overview
+	first (overview.txt): the system, the graphics driver, the LinuxKPI
+	drivers, the drivers (driver choice), the boot state, the crash reports
+	and the disk, each line marked "ok" or "check", so that whoever reads
+	the report sees at once where to look.
 
 	  RengaDoctor                      the window
 	  RengaDoctor --collect [<path>]   write the report without a window
@@ -152,6 +153,55 @@ make_overview()
 			"(hardware/linuxkpi.txt)", devices,
 			problem ? ", firmware or driver missing" : "");
 		line(overview, !problem, "Linux drivers", text);
+	}
+
+	// driver choice: which driver runs each device and why ("drivers list":
+	// a header, one row per device, a blank line, "policy: ...")
+	std::string drivers = command_output("/bin/drivers list 2>&1");
+	int bound = 0, fallback = 0;
+	start = drivers.find('\n');
+	start = start == std::string::npos ? drivers.size() : start + 1;
+	while (start < drivers.size() && drivers[start] != '\n') {
+		size_t end = drivers.find('\n', start);
+		if (end == std::string::npos)
+			end = drivers.size();
+		std::string row = drivers.substr(start, end - start);
+		bound++;
+		if (row.find("not installed") != std::string::npos)
+			fallback++;
+		start = end + 1;
+	}
+	// the user's choices: "device <key>: chosen <driver>..." and
+	// "device <key>: disabled..." lines of "drivers policy"
+	std::string policy = command_output("/bin/drivers policy 2>&1");
+	int chosen = 0, disabled = 0, crashed = 0;
+	for (size_t at = policy.find(": chosen "); at != std::string::npos;
+			at = policy.find(": chosen ", at + 1)) {
+		chosen++;
+	}
+	for (size_t at = policy.find(": disabled"); at != std::string::npos;
+			at = policy.find(": disabled", at + 1)) {
+		disabled++;
+	}
+	for (size_t at = policy.find("crashed twice"); at != std::string::npos;
+			at = policy.find("crashed twice", at + 1)) {
+		crashed++;
+	}
+	bool invalid = drivers.find("does not validate") != std::string::npos;
+	bool defaults = drivers.find("; default drivers") != std::string::npos;
+	if (bound == 0)
+		line(overview, true, "Drivers", "no driver choice information");
+	else {
+		char text[300];
+		snprintf(text, sizeof(text), "%d device(s) with a driver, %d chosen "
+			"by the user, %d switched off%s%s%s%s (hardware/drivers.txt)",
+			bound, chosen, disabled,
+			fallback > 0 ? ", a chosen driver is not installed" : "",
+			crashed > 0 ? ", a driver crashed twice and is off" : "",
+			invalid ? ", the policy file does not validate" : "",
+			defaults ? ", default drivers this start" : "");
+		line(overview, fallback == 0 && crashed == 0 && !invalid && !defaults,
+			"Drivers", text);
 	}
 
 	// boot state

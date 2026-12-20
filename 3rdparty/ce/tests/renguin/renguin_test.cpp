@@ -3710,6 +3710,46 @@ ramfs_negative_size()
 }
 
 
+/*!	batch 17 (R1c): libc-seccomp-tsync's logname part ran a program named
+	"rg-<ESC>[7m-\\-<0x01>" under a LOG filter for getppid; the kernel's
+	seccomp line names it with those bytes escaped (seccomp.cpp,
+	log_action()), never raw. Checked straight after that program
+	(batch 20): checked at the end of the program list, the line had
+	already left both syslog files in renga-raw sweeps (runs
+	20261215-155034, -173646 and -191923; whole on the serial port each
+	time). syslog_daemon may write the line a little later: up to 20 s.
+	Read here, minimum images have no grep. On failure the sizes of both
+	files are reported, to tell a rotation from a lost line.
+*/
+static void
+check_seccomp_log_name()
+{
+	const char* kSyslog = "/boot/system/var/log/syslog";
+	const char* kSyslogOld = "/boot/system/var/log/syslog.old";
+	const char* kEscaped = "(rg-\\x1b[7m-\\x5c-\\x01): system call 110 ";
+	const char* kRaw = "(rg-\x1b[7m-\\-\x01): system call 110 ";
+	bool escaped = false;
+	for (int attempt = 0; attempt < 20 && !escaped; attempt++) {
+		if (attempt > 0)
+			sleep(1);
+		escaped = file_has(kSyslog, kEscaped)
+			|| file_has(kSyslogOld, kEscaped);
+	}
+	bool raw = file_has(kSyslog, kRaw) || file_has(kSyslogOld, kRaw);
+	struct stat current;
+	struct stat old;
+	if (stat(kSyslog, &current) != 0)
+		current.st_size = -1;
+	if (stat(kSyslogOld, &old) != 0)
+		old.st_size = -1;
+	report("seccomp_log_name", escaped && !raw,
+		"the name escaped in syslog or syslog.old: %s; raw: %s (sizes %"
+			B_PRIdOFF " and %" B_PRIdOFF ")",
+		escaped ? "yes" : "no", raw ? "yes" : "no", current.st_size,
+		old.st_size);
+}
+
+
 /*!	batch 20 (R20): Renguin's performance numbers (linux/bench.c: getpid,
 	futex and epoll round trips, fork and exec of a dynamic program), each
 	as a multiple of one native system call (is_computer_on()) timed in the
@@ -3861,6 +3901,7 @@ main(int argc, char** argv)
 	}
 
 	char line[2048];
+	bool seccompLogChecked = false;
 	while (fgets(line, sizeof(line), expected) != NULL) {
 		std::string text(line);
 		while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
@@ -3914,8 +3955,16 @@ main(int argc, char** argv)
 			wantStatus, took / 1000.0, one_line(got).c_str(),
 			pass ? "" : " (want [", pass ? "" : one_line(want).c_str(),
 			pass ? "" : "])");
+		if (program == "libc-seccomp-tsync") {
+			check_seccomp_log_name();
+			seccompLogChecked = true;
+		}
 	}
 	fclose(expected);
+	if (!seccompLogChecked) {
+		report("seccomp_log_name", false,
+			"libc-seccomp-tsync did not run, so its line was not checked");
+	}
 
 	// batch 10: what libc-xattr left, seen natively (user.NAME is the BFS
 	// attribute NAME; BEOS:TYPE got its MIME string type)
@@ -3932,26 +3981,6 @@ main(int argc, char** argv)
 	// before, DataContainer::Resize() gave back charges never taken, so the
 	// limit stopped holding
 	ramfs_negative_size();
-
-	// batch 17 (R1c): libc-seccomp-tsync's logname part ran a program named
-	// "rg-<ESC>[7m-\-<0x01>" under a LOG filter for getppid; the kernel's
-	// seccomp line names it with those bytes escaped (seccomp.cpp,
-	// log_action()), never raw
-	// (syslog_daemon may write the line a little later: up to 20 s; read
-	// here, minimum images have no grep)
-	const char* kSyslog = "/boot/system/var/log/syslog";
-	const char* kEscaped = "(rg-\\x1b[7m-\\x5c-\\x01): system call 110 ";
-	const char* kRaw = "(rg-\x1b[7m-\\-\x01): system call 110 ";
-	bool escaped = false;
-	for (int attempt = 0; attempt < 20 && !escaped; attempt++) {
-		if (attempt > 0)
-			sleep(1);
-		escaped = file_has(kSyslog, kEscaped);
-	}
-	bool raw = file_has(kSyslog, kRaw);
-	report("seccomp_log_name", escaped && !raw,
-		"the name escaped in %s: %s; raw: %s", kSyslog,
-		escaped ? "yes" : "no", raw ? "yes" : "no");
 
 	// batch 20 (R20): performance, against baselines
 	run_bench();

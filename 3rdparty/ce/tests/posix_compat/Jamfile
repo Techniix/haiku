@@ -112,6 +112,13 @@ Application quic_udp_test :
 	: network
 ;
 
+# Kernel output reaches the syslog as whole lines (upstream syslog sender
+# bug, fixed in debug.cpp; batch 20).
+Application syslog_lines_test :
+	syslog_lines_test.cpp
+	: [ TargetLibstdc++ ]
+;
+
 # TCP_INFO.
 Application tcp_info_test :
 	tcp_info_test.cpp
@@ -219,7 +226,7 @@ Application net_interface_race_test :
 
 if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests : affinity_test epoll_test execinfo_test proc_test eventfd_test futex_test getdents_test inotify_test libc_ext_test memfd_test pidfd_test process_vm_test robust_mutex_test seqpacket_test
-		mqueue_test quic_udp_test shm_test signalfd_test socket_ext_test tcp_close_test tcp_info_test tcp_keepalive_test thread_atexit_test thread_stack_test thread_tls_test timerfd_test ucontext_test user_locks_test vm_semantics_test
+		mqueue_test quic_udp_test shm_test signalfd_test socket_ext_test syslog_lines_test tcp_close_test tcp_info_test tcp_keepalive_test thread_atexit_test thread_stack_test thread_tls_test timerfd_test ucontext_test user_locks_test vm_semantics_test
 		net_interface_race_test ;
 	if $(TARGET_ARCH) = x86_64 {
 		AddFilesToHaikuImage system non-packaged bin ce-tests :

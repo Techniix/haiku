@@ -300,14 +300,16 @@ expect("decoy: El Torito boot record gone",
 
 class MenuArgs:
 	boot_menu_timeout = 0
+	boot_menu_script = None
 
-def boot_menu(seconds, lines):
+def boot_menu(seconds, lines, script=None):
 	directory = tempfile.mkdtemp()
 	with open(os.path.join(directory, "serial.timed.log"), "w") as serial:
 		serial.write("[   0.100] Welcome to the Haiku boot loader!\r\n")
 		for stamp, text in lines:
 			serial.write("[%8.3f] %s\r\n" % (stamp, text))
 	MenuArgs.boot_menu_timeout = seconds
+	MenuArgs.boot_menu_script = script
 	report = {}
 	ce_test.check_boot_menu(MenuArgs, directory, report)
 	return report["host_checks"][0]["pass"]
@@ -327,6 +329,13 @@ expect("boot menu: countdown too fast fails", not boot_menu(2,
 	[(1.0, countdown[0][1]), (1.1, "boot menu: 1 s"),
 		(1.2, countdown[2][1]), (1.3, "load kernel kernel_x86_64...")]))
 expect("boot menu: no countdown at all fails", not boot_menu(2, []))
+scripted = countdown[:1] + [(1.5, "boot menu: countdown stopped by a key"),
+	(4.0, "boot menu: safe mode option driver_default_drivers"),
+	(4.5, "load kernel kernel_x86_64...")]
+expect("boot menu: driver_safe_mode script, option logged, passes",
+	boot_menu(2, scripted, "driver_safe_mode"))
+expect("boot menu: driver_safe_mode script, option missing, fails",
+	not boot_menu(2, scripted[:2], "driver_safe_mode"))
 
 class BrandingArgs:
 	profile = "minimum-raw"
