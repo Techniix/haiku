@@ -235,12 +235,12 @@ virtual	status_t						StartDebugTransfer(Transfer *transfer);
 virtual	status_t						CheckDebugTransfer(Transfer *transfer);
 virtual	void							CancelDebugTransfer(Transfer *transfer);
 
-virtual	status_t						SubmitTransfer(Transfer *transfer);
+virtual	status_t						SubmitTransfer(Transfer *transfer) = 0;
 virtual	status_t						CancelQueuedTransfers(Pipe *pipe,
-											bool force);
+											bool force) = 0;
 
 virtual	status_t						NotifyPipeChange(Pipe *pipe,
-											usb_change change);
+											usb_change change) = 0;
 
 		Object *						RootObject() const
 											{ return fRootObject; }
@@ -322,15 +322,15 @@ public:
 										Pipe(Object *parent);
 virtual									~Pipe();
 
-virtual	void							InitCommon(int8 deviceAddress,
+virtual void							InitSuperSpeed(uint8 maxBurst,
+											uint16 bytesPerInterval);
+virtual	status_t						InitCommon(int8 deviceAddress,
 											uint8 endpointAddress,
 											usb_speed speed,
 											pipeDirection direction,
 											size_t maxPacketSize,
 											uint8 interval,
 											int8 hubAddress, uint8 hubPort);
-virtual void							InitSuperSpeed(uint8 maxBurst,
-											uint16 bytesPerInterval);
 
 virtual	uint32							Type() const { return USB_OBJECT_PIPE; }
 virtual	const char *					TypeName() const { return "pipe"; }
@@ -392,12 +392,12 @@ private:
 };
 
 
-class ControlPipe : public Pipe {
+class ControlPipe final : public Pipe {
 public:
 										ControlPipe(Object *parent);
 virtual									~ControlPipe();
 
-virtual	void							InitCommon(int8 deviceAddress,
+virtual	status_t						InitCommon(int8 deviceAddress,
 											uint8 endpointAddress,
 											usb_speed speed,
 											pipeDirection direction,
@@ -444,7 +444,7 @@ private:
 };
 
 
-class InterruptPipe : public Pipe {
+class InterruptPipe final : public Pipe {
 public:
 										InterruptPipe(Object *parent);
 
@@ -460,11 +460,11 @@ virtual	const char *					TypeName() const
 };
 
 
-class BulkPipe : public Pipe {
+class BulkPipe final : public Pipe {
 public:
 										BulkPipe(Object *parent);
 
-virtual	void							InitCommon(int8 deviceAddress,
+virtual	status_t						InitCommon(int8 deviceAddress,
 											uint8 endpointAddress,
 											usb_speed speed,
 											pipeDirection direction,
@@ -486,7 +486,7 @@ virtual	const char *					TypeName() const { return "bulk pipe"; }
 											usb_callback_func callback, void *callbackCookie);};
 
 
-class IsochronousPipe : public Pipe {
+class IsochronousPipe final : public Pipe {
 public:
 										IsochronousPipe(Object *parent);
 

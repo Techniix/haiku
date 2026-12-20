@@ -952,12 +952,16 @@ BasicTerminalBuffer::DeleteChars(int32 numChars)
 {
 	fSoftWrappedCursor = false;
 
+	int32 left = fWidth - fCursor.x;
+
 	TerminalLine* line = _LineAt(fCursor.y);
-	if (fCursor.x + numChars < fWidth) {
-		int32 left = fWidth - fCursor.x - numChars;
+	if (numChars < left) {
 		memmove(line->cells + fCursor.x, line->cells + fCursor.x + numChars,
-			left * sizeof(TerminalCell));
+			(left - numChars) * sizeof(TerminalCell));
+	} else {
+		numChars = left;
 	}
+
 	for (int i = fWidth - 1; i >= fWidth - numChars; i--) {
 		line->cells[i].character = kNonCharacter;
 		line->cells[i].attributes = fAttributes;
@@ -1708,6 +1712,11 @@ BasicTerminalBuffer::_PadLineToCursor()
 	if (line->length < fCursor.x)
 		for (int32 i = line->length; i < fCursor.x; i++)
 			line->cells[i].character = kSpaceChar;
+
+	for (int32 i = 0; i < fCursor.x; i++) {
+		if (line->cells[i].character == kNonCharacter)
+			line->cells[i].character = kSpaceChar;
+	}
 }
 
 
@@ -1759,7 +1768,8 @@ BasicTerminalBuffer::_GetPartialLineString(BString& string, int32 row,
 
 	for (int32 x = startColumn; x < endColumn; x++) {
 		const TerminalCell& cell = line->cells[x];
-		string.Append(cell.character.bytes, cell.character.ByteCount());
+		const UTF8Char& character = (cell.character == kNonCharacter ? kSpaceChar : cell.character);
+		string.Append(character.bytes, character.ByteCount());
 
 		if (cell.attributes.IsWidth())
 			x++;

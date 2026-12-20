@@ -25,6 +25,14 @@
 	BMediaRecorder, like SoundRecorder does; the harness checks the same
 	phases in what the cards played. Every check prints
 	"CE-TEST media.<name> PASS|FAIL <detail>".
+
+	Where a stream went is judged here, in the guest (relay A-26): each
+	card's node counts the buffers it played that were audible on the left
+	and on the right (PlayedBuffers.h), checks media.played_route,
+	played_remembered_route, played_route_after_restart and
+	played_default_output_switch. QEMU's recording of the second card
+	(sdl-out.raw) is not reliable enough to judge by, so the harness lists
+	its phases as informational.
 */
 
 
@@ -41,6 +49,8 @@
 #include <TimeSource.h>
 
 #include <AudioStreamControl.h>
+
+#include "PlayedBuffers.h"
 
 #include <math.h>
 #include <signal.h>
@@ -536,6 +546,43 @@ static int32 sOutputCount;
 static BString sSecondDevice;	// the SDL card: sdl-out.raw
 
 
+//!	The other card, the one the harness records into audio.wav.
+static BString
+first_device()
+{
+	for (int32 i = 0; i < sOutputCount; i++) {
+		if (sOutputs[i].name != sSecondDevice)
+			return sOutputs[i].name;
+	}
+	return BString();
+}
+
+
+/*!	A-26: where the sound went during a phase, judged in the guest from
+	what each card played (PlayedBuffers.h): check "played_<name>", the
+	first card's left and right audible as \a firstLeft and \a firstRight
+	say, the second card's as \a secondLeft and \a secondRight say. The
+	harness's recording of the second card is informational (relay Q-24).
+*/
+static void
+report_played(const char* name, const Played& a, bool firstLeft,
+	bool firstRight, const Played& b, bool secondLeft, bool secondRight)
+{
+	BString check("played_");
+	check << name;
+	report(check.String(), a.ok && b.ok
+			&& side_is(a.left, a.buffers, firstLeft)
+			&& side_is(a.right, a.buffers, firstRight)
+			&& side_is(b.left, b.buffers, secondLeft)
+			&& side_is(b.right, b.buffers, secondRight),
+		"audible buffers left/right: \"%s\" %s (want %s/%s), \"%s\" %s "
+		"(want %s/%s)", first_device().String(), played_text(a).String(),
+		firstLeft ? "sound" : "silence", firstRight ? "sound" : "silence",
+		sSecondDevice.String(), played_text(b).String(),
+		secondLeft ? "sound" : "silence", secondRight ? "sound" : "silence");
+}
+
+
 /*!	Recording through the Media Kit from the card the harness feeds, and
 	its recording gain. Also tells which output device is the SDL card:
 	the card whose input carries the fed tone.
@@ -853,8 +900,12 @@ test_streams(const char* self)
 			&& routed->output == wanted,
 		"%s; B's output %" B_PRId32 ", \"%s\" is %" B_PRId32, strerror(status),
 		routed != NULL ? routed->output : -1, sSecondDevice.String(), wanted);
+	Played firstBefore = played_on(first_device());
+	Played secondBefore = played_on(sSecondDevice);
 	Recording everywhere;
 	status = record_loopback(NULL, 1.0, everywhere);
+	report_played("route", played_since(first_device(), firstBefore), true,
+		false, played_since(sSecondDevice, secondBefore), false, true);
 	ChannelCheck eLeft = check_channel(everywhere.left, everywhere.rate, 0.3,
 		1800);
 	ChannelCheck eRight = check_channel(everywhere.right, everywhere.rate,
@@ -895,7 +946,13 @@ test_streams(const char* self)
 		"output %" B_PRId32 " (want %" B_PRId32 ")", found ? streamA.gain : 0,
 		found ? streamB.output : -1,
 		(int32)control.Outputs().IndexOf(sSecondDevice));
-	snooze(2000000);
+	snooze(500000);
+	firstBefore = played_on(first_device());
+	secondBefore = played_on(sSecondDevice);
+	snooze(1500000);
+	report_played("remembered_route", played_since(first_device(),
+			firstBefore), true, false,
+		played_since(sSecondDevice, secondBefore), false, true);
 
 	// Phase "restart": the same after restarting the media services. The
 	// mixer saves its settings 5 s after the last change.
@@ -922,7 +979,17 @@ test_streams(const char* self)
 		"media services back: %s; A %.2f dB (want -6.02), B's output %"
 		B_PRId32, back ? "yes" : "no", found ? streamA.gain : 0,
 		found ? streamB.output : -1);
-	snooze(3000000);
+	snooze(1000000);
+	if (back) {
+		firstBefore = played_on(first_device());
+		secondBefore = played_on(sSecondDevice);
+	}
+	snooze(2000000);
+	if (back) {
+		report_played("route_after_restart", played_since(first_device(),
+				firstBefore), true, false,
+			played_since(sSecondDevice, secondBefore), false, true);
+	}
 
 	// Phase "default output": the second card becomes the default output;
 	// the mixer takes it over from B's sink, so both play there.
@@ -950,8 +1017,13 @@ test_streams(const char* self)
 			BMediaRoster::Roster()->ReleaseNode(output);
 		}
 		snooze(2500000);
+		firstBefore = played_on(first_device());
+		secondBefore = played_on(sSecondDevice);
 		Recording after;
 		status_t recorded = record_loopback(NULL, 1.0, after);
+		report_played("default_output_switch", played_since(first_device(),
+				firstBefore), false, false,
+			played_since(sSecondDevice, secondBefore), true, true);
 		ChannelCheck afterLeft = check_channel(after.left, after.rate, 0.3,
 			2000);
 		report("default_output_switch", status == B_OK && switched

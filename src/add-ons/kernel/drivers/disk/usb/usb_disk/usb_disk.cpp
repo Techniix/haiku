@@ -32,8 +32,6 @@
 #include "icons.h"
 
 
-#define MAX_IO_BLOCKS					(256)
-
 #define USB_DISK_DEVICE_MODULE_NAME		"drivers/disk/usb_disk/device_v1"
 #define USB_DISK_DRIVER_MODULE_NAME		"drivers/disk/usb_disk/driver_v1"
 #define USB_DISK_DEVICE_ID_GENERATOR	"usb_disk/device_id"
@@ -955,7 +953,7 @@ usb_disk_update_capacity(device_lun* lun)
 	if (lun->io_scheduler == NULL) {
 		dma_restrictions restrictions = {};
 		restrictions.high_address = UINT32_MAX;
-		restrictions.max_transfer_size = MAX_IO_BLOCKS * lun->block_size;
+		restrictions.max_transfer_size = USB_MAX_FRAGMENT_SIZE;
 
 		DMAResource* dmaResource = new DMAResource;
 		result = dmaResource->Init(restrictions, lun->block_size, 1, 1);
@@ -1746,10 +1744,11 @@ usb_disk_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
 			if (user_memcpy(&iconData, buffer, sizeof(device_icon)) != B_OK)
 				return B_BAD_ADDRESS;
 
-			if (iconData.icon_size >= icon->icon_size
-				&& user_memcpy(iconData.icon_data, icon->icon_data, (size_t)icon->icon_size)
-					!= B_OK) {
-				return B_BAD_ADDRESS;
+			if (iconData.icon_size >= icon->icon_size) {
+				if (!IS_USER_ADDRESS(iconData.icon_data)
+						|| user_memcpy(iconData.icon_data, icon->icon_data,
+							(size_t)icon->icon_size) != B_OK)
+					return B_BAD_ADDRESS;
 			}
 
 			iconData.icon_size = icon->icon_size;

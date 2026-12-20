@@ -24,6 +24,7 @@
 #include <util/list.h>
 #include <util/DoublyLinkedList.h>
 #include <util/MultiHashTable.h>
+#include <util/Vector.h>
 
 #include <netinet/in.h>
 #include <netinet/ip.h>
@@ -257,13 +258,12 @@ FragmentPacket::FragmentPacket(const ipv4_packet_key& key)
 FragmentPacket::~FragmentPacket()
 {
 	// cancel the kill timer
-	gStackModule->set_timer(&fTimer, -1);
+	gStackModule->cancel_timer(&fTimer);
 
 	// delete all fragments
 	net_buffer* buffer;
-	while ((buffer = fFragments.RemoveHead()) != NULL) {
+	while ((buffer = fFragments.RemoveHead()) != NULL)
 		gBufferModule->free(buffer);
-	}
 }
 
 
@@ -446,7 +446,8 @@ FragmentPacket::StaleTimer(struct net_timer* timer, void* data)
 	TRACE("Assembling FragmentPacket %p timed out!", packet);
 
 	MutexLocker locker(&sFragmentLock);
-	sFragmentHash.Remove(packet);
+	if (!sFragmentHash.Remove(packet))
+		return;
 	locker.Unlock();
 
 	if (!packet->fFragments.IsEmpty()) {
@@ -720,13 +721,16 @@ deliver_multicast(net_protocol_module_info* module, net_buffer* buffer,
 	if (module->deliver_data == NULL)
 		return false;
 
-	MutexLocker _(sMulticastGroupsLock);
-
 	sockaddr_in* multicastAddr = (sockaddr_in*)buffer->destination;
 
 	uint32 index = buffer->index;
 	if (buffer->interface_address != NULL)
 		index = buffer->interface_address->interface->index;
+
+	net_socket* socketToRelease = NULL;
+	Vector<net_socket*> socketsToRelease;
+
+	MutexLocker locker(sMulticastGroupsLock);
 
 	MulticastState::ValueIterator it = sMulticastState->Lookup(std::make_pair(
 		&multicastAddr->sin_addr, index));
@@ -743,11 +747,19 @@ deliver_multicast(net_protocol_module_info* module, net_buffer* buffer,
 
 		if (state->FilterAccepts(buffer)) {
 			net_protocol* protocol = ipProtocol;
-			if (protocol->module != module) {
+			net_socket* socket = ipProtocol->socket;
+
+			// make sure the socket isn't being destroyed
+			if (!sSocketModule->acquire_socket(socket)) {
+				protocol = NULL;
+				socket = NULL;
+			}
+
+			if (protocol != NULL && protocol->module != module) {
 				// as multicast filters are installed with an IPv4 protocol
 				// reference, we need to go and find the appropriate instance
 				// related to the 'receiving protocol' with module 'module'.
-				protocol = ipProtocol->socket->first_protocol;
+				protocol = socket->first_protocol;
 
 				while (protocol != NULL && protocol->module != module)
 					protocol = protocol->next;
@@ -757,8 +769,23 @@ deliver_multicast(net_protocol_module_info* module, net_buffer* buffer,
 				module->deliver_data(protocol, buffer);
 				count++;
 			}
+
+			if (socket != NULL) {
+				if (socketToRelease == NULL)
+					socketToRelease = socket;
+				else
+					socketsToRelease.Add(socket);
+			}
 		}
 	}
+
+	// We must release sockets without the multicast lock held.
+	locker.Unlock();
+
+	if (socketToRelease != NULL)
+		sSocketModule->release_socket(socketToRelease);
+	for (int32 i = 0; i < socketsToRelease.Count(); i++)
+		sSocketModule->release_socket(socketsToRelease[i]);
 
 	return count > 0;
 }
@@ -1204,10 +1231,9 @@ ipv4_close(net_protocol* _protocol)
 }
 
 
-status_t
+void
 ipv4_free(net_protocol* protocol)
 {
-	return B_OK;
 }
 
 
@@ -1859,7 +1885,9 @@ ipv4_send_data(net_protocol* _protocol, net_buffer* buffer)
 		if (route == NULL)
 			return ENETUNREACH;
 
-		return sDatalinkModule->send_routed_data(route, buffer);
+		status_t status = sDatalinkModule->send_routed_data(route, buffer);
+		sDatalinkModule->put_route(sDomain, route);
+		return status;
 	}
 
 	return sDatalinkModule->send_data(protocol, sDomain, buffer);

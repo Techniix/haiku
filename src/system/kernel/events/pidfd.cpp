@@ -378,13 +378,20 @@ pidfd_copy_team_fd(team_id teamID, int targetFD, int openFlags,
 			return B_BAD_TEAM_ID;
 	}
 
-	// the team's I/O context lives as long as the Team object (~Team)
-	FileDescriptorPutter descriptor(get_fd(team->io_context, targetFD));
+	// the team's I/O context lives as long as the Team object (~Team).
+	// The descriptor is kept open until it has its new slot: if the team
+	// closed targetFD meanwhile, new_fd() would take its open count from 0
+	// to 1 and its close hooks would run twice (as in dup_foreign_fd()
+	// before upstream c828ab397b).
+	FileDescriptorPutter descriptor(get_open_fd(team->io_context, targetFD));
 	if (!descriptor.IsSet())
 		return B_FILE_ERROR;
-	if (allowed != NULL && !allowed(team, cookie))
+	if (allowed != NULL && !allowed(team, cookie)) {
+		close_fd(team->io_context, descriptor.Get());
 		return B_NOT_ALLOWED;
+	}
 
+	file_descriptor* kept = descriptor.Get();
 	io_context* context = get_current_io_context(false);
 	rw_lock_write_lock(&context->lock);
 	int fd = new_fd(context, descriptor.Get());
@@ -394,6 +401,9 @@ pidfd_copy_team_fd(team_id teamID, int targetFD, int openFlags,
 		fd_set_close_on_fork(context, fd, (openFlags & O_CLOFORK) != 0);
 	}
 	rw_lock_write_unlock(&context->lock);
+	// the extra open count taken above; the slot (or, on failure, the
+	// putter) keeps its reference
+	close_fd(team->io_context, kept);
 	return fd;
 }
 

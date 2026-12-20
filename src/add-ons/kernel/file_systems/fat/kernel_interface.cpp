@@ -152,7 +152,7 @@ status_t fat_volume_uninit(msdosfsmount* volume);
 typedef struct IdentifyCookie {
 	uint32 fBytesPerSector;
 	uint32 fTotalSectors;
-	char fName[12];
+	char fName[SHORT_TO_UTF8_SIZE];
 } IdentifyCookie;
 
 typedef struct FileCookie {
@@ -412,13 +412,14 @@ dosfs_identify_partition(int fd, partition_data* partition, void** _cookie)
 		// for FAT32, read_label depends on pm_firstcluster
 		dummyVolume.pm_firstcluster
 			= dummyVolume.pm_fatblk + dummyVolume.pm_FATs * dummyVolume.pm_FATsecs;
+		dummyVolume.pm_cnshift = ffs(dummyVolume.pm_bpcluster) - 1;
 	} else {
 		// for FAT12/16, parse_bpb doesn't initialize pm_rootdirblk
 		dummyVolume.pm_rootdirblk
 			= dummyVolume.pm_fatblk + dummyVolume.pm_FATs * dummyVolume.pm_FATsecs;
 	}
 
-	char name[LABEL_CSTRING];
+	char name[SHORT_TO_UTF8_SIZE];
 	strcpy(name, "no name");
 	read_label(&dummyVolume, fd, buf, name);
 
@@ -427,7 +428,7 @@ dosfs_identify_partition(int fd, partition_data* partition, void** _cookie)
 		return -1;
 	cookie->fBytesPerSector = dummyVolume.pm_BytesPerSec;
 	cookie->fTotalSectors = dummyVolume.pm_HugeSectors;
-	strlcpy(cookie->fName, name, 12);
+	strlcpy(cookie->fName, name, SHORT_TO_UTF8_SIZE);
 
 	*_cookie = cookie;
 
@@ -561,11 +562,12 @@ dosfs_write_fs_stat(fs_volume* volume, const struct fs_info* info, uint32 mask)
 	if ((bsdVolume->mnt_flag & MNT_RDONLY) != 0)
 		return B_READ_ONLY_DEVICE;
 
-	PRINT("wfsstat: setting name to %s\n", info->volume_name);
 	uint8 fatLabel[LABEL_LENGTH];
-	status_t status = label_to_fat(info->volume_name, fatLabel, fatVolume);
+	status_t status
+		= label_to_fat(reinterpret_cast<const uchar*>(info->volume_name), fatLabel, fatVolume);
 	if (status != B_OK)
 		return status;
+	PRINT_BYTES(fatLabel, 11);
 
 	// update the BPB, unless the volume is too old to have a label field in the BPB
 	void* blockCache = bsdVolume->mnt_cache;
@@ -581,7 +583,8 @@ dosfs_write_fs_stat(fs_volume* volume, const struct fs_info* info, uint32 mask)
 	if (buffer[ebsOffset] == EXBOOTSIG) {
 		// double check the position by verifying the name presently stored there
 		char bpbLabel[SHORT_TO_UTF8_SIZE];
-		int length = label_from_fat(buffer + labelOffset, bpbLabel, fatVolume);
+		int length
+			= label_from_fat(buffer + labelOffset, reinterpret_cast<uchar*>(bpbLabel), fatVolume);
 		if (strncmp(bpbLabel, memoryLabel, length) == 0) {
 			memcpy(buffer + labelOffset, fatLabel, LABEL_LENGTH);
 		} else {
@@ -607,7 +610,8 @@ dosfs_write_fs_stat(fs_volume* volume, const struct fs_info* info, uint32 mask)
 		if (status == B_OK) {
 			direntry* label_direntry = reinterpret_cast<direntry*>(rootDirBuffer + dirOffset);
 			char rootLabel[SHORT_TO_UTF8_SIZE];
-			int length = label_from_fat(label_direntry->deName, rootLabel, fatVolume);
+			int length = label_from_fat(label_direntry->deName, reinterpret_cast<uchar*>(rootLabel),
+				fatVolume);
 			if (strncmp(rootLabel, memoryLabel, length) == 0) {
 				memcpy(label_direntry->deName, fatLabel, LABEL_LENGTH);
 			} else {
@@ -622,7 +626,7 @@ dosfs_write_fs_stat(fs_volume* volume, const struct fs_info* info, uint32 mask)
 	}
 
 	if (status == B_OK) {
-		label_from_fat(fatLabel, memoryLabel, fatVolume);
+		label_from_fat(fatLabel, reinterpret_cast<uchar*>(memoryLabel), fatVolume);
 	}
 
 	if ((bsdVolume->mnt_flag & MNT_SYNCHRONOUS) != 0)
@@ -2581,12 +2585,11 @@ dosfs_mkdir(fs_volume* volume, fs_vnode* parent, const char* name, int perms)
 	perms |= S_IFDIR;
 
 	// set fatParent::de_fndoffset and de_fndcnt in preparation for createde
-	vnode* existingBsdNode;
-	status = msdosfs_lookup_ino(bsdParent, &existingBsdNode, bsdName.Data(), NULL, NULL);
+	daddr_t existingCluster;
+	u_long existingOffset;
+	status = msdosfs_lookup_ino(bsdParent, NULL, bsdName.Data(), &existingCluster, &existingOffset);
 	if (status == 0) {
 		// a directory with this name already exists
-		rw_lock_write_unlock(&existingBsdNode->v_vnlock->haikuRW);
-		put_vnode(volume, (reinterpret_cast<denode*>(existingBsdNode->v_data))->de_inode);
 		return B_FILE_EXISTS;
 	}
 	if (status != EJUSTRETURN)
@@ -3596,10 +3599,6 @@ fat_volume_init(vnode* devvp, mount* bsdVolume, const uint64_t fatFlags,
 		}
 	}
 
-	status = read_label(fatVolume, dev->si_fd, bootsectorBuffer, dev->si_name);
-	if (status != B_OK)
-		RETURN_ERROR(status);
-
 	// set up the block cache to use sector-size blocks
 	bsdVolume->mnt_cache
 		= block_cache_create(dev->si_fd, fsSectors, fatVolume->pm_BytesPerSec, readOnly);
@@ -3655,6 +3654,10 @@ fat_volume_init(vnode* devvp, mount* bsdVolume, const uint64_t fatFlags,
 			   & (MSDOSFSMNT_SHORTNAME | MSDOSFSMNT_LONGNAME | MSDOSFSMNT_NOWIN95 | MSDOSFS_ERR_RO))
 		== 0);
 	fatVolume->pm_flags |= fatFlags;
+
+	status = read_label(fatVolume, dev->si_fd, bootsectorBuffer, dev->si_name);
+	if (status != B_OK)
+		RETURN_ERROR(status);
 
 	if (readOnly == true) {
 		fatVolume->pm_flags |= MSDOSFSMNT_RONLY;
