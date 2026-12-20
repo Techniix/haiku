@@ -7,10 +7,11 @@
 
 
 /*!	Snap layouts and workspace names (Renga, batch 7; roadmap F-25, the
-	in-tree Lumina rework of 2026-11-12). One settings model shared by
-	app_server (src/servers/app/SnapLayouts.cpp), the Control Panel's
-	"Windows and workspaces" page, the Workspaces switcher in the Deskbar
-	and the tests. Header only, so every user links nothing extra.
+	Kasen desktop, formerly Lumina, reworked in-tree on 2026-11-12). One
+	settings model shared by app_server (src/servers/app/SnapLayouts.cpp),
+	the Control Panel's "Windows and workspaces" page, the Workspaces
+	switcher in the Deskbar and the tests. Header only, so every user links
+	nothing extra.
 
 	~/config/settings/Renga/window_layouts, "key value" lines, replaced
 	(never edited in place) on every change; missing keys keep the

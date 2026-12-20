@@ -214,8 +214,10 @@ ServerWindow::~ServerWindow()
 	if (!fWindow->IsOffscreenWindow()) {
 		fWindowAddedToDesktop = false;
 		fDesktop->RemoveWindow(fWindow.Get());
-		fDesktop = NULL;
+	} else {
+		fDesktop->EventDispatcher().RemoveTarget(EventTarget());
 	}
+	fDesktop = NULL;
 
 	if (App() != NULL) {
 		App()->RemoveWindow(this);
@@ -1013,10 +1015,10 @@ ServerWindow::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 
 			int32 size;
 			if (fWindow.IsSet() && link.Read<int32>(&size) == B_OK) {
-				char buffer[size];
-				if (link.Read(buffer, size) == B_OK) {
+				BStackOrHeapArray<char, 512> buffer(size);
+				if (buffer.IsValid() && link.Read(buffer, size) == B_OK) {
 					BMessage settings;
-					if (settings.Unflatten(buffer) == B_OK)
+					if (settings.Unflatten(buffer, size) == B_OK)
 						fDesktop->SetWindowDecoratorSettings(
 							fWindow.Get(), settings);
 				}
@@ -2348,10 +2350,10 @@ fDesktop->LockSingleWindow();
 			link.Read<int32>(&bufferSize);
 
 			if (bufferSize > 0) {
-				char* buffer = new (nothrow) char[bufferSize];
+				BStackOrHeapArray<char, 512> buffer(bufferSize);
 				BMessage dragMessage;
-				if (link.Read(buffer, bufferSize) == B_OK
-					&& dragMessage.Unflatten(buffer) == B_OK) {
+				if (buffer.IsValid() && link.Read(buffer, bufferSize) == B_OK
+					&& dragMessage.Unflatten(buffer, bufferSize) == B_OK) {
 						BReference<ServerBitmap> bitmap(
 							fServerApp->GetBitmap(bitmapToken), true);
 						// TODO: possible deadlock
@@ -2360,7 +2362,6 @@ fDesktop->UnlockSingleWindow();
 							bitmap, offset);
 fDesktop->LockSingleWindow();
 				}
-				delete[] buffer;
 			}
 			// sync the client (it can now delete the bitmap)
 			fLink.StartMessage(B_OK);
@@ -2382,17 +2383,16 @@ fDesktop->LockSingleWindow();
 			link.Read<int32>(&bufferSize);
 
 			if (bufferSize > 0) {
-				char* buffer = new (nothrow) char[bufferSize];
+				BStackOrHeapArray<char, 512> buffer(bufferSize);
 				BMessage dragMessage;
-				if (link.Read(buffer, bufferSize) == B_OK
-					&& dragMessage.Unflatten(buffer) == B_OK) {
+				if (buffer.IsValid() && link.Read(buffer, bufferSize) == B_OK
+					&& dragMessage.Unflatten(buffer, bufferSize) == B_OK) {
 						// TODO: possible deadlock
 fDesktop->UnlockSingleWindow();
 						fDesktop->EventDispatcher().SetDragMessage(dragMessage,
 							NULL /* should be dragRect */, offset);
 fDesktop->LockSingleWindow();
 				}
-				delete[] buffer;
 			}
 			break;
 		}

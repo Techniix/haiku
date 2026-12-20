@@ -177,7 +177,10 @@ renguin_sys_getsid(int64 pid)
 int64
 renguin_sys_setpgid(int64 pid, int64 pgid)
 {
-	return signal_status(_user_setpgid((pid_t)pid, (pid_t)pgid));
+	// R19 (found by LTP): Haiku's call returns the group's ID, Linux's 0;
+	// a program testing setpgid() != 0 took success for failure
+	status_t status = _user_setpgid((pid_t)pid, (pid_t)pgid);
+	return status < 0 ? signal_status(status) : 0;
 }
 
 

@@ -25,8 +25,9 @@
 #     fonts, mandoc, Pe, Vision and the community sound set; and
 #     WebPositive, which upstream adds to its release and nightly images;
 #   - the packages listed in HAIKU_RENGA_EXTRA_PACKAGES, which a
-#     UserBuildConfig can extend. It is empty for now: Lumina joins once its
-#     acceptance checklist has passed on real hardware.
+#     UserBuildConfig can extend. It is empty for now: the Kasen desktop
+#     packages (F-25) join once its acceptance checklist has passed on real
+#     hardware.
 #
 # The harness keeps using the minimum-* profiles: they boot in a fraction
 # of the time and the tests do not need a desktop. Harness builds of them

@@ -1,0 +1,27 @@
+SubDir HAIKU_TOP src servers pulse ;
+
+# Renga (roadmap R10 part 1, relay M-21): sound for Linux programs under
+# Renguin. A PulseAudio native-protocol server on
+# $XDG_RUNTIME_DIR/pulse/native that plays each stream through the Media
+# Kit (docs/design/linux-audio.md). Experimental, not yet tested (tests in
+# batch 20). The protocol pieces in protocol/ are adapted from PipeWire's
+# module-protocol-pulse (MIT; docs/THIRD-PARTY-IMPORTS.md).
+
+UsePrivateHeaders media shared ;
+
+SEARCH_SOURCE += [ FDirName $(SUBDIR) protocol ] ;
+
+Application pulse_server :
+	main.cpp
+	PulseServer.cpp
+	PulseStream.cpp
+
+	# adapted from PipeWire (protocol/)
+	commands.c
+	format.c
+	message.c
+	playback.c
+	props.c
+	: be media network [ TargetLibstdc++ ]
+	: pulse_server.rdef PulseServerIcon.rdef
+;

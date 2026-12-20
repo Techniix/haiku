@@ -54,6 +54,7 @@ All rights reserved.
 #include <PopUpMenu.h>
 #include <Roster.h>
 #include <Screen.h>
+#include <StackOrHeapArray.h>
 #include <UnicodeChar.h>
 #include <Volume.h>
 #include <VolumeRoster.h>
@@ -955,11 +956,11 @@ BContainerWindow::SwitchDirectory(const entry_ref* ref)
 	WindowStateNodeOpener opener(this, false);
 	opener.SetTo(&entry, false);
 
-	// Redraw the background image or erase it
-	UpdateBackgroundImage();
-
 	// Update pose view and set directory type
 	PoseView()->SwitchDir(ref, opener.StreamNode());
+
+	// Redraw the background image or erase it
+	UpdateBackgroundImage();
 
 	if (wasInTrash ^ (TargetModel()->IsTrash() || TargetModel()->InTrash())
 		|| wasRoot != TargetModel()->IsRoot() || wasVolume != TargetModel()->IsVolume()) {
@@ -1036,6 +1037,10 @@ BContainerWindow::UpdateBackgroundImage()
 		// The default image will still work though.
 		fBackgroundImage = BackgroundImage::Refresh(fBackgroundImage, opener.Node(),
 			isDesktop, PoseView());
+	} else if (fBackgroundImage != NULL) {
+		fBackgroundImage->Remove();
+		delete fBackgroundImage;
+		fBackgroundImage = NULL;
 	}
 
 	// look for default background image info
@@ -3943,12 +3948,11 @@ BContainerWindow::RestoreWindowState(AttributeStreamNode* node)
 	// restore window decor settings
 	int32 size = node->Contains(kAttrWindowDecor, B_RAW_TYPE);
 	if (size > 0) {
-		char buffer[size];
-		if (((fOpenFlags & kRestoreDecor) != 0)
-			&& node->Read(kAttrWindowDecor, 0, B_RAW_TYPE, size, buffer)
-				== size) {
+		BStackOrHeapArray<char, 512> buffer(size);
+		if (buffer.IsValid() && ((fOpenFlags & kRestoreDecor) != 0)
+			&& node->Read(kAttrWindowDecor, 0, B_RAW_TYPE, size, buffer) == size) {
 			BMessage decorSettings;
-			if (decorSettings.Unflatten(buffer) == B_OK)
+			if (decorSettings.Unflatten(buffer, size) == B_OK)
 				SetDecoratorSettings(decorSettings);
 		}
 	}

@@ -1144,7 +1144,8 @@ parse_shebang(char* line, size_t length, char** _interpreter,
 
 //! Resolves a Linux path (kernel buffer) to an absolute host path.
 static status_t
-resolve_exec_path(const char* linuxPath, char* hostPath, size_t size)
+resolve_exec_path(const char* linuxPath, char* hostPath, size_t size,
+	bool followLeaf = true)
 {
 	char* translated = (char*)malloc(B_PATH_NAME_LENGTH);
 	if (translated == NULL)
@@ -1177,12 +1178,13 @@ resolve_exec_path(const char* linuxPath, char* hostPath, size_t size)
 	if (linuxPath[0] == '/' && data != NULL && data->have_linux_root
 		&& !(strncmp(linuxPath, "/dev", 4) == 0
 			&& (linuxPath[4] == '\0' || linuxPath[4] == '/'))
-		&& renguin_resolve_in_root(linuxPath, RENGUIN_PATH_FOLLOW_LEAF,
+		&& renguin_resolve_in_root(linuxPath,
+			followLeaf ? RENGUIN_PATH_FOLLOW_LEAF : 0,
 			translated, B_PATH_NAME_LENGTH) == B_OK) {
 		path = translated;
 	}
 	// Relative paths are relative to the program's working directory.
-	return vfs_normalize_path(path, hostPath, size, true, false);
+	return vfs_normalize_path(path, hostPath, size, followLeaf, false);
 }
 
 
@@ -1196,6 +1198,74 @@ exec_error(status_t status)
 int64
 renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp,
 	bool pointers32)
+{
+	return renguin_execve_common(NULL, userPath, userArgv, userEnvp,
+		pointers32, false);
+}
+
+
+/*!	R19: execveat(). A relative path is joined to the Linux path of the
+	directory \a dirFD names (as /proc/self/fd/<n> reads it); AT_FDCWD and
+	absolute paths are execve()'s. AT_SYMLINK_NOFOLLOW refuses a program
+	path that is a symbolic link (ELOOP; checked outside mount namespaces,
+	where the walk by vnode decides). AT_EMPTY_PATH with an empty path, the
+	fexecve() of a descriptor, is ENOSYS: Haiku cannot name a regular file
+	from its descriptor, and exec runs a named file; glibc's fexecve() then
+	tries /proc/self/fd/<n>, which ends the same way.
+*/
+int64
+renguin_sys_execveat(int64 dirFD, uint64 userPath, uint64 userArgv,
+	uint64 userEnvp, uint64 flags, bool pointers32)
+{
+	if ((flags & ~(uint64)(LX_AT_EMPTY_PATH | LX_AT_SYMLINK_NOFOLLOW)) != 0)
+		return -LX_EINVAL;
+
+	char* path = (char*)malloc(B_PATH_NAME_LENGTH * 2);
+	if (path == NULL)
+		return -LX_ENOMEM;
+	MemoryDeleter pathDeleter(path);
+	char* joined = path + B_PATH_NAME_LENGTH;
+
+	ssize_t length = renguin_copy_string_in(path, userPath,
+		B_PATH_NAME_LENGTH);
+	if (length < 0)
+		return renguin_encode(length);
+	if (length == 0) {
+		if ((flags & LX_AT_EMPTY_PATH) == 0)
+			return -LX_ENOENT;
+		return -LX_ENOSYS;
+	}
+
+	const bool noFollow = (flags & LX_AT_SYMLINK_NOFOLLOW) != 0;
+	if (path[0] == '/' || (int32)dirFD == LX_AT_FDCWD) {
+		return renguin_execve_common(path, 0, userArgv, userEnvp, pointers32,
+			noFollow);
+	}
+
+	status_t status = renguin_fd_dir_linux_path((int)dirFD, joined,
+		B_PATH_NAME_LENGTH);
+	if (status != B_OK)
+		return status == B_NOT_A_DIRECTORY ? -LX_ENOTDIR : -LX_EBADF;
+	size_t dirLength = strlen(joined);
+	if (dirLength + 1 + length >= B_PATH_NAME_LENGTH)
+		return -LX_ENAMETOOLONG;
+	if (dirLength > 1)
+		joined[dirLength++] = '/';
+	strlcpy(joined + dirLength, path, B_PATH_NAME_LENGTH - dirLength);
+
+	return renguin_execve_common(joined, 0, userArgv, userEnvp, pointers32,
+		noFollow);
+}
+
+
+/*!	execve() and (R19) execveat(): with \a kernelPath, the program's Linux
+	path comes from the kernel (execveat() joined it), otherwise from
+	\a userPath. \a noFollow: execveat()'s AT_SYMLINK_NOFOLLOW, ELOOP when
+	the program's path names a symbolic link.
+*/
+int64
+renguin_execve_common(const char* kernelPath, uint64 userPath,
+	uint64 userArgv, uint64 userEnvp, bool pointers32, bool noFollow)
 {
 	// Haiku execs only from the team's main thread (exec_team() returns
 	// B_NOT_ALLOWED otherwise, before anything changes). Answer that here,
@@ -1223,10 +1293,17 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp,
 	char* stringBuffer = hostPath + B_PATH_NAME_LENGTH;
 	char* fileStart = stringBuffer + MAX_PROCESS_ARGS_SIZE;
 
-	ssize_t length = renguin_copy_string_in(linuxPath, userPath,
-		B_PATH_NAME_LENGTH);
-	if (length < 0)
-		return renguin_encode(length);
+	ssize_t length;
+	if (kernelPath != NULL) {
+		length = strlcpy(linuxPath, kernelPath, B_PATH_NAME_LENGTH);
+		if (length >= B_PATH_NAME_LENGTH)
+			return -LX_ENAMETOOLONG;
+	} else {
+		length = renguin_copy_string_in(linuxPath, userPath,
+			B_PATH_NAME_LENGTH);
+		if (length < 0)
+			return renguin_encode(length);
+	}
 	if (length == 0)
 		return -LX_ENOENT;
 
@@ -1281,6 +1358,20 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp,
 			bytes = _kern_read(fd, 0, fileStart, kShebangMax);
 			_kern_close(fd);
 		} else {
+			if (noFollow && depth == 0) {
+				// execveat(AT_SYMLINK_NOFOLLOW): the leaf itself
+				status = resolve_exec_path(linuxPath, hostPath,
+					B_PATH_NAME_LENGTH, false);
+				if (status != B_OK)
+					return renguin_encode(status);
+				struct stat linkStat;
+				status = vfs_read_stat(-1, hostPath, false, &linkStat, true);
+				if (status != B_OK)
+					return renguin_encode(status);
+				if (S_ISLNK(linkStat.st_mode))
+					return -LX_ELOOP;
+			}
+
 			status = resolve_exec_path(linuxPath, hostPath,
 				B_PATH_NAME_LENGTH);
 			if (status != B_OK)
@@ -1436,6 +1527,8 @@ renguin_sys_execve(uint64 userPath, uint64 userArgv, uint64 userEnvp,
 		strlcpy(root, data->root, B_PATH_NAME_LENGTH);
 		creds.valid = true;
 		creds.persona = data->persona;
+		creds.oom_score_adj = data->oom_score_adj;
+		creds.oom_score_adj_min = data->oom_score_adj_min;
 		creds.bounding = data->cap_bounding;
 		creds.inheritable = data->cap_inheritable;
 		creds.permitted = permitted;

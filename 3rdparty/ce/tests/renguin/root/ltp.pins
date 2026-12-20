@@ -1,0 +1,15 @@
+# The Linux Test Project's system call tests for the harness (batch 19,
+# R19; docs/design/renguin-completion.md: "renguin.ltp, a pinned LTP subset
+# run in the harness, pass count recorded and never lower than the last
+# batch"). Built by build-ltp-tests.sh into renga-* harness images only;
+# LTP is GPL-2.0-or-later and none of it enters the tree or a published
+# image. Fields: kind, file, sha256.
+#  source  LTP's release tarball, from its GitHub release
+#          (github.com/linux-test-project/ltp/releases/download/<version>/)
+#  main    Alpine packages (branch below) the tests are built against:
+#          musl's static libc and headers, and the Linux UAPI headers
+release 20260930
+branch v3.24
+source ltp-full-20260930.tar.xz b9837481134fa6eabce91c2fba57d96695f81360468f83e11e6982584ad4d29d
+main musl-dev-1.2.6-r3.apk 310b51cff12e1d5ce5f135c558a82e2550427da5465bbd16c9ff9b05e63ee3d9
+main linux-headers-7.0.0-r1.apk c4535f3f0dc6fd4d80efa7ff2a7a72a2d3f8dae31e2587c0785cc3243889cdf2

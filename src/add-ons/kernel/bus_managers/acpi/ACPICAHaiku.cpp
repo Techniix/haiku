@@ -187,6 +187,8 @@ FILE *AcpiGbl_OutputFile;
 static ACPI_PHYSICAL_ADDRESS sACPIRoot = 0;
 static void *sInterruptHandlerData[32];
 
+intptr_t gOverrideREV = -1;
+
 
 /******************************************************************************
  *
@@ -268,6 +270,12 @@ AcpiOsPredefinedOverride(const ACPI_PREDEFINED_NAMES *initVal,
 	DEBUG_FUNCTION();
 	if (!initVal || !newVal)
 		return AE_BAD_PARAMETER;
+
+	if (gOverrideREV >= 0 && strcmp(initVal->Name, "_REV") == 0) {
+		dprintf("ACPI: Overriding _REV to %" PRIdPTR "\n", gOverrideREV);
+		*newVal = ACPI_CAST_PTR(char, gOverrideREV);
+		return AE_OK;
+	}
 
 	*newVal = NULL;
 	return AE_OK;
@@ -849,9 +857,13 @@ AcpiOsExecute(ACPI_EXECUTE_TYPE type, ACPI_OSD_EXEC_CALLBACK  function,
 	}
 */
 
-	if (gDPC->queue_dpc(gDPCHandle, function, context) != B_OK) {
+	status_t status = gDPC->queue_dpc(gDPCHandle, function, context);
+	if (status != B_OK) {
 		DEBUG_FUNCTION_F("Serious failure in AcpiOsExecute! function: %p",
 			function);
+
+		if (status == B_NO_MEMORY)
+			return AE_LIMIT;
 		return AE_BAD_PARAMETER;
 	}
 	return AE_OK;
