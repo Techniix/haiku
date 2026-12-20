@@ -2,7 +2,7 @@
 # renga-guard: process checks for a branch before it is pushed or merged.
 #
 # Usage: tools/renga/renga-guard [--pr-body <file>] [--committed-only]
-#                                [--head <rev>] [<base>]
+#                                [--head <rev>] [--target <ref>] [<base>]
 #
 # Compares <base>...HEAD (default base: origin/ce/main) and, unless
 # --committed-only, the uncommitted changes too. --head <rev> checks that
@@ -33,6 +33,12 @@
 #    commit already has its "Merge pull request #n" commit, gets a warning:
 #    the row went stale when the PR merged (docs/claude/partners.md).
 #
+# --target <ref> names the branch being pushed to (the pre-push hook gives
+# it). For ce/main and master, RENGA_ARCHITECT_APPROVED=yes does not count
+# (relay M-34): protected changes reach them only through a pull request
+# the maintainer merges, so the architect's standing approval to push its
+# own feature branches can never bypass a merge.
+#
 # A process control that stops accidents, not a security boundary.
 # Exit status: 0 when the checks pass, 1 when one fails, 2 on usage errors.
 set -eu
@@ -43,12 +49,14 @@ base=origin/ce/main
 body=${RENGA_PR_BODY_FILE:-}
 committed_only=no
 head=HEAD
+target=
 while [ $# -gt 0 ]; do
 	case $1 in
 	-h|--help) renga_usage; exit 0 ;;
 	--pr-body) [ $# -ge 2 ] || renga_die "--pr-body needs a file"; body=$2; shift ;;
 	--committed-only) committed_only=yes ;;
 	--head) [ $# -ge 2 ] || renga_die "--head needs a revision"; head=$2; committed_only=yes; shift ;;
+	--target) [ $# -ge 2 ] || renga_die "--target needs a ref"; target=${2#refs/heads/}; shift ;;
 	-*) echo "renga-guard: unknown option $1 (see --help)" >&2; exit 2 ;;
 	*) base=$1 ;;
 	esac
@@ -105,7 +113,9 @@ fi
 
 approved=no
 approval_source=
-if [ "${RENGA_ARCHITECT_APPROVED:-}" = yes ]; then
+merge_only=no
+case $target in ce/main|master) merge_only=yes ;; esac
+if [ "${RENGA_ARCHITECT_APPROVED:-}" = yes ] && [ $merge_only = no ]; then
 	approved=yes; approval_source="RENGA_ARCHITECT_APPROVED=yes"
 elif [ -n "$body" ]; then
 	[ -f "$body" ] || renga_die "PR body file $body not found"
@@ -119,7 +129,13 @@ if [ -n "$hits" ]; then
 	if [ $approved = yes ]; then
 		echo "protected paths: $count changed, approved ($approval_source)"
 	else
-		echo "protected paths: FAIL, $count changed without \"Architect-Approved: yes\":"
+		if [ $merge_only = yes ]; then
+			echo "protected paths: FAIL, $count changed in a direct push to $target;" \
+				"these reach $target only through a merged pull request" \
+				"(RENGA_ARCHITECT_APPROVED=yes does not count here, relay M-34):"
+		else
+			echo "protected paths: FAIL, $count changed without \"Architect-Approved: yes\":"
+		fi
 		failed=1
 	fi
 	printf '%s\n' "$hits" | head -20 | sed 's/^/  /'

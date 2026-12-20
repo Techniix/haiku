@@ -69,6 +69,10 @@
 #    /system/settings/launch) failed: "bfs_shell did not put these into the
 #    image: renga-buildvm" (found preparing Quasar's build VM, M-28).
 #    Skipped when no bfs_shell is built.
+# 14. main-needs-merge: the pre-push hook, given a protected change, lets
+#    RENGA_ARCHITECT_APPROVED=yes through for a feature branch but not for
+#    ce/main or master (relay M-34). Before, the override counted for any
+#    target, so a protected change could be pushed straight to ce/main.
 #
 # Creates a temporary detached worktree of HEAD (or of RENGA_SELFTEST_REV,
 # to show a check failing on older scripts) and removes it again.
@@ -440,5 +444,29 @@ else
 	done
 fi
 [ -z "$bvp_shell" ] || check buildvm-prepare "$([ -z "$bvp_fail" ] && echo 0 || echo 1)" "$bvp_fail"
+# 14. main-needs-merge (see the top)
+mm_fail=
+mkdir -p "$dir/wt/src/system/kernel"
+echo "/* selftest */" > "$dir/wt/src/system/kernel/renga_selftest.cpp"
+pv_git add -- src/system/kernel/renga_selftest.cpp
+pv_git commit -q -m "selftest: protected" -- src/system/kernel/renga_selftest.cpp
+mm_sha=$(git -C "$dir/wt" rev-parse HEAD)
+mm_zero=0000000000000000000000000000000000000000
+mm_push() {
+	# $1: the remote branch
+	(cd "$dir/wt" && echo "refs/heads/selftest $mm_sha refs/heads/$1 $mm_zero" \
+		| RENGA_ARCHITECT_APPROVED=yes tools/renga/hooks/pre-push 2>&1)
+}
+out=$(mm_push batch/99-selftest) \
+	|| mm_fail="a feature branch was refused: $(echo "$out" | grep 'protected paths' | head -n 1)"
+for mm_target in ce/main master; do
+	if out=$(mm_push $mm_target); then
+		mm_fail="${mm_fail:+$mm_fail; }a direct push to $mm_target went through"
+	else
+		case $out in *"direct push to $mm_target"*) ;;
+		*) mm_fail="${mm_fail:+$mm_fail; }$mm_target refused without the M-34 reason" ;; esac
+	fi
+done
+check main-needs-merge "$([ -z "$mm_fail" ] && echo 0 || echo 1)" "$mm_fail"
 
 [ $failures = 0 ]
