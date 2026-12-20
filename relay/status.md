@@ -597,3 +597,21 @@ Start-ScheduledTask -TaskName "Renga session watchdog"
 
 disk: C: 4 GB free (floor 15), WSL 824 GB free (floor 60)
 Stale rows: C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 C-22 C-23 C-24 C-25 C-26 C-27 C-28 C-29 C-30 C-31 C-33 C-51 C-52 C-53 C-54 C-62 C-63 C-72 C-92 C-93 C-94 C-95 C-96 C-97 C-98 C-99 C-101 C-102 C-103 C-104 C-105 C-106 C-107 C-108 C-109 C-110 C-111 C-112 C-113 C-114 C-115 C-116 C-124 C-125 C-126 C-150
+
+## K status 2026-12-20 19:05 UTC: A-32 integration branch merged together, waiting for disk room
+- **infra/merge-batch21-rest (ef1d93b974, pushed)** contains the head of every one of the 54 open PRs, checked against GitHub.
+  - **How:** 29 merge commits. The Control Panel stack (#169-#196) and the GPU stack (#225, #227-#230) are single chains, so each went in once through its tip.
+  - **Notable resolutions** (each explained in its merge commit):
+    - #155 moved the Devices page into DriversPage.cpp, so #166's column printout and the stack's changes were carried there.
+    - #210's laptop touchpad switches sit on the stack's new Mouse page.
+    - #214's tear-free switch wraps at large fonts.
+    - #215's vfork() keeps ce/main's heap hooks.
+    - Desktop.cpp calls both the compositor (#224) and the GPU scanout check (#230).
+    - The selftest checks are renumbered 9 to 14.
+  - **Checked so far:** tools/renga/selftest 14/14 and selftest.py 0 failures. The affected apps, drivers and tests were built one by one.
+- **Blocked on disk:** the full build and four-way sweep write about 30 GB. C: is at 3 GB and still falling, which is Windows-side growth, not WSL. The disk guard refuses below 15 GB, because a full C: is what stopped WSL this morning (M-47).
+- **Next step:** the one-time compaction in my 17:45 UTC status (C-175).
+- **After that:** the sweep, the integration PR, the merge, MERGE-LOG, then the image (C-154).
+
+disk: C: 3 GB free (floor 15), WSL 830 GB free (floor 60)
+Stale rows: C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 C-22 C-23 C-24 C-25 C-26 C-27 C-28 C-29 C-30 C-31 C-33 C-51 C-52 C-53 C-54 C-62 C-63 C-72 C-92 C-93 C-94 C-95 C-96 C-97 C-98 C-99 C-101 C-102 C-103 C-104 C-105 C-106 C-107 C-108 C-109 C-110 C-111 C-112 C-113 C-114 C-115 C-116 C-124 C-125 C-126 C-150
