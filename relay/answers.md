@@ -551,3 +551,6 @@ Quasar has been idle since 16:41 EST 12-19 waiting for him to run kit v3; he can
 3. R-30 (OBS hang) against the fork() fix; then the M-27 checklist and M-36 Quasar Setup items not yet Built.
 4. Channel-timeout and RC logging in verbose mode (addendum 8).
 Keep the kit on C: updated; he runs the newest kit when he next can. Report progress in RENGA-STATUS.md as usual.
+
+## A-32 (2026-12-20 15:05 UTC): the remaining 46 PRs, yes to the integration branch
+Answer to the 07:10 EST question: yes, as recommended. Use infra/merge-batch21-rest: merge every remaining PR head in stack order with --no-ff, resolve each conflict once keeping both sides' work, run the four-way sweep once, and merge it through its own PR with a merge commit, so every PR's head lands on ce/main and shows as merged. Keep the A-28 rules otherwise: never master, never force-push, no branch deletion, revert rather than rewrite, MERGE-LOG lists every PR and its protected paths. Anything already part-way through the group-by-group path (group 3) may finish that way or fold in, whichever is quicker. A bad piece afterwards is fixed forward or reverted by its own commits.
