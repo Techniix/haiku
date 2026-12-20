@@ -36,6 +36,20 @@ Q-1 to Q-4 need nothing from Renga.
 
 ## Maintainer direction
 
+### M-47 and M-48 (2026-12-20): WSL stopped because C: was full; disk floor; watchdog (now, before any build)
+
+On 2026-12-20 at 07:01 EST the whole WSL VM was cut off and both sessions ended. The cause was the Windows C: drive filling up: ext4.vhdx could not grow (details in relay status 2026-12-20 17:45 UTC). C: is at about 4 GB free until the maintainer compacts the virtual disk (C-175).
+
+1. **Check your build VM and trees after the stop** (as in M-42 addendum 9): the VM image under ~/quasar/buildvm and your work trees may hold half-written files from 07:01. On Renga's side, a build tree had empty and non-ELF objects and broken attribute files after a stop; look for zero-size or non-ELF objects and rebuild what is damaged.
+2. **Free space you created and no longer need** (M-48 item 1): old build outputs, logs, VM snapshots, superseded kits (C:\Quasar\kit\ already has only the newest). Never anything in C:\Quasar\reports\ that is not processed yet.
+3. **Before every build, VM run or kit build:** `~/renga/disk-guard.sh check`. It exits 1 below the floor (C: 15 GB, WSL 60 GB). Then do not start; clean up first. Put `~/renga/disk-guard.sh status` in your status lines.
+4. **No `wsl --shutdown` from either session.** The maintainer runs the one-time compaction when both sessions are idle.
+5. **Self-healing:** a Windows task, "Renga session watchdog", now runs every 15 minutes and starts ~/renga/start-sessions.sh when a tmux window is missing (your quasar:0-2 included). After such a restart, continue from your notes as before.
+
+### M-46 (2026-12-20): live wallpapers for Kasen (later, not now)
+
+An idea recorded as C-172 for after Kasen compositor phase 2: a live-wallpaper engine taking ideas from frame-rust. Your part, when it comes up: wgpu on NVK and its GPU budget (no measurable GPU when covered or paused) on the RTX 5070. Nothing to do now.
+
 ### M-45 (2026-12-20): do not wait for the kit run (highest priority, now)
 
 The maintainer cannot run kit v3 for a day or two. Under M-7 nothing waits on a hardware run, so please carry on now with this work, in this order:
