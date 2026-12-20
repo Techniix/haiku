@@ -641,6 +641,125 @@ renguin_sys_sched_get_priority(uint64 policy, bool maximum)
 }
 
 
+// R19: struct sched_attr (sched_setattr(2)); SCHED_ATTR_SIZE_VER0 is 48
+// bytes, VER1 (with the utilisation clamps) 56
+struct linux_sched_attr {
+	uint32	size;
+	uint32	sched_policy;
+	uint64	sched_flags;
+	int32	sched_nice;
+	uint32	sched_priority;
+	uint64	sched_runtime;
+	uint64	sched_deadline;
+	uint64	sched_period;
+	uint32	sched_util_min;
+	uint32	sched_util_max;
+};
+#define LX_SCHED_ATTR_SIZE_VER0		48
+#define LX_SCHED_DEADLINE			6
+#define LX_SCHED_FLAG_RESET_ON_FORK	0x01
+#define LX_SCHED_FLAG_RECLAIM		0x02
+#define LX_SCHED_FLAG_DL_OVERRUN	0x04
+#define LX_SCHED_FLAG_KEEP_POLICY	0x08
+#define LX_SCHED_FLAG_KEEP_PARAMS	0x10
+#define LX_SCHED_FLAG_UTIL_CLAMP	0x60
+#define LX_SCHED_FLAG_ALL			0x7f
+
+
+/*!	R19: sched_getattr(). Every thread is SCHED_OTHER (Renguin has no
+	real-time policies for Linux programs, see sched_setscheduler()), with
+	the nice value getpriority() reports.
+*/
+int64
+renguin_sys_sched_getattr(int64 pid, uint64 userAttr, uint64 size,
+	uint64 flags)
+{
+	if ((int32)pid < 0 || userAttr == 0 || flags != 0
+		|| size < LX_SCHED_ATTR_SIZE_VER0 || size > B_PAGE_SIZE) {
+		return -LX_EINVAL;
+	}
+	if (!target_exists(pid))
+		return -LX_ESRCH;
+
+	int64 priority = renguin_sys_getpriority(LX_PRIO_PROCESS, pid);
+	if (priority < 0)
+		return priority;
+
+	linux_sched_attr attr;
+	memset(&attr, 0, sizeof(attr));
+	size_t length = std::min((size_t)size, sizeof(attr));
+	attr.size = length;
+	attr.sched_policy = LX_SCHED_OTHER;
+	attr.sched_nice = 20 - (int32)priority;
+	attr.sched_util_max = 1024;		// SCHED_CAPACITY_SCALE: no clamp
+	if (renguin_copy_out(userAttr, &attr, length) != B_OK)
+		return -LX_EFAULT;
+	return 0;
+}
+
+
+/*!	R19: sched_setattr(). The normal policies with a nice value (set as
+	setpriority() sets it); the real-time and deadline ones are EPERM, as
+	for an unprivileged process; utilisation clamps are EOPNOTSUPP (Linux
+	without CONFIG_UCLAMP_TASK).
+*/
+int64
+renguin_sys_sched_setattr(int64 pid, uint64 userAttr, uint64 flags)
+{
+	if ((int32)pid < 0 || userAttr == 0 || flags != 0)
+		return -LX_EINVAL;
+
+	uint32 size;
+	if (renguin_copy_in(&size, userAttr, sizeof(size)) != B_OK)
+		return -LX_EFAULT;
+	if (size == 0)
+		size = LX_SCHED_ATTR_SIZE_VER0;
+	if (size < LX_SCHED_ATTR_SIZE_VER0 || size > B_PAGE_SIZE) {
+		// Linux writes its own size back and answers E2BIG
+		uint32 kernelSize = sizeof(linux_sched_attr);
+		renguin_copy_out(userAttr, &kernelSize, sizeof(kernelSize));
+		return -LX_E2BIG;
+	}
+	linux_sched_attr attr;
+	memset(&attr, 0, sizeof(attr));
+	if (renguin_copy_in(&attr, userAttr,
+			std::min((size_t)size, sizeof(attr))) != B_OK) {
+		return -LX_EFAULT;
+	}
+	if (!target_exists(pid))
+		return -LX_ESRCH;
+
+	if ((attr.sched_flags & ~(uint64)LX_SCHED_FLAG_ALL) != 0)
+		return -LX_EINVAL;
+	if ((attr.sched_flags & LX_SCHED_FLAG_UTIL_CLAMP) != 0)
+		return -LX_EOPNOTSUPP;
+
+	if ((attr.sched_flags & LX_SCHED_FLAG_KEEP_POLICY) == 0) {
+		switch (attr.sched_policy) {
+			case LX_SCHED_OTHER:
+			case LX_SCHED_BATCH:
+			case LX_SCHED_IDLE:
+				if (attr.sched_priority != 0)
+					return -LX_EINVAL;
+				break;
+			case LX_SCHED_FIFO:
+			case LX_SCHED_RR:
+				if (attr.sched_priority < 1 || attr.sched_priority > 99)
+					return -LX_EINVAL;
+				return -LX_EPERM;
+			case LX_SCHED_DEADLINE:
+				return -LX_EPERM;
+			default:
+				return -LX_EINVAL;
+		}
+	}
+
+	if ((attr.sched_flags & LX_SCHED_FLAG_KEEP_PARAMS) != 0)
+		return 0;
+	return renguin_sys_setpriority(LX_PRIO_PROCESS, pid, attr.sched_nice);
+}
+
+
 int64
 renguin_sys_sched_rr_get_interval(int64 pid, uint64 interval)
 {

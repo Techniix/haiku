@@ -30,6 +30,8 @@
 #include <utility>
 #include <vector>
 
+#include <renga_desktop_name.h>
+
 
 namespace ControlPanelIndex {
 
@@ -154,7 +156,7 @@ static const PageInfo kPages[] = {
 			"(workspaces)."),
 		NULL,
 		CP_MARK("snap tile tiling zone layout grid workspace virtual desktop "
-			"overview arrange lumina window menu") },
+			"overview arrange " RENGA_DESKTOP_NAME_LOWER " window menu") },
 	{ "backgrounds", CP_MARK("Appearance"), CP_MARK("Desktop background"),
 		CP_MARK("The picture or colour behind your windows, for each "
 			"workspace."),

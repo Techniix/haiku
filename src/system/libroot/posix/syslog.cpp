@@ -17,6 +17,11 @@
 #include <util/KMessage.h>
 
 
+#if __GNUC__ < 4
+#define va_copy		__va_copy
+#endif
+
+
 struct syslog_context {
 	char	ident[B_OS_NAME_LENGTH];
 	int16	mask;
@@ -94,14 +99,18 @@ get_context()
 
 //! Prints simplified syslog message to stderr.
 static void
-message_to_console(syslog_context *context, const char *text, va_list args)
+message_to_console(syslog_context *context, const char *text, va_list _args)
 {
 	if (context->ident[0])
 		fprintf(stderr, "'%s' ", context->ident);
 	if (context->options & LOG_PID)
 		fprintf(stderr, "[%" B_PRId32 "] ", find_thread(NULL));
 
+	va_list args;
+	va_copy(args, _args);
 	vfprintf(stderr, text, args);
+	va_end(args);
+
 	fputc('\n', stderr);
 }
 
@@ -129,7 +138,7 @@ get_system_logger_port()
 */
 static void
 send_syslog_message(syslog_context *context, int priority, const char *text,
-	va_list args)
+	va_list _args)
 {
 	int options = context->options;
 
@@ -141,7 +150,7 @@ send_syslog_message(syslog_context *context, int priority, const char *text,
 	if ((options & LOG_PERROR) != 0
 		|| ((options & LOG_CONS) != 0 && port < B_OK)) {
 		// if asked for, print out the (simplified) message on stderr
-		message_to_console(context, text, args);
+		message_to_console(context, text, _args);
 	}
 	if (port < B_OK) {
 		// apparently, there is no syslog daemon running;
@@ -154,33 +163,41 @@ send_syslog_message(syslog_context *context, int priority, const char *text,
 
 	char buffer[2048];
 	syslog_message &message = *(syslog_message *)&buffer[0];
+	const size_t maxLength = sizeof(buffer) - offsetof(syslog_message, message);
 
 	message.from = find_thread(NULL);
 	message.when = real_time_clock();
 	message.options = options;
 	message.priority = priority;
-	strcpy(message.ident, context->ident);
+	strlcpy(message.ident, context->ident, sizeof(message.ident));
 
-	int length = vsnprintf(message.message, sizeof(buffer)
-		- sizeof(syslog_message), text, args);
-	if (message.message + length - buffer < (int32)sizeof(buffer)) {
-		if (length == 0 || message.message[length - 1] != '\n')
-			message.message[length++] = '\n';
-	} else
-		buffer[length - 1] = '\n';
+	int length;
+	{
+		va_list args;
+		va_copy(args, _args);
+		length = vsnprintf(message.message, maxLength, text, args);
+		va_end(args);
+	}
+	if (length < 0)
+		length = 0;
+	else if (length >= maxLength)
+		length = maxLength - 1;
+
+	if (length == 0 || message.message[length - 1] != '\n')
+		message.message[length++] = '\n';
 
 	status_t status;
 	do {
-		// make sure the message gets send (if there is a valid port)
+		// make sure the message gets sent (if there is a valid port)
 		status = write_port(port, SYSLOG_MESSAGE, &message,
-			sizeof(syslog_message) + length);
+			offsetof(syslog_message, message) + length);
 	} while (status == B_INTERRUPTED);
 
 	if (status < B_OK && (options & LOG_CONS) != 0
 		&& (options & LOG_PERROR) == 0) {
 		// LOG_CONS redirects all output to the console in case contacting
 		// the syslog daemon failed
-		message_to_console(context, text, args);
+		message_to_console(context, text, _args);
 	}
 }
 

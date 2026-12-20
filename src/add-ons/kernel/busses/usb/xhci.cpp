@@ -965,6 +965,8 @@ XHCI::SubmitNormalRequest(Transfer* transfer)
 	}
 	if (isochronousData != NULL && transfer->IsPhysical())
 		return B_NOT_SUPPORTED;
+	if (transfer->IsPhysical() && transfer->IsFragmented())
+		return B_BAD_VALUE;
 
 	status_t status = transfer->InitKernelAccess();
 	if (status != B_OK)
@@ -2098,7 +2100,11 @@ XHCI::_InsertEndpointForPipe(Pipe* pipe)
 		_WriteContext(&device->input_ctx->input.addFlags,
 			(1 << endpointNum) | (1 << 0));
 
-		ConfigureEndpoint(device->input_ctx_addr, false, device->slot);
+		status = ConfigureEndpoint(device->input_ctx_addr, false, device->slot);
+		if (status != B_OK) {
+			TRACE_ERROR("unable to configure endpoint: %s\n", strerror(status));
+			return status;
+		}
 
 		TRACE("device: address 0x%x state 0x%08" B_PRIx32 "\n",
 			device->address, SLOT_3_SLOT_STATE_GET(_ReadContext(
@@ -2397,7 +2403,7 @@ XHCI::ConfigureEndpoint(xhci_endpoint* ep, uint8 slot, uint8 number, uint8 type,
 		// method if bytesPerInterval is 0.
 		if (speed >= USB_SPEED_SUPERSPEED && bytesPerInterval != 0)
 			dwendpoint4 |= ENDPOINT_4_MAXESITPAYLOAD(bytesPerInterval);
-		else if (speed >= USB_SPEED_HIGHSPEED)
+		else
 			dwendpoint4 |= ENDPOINT_4_MAXESITPAYLOAD((maxBurst + 1) * maxPacketSize);
 	}
 
@@ -2765,8 +2771,10 @@ XHCI::HandleTransferComplete(xhci_trb* trb)
 	const uint8 endpointNumber = TRB_3_ENDPOINT_GET(flags),
 		slot = TRB_3_SLOT_GET(flags);
 
-	if (slot > fSlotCount)
+	if (slot > fSlotCount) {
 		TRACE_ERROR("invalid slot\n");
+		return;
+	}
 	if (endpointNumber == 0 || endpointNumber >= XHCI_MAX_ENDPOINTS) {
 		TRACE_ERROR("invalid endpoint\n");
 		return;

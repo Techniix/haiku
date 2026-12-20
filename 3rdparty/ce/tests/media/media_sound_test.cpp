@@ -21,6 +21,14 @@
 	  the list and leaves it when it is pulled out (hot-plug).
 	- Search: words lead to the right page, advanced settings shown when
 	  only they match.
+	- Where the sound went, judged in the guest (relay A-26): during the
+	  phases that use the second card, each card's node counts the buffers
+	  it played that were audible on the left and on the right
+	  (MultiAudioNode's "renga:played_buffers"): played_default_output_
+	  second (all on the second card, none on the first), played_app_output
+	  (Music on the first card's left, Browser on the second card's right),
+	  played_mirror_on (both cards), played_mirror_off (the first card
+	  only). The host's recording of the second card is informational.
 
 	Runs with the media services up, before media_test (whose state it
 	leaves as it found it: default devices, gains, routes, master volume).
@@ -41,6 +49,8 @@
 #include <String.h>
 
 #include <AudioStreamControl.h>
+
+#include "PlayedBuffers.h"
 
 #include <math.h>
 #include <signal.h>
@@ -694,6 +704,32 @@ quit(team_id team)
 }
 
 
+// #pragma mark - what each card played (A-26)
+
+
+/*!	Reports check "played_<name>": during the phase, \a first was audible
+	on the left and right as \a firstLeft and \a firstRight say, and
+	\a second as \a secondLeft and \a secondRight say.
+*/
+static void
+report_played(const char* name, const BString& first, const Played& a,
+	bool firstLeft, bool firstRight, const BString& second, const Played& b,
+	bool secondLeft, bool secondRight)
+{
+	BString check("played_");
+	check << name;
+	report(check.String(), a.ok && b.ok
+			&& side_is(a.left, a.buffers, firstLeft)
+			&& side_is(a.right, a.buffers, firstRight)
+			&& side_is(b.left, b.buffers, secondLeft)
+			&& side_is(b.right, b.buffers, secondRight),
+		"audible buffers left/right: \"%s\" %s (want %s/%s), \"%s\" %s "
+		"(want %s/%s)", first.String(), played_text(a).String(),
+		firstLeft ? "sound" : "silence", firstRight ? "sound" : "silence",
+		second.String(), played_text(b).String(),
+		secondLeft ? "sound" : "silence", secondRight ? "sound" : "silence");
+}
+
 // #pragma mark - checks
 
 
@@ -775,9 +811,14 @@ check_output(FILE* music, FILE* browser, const BString& first,
 		// renga-raw load the move took longer than 20 s (batch 3 sweep)
 	snooze(1500000);
 	phase("default_output_second");
+	Played firstBefore = played_on(first);
+	Played secondBefore = played_on(second);
 	tone(music, 4400, 0);
 	tone(browser, 0, 4450);
 	snooze(1600000);
+	report_played("default_output_second", first,
+		played_since(first, firstBefore), false, false, second,
+		played_since(second, secondBefore), true, true);
 	current = state();
 	bigtime_t movedAfter = sLastWait;
 	report("output_device_menu", moved
@@ -872,7 +913,8 @@ check_output(FILE* music, FILE* browser, const BString& first,
 
 
 static void
-check_applications(FILE* music, FILE* browser, const BString& second)
+check_applications(FILE* music, FILE* browser, const BString& first,
+	const BString& second)
 {
 	show_page("applications");
 	BString volume("volume:");
@@ -920,9 +962,13 @@ check_applications(FILE* music, FILE* browser, const BString& second)
 	status = choose(output.String(), second.String());
 	snooze(1500000);
 	phase("app_output");
+	Played firstBefore = played_on(first);
+	Played secondBefore = played_on(second);
 	tone(music, 4600, 0);
 	tone(browser, 0, 4650);
 	snooze(1600000);
+	report_played("app_output", first, played_since(first, firstBefore),
+		true, false, second, played_since(second, secondBefore), false, true);
 	AudioStreamControl streams;
 	int32 routed = -1;
 	if (streams.Update() == B_OK && streams.FindStream(kBrowser) != NULL)
@@ -987,7 +1033,8 @@ mixer_mirror_list()
 
 
 static void
-check_mirror(FILE* music, FILE* browser, const BString& second)
+check_mirror(FILE* music, FILE* browser, const BString& first,
+	const BString& second)
 {
 	show_page("output");
 	BString name("mirror:");
@@ -1002,8 +1049,12 @@ check_mirror(FILE* music, FILE* browser, const BString& second)
 		second.String(), strerror(status), list.String());
 	screenshot("sound_output_mirror");
 	phase("mirror_on");
+	Played firstBefore = played_on(first);
+	Played secondBefore = played_on(second);
 	tone(music, 4920, 4970);
 	snooze(2500000);
+	report_played("mirror_on", first, played_since(first, firstBefore), true,
+		true, second, played_since(second, secondBefore), true, true);
 	tone(music, 0, 0);
 	snooze(500000);
 
@@ -1014,8 +1065,12 @@ check_mirror(FILE* music, FILE* browser, const BString& second)
 		"unchecked: %s; the mixer's list [%s]", strerror(status),
 		list.String());
 	phase("mirror_off");
+	firstBefore = played_on(first);
+	secondBefore = played_on(second);
 	tone(music, 5020, 5070);
 	snooze(2500000);
+	report_played("mirror_off", first, played_since(first, firstBefore), true,
+		true, second, played_since(second, secondBefore), false, false);
 	tone(music, 0, 0);
 	tone(browser, 0, 0);
 }
@@ -1257,8 +1312,8 @@ main()
 		snooze(2000000);
 		check_pages();
 		check_output(music, browser, first, second);
-		check_applications(music, browser, second);
-		check_mirror(music, browser, second);
+		check_applications(music, browser, first, second);
+		check_mirror(music, browser, first, second);
 		check_input(originalInput);
 		check_devices(first, second);
 		check_search();

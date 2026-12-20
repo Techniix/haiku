@@ -137,7 +137,24 @@ test_revert(BWindow* window, DisplaysView* page)
 			break;
 		}
 	}
+	// Renga: the UEFI framebuffer driver offers only the mode the firmware
+	// set, so there is nothing to keep or revert (sweep merge-group2b,
+	// --firmware uefi, 2026-12-19). Several sizes, none of them big
+	// enough, still fail.
+	bool otherSize = false;
+	for (int32 i = 0; i < page->CountModes(); i++) {
+		display_mode mode;
+		if (page->ModeAt(i, &mode) && !same_size(mode, original))
+			otherSize = true;
+	}
 	window->Unlock();
+	if (index < 0 && !otherSize) {
+		printf("CE-INFO displays: the driver offers one screen size only "
+			"(%d x %d, e.g. the UEFI framebuffer), nothing to keep or "
+			"revert\n", original.virtual_width, original.virtual_height);
+		fflush(stdout);
+		return;
+	}
 	if (index < 0) {
 		report("revert", false, "no other mode of at least 800x600");
 		report("keep", false, "no other mode of at least 800x600");

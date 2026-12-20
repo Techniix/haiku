@@ -19,6 +19,7 @@
 #include <sys/sockio.h>
 
 #include <KernelExport.h>
+#include <kernel.h>
 
 #include <net_datalink.h>
 #include <net_device.h>
@@ -227,6 +228,8 @@ datalink_control(net_domain* _domain, int32 option, void* value,
 		case SIOCAIFADDR:	/* same as B_SOCKET_ADD_ALIAS */
 		{
 			// add new interface address
+			if (geteuid() != 0)
+				return B_NOT_ALLOWED;
 			if (*_length > 0 && *_length < sizeof(struct ifaliasreq))
 				return B_BAD_VALUE;
 
@@ -261,18 +264,26 @@ datalink_control(net_domain* _domain, int32 option, void* value,
 		case SIOCDIFADDR:	/* same as B_SOCKET_REMOVE_ALIAS */
 		{
 			// remove interface (address)
+			if (geteuid() != 0)
+				return B_NOT_ALLOWED;
+
 			struct ifreq request;
 			if (user_memcpy(&request, value, sizeof(struct ifreq)) != B_OK)
 				return B_BAD_ADDRESS;
 
-			Interface* interface = get_interface(domain, request.ifr_name);
+			// the whole interface: found while busy too, remove_interface()
+			// waits for a bring-up or SetDown() under way
+			bool wholeInterface = request.ifr_addr.sa_family == AF_UNSPEC
+				|| request.ifr_addr.sa_len == 0;
+			Interface* interface = wholeInterface
+				? get_interface_for_removal(domain, request.ifr_name)
+				: get_interface(domain, request.ifr_name);
 			if (interface == NULL)
 				return B_BAD_VALUE;
 
 			status_t status = B_OK;
 
-			if (request.ifr_addr.sa_family != AF_UNSPEC
-				&& request.ifr_addr.sa_len != 0) {
+			if (!wholeInterface) {
 				status = interface->Control(domain, SIOCDIFADDR, request,
 					(ifreq*)value, *_length);
 			} else
@@ -286,7 +297,7 @@ datalink_control(net_domain* _domain, int32 option, void* value,
 		case SIOCGIFCOUNT:
 		{
 			// count number of interfaces
-			struct ifconf config;
+			struct ifconf config = {};
 			config.ifc_value = count_interfaces();
 
 			return user_memcpy(value, &config, sizeof(struct ifconf));
@@ -297,6 +308,10 @@ datalink_control(net_domain* _domain, int32 option, void* value,
 			// retrieve ifreqs for all interfaces
 			struct ifconf config;
 			if (user_memcpy(&config, value, sizeof(struct ifconf)) < B_OK)
+				return B_BAD_ADDRESS;
+			if (config.ifc_len <= 0)
+				return B_BAD_VALUE;
+			if (IS_USER_ADDRESS(value) && !IS_USER_ADDRESS(config.ifc_buf))
 				return B_BAD_ADDRESS;
 
 			size_t size = config.ifc_len;
@@ -312,7 +327,7 @@ datalink_control(net_domain* _domain, int32 option, void* value,
 		case SIOCGRTSIZE:
 		{
 			// determine size of buffer to hold the routing table
-			struct ifconf config;
+			struct ifconf config = {};
 			config.ifc_value = route_table_size(domain);
 
 			return user_memcpy(value, &config, sizeof(struct ifconf));
@@ -322,6 +337,10 @@ datalink_control(net_domain* _domain, int32 option, void* value,
 			// retrieve all routes for this domain
 			struct ifconf config;
 			if (user_memcpy(&config, value, sizeof(struct ifconf)) < B_OK)
+				return B_BAD_ADDRESS;
+			if (config.ifc_len <= 0)
+				return B_BAD_VALUE;
+			if (IS_USER_ADDRESS(value) && !IS_USER_ADDRESS(config.ifc_buf))
 				return B_BAD_ADDRESS;
 
 			return list_routes(domain, config.ifc_buf, config.ifc_len);
@@ -729,6 +748,13 @@ interface_protocol_down(net_datalink_protocol* _protocol)
 	interface_protocol* protocol = (interface_protocol*)_protocol;
 	Interface* interface = (Interface*)protocol->interface;
 	net_device_interface* deviceInterface = interface->DeviceInterface();
+
+	// up_device_interface() counts and starts the reader thread under the
+	// receive lock, and down_device_interface() wants it held: without it a
+	// bring-up on another thread could start a second reader between the
+	// count and the wait, and the first one ran on after the device was
+	// freed (GPF in device_reader_thread, net_interface_race_test)
+	RecursiveLocker locker(deviceInterface->receive_lock);
 
 	if (deviceInterface->up_count == 0)
 		return;
