@@ -1321,9 +1321,31 @@ public:
 				break;
 			}
 			case kMsgScrollSidebar:
+			{
 				fSidebar->ScrollTo(0, 0);
 				fSidebar->ScrollToSelection();
+
+				// The window is laid out now, at its final size: the
+				// remembered place was checked against the size the layout
+				// reported before the window was shown, and the layout can
+				// grow when shown (large fonts, the sidebar). Move the
+				// window back onto the screen if it reaches outside.
+				BRect screen = BScreen(this).Frame();
+				float inset = be_control_look->ComposeSpacing(
+					B_USE_WINDOW_SPACING);
+				BRect frame = Frame();
+				float x = frame.left;
+				float y = frame.top;
+				if (frame.right > screen.right - inset)
+					x = std::max(screen.left + inset,
+						screen.right - inset - frame.Width());
+				if (frame.bottom > screen.bottom - inset)
+					y = std::max(screen.top + inset + 30,
+						screen.bottom - inset - frame.Height());
+				if (x != frame.left || y != frame.top)
+					MoveTo(x, y);
 				break;
+			}
 			case kMsgFocusSearch:
 				fSearch->MakeFocus(true);
 				fSearch->TextView()->SelectAll();
