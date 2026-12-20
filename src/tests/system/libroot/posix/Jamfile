@@ -10,6 +10,7 @@ TARGET_WARNING_C++FLAGS_$(TARGET_PACKAGING_ARCH)
 
 # POSIX/libc tests
 SimpleTest abort_test : abort_test.cpp ;
+SimpleTest abort_signal_test : abort_signal_test.cpp ;
 SimpleTest SyslogTest : SyslogTest.cpp ;
 SimpleTest brk_test : brk_test.c ;
 SimpleTest calloc_test : calloc_test.c ;
@@ -42,6 +43,7 @@ SimpleTest tst-mktime : tst-mktime.c ;
 SimpleTest <test>truncate : truncate.cpp ;
 SimpleTest init_rld_after_fork_test : init_rld_after_fork_test.cpp ;
 SimpleTest user_thread_fork_test : user_thread_fork_test.cpp ;
+SimpleTest heap_fork_threaded_init_test : heap_fork_threaded_init_test.cpp ;
 SimpleTest pthread_barrier_test : pthread_barrier_test.cpp ;
 SimpleTest pthread_clock_test : pthread_clock_test.cpp ;
 SimpleTest posix_spawn_test : posix_spawn_test.cpp ;
@@ -49,8 +51,10 @@ SimpleTest posix_spawn_redir_test : posix_spawn_redir_test.c ;
 SimpleTest posix_spawn_redir_err : posix_spawn_redir_err.c ;
 SimpleTest posix_spawn_pipe_test : posix_spawn_pipe_test.c ;
 SimpleTest posix_spawn_pipe_err : posix_spawn_pipe_err.c ;
+SimpleTest posix_spawn_sigdef_test : posix_spawn_sigdef_test.c ;
 SimpleTest pthread_attr_stack_test : pthread_attr_stack_test.cpp ;
 SimpleTest thread_local_test : thread_local_test.cpp : [ TargetLibstdc++ ] ;
+SimpleTest posix_spawn_zombie_test : posix_spawn_zombie_test.c ;
 
 # XSI tests
 SimpleTest xsi_msg_queue_test1 : xsi_msg_queue_test1.cpp ;

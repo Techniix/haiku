@@ -385,7 +385,7 @@ RingBuffer::Read(void* data, size_t length, bool isUser, bool* wasFull)
 
 		// move the read head forwards
 		if ((uint32)atomic_test_and_set((int32*)&fReadHead,
-				(readHead + length) % fBufferSize, readHead) == readHead)
+				(readHead + readable) % fBufferSize, readHead) == readHead)
 			break;
 
 		readable = 0;
@@ -610,9 +610,17 @@ Inode::ReadDataFromBuffer(void* data, size_t* _length, bool nonBlocking,
 		TRACE("Inode %p::%s(): wait for request %p to become the first "
 			"request.\n", this, __FUNCTION__, &request);
 
+		// check the list with the lock held before waiting
+		InterruptsSpinLocker readRequestsLocker(fReadRequestsLock);
+		if (fReadRequests.Head() != &request)
+			request.SetNotified(false);
+		readRequestsLocker.Unlock();
+
 		error = WaitForReadRequest(request);
 		if (error != B_OK)
 			return error;
+
+		ASSERT(fReadRequests.Head() == &request);
 	}
 
 	while (dataSize > 0) {
@@ -828,7 +836,9 @@ Inode::Open(int openMode)
 
 	if (fReaderCount > 0 && fWriterCount > 0) {
 		TRACE("Inode %p::Open(): fifo becomes active\n", this);
-		fBuffer.CreateBuffer();
+		status_t status = fBuffer.CreateBuffer();
+		if (status != B_OK)
+			return status;
 		fActive = true;
 
 		// notify all waiting writers that they can start
