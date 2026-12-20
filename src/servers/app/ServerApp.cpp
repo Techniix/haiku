@@ -26,6 +26,7 @@
 #include "CapturePrivacy.h"
 
 #include "FdTransferServer.h"
+#include "GpuSurfaceServer.h"
 
 #include <new>
 #include <stdio.h>
@@ -1060,6 +1061,13 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			if (fCursorHideLevel < 0)
 				fCursorHideLevel = 0;
 			fDesktop->HWInterface()->SetCursorVisible(fCursorHideLevel == 0);
+			if (gpu_surface_scanout_active()) {
+				// Renga (GPU item step 3b): a cursor drawn into the frame
+				// buffer ends a GpuSurface scanout
+				fDesktop->LockAllWindows();
+				gpu_surface_check_scanout(fDesktop);
+				fDesktop->UnlockAllWindows();
+			}
 			break;
 		}
 
@@ -3556,6 +3564,34 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			if (status == B_OK)
 				fLink.AttachString(path.String());
 
+			fLink.Flush();
+			break;
+		}
+
+		// Renga (GPU item step 3a): the port of one of this application's
+		// windows, where its GPU surface messages go (GpuSurfaceServer.h)
+		case AS_GPU_SURFACE_WINDOW_PORT:
+		{
+			int32 token;
+			if (link.Read<int32>(&token) != B_OK) {
+				fLink.StartMessage(B_BAD_DATA);
+				fLink.Flush();
+				break;
+			}
+			port_id port = -1;
+			{
+				BAutolock locker(fWindowListLock);
+				for (int32 i = 0; i < fWindowList.CountItems(); i++) {
+					ServerWindow* window = fWindowList.ItemAt(i);
+					if (window->ClientToken() == token) {
+						port = window->MessagePort();
+						break;
+					}
+				}
+			}
+			fLink.StartMessage(port >= 0 ? B_OK : B_ENTRY_NOT_FOUND);
+			if (port >= 0)
+				fLink.Attach<port_id>(port);
 			fLink.Flush();
 			break;
 		}

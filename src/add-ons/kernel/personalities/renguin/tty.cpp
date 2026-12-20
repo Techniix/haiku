@@ -446,7 +446,18 @@ renguin_sys_ioctl(int fd, uint64 cmd, uint64 arg)
 			// requests that pass a value instead of a pointer (EVIOCGRAB,
 			// EVIOCRMFF, UI_SET_EVBIT ...), so they go through unchanged.
 			bool inputRequest = type == 'E' || type == 'U' || type == 'H';
-			if (syncRequest || inputRequest) {
+			// GPU nodes (GPU item step 2): every DRM request ('d') on a
+			// render node, and NVIDIA's ('F') on Quasar's nodes, with
+			// Linux's numbers and layouts, which the drivers take as they
+			// are. Tied to the descriptor's driver: the request number
+			// alone never reaches another driver (security model 6.2).
+			bool gpuRequest = false;
+			if ((type == 'd' && !syncRequest) || type == 'F') {
+				int kind = renguin_gpu_fd_kind(fd);
+				gpuRequest = (type == 'd' && kind == RENGUIN_GPU_DRI)
+					|| (type == 'F' && kind == RENGUIN_GPU_NVIDIA);
+			}
+			if (syncRequest || inputRequest || gpuRequest) {
 				size_t size = ((uint32)cmd >> 16) & 0x3fff;
 				return renguin_encode(_user_ioctl(fd, (uint32)cmd,
 					(void*)(addr_t)arg, size));

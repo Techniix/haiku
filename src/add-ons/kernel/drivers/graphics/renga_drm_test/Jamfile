@@ -1,0 +1,12 @@
+SubDir HAIKU_TOP src add-ons kernel drivers graphics renga_drm_test ;
+
+# Renga harness: a render node without a GPU (GPU item step 2), so Linux
+# programs under Renguin can find a node with libdrm and use sync objects
+# on it in QEMU. Only harness images install it (3rdparty/ce/Jamfile).
+
+UsePrivateKernelHeaders ;
+UseHeaders [ FDirName $(HAIKU_TOP) headers compatibility gnu ] : true ;
+
+KernelAddon renga_drm_test :
+	renga_drm_test.cpp
+;

@@ -5,6 +5,7 @@
  */
 
 
+#include <add-ons/graphics/GpuPresent.h>
 #include <add-ons/graphics/MultiHead.h>
 
 #include "accelerant_protos.h"
@@ -54,6 +55,9 @@ get_accelerant_hook(uint32 feature, void* data)
 		// Renga (batch 6): several outputs, <add-ons/graphics/MultiHead.h>
 		case B_MULTI_HEAD_HOOKS:
 			return virtio_gpu_multi_head_hooks();
+		case B_GPU_PRESENT_HOOKS:
+			// Renga (GPU item step 3b)
+			return virtio_gpu_present_hooks();
 	}
 
 	return NULL;

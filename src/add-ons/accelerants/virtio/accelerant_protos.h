@@ -40,6 +40,8 @@ status_t virtio_gpu_get_display_count(uint32* count);
 
 // Renga: <add-ons/graphics/MultiHead.h> (multihead.cpp)
 void* virtio_gpu_multi_head_hooks(void);
+void* virtio_gpu_present_hooks(void);
+	// Renga (GPU item step 3b): <add-ons/graphics/GpuPresent.h>
 
 #ifdef __cplusplus
 }

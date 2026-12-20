@@ -356,6 +356,17 @@ static const renguin_switch kSwitches[] = {
 	{ "linux_audio", false, B_TRANSLATE_MARK("Sound for Linux programs "
 		"(through the Media Kit). Experimental, not yet tested (tests in "
 		"batch 20)") },
+	// GPU item step 2c (security model 6.2): the device classes a sandbox
+	// that binds all of /dev may open (Flatpak --device=all, Steam's
+	// pressure-vessel); keyboards, mice, disks and memory never
+	{ "sandbox_gamepad", true, B_TRANSLATE_MARK("Sandboxed Linux programs "
+		"may use gamepads and joysticks") },
+	{ "sandbox_sound", true, B_TRANSLATE_MARK("Sandboxed Linux programs "
+		"may use sound devices") },
+	{ "sandbox_dri", true, B_TRANSLATE_MARK("Sandboxed Linux programs "
+		"may use the graphics card (render nodes)") },
+	{ "sandbox_video", true, B_TRANSLATE_MARK("Sandboxed Linux programs "
+		"may use cameras and video capture"), true },
 };
 static const int32 kSwitchCount = sizeof(kSwitches) / sizeof(kSwitches[0]);
 static_assert(kSwitchCount <= 24, "RenguinView::fSwitches holds 24");

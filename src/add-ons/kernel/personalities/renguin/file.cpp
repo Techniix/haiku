@@ -165,7 +165,8 @@ stat_to_linux(const struct stat& source, linux_stat& dest)
 	dest.st_mode = source.st_mode & 0177777;
 	dest.st_uid = renguin_linux_id(source.st_uid);
 	dest.st_gid = renguin_linux_gid(source.st_gid);
-	dest.st_rdev = (uint32)source.st_rdev;
+	dest.st_rdev = renguin_linux_rdev(source);
+		// Linux's numbers for GPU nodes (drm.cpp)
 	dest.st_size = source.st_size;
 	dest.st_blksize = source.st_blksize;
 	dest.st_blocks = source.st_blocks;
@@ -433,6 +434,21 @@ renguin_sys_openat(int dirfd, uint64 path, uint64 flags, uint64 mode)
 	if ((flags & LX_O_CREAT) != 0 && renguin_creates_shadow(dirfd, hostPath))
 		return -LX_EISDIR;		// Haiku's /boot, a directory (path.cpp)
 
+	// step 2c review (security model 6.2): a confined team in the first
+	// table (seccomp, no_new_privs, a namespace other than a mount one)
+	// never opens the never-allowed devices (devices.cpp). Asked before the
+	// open; the descriptor is asked again after it, for a path changed in
+	// between.
+	const bool confined = renguin_confined(renguin_current_confinement());
+	if (confined) {
+		struct stat before;
+		if (vfs_read_stat(dirfd, (const char*)(addr_t)hostPath,
+				(flags & LX_O_NOFOLLOW) == 0, &before, false) == B_OK
+			&& !renguin_device_open_allowed(before, false, false)) {
+			return -LX_EACCES;
+		}
+	}
+
 	int fd = _user_open(dirfd, (const char*)(addr_t)hostPath,
 		open_flags_to_haiku(flags),
 		(int)(mode & 07777 & ~renguin_current_umask()));
@@ -448,6 +464,14 @@ renguin_sys_openat(int dirfd, uint64 path, uint64 flags, uint64 mode)
 	}
 	if (fd < 0)
 		return renguin_encode(fd);
+	if (confined) {
+		struct stat after;
+		if (vfs_read_stat(fd, NULL, false, &after, false) == B_OK
+			&& !renguin_device_open_allowed(after, false, false)) {
+			_user_close(fd);
+			return -LX_EACCES;
+		}
+	}
 
 	// On Linux, any FD opened on a directory can be read with getdents64:
 	// that is how glibc's and musl's opendir() work. A Haiku FD opened with

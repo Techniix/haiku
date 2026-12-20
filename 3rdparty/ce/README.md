@@ -208,6 +208,10 @@ start of the run itself.
 
 ### Several screens
 
+`--gpu virtio` replaces the VGA card with a virtio-gpu card with one
+output of 1024x768, whose accelerant has `GpuPresent` version 2: GPU
+surfaces can be scanned out (`gpu_surface_test`).
+
 `--displays N` (N > 1) replaces the VGA card with a virtio-gpu card with N
 outputs of 1024x768 (`virtio-gpu-pci,max_outputs=N`). The image gets
 `all_outputs true` in the virtio_gpu driver settings, since QEMU enables
@@ -1721,6 +1725,38 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   `too_large_after_shrink` for a sender waiting while the receiver
   shrinks its buffer, `too_large_dgram` for SOCK_DGRAM), while a message
   that fits but has no room yet still waits (`fits_but_full_waits`).
+- **gpu_interfaces** (every image, `gpu_interfaces_test`; GPU item step
+  1, M-35): `add_only` (`GpuPresent.h` v2 keeps every version 1 field and
+  hook at its offset, checked at compile time), `c_headers` (the GPU
+  headers compile as C), `surface_create` (`gpu_surface_create()` makes a
+  surface since step 3a, `B_BAD_VALUE` for bad arguments). The syncobj
+  suite's `driver_fence` checks the v2 driver fences
+  (`generic/syncobj/v2`).
+- **gpu_surface** (every image, `gpu_surface_test`; GPU item step 3a):
+  `GpuSurface.h` composited, with area buffers: `create` (one surface per
+  view), `info`, `import_refused` (another team's area, an image larger
+  than its area, a driver descriptor), `shown` (PRESENTED and the colour
+  on screen), `replaced` (RELEASED for the previous present), `mailbox`
+  (a present replaced before an update is DISCARDED), `damage` (only the
+  damage rectangle redrawn), `release_point` (signalled at release),
+  `lost` (the view removed). Step 3b, a full-screen surface with the
+  cursor hidden: on the VGA card `scanout_absent` (composited, no FLIP
+  flag); with `--gpu virtio` (virtio-gpu, one output) `scanout_info`,
+  `scanout_flip` (PRESENTED as FLIPPED), `scanout_release`,
+  `scanout_covered` (a window over it: composited at once),
+  `scanout_back` and `scanout_cursor` (the cursor shown: composited),
+  plus the host checks `gpu_surface.scanout_shown` (the screenshot is the
+  client's buffer) and `gpu_surface.scanout_covered` (the frame buffer is
+  back, the buffer drawn around the window). Run it as
+  `ce-test.py --gpu virtio --only gpu_surface_test`. Step 3c, with
+  `--displays 2` (two outputs side by side), a surface covering output 1
+  instead: `scanout_head_info`, `scanout_head_flip`, `scanout_head_other`
+  (a window on output 0: still flipped), `scanout_head_covered` (a window
+  on output 1: composited), `scanout_head_back`, `scanout_head_whole` (a
+  view over both outputs: composited), plus the host check
+  `gpu_surface.scanout_head_shown` (head 1 shows the buffer, head 0 the
+  desktop; a composited buffer looks the same, so the FLIPPED checks are
+  the ones that tell them apart).
 - **appserver_fd** (every image, `appserver_fd_test`; roadmap F-58, the
   Quasar driver's R-1 prerequisite): descriptors sent to app_server with
   `BPrivate::app_server_send_fd()` (`headers/private/app/

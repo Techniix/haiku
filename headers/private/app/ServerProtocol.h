@@ -456,6 +456,34 @@ enum {
 	// Whether the desktop is composited right now
 	AS_IS_DESKTOP_COMPOSITED,
 
+	// Renga (GPU item step 3a): <add-ons/graphics/GpuSurface.h>, see
+	// src/servers/app/GpuSurfaceServer.h. The first goes over the
+	// application link, the others straight to the window's port, each
+	// with the client's reply port first.
+	AS_GPU_SURFACE_WINDOW_PORT,
+		// int32 BWindow handler token; replies status_t, port_id
+	AS_GPU_SURFACE_CREATE,
+		// port_id, int32 view token, int32 event socket token (F-58),
+		// uint32 flags; replies status_t, int32 surface
+	AS_GPU_SURFACE_DELETE,
+		// port_id, int32 surface; replies status_t
+	AS_GPU_SURFACE_GET_INFO,
+		// port_id, int32 surface; replies status_t, gpu_surface_info
+	AS_GPU_SURFACE_IMPORT,
+		// port_id, int32 surface, gpu_buffer_desc; replies status_t,
+		// uint32 buffer
+	AS_GPU_SURFACE_RELEASE_BUFFER,
+		// port_id, int32 surface, uint32 buffer; replies status_t
+	AS_GPU_SURFACE_PRESENT,
+		// port_id, int32 surface, uint32 buffer, uint32 flags, uint64
+		// present id, int32 release sync object token (-1: none), uint64
+		// release point, int32 damage count, that many gpu_rect; replies
+		// status_t
+	AS_GPU_SURFACE_SCANOUT_EVENT,
+		// Renga (GPU item step 3b), app_server to itself (its scanout thread
+		// to a window's): uint64 cookie, int32 surface, uint64 flip serial,
+		// uint32 B_GPU_EVENT_*, bigtime_t time, uint64 sequence; no reply
+
 	AS_LAST_CODE
 };
 

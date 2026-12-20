@@ -310,8 +310,8 @@ renguin_sys_statx(int dirfd, uint64 path, uint64 flags, uint64 mask,
 	out.stx_mtime.tv_nsec = st.st_mtim.tv_nsec;
 	// stat() reports the low 32 bits of the numbers (struct stat has
 	// room for 64; keep the two calls consistent).
-	out.stx_rdev_major = dev_major((uint32)st.st_rdev);
-	out.stx_rdev_minor = dev_minor((uint32)st.st_rdev);
+	out.stx_rdev_major = dev_major(renguin_linux_rdev(st));
+	out.stx_rdev_minor = dev_minor(renguin_linux_rdev(st));
 	out.stx_dev_major = dev_major((uint32)st.st_dev);
 	out.stx_dev_minor = dev_minor((uint32)st.st_dev);
 	// Batch 14: the mount ID (Flatpak's libglnx asks for STATX_MNT_ID or

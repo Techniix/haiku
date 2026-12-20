@@ -45,6 +45,7 @@ class ServerPicture;
 class DirectWindowInfo;
 struct window_info;
 
+class GpuSurfaceList;
 class ServerWindow : public MessageLooper {
 public:
 								ServerWindow(const char *title, ServerApp *app,
@@ -174,6 +175,11 @@ private:
 			ObjectDeleter<DirectWindowInfo>
 								fDirectWindowInfo;
 			bool				fIsDirectlyAccessing;
+
+			// Renga (GPU item step 3a): the window's GPU surfaces, made with
+			// the first (GpuSurfaceServer.h)
+			ObjectDeleter<GpuSurfaceList>
+								fGpuSurfaces;
 };
 
 #endif	// SERVER_WINDOW_H

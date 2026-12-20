@@ -460,6 +460,93 @@ test_timeline_chain()
 }
 
 
+/*!	Driver fences (syncobj_module.h v2, gpu-stack decision 4): sw_sync
+	fences are a test driver's, and RENGA_SYNCOBJ_IOC_DRIVER_DATA asks
+	get_driver_fence_data() about the fence at a point, as a GPU driver
+	does before it waits on the GPU instead of the CPU.
+*/
+static int
+driver_data(uint32_t handle, uint64_t point, uint64_t* _value)
+{
+	renga_syncobj_driver_data data = {};
+	data.handle = handle;
+	data.point = point;
+	int error = request(sNode, RENGA_SYNCOBJ_IOC_DRIVER_DATA, &data);
+	if (error != 0)
+		return error;
+	*_value = data.value;
+	return data.status;
+}
+
+
+static void
+test_driver_fence()
+{
+	int node = open("/dev/syncobj", O_RDWR);
+	int saved = sNode;
+	sNode = node;
+
+	// a binary object holding a pending test-driver fence
+	uint32_t binary = create();
+	int fence3 = sw_fence(node, 3);
+	import_sync_file(binary, fence3, 0);
+	uint64_t value = 0;
+	int binaryStatus = driver_data(binary, 0, &value);
+	uint64_t binaryValue = value;
+
+	// a timeline: point 2 waits for point 1 before it can be looked
+	// through
+	uint32_t timeline = create();
+	int fence1 = sw_fence(node, 1);
+	int fence2 = sw_fence(node, 2);
+	import_sync_file(timeline, fence1, 1);
+	import_sync_file(timeline, fence2, 2);
+	int busy = driver_data(timeline, 2, &value);
+	int first = driver_data(timeline, 1, &value);
+	uint64_t firstValue = value;
+	sw_inc(node, 1);
+	int second = driver_data(timeline, 2, &value);
+	uint64_t secondValue = value;
+	int signaled = driver_data(timeline, 1, &value);
+
+	// a merge of two of its fences is no single driver fence
+	uint32_t merged = create();
+	int a = sw_fence(node, 5);
+	int b = sw_fence(node, 6);
+	sync_merge_data merge = {};
+	strcpy(merge.name, "merged");
+	merge.fd2 = b;
+	int mergeError = request(a, SYNC_IOC_MERGE, &merge);
+	if (mergeError == 0)
+		import_sync_file(merged, merge.fence, 0);
+	int foreign = mergeError == 0 ? driver_data(merged, 0, &value) : -1;
+
+	report("driver_fence", binaryStatus == B_OK && binaryValue == 3
+			&& busy == B_BUSY && first == B_OK && firstValue == 1
+			&& second == B_OK && secondValue == 2
+			&& signaled == B_NOT_ALLOWED && foreign == B_ENTRY_NOT_FOUND,
+		"binary %s (value %llu); timeline point 2 before point 1 %s, "
+		"point 1 %s (%llu), then point 2 %s (%llu), signalled point 1 %s; "
+		"merge %s", strerror(binaryStatus), (unsigned long long)binaryValue,
+		strerror(busy), strerror(first), (unsigned long long)firstValue,
+		strerror(second), (unsigned long long)secondValue,
+		strerror(signaled), strerror(foreign));
+
+	close(fence3);
+	close(fence1);
+	close(fence2);
+	close(a);
+	close(b);
+	if (mergeError == 0)
+		close(merge.fence);
+	destroy(binary);
+	destroy(timeline);
+	destroy(merged);
+	sNode = saved;
+	close(node);
+}
+
+
 static void
 test_merge()
 {
@@ -678,6 +765,7 @@ main()
 	test_merge();
 	test_eventfd();
 	test_transfer();
+	test_driver_fence();
 	test_handle_fd();
 	test_close_signals();
 	test_other_ioctls();

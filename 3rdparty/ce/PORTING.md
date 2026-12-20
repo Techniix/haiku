@@ -38,7 +38,7 @@ updates this file in the same commit.
 | `SOCK_SEQPACKET` UNIX sockets with `SCM_RIGHTS`; messages of 0 bytes; `MSG_CTRUNC` | `<sys/socket.h>` | libnetwork (nothing extra) | Empty messages lost, a too small control buffer failed `recvmsg()` | Fixed |
 | Screen capture without the front buffer: `BScreen::ReadBitmap()` and `BScreenCapture` read main memory; the pointer no longer stutters while recording | (behaviour) | | Front buffer under the exclusive lock (25-30 ms per frame on real GPUs) | Available (F-59; timing not yet measured on hardware) |
 | Drag bitmaps in the hardware cursor; optional largest-cursor query for accelerants | `<add-ons/graphics/HardwareCursor.h>` (`B_GET_CURSOR_MAX_SIZE`) | | Drag bitmap not shown with a hardware cursor | Available (F-59; not yet tried on hardware) |
-| Passing a file descriptor to app_server; GPU presentation table for accelerants (provisional) | `<ServerFdTransfer.h>` (private), `<add-ons/graphics/GpuPresent.h>` | libbe | Missing | Descriptor passing available; `GpuPresent.h` not used by app_server yet (GPU stage) |
+| Passing a file descriptor to app_server; GPU presentation table for accelerants and GPU surfaces for clients (provisional) | `<ServerFdTransfer.h>` (private), `<add-ons/graphics/GpuPresent.h>` (v2), `<add-ons/graphics/GpuSurface.h>` | libbe | Missing | Descriptor passing available; `GpuPresent.h` v2 and `GpuSurface.h` fixed (2026-12-19), `GpuSurface.h` composited with area buffers since GPU step 3a (2026-12-19); driver buffers and scanout in step 3b |
 | HDMI/DisplayPort audio | (driver `hda`) | | Missing | Stereo playback on the monitor's connector, named after it (not yet tried on hardware) |
 | Low-latency audio: small, fixed `BSoundPlayer` buffers and short sound card periods per application | `<SoundPlayer.h>`; `RENGA_AUDIO_LOW_LATENCY=1` | libmedia (nothing extra) | Missing (10 ms player buffers, 21-43 ms card periods) | Available |
 | Encoding and decoding audio and video by codec name (`MediaWriter`, `MediaReader`); VP8, VP9, Opus, Vorbis, AAC, MP3, FLAC encoders; seeking | `<MediaCodec.h>` (private header) | libmedia (nothing extra) | Only `BMediaFile`; no VP8/VP9/Opus encoders; AAC/MP3/Vorbis and float FLAC failed; no codec headers in Matroska/WebM/Ogg; audio seeking wrong | Available |
@@ -1570,12 +1570,88 @@ something ports call today.
 
 Since: `744fa9b4`. Tests: `appserver_fd_test.cpp` (every image).
 
+- **Version 2** (2026-12-19, `docs/design/gpu-stack.md` "Decisions as
+  agreed"), add-only: sync object acquire and release points per flip
+  (`B_GPU_PRESENT_SYNCOBJ`), release, discard (`B_GPU_FLIP_MAILBOX`),
+  copy-complete and device-lost events, and `copy_buffer()`, the GPU copy
+  into a linear `B_GPU_BUFFER_AREA` buffer that app_server composites. A
+  version 1 accelerant keeps working: app_server reads version 2 fields
+  and hooks only from a table of version 2 or higher.
+- **`<add-ons/graphics/GpuSurface.h>`** (public, provisional): the client
+  half, for Mesa's Renga WSI platform (decision 2): `gpu_surface_create()`
+  for a `BView`, buffer import, present (present id, damage, sync object
+  points, `wait_fd`) and an event descriptor (shown, discarded, released,
+  resized, lost). The structures start with their size. In libbe.
+  - **Step 3a (composited, any display):** buffers are `B_GPU_BUFFER_AREA`,
+    linear `B_RGB32`/`B_RGBA32`, in a `B_CLONEABLE_AREA` of the caller's
+    own team; app_server maps them read-only and draws the current one as
+    the view's content (scaled to the view; damage honoured at 1:1), so the
+    view should not draw itself. Each present gets `PRESENTED` (mode
+    `COMPOSITED`, when its window update reached the screen) or
+    `DISCARDED`, then `RELEASED`, with the release point signalled. Calls
+    may come from any thread without the window's lock (not two at once on
+    one surface). `B_GPU_BUFFER_FD` answers `B_NOT_SUPPORTED` until step
+    3b. libbe waits for `wait_fd` and the acquire point before sending a
+    present.
+  - **Step 3b (scanout):** where the accelerant has `GpuPresent` v2
+    (virtio-gpu so far), a surface whose view is the whole screen, with
+    nothing over it, one output and no cursor drawn by app_server, is
+    flipped without a copy: `PRESENTED` with mode `FLIPPED`, and
+    `B_GPU_SURFACE_FLIP` in `gpu_surface_info::flags` while it can be. Any
+    window over it, or the cursor shown, puts it back to composition at
+    once. Hide the cursor in a full-screen program to get scanout.
+  - **Step 3c (scanout per output):** with several outputs side by side,
+    a surface whose view covers exactly one output (a window the size of
+    that output, at its place in the screen) is flipped on that output
+    alone; windows on the other outputs leave it so. An output that is a
+    mirror, or is mirrored, is never flipped. `gpu_surface_info::output`
+    is still the screen's ID.
+
+Tests: `gpu_interfaces_test` (every image: version 1 offsets kept, C
+compilation, surface creation), `gpu_surface_test` (every image: step 3a
+end to end).
+
+### GPU render nodes (for drivers, and Linux programs under Renguin)
+
+GPU item step 2 (2026-12-19, `docs/design/gpu-stack.md` "Render nodes for Linux programs"):
+
+- **Drivers** publish their render node as devfs `dri/renderD<128+N>` (FreeBSD drm-kmod's names), and
+  forward the requests `is_syncobj_ioctl()` accepts to the syncobj module with one `syncobj_file` per open
+  descriptor. NVIDIA's nodes keep Quasar's names: `nvidiactl`, `nvidia-modeset`, `graphics/nvidia<N>`.
+- **Linux programs** under Renguin see the same `/dev/dri` paths, `/dev/nvidia<N>` for
+  `/dev/graphics/nvidia<N>`, and Linux's device numbers in `stat()`: 226 and `128+N` for render nodes, 195
+  for NVIDIA's (`nvidiactl` 255, `nvidia-modeset` 254). DRM requests (`'d'`) pass through unchanged only on
+  a render node's descriptor, NVIDIA's (`'F'`) only on NVIDIA's; elsewhere they fail with `ENOTTY`.
+- Kernel: `devfs_get_device_name()` and `devfs_get_fd_device_name()` (private `<fs/devfs.h>`) name a devfs
+  character device by node or descriptor.
+- Harness images carry `renga_drm_test`, a render node without a GPU at `/dev/dri/renderD191` (version,
+  capabilities, sync objects).
+- **`/sys`** (step 2b): `class/drm/renderD<N>`, `dev/char/226:<N>` and `bus/pci/devices/<slot>` lead to
+  `devices/pci0000:00/<slot>/drm/renderD<N>` (`dev`, `uevent`, `device`, `subsystem`), and the PCI function
+  has `vendor`, `device`, `subsystem_vendor`, `subsystem_device`, `revision`, `class` and `uevent`
+  (`PCI_SLOT_NAME`, `PCI_ID`, `MODALIAS`), as `drmGetDevices2()` and Mesa's loader read them. Renguin finds
+  the PCI function by the node's `DRM_IOCTL_GET_UNIQUE` bus id (`"pci:0000:01:00.0"`), which render nodes
+  answer for that reason; a node without one is shown under `devices/virtual/drm`. PCI functions are listed
+  flat under `pci0000:00`, without bridges.
+- **Confined sandboxes** (step 2c; security model 6.2 "Devices"): a Linux program in a mount namespace
+  of its own (bubblewrap, Flatpak, pressure-vessel) opens only `null`, `zero`, `full`, `random`,
+  `urandom`, `tty`, `ptmx` and the ptys of its own devpts mount, plus the classes the Renguin Manager
+  allows: gamepads (`input/event<N>`, `joystick/`), sound (`audio/`, `midi/`), render and NVIDIA nodes
+  (on by default), video capture (off). Everything else is `EACCES`, decided by the node's devfs name.
+  Settings: `sandbox_gamepad`, `sandbox_sound`, `sandbox_dri`, `sandbox_video` in the kernel's `renguin`
+  settings, read at every exec. Other confined programs (seccomp, `no_new_privs`) are refused only
+  memory, disks, network devices, uinput, keyboards and mice. Unconfined programs keep all of `/dev`.
+  A program or ELF interpreter must be a regular file (`EACCES`).
+
+Tests: `renguin.libc-drm`, `renguin.sandbox_dri_switch` (every image).
+
 ### GPU sync objects and sync_file (`/dev/syncobj`, for drivers)
 
 Renga's `generic/syncobj/v1` kernel module implements Linux's DRM sync objects (`DRM_IOCTL_SYNCOBJ_*`: binary and timeline, handle/fd export, sync_file import and export, wait with `WAIT_ALL`, `WAIT_FOR_SUBMIT` and `WAIT_AVAILABLE`, reset, signal, query, transfer, `SYNCOBJ_EVENTFD`) and `sync_file` descriptors (`poll()`, `SYNC_IOC_MERGE`, `SYNC_IOC_FILE_INFO`), with Linux's layouts and ioctl numbers.
 
 - Programs: `<drm/drm_syncobj.h>` and `<linux/sync_file.h>` (gnu compatibility headers). Open `/dev/syncobj`; handles belong to that descriptor. Time-outs are absolute `CLOCK_MONOTONIC` nanoseconds; a time-out fails with `ETIME`. `/dev/syncobj` also offers Linux's `sw_sync` CPU timeline (`SW_SYNC_IOC_CREATE_FENCE`, `SW_SYNC_IOC_INC`) for tests.
 - GPU drivers: `<syncobj_module.h>`. A render node forwards the requests `is_syncobj_ioctl()` accepts to `ioctl()`, with one `syncobj_file` per open descriptor; `create_fence()`, `signal_fence()`, `find_fence()` and `replace_fence()` connect submissions to sync objects.
+- Driver fences (2026-12-19, module `generic/syncobj/v2`, the v1 table plus two functions): `create_driver_fence()` makes a fence that keeps an owner and `syncobj_driver_data` (a GPU semaphore's address and value), and `get_driver_fence_data()` gives them back for a fence a client asks to wait on, looking through a timeline point once its earlier points have signalled. A driver then waits on the GPU, not a CPU thread (gpu-stack decision 4). Test: `syncobj.driver_fence`, through the test-only `RENGA_SYNCOBJ_IOC_DRIVER_DATA` request on `/dev/syncobj`, whose `sw_sync` fences are a test driver's.
 - Linux programs under Renguin: the same requests pass through unchanged.
 
 ### Hardware cursor during drags (for drivers)

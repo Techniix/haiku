@@ -47,6 +47,7 @@ if [ FIsBuildFeatureEnabled fontconfig ] {
 	ServerApp.cpp ServerBitmap.cpp ServerCursor.cpp ServerFont.cpp
 	ServerPicture.cpp ServerWindow.cpp View.cpp Window.cpp WindowShape.cpp WorkspacesView.cpp
 	ScreenCaptureManager.cpp ScreenReader.cpp CapturePrivacy.cpp SnapLayouts.cpp
+	GpuSurfaceServer.cpp
 	$(decorator_src) $(font_src) ]
 	: [ BuildFeatureAttribute freetype : headers ]
 	  [ BuildFeatureAttribute fontconfig : headers ] ;
@@ -57,9 +58,14 @@ if [ FIsBuildFeatureEnabled fontconfig ] {
 	ServerApp.cpp ServerBitmap.cpp ServerCursor.cpp ServerFont.cpp
 	ServerPicture.cpp ServerWindow.cpp View.cpp Window.cpp WindowShape.cpp WorkspacesView.cpp
 	ScreenCaptureManager.cpp ScreenReader.cpp CapturePrivacy.cpp SnapLayouts.cpp
+	GpuSurfaceServer.cpp
 	$(decorator_src) $(font_src) ]
 	: [ BuildFeatureAttribute freetype : headers ] ;
 }
+
+# Renga (GPU item step 3a): <drm/drm_syncobj.h> for release points
+ObjectSysHdrs GpuSurfaceServer.cpp
+	: [ FDirName $(HAIKU_TOP) headers compatibility gnu ] ;
 
 Application app_server :
 	Angle.cpp
@@ -80,6 +86,7 @@ Application app_server :
 	EventDispatcher.cpp
 	EventStream.cpp
 	FdTransferServer.cpp
+	GpuSurfaceServer.cpp
 	InputManager.cpp
 	IntPoint.cpp
 	IntRect.cpp

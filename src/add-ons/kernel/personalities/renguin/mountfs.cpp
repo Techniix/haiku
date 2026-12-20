@@ -300,6 +300,29 @@ renguin_devpts_lookup(renguin_fs_instance* instance, const char* name,
 }
 
 
+/*!	Step 2c review: whether the pty open as kernel descriptor \a fd is
+	still a live one of \a instance. A slave looked up by name is opened
+	after renguin_devpts_lookup() let go of the lock; if its master was
+	closed in between, Haiku may have given the index to another session.
+*/
+bool
+renguin_devpts_holds(renguin_fs_instance* instance, int fd)
+{
+	if (instance == NULL || instance->kind != RENGUIN_FS_DEVPTS)
+		return false;
+	int32 index;
+	if (renguin_tty_index_kernel(fd, &index) != B_OK)
+		return false;
+	MutexLocker locker(instance->lock);
+	for (int32 i = 0; i < kMaxPtys; i++) {
+		const pty_entry& entry = instance->ptys[i];
+		if (entry.master != NULL && entry.index == index)
+			return entry_live(entry);
+	}
+	return false;
+}
+
+
 int64
 renguin_devpts_register(renguin_fs_instance* instance, int fd,
 	bool kernel)

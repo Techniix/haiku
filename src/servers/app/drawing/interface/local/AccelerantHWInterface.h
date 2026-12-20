@@ -103,6 +103,8 @@ public:
 	virtual	bool				CanPaceFrames() const { return true; }
 
 	virtual	int32				CountOutputs() const;
+	virtual	void*				GpuPresentHooks() const
+									{ return fGpuPresentHooks; }
 	virtual	bool				GetOutputInfo(int32 index,
 									struct screen_output_info& info) const;
 	virtual	status_t			ReloadOutputs();
@@ -231,6 +233,8 @@ private:
 	mutable	uint32				fBlitParamsCount;
 
 			MultiOutput*		fMultiOutput;
+			void*				fGpuPresentHooks;
+				// Renga (GPU item step 3b): gpu_present_hooks, version 2+
 };
 
 #endif // ACCELERANT_HW_INTERFACE_H
