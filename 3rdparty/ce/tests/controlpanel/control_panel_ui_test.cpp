@@ -450,9 +450,11 @@ main()
 	not_check("search_word_start", "date", "boot\t", "software\t");
 
 	// the desktop's name (A-18, renga_desktop_name.h) finds its page;
-	// change the word here with the define
+	// change the word here with the define. It is one of the page's own
+	// words, so the result is the page (its title since the search's
+	// rework, batch 21), not one of its settings.
 	search_check("search_desktop_name", "kasen", "workspaces",
-		"Snap layouts");
+		"Windows and workspaces");
 	search_check("search_workspace_names", "workspace names", "workspaces",
 		"Workspace names");
 	shown = show_page(messenger, "workspaces");
