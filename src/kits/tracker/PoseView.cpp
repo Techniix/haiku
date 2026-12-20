@@ -2625,7 +2625,7 @@ BPoseView::MessageReceived(BMessage* message)
 					if (data->FindData("application/tracker-columns",
 							B_MIME_TYPE, &buffer, &size) == B_OK) {
 						BMessage state;
-						if (state.Unflatten((const char*)buffer) == B_OK) {
+						if (state.Unflatten(buffer, size) == B_OK) {
 							// remove all current columns (one always stays)
 							BColumn* old;
 							while ((old = ColumnAt(0)) != NULL) {
@@ -4467,7 +4467,7 @@ BPoseView::CreateClippingFile(BPoseView* poseView, BFile &result,
 	// try picking it up from the message
 	const char* suggestedName;
 	if (message && message->FindString("be:clip_name", &suggestedName) == B_OK)
-		strncpy(resultingName, suggestedName, B_FILE_NAME_LENGTH - 1);
+		strlcpy(resultingName, suggestedName, B_FILE_NAME_LENGTH);
 	else
 		strcpy(resultingName, fallbackName);
 

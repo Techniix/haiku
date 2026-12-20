@@ -588,6 +588,14 @@ expect("user networking with --package-integrity",
 expect("no network without --package-integrity",
 	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,
 		package_integrity=False)) == ["-nic", "none"])
+# --network (Control Panel audit piece 11): any run, on request only
+expect("user networking with --network",
+	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,
+		package_integrity=False, network=True))
+		== ["-nic", "user,model=e1000"])
+expect("no network without --network",
+	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,
+		package_integrity=False, network=False)) == ["-nic", "none"])
 # --only mesa_upgrade_test without --mesa-upgrade would pass with no checks
 # (renga-test mesa): refused
 for label, only, flag, refused in [
@@ -1784,6 +1792,50 @@ expect("resume: a finished program printed mid-line is recorded",
 	progress.finished() == ["alpha_test"] and progress.complete(),
 	str(progress.data))
 shutil.rmtree(interleaved)
+
+
+# A program that exits with a failure status and printed no check fails
+# the run (harness.programs_reported, 20261218-125950: a program that could
+# not be loaded passed); one that printed its failed checks, or exited
+# with 0 and no check, does not.
+def programs_reported(programs):
+	directory = tempfile.mkdtemp()
+	lines = ["[   1.000] CE-HARNESS START Haiku"]
+	stamp = 2
+	for name, checks, status in programs:
+		lines.append("[%4d.000] CE-INFO running %s" % (stamp, name))
+		for check in checks:
+			lines.append("[%4d.100] CE-TEST %s" % (stamp, check))
+		lines.append("[%4d.500] CE-INFO %s exited with %d"
+			% (stamp, name, status))
+		stamp += 1
+	lines.append("[%4d.000] CE-HARNESS END" % stamp)
+	with open(os.path.join(directory, "serial.timed.log"), "w") as f:
+		f.write("\r\n".join(lines) + "\r\n")
+	with open(os.path.join(directory, "serial.log"), "w") as f:
+		f.write("\r\n".join(l[11:] for l in lines) + "\r\n")
+	report = {"installed_tests": [p[0] for p in programs],
+		"selected_tests": []}
+	ce_test.parse_serial(directory, report)
+	shutil.rmtree(directory)
+	found = [t for t in report["tests"]
+		if t["name"] == "harness.programs_reported"]
+	return found[0] if found else None
+
+check = programs_reported([("loaded_test", ["a.one PASS ok"], 0),
+	("unloadable_test", [], 3)])
+expect("programs_reported: a failure status and no check fails",
+	check is not None and not check["pass"]
+	and "unloadable_test (exit status 3)" in check["detail"],
+	check and check["detail"])
+check = programs_reported([("failing_test", ["b.one FAIL no"], 1),
+	("empty_test", [], 0)])
+expect("programs_reported: failed checks, or none with status 0, pass",
+	check is not None and check["pass"], check and check["detail"])
+check = programs_reported([("mixed_test", ["package_daemon: x CE-TEST "
+	"c.one FAIL no"], 1)])
+expect("programs_reported: a check printed mid-line counts",
+	check is not None and check["pass"], check and check["detail"])
 
 
 # batch 13: every runner marker printed in the middle of another line

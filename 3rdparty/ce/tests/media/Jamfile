@@ -168,6 +168,18 @@ if $(CE_HARNESS) {
 		: media_app_rows_test ;
 }
 
+# Only pulse_server gives its streams a Linux program's identity (R10 part
+# 1): a program that declares its signature does not.
+Application media_pulse_identity_test :
+	media_pulse_identity_test.cpp
+	: be media [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests-media
+		: media_pulse_identity_test ;
+}
+
 # The rest of audio routing (batch 11): virtual devices, ducking, several
 # inputs at once, microphone processing, push-to-talk and the mute key.
 Application media_mixing_test :

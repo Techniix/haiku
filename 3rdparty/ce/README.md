@@ -655,6 +655,17 @@ the second card left no step between two samples larger than the tone
 itself makes. The mixer's gain values follow its bent "dB" scale
 (`mixer_gain()`).
 
+QEMU's recording of the second card is not reliable enough to judge by: its
+sound sometimes also lands in `audio.wav`, and `sdl-out.raw` sometimes misses
+it (relay Q-24). So where the sound went is judged in the guest instead
+(A-26). Each card's node counts the buffers it played, and how many of them
+were audible on the left and on the right: MultiAudioNode's hidden
+read-only parameter `renga:played_buffers`, read by `PlayedBuffers.h`.
+Those counts give the checks `media.played_*` and
+`sound_settings.played_*`. The harness still lists the phases it finds in
+`sdl-out.raw`, and `media_audio.route_click_free`, but marks them INFO: they
+count neither as a pass nor as a failure.
+
 ## Crash reports and planned reboots
 
 Programs in `/boot/system/non-packaged/bin/ce-tests-final` (Jamfiles:
@@ -1479,7 +1490,11 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   `/boot/system/non-packaged/compat/linux`, built by
   `tests/renguin/root/build-root.sh` from Alpine 3.24's minirootfs and a
   few packages (GNU coreutils), pinned with SHA-256 in `alpine.pins` and
-  downloaded once into the download directory, plus the `dyn/` programs
+  downloaded once into the download directory (a package Alpine replaced
+  is taken in its current version, by `build-flatpak-root.sh` too since
+  batch 20, with a "gone from Alpine" line in the build log: run
+  `root/update-pins.py alpine.pins` then; host test
+  `test-replaced-pin.sh <script>`), plus the `dyn/` programs
   linked dynamically against musl (ld-musl) and the build host's glibc
   (ld-linux, copied in). Absolute links become relative ones, `/tmp` is
   Haiku's, `/etc/resolv.conf` links to Haiku's network settings. Checks
@@ -1521,6 +1536,26 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   `/run/udev/control`, the name systemd's libudev looks for) and, in
   renga-* images,
   `debian.gl_llvmpipe` (a failure there when the gl layer is missing).
+- **renguin_ltp** (`renguin_ltp_test`, x86_64, renga-* images; batch 19,
+  R19): a pinned subset of the Linux Test Project's system call tests
+  under Renguin, the measure of `COVERAGE.md`. `tests/renguin/root/
+  build-ltp-tests.sh` builds the 379 tests of `ltp.list` (LTP 20260930,
+  static against Alpine's musl, branded Linux; `ltp.pins`) into renga-*
+  harness images only (about 80 MB; LTP is GPL-2.0-or-later, never in
+  the tree or a published image). One CE-INFO line per test (PASS, SKIP
+  for TCONF, FAIL with LTP's reason, and the syslog after the first test
+  a signal ends), then `renguin_ltp.subset`: at least `kLtpPassed` pass
+  (205 since R19; the others are in `ltp-known-failures.txt`). Its own
+  program because the run (about 4 minutes with KVM) would strain
+  `renguin_test`'s watchdog; minimum images print one line and check
+  nothing.
+- **renguin.bench.\*** (in `renguin_test`; batch 20, R20): `linux/bench.c`
+  times a `getpid` round trip, a futex and an epoll ping-pong between two
+  threads, and fork plus exec of `/bin/true` (medians of 7 batches); each
+  is reported as a multiple of one native system call timed in the same
+  run. `bench.getpid` and `bench.spawn` fail 20 % above their baseline;
+  `bench.futex` and `bench.epoll`, which spread up to 2.9x between runs
+  under nested KVM, fail above twice it (`kBenchBaselines`).
 - **wayland** (`wayland_test`, x86_64): Renga's Wayland compositor
   (roadmap F-43 phase C) seen by a native Wayland client on Renga's
   libwayland over `$XDG_RUNTIME_DIR/wayland-0`: the compositor runs,

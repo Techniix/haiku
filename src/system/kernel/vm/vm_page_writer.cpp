@@ -566,8 +566,7 @@ ModifiedPageQueue::_PageWriter()
 	while (fWriterThread >= 0) {
 		if (queue.Count() < kNumPages && sUnderQuotaCondition.EntriesCount() == 0) {
 			// wait the full amount when nobody's waiting for us
-			if (!fPageWriterCondition.Wait(PAGES_FLUSH_DURATION_LOCAL_QUOTA, true))
-				continue;
+			fPageWriterCondition.Wait(PAGES_FLUSH_DURATION_LOCAL_QUOTA, true);
 		}
 
 		page_num_t modifiedPages = queue.Count();
@@ -733,8 +732,10 @@ ModifiedPageQueue::_PageWriter()
 		else
 			pagesSinceLastSuccessfulWrite = 0;
 
-		if (failedPages == 0 && numPages >= 8)
+		if (failedPages == 0 && numPages >= 8) {
 			fLastAveragePageWriteDuration = (system_time() - runStart) / numPages;
+			fLastAveragePageWriteDuration = max_c(fLastAveragePageWriteDuration, 1);
+		}
 
 		if (!IsOverQuota())
 			sUnderQuotaCondition.NotifyAll();
@@ -761,10 +762,12 @@ ModifiedPageQueue::_WriterThreadEntry(void* _this)
 	\param firstPage Offset (in page size units) of the first page in the range.
 	\param endPage End offset (in page size units) of the page range. The page
 		at this offset is not included.
+	\param testMapModifications Whether to invoke vm_test_map_modification()
+		to find modified pages that haven't yet been marked as modified.
 */
 status_t
 vm_page_write_modified_page_range(struct VMCache* cache, uint32 firstPage,
-	uint32 endPage)
+	uint32 endPage, bool testMapModifications)
 {
 	static const int32 kMaxPages = 256;
 	int32 maxPages = cache->MaxPagesPerWrite();
@@ -807,12 +810,14 @@ vm_page_write_modified_page_range(struct VMCache* cache, uint32 firstPage,
 			page = NULL;
 		}
 
+		if (page != NULL && page->busy)
+			page = NULL;
 		if (page != NULL) {
-			if (page->busy
-				|| (page->State() != PAGE_STATE_MODIFIED
-					&& !vm_test_map_modification(page))) {
+			bool modified = page->modified;
+			if (!modified && testMapModifications)
+				modified = vm_test_map_modification(page);
+			if (!modified)
 				page = NULL;
-			}
 		}
 
 		PageWriteWrapper* wrapper = NULL;
@@ -926,12 +931,17 @@ vm_page_schedule_write_page_range(struct VMCache *cache, uint32 firstPage,
 ModifiedPageQueue::~ModifiedPageQueue()
 {
 	thread_id writerThread = fWriterThread;
-	if (writerThread < 0)
-		return;
+	if (writerThread >= 0) {
+		fWriterThread = -1;
+		fPageWriterCondition.WakeUp();
+		wait_for_thread(writerThread, NULL);
+	}
 
-	fWriterThread = -1;
-	fPageWriterCondition.WakeUp();
-	wait_for_thread(writerThread, NULL);
+	atomic_add64(&sGlobalModifiedCount, -fLastReportedModifiedCount);
+	fLastReportedModifiedCount = 0;
+
+	atomic_add64(&sGlobalEstimatedWriteDuration, -fLastReportedEstimatedWriteDuration);
+	fLastReportedEstimatedWriteDuration = 0;
 }
 
 
@@ -944,7 +954,7 @@ ModifiedPageQueue::StartWriter(const char* name)
 	}
 
 	fPageWriterCondition.Init("pgwr");
-	fLastAveragePageWriteDuration = 0;
+	fLastAveragePageWriteDuration = 1000;
 
 	char threadName[B_OS_NAME_LENGTH];
 	snprintf(threadName, sizeof(threadName), "page writer: %s", name);

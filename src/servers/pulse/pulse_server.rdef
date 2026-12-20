@@ -1,0 +1,15 @@
+resource app_signature "application/x-vnd.Renga-PulseServer";
+
+resource app_flags B_SINGLE_LAUNCH | B_BACKGROUND_APP;
+
+resource app_version {
+	major  = 1,
+	middle = 0,
+	minor  = 0,
+	variety = B_APPV_DEVELOPMENT,
+	internal = 0,
+	short_info = "Sound for Linux programs",
+	long_info = "Renga's PulseAudio-protocol server: Linux programs under "
+		"Renguin play through the Media Kit. Experimental, not yet tested "
+		"(tests in batch 20)."
+};

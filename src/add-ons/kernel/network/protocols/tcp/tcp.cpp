@@ -522,11 +522,10 @@ tcp_close(net_protocol* protocol)
 }
 
 
-status_t
+void
 tcp_free(net_protocol* protocol)
 {
 	((TCPEndpoint*)protocol)->Free();
-	return B_OK;
 }
 
 
