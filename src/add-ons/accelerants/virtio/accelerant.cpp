@@ -216,6 +216,9 @@ virtio_gpu_get_accelerant_device_info(accelerant_device_info *info)
 sem_id
 virtio_gpu_accelerant_retrace_semaphore()
 {
-	return -1;
+	// Renga (M-30): released by the driver after each transfer to the host
+	if (gInfo == NULL || gInfo->shared_info == NULL)
+		return -1;
+	return gInfo->shared_info->vblank_sem;
 }
 

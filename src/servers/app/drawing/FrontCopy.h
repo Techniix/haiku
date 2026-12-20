@@ -41,6 +41,10 @@ public:
 
 			void				Invalidate();
 			void				DirectAccessChanged(int32 delta);
+			//! Renga (M-30): whether a client writes the frame buffer itself
+			bool				IsDirectlyAccessed() const
+									{ return atomic_get((int32*)&fDirectAccess)
+										!= 0; }
 
 			void				GetStats(front_copy_stats& stats, bool reset);
 

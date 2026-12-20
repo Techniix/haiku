@@ -75,7 +75,7 @@ Baseline facts that decide many rows:
 | #334 9ece3c26e5, 4041b4e44d | app_server | Composite the desktop from window buffers; round the Default decorator's corners | None | option (compositor family) | d | yes | none | MIT |
 | #335 51272ce5b5 | app_server | Free hidden windows' buffers; clicks pass through cut-off corners | None | option (compositor family) | d | yes | none | MIT |
 | #336 f3fd05722e | app_server, Appearance | Composited desktop setting (off by default, always off in safe mode); Compositor tab | None | option (compositor family; this is the switch) | d | yes | none | MIT |
-| #337 4e80389657 | app_server | Composite on its own thread, paced to the screen | None | option (compositor family) | d | yes | none | MIT |
+| #337 4e80389657 | app_server | Composite on its own thread, paced to the screen | None | port, the pacing only (batch 21, M-22 item 2, M-30: Kasen phase 1, `FramePacer` on Renga's back buffer and FrontCopy, no window buffers); the composition stays with the family | d | yes | front_copy.tearfree_* | MIT |
 | #450 1b8f0c27d2 | app_server | Composite in bands on several threads | None | option (compositor family) | d | yes | none | MIT |
 | #435 bc7401fea8 | app_server | Direct windows (BDirectWindow) draw through the compositor | None | option (compositor family) | d | yes | none | MIT |
 | #454 8a82614749 | app_server | Page flipping on a composited desktop | None (Renga uses FrontCopy back-to-front copies) | option (compositor family) | d | yes | none | MIT |

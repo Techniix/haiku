@@ -468,6 +468,46 @@ private:
 };
 
 
+/*!	Renga: sets one "key value" line of ~/config/settings/Renga/framebuffer
+	(read by app_server at start, see <FrontCopyInfo.h>), keeping the
+	others.
+*/
+static void
+set_framebuffer_setting(const char* key, const char* value)
+{
+	char path[B_PATH_NAME_LENGTH];
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, true, path,
+			sizeof(path)) != B_OK) {
+		return;
+	}
+	strlcat(path, "/Renga", sizeof(path));
+	mkdir(path, 0755);
+	strlcat(path, "/framebuffer", sizeof(path));
+
+	std::string kept;
+	size_t keyLength = strlen(key);
+	FILE* in = fopen(path, "r");
+	if (in != NULL) {
+		char line[256];
+		while (fgets(line, sizeof(line), in) != NULL) {
+			if (strncmp(line, key, keyLength) == 0
+				&& (line[keyLength] == ' ' || line[keyLength] == '\n'))
+				continue;
+			kept += line;
+			if (kept[kept.size() - 1] != '\n')
+				kept += '\n';
+		}
+		fclose(in);
+	}
+
+	FILE* out = fopen(path, "w");
+	if (out != NULL) {
+		fprintf(out, "%s%s %s\n", kept.c_str(), key, value);
+		fclose(out);
+	}
+}
+
+
 /*!	Renga (batch 7): "Write only changed pixels to the screen", how
 	app_server copies its back buffer to the frame buffer
 	(<FrontCopyInfo.h>): on is "changed" (the default), off is "stream".
@@ -505,24 +545,66 @@ public:
 			return;
 		}
 		int32 mode = Value() != 0 ? B_FRONT_COPY_CHANGED : B_FRONT_COPY_STREAM;
-		char path[B_PATH_NAME_LENGTH];
-		if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, true, path,
-				sizeof(path)) == B_OK) {
-			strlcat(path, "/Renga", sizeof(path));
-			mkdir(path, 0755);
-			strlcat(path, "/framebuffer", sizeof(path));
-			FILE* out = fopen(path, "w");
-			if (out != NULL) {
-				fprintf(out, "copy %s\n", mode == B_FRONT_COPY_CHANGED
-					? "changed" : "stream");
-				fclose(out);
-			}
-		}
+		// the other lines (tear-free drawing) are kept
+		set_framebuffer_setting("copy",
+			mode == B_FRONT_COPY_CHANGED ? "changed" : "stream");
 		BPrivate::AppServerLink link;
 		link.StartMessage(AS_SET_FRONT_COPY_MODE);
 		link.Attach<int32>(mode);
 		int32 code;
 		link.FlushWithReply(code);
+	}
+};
+
+
+/*!	Renga (M-30, Kasen phase 1): "Tear-free drawing", app_server copies
+	finished frames to the screen once per refresh (<FrontCopyInfo.h>). On
+	by default; app_server keeps it off in safe mode and refuses to turn it
+	on there, and then the switch goes back and says why.
+*/
+class TearFreeSwitch : public BPrivate::WrappingCheckBox {
+public:
+	TearFreeSwitch()
+		:
+		BPrivate::WrappingCheckBox("tearFree", B_TRANSLATE("Tear-free "
+			"drawing (copy finished frames to the screen once per refresh)"),
+			new BMessage('tfSw'))
+	{
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BPrivate::WrappingCheckBox::AttachedToWindow();
+		SetTarget(this);
+		BPrivate::AppServerLink link;
+		link.StartMessage(AS_GET_FRONT_COPY_STATS);
+		link.Attach<bool>(false);
+		int32 code;
+		front_copy_stats stats;
+		if (link.FlushWithReply(code) == B_OK && code == B_OK
+			&& link.Read(&stats, sizeof(stats)) == B_OK)
+			SetValue(stats.pacing != B_TEAR_FREE_OFF);
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		if (message->what != 'tfSw') {
+			BPrivate::WrappingCheckBox::MessageReceived(message);
+			return;
+		}
+		bool enabled = Value() != 0;
+		BPrivate::AppServerLink link;
+		link.StartMessage(AS_SET_TEAR_FREE);
+		link.Attach<bool>(enabled);
+		int32 code;
+		if (link.FlushWithReply(code) != B_OK || code != B_OK) {
+			SetValue(enabled ? 0 : 1);
+			SetToolTip(B_TRANSLATE("Not available in safe mode or with this "
+				"display driver."));
+			return;
+		}
+		SetToolTip((const char*)NULL);
+		set_framebuffer_setting("tearfree", enabled ? "on" : "off");
 	}
 };
 
@@ -6659,6 +6741,7 @@ private:
 				.Add(page_heading(page))
 				.Add(without_side_insets(new DisplaysView(kMsgShowPage)))
 				.Add(new FrontCopySwitch())
+				.Add(new TearFreeSwitch())
 				.AddGroup(B_HORIZONTAL)
 					.Add(legacy_button(page, B_TRANSLATE(
 						"Open the legacy Screen app" B_UTF8_ELLIPSIS)))

@@ -966,6 +966,16 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   after `EndUpdate()`; totals per source. The cost of 15 full-screen reads
   while the host moves the pointer, old and new way (engine locked,
   pointer waits), is printed as INFO.
+- **front_copy** tear-free checks (every image, `front_copy_test`; M-30,
+  Kasen phase 1): on by default; 200 round-trip fills of one rectangle
+  reach the screen in at most half as many copies and no more frames than
+  the burst's time allows; the last colour is drawn; a fill after an idle
+  moment is on the screen within 50 ms; no frames while idle;
+  `AS_SET_TEAR_FREE` turns it off (each fill copied at once) and on. The
+  Control Panel's Displays page has the switch (`control_panel_ui_test`).
+  With `--displays 2` (virtio-gpu) `tearfree_retrace` wants the copies
+  paced by the driver's retrace semaphore, released after each transfer
+  to the host; the other QEMU drivers have none and pace by a timer.
 - **webpositive_history** (every image, `webpositive_test`; F-57, batch 8):
   WebPositive's own `BrowsingHistory.cpp` built into the test: a file of
   8000 items with 100 duplicates loads in under 1 s, in the file's order

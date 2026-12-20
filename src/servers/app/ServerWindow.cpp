@@ -4471,6 +4471,11 @@ ServerWindow::HandleDirectConnection(int32 bufferState, int32 driverState)
 	STRACE(("HandleDirectConnection(bufferState = %" B_PRId32 ", driverState = "
 		"%" B_PRId32 ")\n", bufferState, driverState));
 
+	// Renga (M-30): the application is about to draw to the frame buffer;
+	// what is still waiting for the next frame must not land on top of it
+	if ((bufferState & B_DIRECT_MODE_MASK) != B_DIRECT_STOP)
+		fDesktop->HWInterface()->FlushPendingFrame();
+
 	status_t status = fDirectWindowInfo->SetState(
 		(direct_buffer_state)bufferState, (direct_driver_state)driverState,
 		fDesktop->HWInterface()->FrontBuffer(), fWindow->Frame(),

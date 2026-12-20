@@ -4363,6 +4363,9 @@ main()
 	// M-4 PR 5: the Renga package boundary's switch (in Repositories)
 	search_check("search_renga_guard", "protect renga", "software",
 		"Protect Renga's packages from replacement");
+	// M-30: the tear-free drawing switch (Displays)
+	search_check("search_tear_free", "vsync", "displays",
+		"Tear-free drawing");
 	run("/boot/system/apps/ControlPanel --search zzqqxx", &status);
 	report("search_none", status != 0, "exit %d", status);
 
@@ -4518,9 +4521,13 @@ main()
 	snooze(500000);
 	report("window_page_displays", shown == "displays"
 			&& has_view(messenger, "frontCopy")
-			&& control_value(messenger, "frontCopy") == 1,
-		"page \"%s\", changed-pixels switch %" B_PRId32, shown.String(),
-		control_value(messenger, "frontCopy"));
+			&& control_value(messenger, "frontCopy") == 1
+			&& has_view(messenger, "tearFree")
+			&& control_value(messenger, "tearFree") == 1,
+		"page \"%s\", changed-pixels switch %" B_PRId32 ", tear-free switch %"
+		B_PRId32 " (M-30: on by default)", shown.String(),
+		control_value(messenger, "frontCopy"),
+		control_value(messenger, "tearFree"));
 	printf("CE-HOST screenshot control_panel_displays\n");
 	fflush(stdout);
 	snooze(1500000);

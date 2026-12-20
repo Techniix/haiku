@@ -543,6 +543,9 @@ Desktop::Init()
 
 	HWInterface()->SetDPMSMode(B_DPMS_ON);
 	HWInterface()->SetDamageListener(fScreenCapture);
+	// Renga (M-30, Kasen phase 1): tear-free drawing, unless the settings
+	// or safe mode say otherwise
+	HWInterface()->StartTearFree();
 
 	// Restore brightness
 	{
@@ -1063,6 +1066,8 @@ Desktop::LockDirectScreen(team_id team)
 	status_t status = fDirectScreenLock.LockWithTimeout(1000000L);
 	if (status == B_OK) {
 		fDirectScreenTeam = team;
+		// Renga (M-30): what is pending reaches the screen first
+		HWInterface()->FlushPendingFrame();
 		// Renga (batch 7): BWindowScreen writes the frame buffer itself
 		HWInterface()->DirectAccessChanged(1);
 	}

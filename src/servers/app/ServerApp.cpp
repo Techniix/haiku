@@ -3706,6 +3706,26 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			break;
 		}
 
+		case AS_SET_TEAR_FREE:
+		{
+			// Renga (M-30): tear-free drawing on or off at once; the
+			// Control Panel also writes the settings file
+			bool enabled;
+			if (link.Read<bool>(&enabled) != B_OK)
+				break;
+			HWInterface* interface = fDesktop->HWInterface();
+			status_t status;
+			if (enabled && HWInterface::IsSafeMode())
+				status = B_NOT_ALLOWED;
+			else if (enabled && !interface->IsDoubleBuffered())
+				status = B_UNSUPPORTED;
+			else
+				status = interface->SetTearFree(enabled);
+			fLink.StartMessage(status);
+			fLink.Flush();
+			break;
+		}
+
 		case AS_GET_FRONT_COPY_STATS:
 		{
 			bool reset = false;

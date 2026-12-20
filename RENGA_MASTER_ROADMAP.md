@@ -1404,16 +1404,16 @@ Not settings and therefore not in the Control Panel: Lumina_HaikuOS's `lumina` c
 | --- | --- |
 | Upstream maturity | E (no compositing, no per-window buffers) |
 | Renga maturity | None |
-| Status | **Not Started** |
-| Completed | None |
-| Remaining | Optional compositing app_server, off by default; tear-free drawing without a GPU driver, default on (M-30). Plan: Kasen on RenkuOS's compositor family in five phases (M-22 item 2, `docs/design/kasen-renku-compositor.md`) |
-| Known bugs/limitations | Without a GPU driver the screen can tear today (drawing into the visible framebuffer mid-frame) |
-| Dependencies | Accelerant extension (buffer import, page-flip, vblank; 7), ideally GPU drivers; the tear-free part needs neither |
-| Difficulty | 9-10 (Tier 5); tear-free part 6 |
-| Risk | Very high; tear-free part medium (F-61 gate: idle CPU, memory, frame time and input latency no worse; extra buffer memory reported) |
-| Testing status | None; planned: a harness tearing check (moving pattern read back frame by frame) on the framebuffer and VESA paths |
-| Next milestone | Phase 1: tear-free drawing (M-30), after the maintainer's answer on the relay |
-| Recommended next action | Design note done (2026-12-18); outline and open points on the relay |
+| Status | **In Progress** |
+| Completed | Phase 1, tear-free drawing (M-30): `FramePacer` copies the back buffer once per frame (retrace or timer), on by default, off in safe mode, Displays switch; QEMU Tested 2026-12-18 (`front_copy.tearfree_*`) |
+| Remaining | Optional compositing app_server, off by default. Plan: Kasen on RenkuOS's compositor family in five phases (M-22 item 2, `docs/design/kasen-renku-compositor.md`) |
+| Known bugs/limitations | Not applicable |
+| Dependencies | Accelerant extension (buffer import, page-flip, vblank; 7), ideally GPU drivers |
+| Difficulty | 9-10 (Tier 5) |
+| Risk | Very high |
+| Testing status | `front_copy.tearfree_*`, `control_panel.window_page_displays` (QEMU); page flipping and the host tearing check to come |
+| Next milestone | Stage 6 |
+| Recommended next action | None now |
 | Links | Audit sections 3, 5; `docs/design/kasen-renku-compositor.md` |
 
 #### F-38 Multi-monitor and HiDPI

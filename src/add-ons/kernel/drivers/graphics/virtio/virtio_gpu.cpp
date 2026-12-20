@@ -59,6 +59,7 @@ typedef struct {
 
 	thread_id				updateThread;
 	bool					updateThreadRunning;
+	sem_id					vblankSem;
 
 	area_id					sharedArea;
 	virtio_gpu_shared_info* sharedInfo;
@@ -472,6 +473,15 @@ virtio_update_thread(void *arg)
 			virtio_gpu_flush_resource(info, info->displayInfo[i]->resourceId,
 				info->displayInfo[i]->width, info->displayInfo[i]->height);
 		}
+		commandLocker.Unlock();
+
+		// Renga (M-30): the host shows what was just transferred; this is the
+		// retrace for app_server's frame pacer and WaitForRetrace() users
+		int32 count;
+		if (info->vblankSem >= 0
+			&& get_sem_count(info->vblankSem, &count) == B_OK && count < 0)
+			release_sem_etc(info->vblankSem, -count, B_DO_NOT_RESCHEDULE);
+
 		bigtime_t delay = system_time() - start;
 		if (delay < 20000)
 			snooze(20000 - delay);
@@ -675,6 +685,7 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
 	if (handle == NULL)
 		return B_NO_MEMORY;
 
+	info->vblankSem = -1;
 	info->commandDone = create_sem(1, "virtio_gpu_command");
 	if (info->commandDone < B_OK)
 		goto error;
@@ -689,6 +700,20 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
 	if (info->sharedArea < 0)
 		goto error;
 	memset(info->sharedInfo, 0, sizeof(virtio_gpu_shared_info));
+
+	// Renga (M-30): the retrace semaphore, see virtio_update_thread()
+	// owned by the team that opens the device (app_server), as userland
+	// cannot acquire kernel semaphores (as intel_extreme does)
+	info->vblankSem = create_sem(0, "virtio_gpu retrace");
+	if (info->vblankSem >= 0) {
+		thread_info threadInfo;
+		if (get_thread_info(find_thread(NULL), &threadInfo) != B_OK
+			|| set_sem_owner(info->vblankSem, threadInfo.team) != B_OK) {
+			delete_sem(info->vblankSem);
+			info->vblankSem = -1;
+		}
+	}
+	info->sharedInfo->vblank_sem = info->vblankSem;
 
 	commandLocker.SetTo(&info->commandLock, false, true);
 
@@ -767,6 +792,9 @@ error:
 	}
 	delete_area(info->sharedArea);
 	info->sharedArea = -1;
+	if (info->vblankSem >= 0)
+		delete_sem(info->vblankSem);
+	info->vblankSem = -1;
 	delete_sem(info->commandDone);
 	info->commandDone = -1;
 	free(handle);
@@ -799,6 +827,9 @@ virtio_gpu_free(void* cookie)
 	int32 result;
 	wait_for_thread(info->updateThread, &result);
 	info->updateThread = -1;
+	if (info->vblankSem >= 0)
+		delete_sem(info->vblankSem);
+	info->vblankSem = -1;
 	virtio_gpu_drain_queues(info);
 	for (int i = 0; i < VIRTIO_GPU_MAX_SCANOUTS; i++) {
 		// Renga: only the scanouts that have one

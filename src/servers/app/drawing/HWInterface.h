@@ -32,6 +32,7 @@
 class BString;
 class DrawingEngine;
 class EventStream;
+class FramePacer;
 class Overlay;
 class RenderingBuffer;
 class ServerBitmap;
@@ -216,10 +217,23 @@ public:
 			int32				FrontCopyMode() const
 									{ return fFrontCopy.Mode(); }
 			void				GetFrontCopyStats(front_copy_stats& stats,
-									bool reset)
-									{ fFrontCopy.GetStats(stats, reset); }
+									bool reset);
 			void				DirectAccessChanged(int32 delta)
 									{ fFrontCopy.DirectAccessChanged(delta); }
+
+	// Renga (M-30, Kasen phase 1): tear-free drawing, see FramePacer.h.
+	// SetTearFree() must be called without the interface locked.
+	virtual	bool				CanPaceFrames() const { return false; }
+			status_t			SetTearFree(bool enabled);
+			// at start: on unless the settings or safe mode say otherwise
+			status_t			StartTearFree();
+	static	bool				IsSafeMode();
+			bool				IsTearFree() const
+									{ return fFramePacer != NULL; }
+			// with the interface locked: copies what is pending now
+			bool				PresentPendingFrame();
+			// takes the interface's lock for reading
+			void				FlushPendingFrame();
 
 	// Renga: screen capture damage
 			void				SetDamageListener(
@@ -250,6 +264,9 @@ protected:
 			void				_InvalidateFrontCopy()
 									{ fFrontCopy.Invalidate(); }
 			void				_NotifyScreenChanged();
+			// Renga (M-30): the mode's refresh rate, for the frame pacer
+			void				_SetPacingMode(const display_mode& mode);
+			void				_PresentRegion(BRegion& region);
 
 	static	bool				_IsValidMode(const display_mode& mode);
 
@@ -314,6 +331,9 @@ private:
 			BList				fListeners;
 			HWInterfaceDamageListener* fDamageListener;
 	mutable	FrontCopy			fFrontCopy;
+			FramePacer*			fFramePacer;
+			display_mode		fPacingMode;
+			bool				fTearFreeSetting;
 };
 
 #endif // HW_INTERFACE_H

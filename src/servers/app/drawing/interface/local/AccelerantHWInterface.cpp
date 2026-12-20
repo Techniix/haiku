@@ -461,6 +461,9 @@ AccelerantHWInterface::_UpdateHooksAfterModeChange()
 status_t
 AccelerantHWInterface::Shutdown()
 {
+	// Renga (M-30): the frame pacer's thread copies to the frame buffer
+	SetTearFree(false);
+
 	if (fAccelerantHook != NULL) {
 		uninit_accelerant uninitAccelerant
 			= (uninit_accelerant)fAccelerantHook(B_UNINIT_ACCELERANT, NULL);
@@ -648,6 +651,7 @@ AccelerantHWInterface::SetMode(const display_mode& mode)
 
 	fDisplayMode = newMode;
 	fInitialModeSwitch = false;
+	_SetPacingMode(fDisplayMode);
 
 	// update frontbuffer
 	fFrontBuffer->SetDisplayMode(fDisplayMode);
@@ -736,6 +740,7 @@ AccelerantHWInterface::_SetMultiOutputMode(const display_mode& mode)
 
 	fDisplayMode = desktopMode;
 	fInitialModeSwitch = false;
+	_SetPacingMode(fDisplayMode);
 	fFrameBufferConfig = desktopBuffer;
 	fFrontBuffer->SetDisplayMode(fDisplayMode);
 	fFrontBuffer->SetFrameBufferConfig(fFrameBufferConfig);

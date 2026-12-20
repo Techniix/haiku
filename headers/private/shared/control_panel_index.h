@@ -305,6 +305,8 @@ static const SettingInfo kSettings[] = {
 	{ "displays", CP_MARK("Rotation"), CP_MARK("portrait") },
 	{ "displays", CP_MARK("Variable refresh rate (VRR)"),
 		CP_MARK("freesync gsync") },
+	{ "displays", CP_MARK("Tear-free drawing"),
+		CP_MARK("tearing vsync vertical sync frame") },
 	{ "displays", CP_MARK("HDR"), CP_MARK("high dynamic range") },
 	{ "displays", CP_MARK("Brightness"), CP_MARK("backlight dim") },
 	{ "displays", CP_MARK("Hardware video decoding"),

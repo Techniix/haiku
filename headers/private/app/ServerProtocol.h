@@ -436,6 +436,9 @@ enum {
 		// int32 mode; replies status_t
 	AS_GET_FRONT_COPY_STATS,
 		// bool reset; replies status_t, front_copy_stats
+	AS_SET_TEAR_FREE,
+		// Renga (M-30): bool enabled; replies status_t (B_NOT_ALLOWED in
+		// safe mode, B_UNSUPPORTED without a back buffer)
 
 	AS_LAST_CODE
 };
