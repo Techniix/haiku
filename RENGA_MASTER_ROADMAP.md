@@ -1314,7 +1314,7 @@ Required capabilities (maintainer, 2026-11-09), with design notes:
 | Field | Value |
 | --- | --- |
 | Upstream maturity | Separate preflets (A/B); no power preferences, no services manager, no hardware inspector |
-| Renga maturity | Started (batch 5) |
+| Renga maturity | Started (batch 5). Audit (M-15 item 5, 2026-12-16): inventory, three reviews, decisions and a 12-piece build order in `docs/design/control-panel-audit.md`; `control_panel_tour` screenshots every page at 100-200 % |
 | Status | **Partly QEMU Tested** |
 | Completed | 2026-11-20: `/boot/system/apps/ControlPanel` (Deskbar, HVIF icon): categories in a sidebar, a search over every page's settings with synonyms, built-in pages Displays and Audio (from their preferences' sources), Streaming and privacy, Boot and recovery; 21 more pages list their settings and open their preference, which keeps working |
 | Remaining | Turn the remaining preferences' windows into pages (Gamepads, Notifications, Network, Input, ...); Restore defaults per page; "Settings..." links from features; One place for installed software, hardware and settings; LinuxKPI device manager. Related audit proposals: Services manager (3), System Report / hardware inspector (3), Power preferences (3), Repository manager (4). |
