@@ -15,6 +15,62 @@
 #include <algorithm>
 
 
+// The bounded per-port retry/power-cycle backoff below is enabled on x86,
+// 32- and 64-bit. It was written for the early-boot behaviour of old
+// 32-bit-only machines (the Sony VAIO P's Intel SCH companions and its
+// EC-powered internal devices); on x86_64 it stops a device that keeps
+// failing setup from being reset several times a second for as long as it
+// stays plugged in. Those are the only places it has been exercised; every
+// other architecture keeps servicing a failing port on every poll, exactly
+// as before. The compiler drops the guarded code entirely.
+#if defined(__i386__) || defined(__x86_64__)
+static const bool kBoundedPortRetries = true;
+#else
+static const bool kBoundedPortRetries = false;
+#endif
+
+
+// Number of consecutive failed device setup attempts on a port (with no
+// real disconnect/reconnect in between) before Explore() stops retrying it
+// on every poll. Each attempt already involves a debounce, a full port
+// reset, and up to 3 retried SET_ADDRESS attempts (200ms apart), so even a
+// handful of attempts adds up to real, user-visible boot delay on a port
+// that's never going to succeed -- keep this low.
+static const uint8 kMaxPortFailedAttempts = 2;
+
+// Number of times a port that has exhausted kMaxPortFailedAttempts gets a
+// genuine power-off/power-on cycle (see PowerCyclePort()) as a last-resort
+// recovery attempt before Explore() gives up on it for good. Kept low: if a
+// real power cycle doesn't help after a couple of tries, more of them won't
+// either, and each one costs real time (power-off settle + power-on-to-
+// power-good delays).
+static const uint8 kMaxPortPowerCycleAttempts = 2;
+
+// After a port exhausts every retry and power-cycle attempt, it isn't
+// written off forever right away: a *fresh* connection event arriving after
+// this cooldown earns it another full round of attempts, up to
+// kMaxPortRearms times. Rationale (observed on the Sony VAIO P): an
+// internal device can be electrically present but unresponsive early in
+// boot simply because the EC hasn't powered its logic yet -- the port then
+// burns through all its attempts and, if ignored permanently, the device
+// never gets another chance even though it connects perfectly fine once
+// its power request goes through seconds later. The cooldown plus the
+// fresh-connection requirement keeps the original pathology (a dead device
+// bouncing several times a second, flooding the bus with doomed resets)
+// bounded: at worst one re-arm per cooldown window, permanently quiet
+// after kMaxPortRearms.
+static const bigtime_t kPortIgnoreCooldown = 5000000;
+static const uint8 kMaxPortRearms = 3;
+
+// After an over-current, the hub (or the xHCI root port) switches the port
+// power off and leaves it off. Once the condition is gone, the port is
+// powered again after a cool down, as Linux's hub_event() does; a port that
+// keeps tripping stays off after kMaxOverCurrentRepowers attempts, until a
+// device is disconnected from it.
+static const bigtime_t kOverCurrentCoolDown = 100000;
+static const uint8 kMaxOverCurrentRepowers = 3;
+
+
 Hub::Hub(Object *parent, int8 hubAddress, uint8 hubPort,
 	usb_device_descriptor &desc, int8 deviceAddress, usb_speed speed,
 	uint8 depth, void *controllerCookie)
@@ -22,12 +78,20 @@ Hub::Hub(Object *parent, int8 hubAddress, uint8 hubPort,
 			depth, controllerCookie),
 		fInterruptPipe(NULL),
 		fPortCount(0),
-		fPowerOnToPowerGood(0)
+		fPowerOnToPowerGood(0),
+		fCharacteristics(0)
 {
 	TRACE("creating hub\n");
 
-	for (int32 i = 0; i < USB_MAX_PORT_COUNT; i++)
+	for (int32 i = 0; i < USB_MAX_PORT_COUNT; i++) {
 		fChildren[i] = NULL;
+		fFailedAttempts[i] = 0;
+		fPowerCycleAttempts[i] = 0;
+		fIgnoredUntil[i] = 0;
+		fRearmCount[i] = 0;
+		fOverCurrentRepowers[i] = 0;
+		fReenumerate[i] = false;
+	}
 
 	if (!fInitOK) {
 		TRACE_ERROR("device failed to initialize\n");
@@ -77,6 +141,7 @@ Hub::Hub(Object *parent, int8 hubAddress, uint8 hubPort,
 		}
 		fPortCount = hubSsDescriptor.num_ports;
 		fPowerOnToPowerGood = hubSsDescriptor.power_on_to_power_good;
+		fCharacteristics = hubSsDescriptor.characteristics;
 	} else {
 		memset(&hubDescriptor, 0, sizeof(hubDescriptor));
 		status_t status = GetDescriptor(USB_DESCRIPTOR_HUB, 0, 0,
@@ -95,6 +160,7 @@ Hub::Hub(Object *parent, int8 hubAddress, uint8 hubPort,
 		}
 		fPortCount = hubDescriptor.num_ports;
 		fPowerOnToPowerGood = hubDescriptor.power_on_to_power_good;
+		fCharacteristics = hubDescriptor.characteristics;
 	}
 
 	TRACE("hub descriptor (%ld bytes):\n", actualLength);
@@ -231,6 +297,14 @@ Hub::ResetPort(uint8 index)
 }
 
 
+void
+Hub::RequestReenumerate(uint8 index)
+{
+	if (index < fPortCount)
+		fReenumerate[index] = true;
+}
+
+
 status_t
 Hub::DisablePort(uint8 index)
 {
@@ -240,14 +314,122 @@ Hub::DisablePort(uint8 index)
 }
 
 
+status_t
+Hub::PowerCyclePort(uint8 index)
+{
+	// A genuine power-off/power-on cycle (as opposed to just disabling the
+	// port's transaction servicing) is the closest a driver can get, in
+	// software, to what physically unplugging and replugging a device
+	// does. Some flaky devices that never recover via reset alone do
+	// recover from this.
+	//
+	// Only where the hub switches power per port, though. Bits 0-1 of the
+	// hub characteristics carry the logical power switching mode, and any
+	// value other than 01b means the ports are ganged (or not switchable at
+	// all): clearing PORT_POWER on one port of a ganged hub takes down every
+	// port in the gang, which on a root hub is the whole controller -- the
+	// keyboard, and quite possibly the volume this system booted from.
+	// Recovering one unresponsive device is not worth that trade, so a hub
+	// that cannot do it per port simply does not get this recovery step.
+	//
+	// Note this rules out every root hub: all four host controller drivers
+	// report hub characteristics 0x0000, i.e. ganged power. So this step
+	// only ever applies to an external hub that switches power per port,
+	// and a device on a root port -- which is where this was needed -- gets
+	// the retry cap, the cooldown and the re-arm instead. TRACE, not
+	// TRACE_ALWAYS: it is a fixed property of the hub, not an event, and it
+	// would otherwise print on every failed round.
+	if ((fCharacteristics & 0x3) != 0x1) {
+		TRACE("hub does not switch port power individually "
+			"(characteristics 0x%04x); not power cycling port %u\n",
+			fCharacteristics, index);
+		return B_NOT_SUPPORTED;
+	}
+
+	status_t status = DefaultPipe()->SendRequest(USB_REQTYPE_CLASS
+		| USB_REQTYPE_OTHER_OUT, USB_REQUEST_CLEAR_FEATURE, PORT_POWER,
+		index + 1, 0, NULL, 0, NULL);
+	if (status != B_OK)
+		return status;
+
+	snooze(100000);
+
+	status = DefaultPipe()->SendRequest(USB_REQTYPE_CLASS
+		| USB_REQTYPE_OTHER_OUT, USB_REQUEST_SET_FEATURE, PORT_POWER,
+		index + 1, 0, NULL, 0, NULL);
+	if (status != B_OK)
+		return status;
+
+	snooze(USB_DELAY_HUB_POWER_UP);
+	return B_OK;
+}
+
+
 
 void
 Hub::Explore(change_item **changeList)
 {
 	for (int32 i = 0; i < fPortCount; i++) {
+		if (kBoundedPortRetries && fIgnoredUntil[i] != 0) {
+			// Read the status even while ignoring the port. Skipping it
+			// before the read would mean a port written off for the rest of
+			// the boot never reaches the disconnect handling below, so
+			// pulling the broken device out and plugging a good one in
+			// would do nothing until a reboot. Reading does not clear the
+			// change bits, so the normal handling below still sees them.
+			if (UpdatePortStatus(i) < B_OK)
+				continue;
+
+			if ((fPortStatus[i].status & PORT_STATUS_CONNECTION) == 0) {
+				// Nothing is connected any more. That is the strongest
+				// "start over" signal there is -- stronger than the bare
+				// change bit the cooldown path looks for -- so forget
+				// everything about this port, ignore included, and let the
+				// next device in have a full set of attempts.
+				fIgnoredUntil[i] = 0;
+				fFailedAttempts[i] = 0;
+				fPowerCycleAttempts[i] = 0;
+				fRearmCount[i] = 0;
+			} else if (fIgnoredUntil[i] == B_INFINITE_TIMEOUT
+					|| system_time() < fIgnoredUntil[i]) {
+				// Still the same broken device, still inside the cooldown
+				// (or written off for good): leave it alone.
+				continue;
+			} else if ((fPortStatus[i].change & PORT_STATUS_CONNECTION) == 0) {
+				// The cooldown expired, but nothing has changed
+				// electrically since we gave up -- a stale "still
+				// connected, still broken" state does not earn another
+				// round.
+				continue;
+			} else {
+				// A fresh connection event on a port that is still
+				// occupied: something did change, e.g. an EC power request
+				// finally bringing an internal device properly alive.
+				fRearmCount[i]++;
+				fIgnoredUntil[i] = 0;
+				fFailedAttempts[i] = 0;
+				fPowerCycleAttempts[i] = 0;
+				TRACE_ALWAYS("port %" B_PRId32 ": new connection event after "
+					"cooldown, giving the port another chance (%u of %u)\n",
+					i, fRearmCount[i], kMaxPortRearms);
+			}
+		}
+
 		status_t result = UpdatePortStatus(i);
 		if (result < B_OK)
 			continue;
+
+		if (fReenumerate[i]) {
+			// A driver asked for it through reset_port(): drop the device as
+			// if it was unplugged; it is set up again below, as a new one.
+			fReenumerate[i] = false;
+			if (fChildren[i] != NULL) {
+				TRACE_ALWAYS("port %" B_PRId32 ": setting the device up "
+					"again\n", i);
+				fChildren[i]->Changed(changeList, false);
+				fChildren[i] = NULL;
+			}
+		}
 
 #ifdef TRACE_USB
 		if (fPortStatus[i].change) {
@@ -259,7 +441,9 @@ Hub::Explore(change_item **changeList)
 		}
 #endif
 
-		if ((fPortStatus[i].change & PORT_STATUS_CONNECTION)
+		bool freshConnection = (fPortStatus[i].change & PORT_STATUS_CONNECTION) != 0;
+
+		if (freshConnection
 				|| ((fPortStatus[i].status & PORT_STATUS_CONNECTION)
 					&& fChildren[i] == NULL)) {
 			// clear status change
@@ -344,12 +528,61 @@ Hub::Explore(change_item **changeList)
 					if (newDevice) {
 						newDevice->Changed(changeList, true);
 						fChildren[i] = newDevice;
+						fFailedAttempts[i] = 0;
+						fPowerCycleAttempts[i] = 0;
 						break;
 					} else {
 						// the device failed to setup correctly, disable the
 						// port so that the device doesn't get in the way of
 						// future addressing.
 						DisablePort(i);
+					}
+				}
+
+				if (kBoundedPortRetries && fChildren[i] == NULL
+						&& fFailedAttempts[i] < kMaxPortFailedAttempts) {
+					fFailedAttempts[i]++;
+					if (fFailedAttempts[i] >= kMaxPortFailedAttempts) {
+						if (fPowerCycleAttempts[i] < kMaxPortPowerCycleAttempts
+								&& PowerCyclePort(i) == B_OK) {
+							// A register-level reset couldn't get this port
+							// working after several tries; try an actual
+							// power-off/power-on cycle before giving up for
+							// good, since that's a meaningfully different
+							// (and stronger) recovery than another retry --
+							// closer to what physically unplugging and
+							// replugging the device would do. Give it a
+							// fresh set of retries under the new power
+							// cycle.
+							fPowerCycleAttempts[i]++;
+							fFailedAttempts[i] = 0;
+							TRACE_ALWAYS("port %" B_PRId32 ": repeated setup "
+								"failures, power-cycled the port (attempt "
+								"%u), retrying\n", i,
+								fPowerCycleAttempts[i]);
+						} else if (fRearmCount[i] < kMaxPortRearms) {
+							// Stop touching this port instead of re-arming
+							// on every physical bounce (which keeps
+							// costing boot time and disrupting other
+							// USB/PCI traffic for a recovery that hasn't
+							// worked) -- but leave the door open: a fresh
+							// connection event after the cooldown earns it
+							// another chance. See kPortIgnoreCooldown
+							// above for why (devices whose power arrives
+							// only after the first enumeration attempts
+							// have already failed and been given up on).
+							fIgnoredUntil[i] = system_time()
+								+ kPortIgnoreCooldown;
+							TRACE_ALWAYS("port %" B_PRId32 ": giving up "
+								"after repeated setup failures, ignoring "
+								"until a new connection event after "
+								"cooldown\n", i);
+						} else {
+							fIgnoredUntil[i] = B_INFINITE_TIMEOUT;
+							TRACE_ALWAYS("port %" B_PRId32 ": giving up after "
+								"repeated setup failures, ignoring for the "
+								"rest of this boot\n", i);
+						}
 					}
 				}
 			} else {
@@ -359,6 +592,28 @@ Hub::Explore(change_item **changeList)
 					TRACE("removing device %p\n", fChildren[i]);
 					fChildren[i]->Changed(changeList, false);
 					fChildren[i] = NULL;
+				}
+
+				// A clean disconnect (status no longer shows a connection at
+				// all, as opposed to a bouncing device that reconnects
+				// within the same Explore() cycle) is a much stronger
+				// signal than a bare status change bit, so it's safe to
+				// give a previously given-up port a fresh start here.
+				fFailedAttempts[i] = 0;
+				fPowerCycleAttempts[i] = 0;
+				fRearmCount[i] = 0;
+
+				// The hub cutting the power after an over-current disconnects
+				// the device too, and may report that here before the
+				// over-current is handled below: only a disconnect from a
+				// port that still has its power and no over-current clears
+				// the limit of the repowers, or a device that trips every
+				// time would never reach it.
+				if (_PortPowered(i)
+					&& (fPortStatus[i].status & PORT_STATUS_OVER_CURRENT) == 0
+					&& (fPortStatus[i].change & PORT_STATUS_OVER_CURRENT)
+						== 0) {
+					fOverCurrentRepowers[i] = 0;
 				}
 			}
 		}
@@ -386,6 +641,23 @@ Hub::Explore(change_item **changeList)
 			DefaultPipe()->SendRequest(USB_REQTYPE_CLASS | USB_REQTYPE_OTHER_OUT,
 				USB_REQUEST_CLEAR_FEATURE, C_PORT_OVER_CURRENT, i + 1,
 				0, NULL, 0, NULL);
+
+			if ((fPortStatus[i].status & PORT_STATUS_OVER_CURRENT) == 0
+				&& !_PortPowered(i)
+				&& fOverCurrentRepowers[i] < kMaxOverCurrentRepowers) {
+				fOverCurrentRepowers[i]++;
+				snooze(kOverCurrentCoolDown);
+				status_t result = DefaultPipe()->SendRequest(
+					USB_REQTYPE_CLASS | USB_REQTYPE_OTHER_OUT,
+					USB_REQUEST_SET_FEATURE, PORT_POWER, i + 1, 0, NULL, 0,
+					NULL);
+				TRACE_ALWAYS("port %" B_PRId32 " powered again after the "
+					"over-current (%u of %u): %s\n", i,
+					fOverCurrentRepowers[i], kMaxOverCurrentRepowers,
+					strerror(result));
+				if (result == B_OK)
+					snooze(USB_DELAY_HUB_POWER_UP);
+			}
 		}
 
 		if (fPortStatus[i].change & PORT_STATUS_RESET) {
@@ -561,4 +833,19 @@ Hub::_DebouncePort(uint8 index)
 	}
 
 	return B_TIMED_OUT;
+}
+
+
+/*!	Whether port \a index has its power on. A USB 2 hub reports a low speed
+	device in the bit a SuperSpeed port uses for its power, so that bit only
+	counts on a SuperSpeed hub; the xHCI root hub reports each port with the
+	bit of its own speed.
+*/
+bool
+Hub::_PortPowered(int32 index) const
+{
+	uint16 bits = PORT_STATUS_POWER;
+	if (Speed() >= USB_SPEED_SUPERSPEED)
+		bits |= PORT_STATUS_SS_POWER;
+	return (fPortStatus[index].status & bits) != 0;
 }

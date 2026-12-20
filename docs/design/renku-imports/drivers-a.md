@@ -37,7 +37,7 @@ licences: Haiku MIT, except `ntfs/utils/mkntfs.c` (GPL-2, ntfs-3g; already a sep
 | #28 1edff735f0 | pci | PCI fixup for Intel SCH/Poulsbo EHCI BIOS hand-off at scan time (x86-32 only) | none | skip: 32-bit-only Poulsbo hardware; Renga ships x86_64 | - | no | none | MIT |
 | #29 f30f2318fc | uhci | UHCI host-controller halt recovery (`RecoverFromHalt`), with a guard for cancelled entries; enabled on x86-32 only | none: `uhci.cpp` has the "ToDo: cancel all transfers and reset" | option: inert on x86_64 (`kHaltRecovery`); take with #737 only if an x86-32 image is built | b | no | none | MIT |
 | #44 55ab6f3ecf | ehci | Detach still-linked iTDs before freeing them in the iso finisher (GPF) | none | take (with #78) | b | no | none | MIT |
-| #43 3c894c4685 | ehci | Fill packet status/length for isochronous OUT transfers | none: `WriteIsochronousDescriptorChain` is a stub | take | b | no | none | MIT |
+| #43 3c894c4685 | ehci | Fill packet status/length for isochronous OUT transfers | none: `WriteIsochronousDescriptorChain` is a stub | taken (batch 21, M-22 d): ed2054902c (merge `-m 1`), with its prerequisite d57fdde9de as fbb67e4b97 (iTD slots per service interval, defines itd_slot_stride) | b | no | pointer suite on EHCI (QEMU usb-ehci); built and run, no iso OUT device in QEMU | MIT |
 | #42 4fb32a66ea | ehci | Iso: per-pipe chaining anchor, one packet per service interval, no idle frame between transfers | none: global `fNextStartingFrame`, `currentFrame + 1` | take | b | no | none | MIT |
 | #41 eba428691d | ehci | Copy isochronous OUT payload into the bounce buffer (was always silence) and map user buffers first | none: `SubmitIsochronous` memsets the buffer, never copies | take | b | no | none; QEMU usb-ehci + usb-audio could show it | MIT |
 | #40 dec2051150 | ehci | Run isochronous callbacks with `fIsochronousLock` released (double-lock panic on re-queue) | none: `FinishIsochronousTransfers` calls `Finished()` under the lock | take | b | no | none; usb_audio suite on an EHCI controller would show it | MIT |
@@ -47,8 +47,8 @@ licences: Haiku MIT, except `ntfs/utils/mkntfs.c` (GPL-2, ntfs-3g; already a sep
 | #37 5c695dab00 | usb | Per-controller interrupt spinlock for EHCI/UHCI | have: upstream 31add1ce44 (2026-10-05, also OHCI) | have | b | no | - | MIT |
 | #45 7e3349fb76 | radeon_hd | Bounds-check VFCT, free on error paths, refuse DCN GPUs and unassigned BARs | none (Renga = upstream) | take | a | yes (drivers/graphics) | none | MIT |
 | #54 63bebe5924 | xhci | Lay iso packets contiguously in the TD buffer | have: Renga 042cbb63a7 `XHCI::_CopyIsochronous` (per-packet copy, same bug) | have | b | no | - | MIT |
-| #51 967196a597 | ohci | Unlink an isochronous transfer before walking its descriptors; unlink cancelled ones too | none | take | b | no | none | MIT |
-| #27 6c917bbe53 | usb hub | Bounded per-port setup retries, power-cycle backoff, replug revives an ignored port | none | take (with #72) | b | no | none | MIT |
+| #51 967196a597 | ohci | Unlink an isochronous transfer before walking its descriptors; unlink cancelled ones too | none | taken (batch 21, M-22 d): c696d91905 (merge) | b | no | pointer suite on OHCI (QEMU pci-ohci); the iso race has no QEMU trigger | MIT |
+| #27 6c917bbe53 | usb hub | Bounded per-port setup retries, power-cycle backoff, replug revives an ignored port | none | taken (batch 21, M-22 d): ae8158a7ee (merge): Renga keeps upstream's fPortCount, and a new fCharacteristics member (both hub descriptor kinds) replaces fHubDescriptor | b | no | usb_audio, uvc, kdl, crashlog (xhci); no QEMU fault injection | MIT |
 | #26 fdec00e934 | uhci | Skip USBLEGSUP write on Intel SCH companions (by device ID) | none | skip: 32-bit-only Poulsbo hardware | - | no | none | MIT |
 | #52 856a5c4ea2 | usb | Give an Object long enough to go idle; fix the off-by-one | have: Renga 0cdb46ac31 `Object::PutUSBID` (2 s, off-by-one fixed) | have | b | no | - | MIT |
 | #50 0cad24b74f | ohci | Free an iso TD at its allocated size (allocator corruption) | none | take | b | no | none | MIT |
@@ -57,7 +57,7 @@ licences: Haiku MIT, except `ntfs/utils/mkntfs.c` (GPL-2, ntfs-3g; already a sep
 | #60 3d9fc44714 | ehci | Reclaim iso transfers on cancel (unlink iTDs, callbacks, no false B_ERROR) | none: `CancelQueuedIsochronousTransfers` only clears is_active | take | b | no | none | MIT |
 | #59 54b3193915 | ehci | Honour caller's per-packet iso OUT lengths | none | take | b | no | none | MIT |
 | #58 ed6e9e07f1 | xhci | Rate-limit the transfer error log (once per 100 ms per code) | none | take | b | no | none | MIT |
-| #72 99eff61faf | usb hub | Enable #27's bounded retries on x86_64 | none | take (with #27) | b | no | none | MIT |
+| #72 99eff61faf | usb hub | Enable #27's bounded retries on x86_64 | none | taken (batch 21, M-22 d): eda4d938dd (merge) | b | no | as #27 | MIT |
 | #70 883a5e1efc | ntfs | mkntfs: $Info on $UpCase (not $AttrDef), fix value offset; chkdsk clean | none (Renga/upstream mkntfs unchanged) | take | a | no | none; could add a mkfs + ntfsfix check | GPL-2 (existing userland tool) |
 | #77 097dd9010f | sdhci | Clock divider rounding, W1C status, bounded waits, no clock change in insert IRQ | partly upstream: 2f862f6c5a (W1C, 2026-11-18); upstream 64cd3ed99d (Host Control 2 class) conflicts | port (rebase on upstream; take the rounding and bounded waits) | a | no | none | MIT |
 | #80 ab297a7aab | mmc | Start the 400 kHz clock before CMD0 for hot-inserted cards | none | port (with #77) | a | no | none | MIT |
