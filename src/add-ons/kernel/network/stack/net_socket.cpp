@@ -131,17 +131,16 @@ net_socket_private::~net_socket_private()
 	if (is_in_socket_list) {
 		MutexLocker _(sSocketLock);
 		sSocketList.Remove(this);
+		is_in_socket_list = false;
 	}
 
 	mutex_lock(&lock);
 
 	// also delete all children of this socket
-	while (net_socket_private* child = pending_children.RemoveHead()) {
+	while (net_socket_private* child = pending_children.RemoveHead())
 		child->RemoveFromParent();
-	}
-	while (net_socket_private* child = connected_children.RemoveHead()) {
+	while (net_socket_private* child = connected_children.RemoveHead())
 		child->RemoveFromParent();
-	}
 
 	mutex_unlock(&lock);
 
@@ -220,8 +219,9 @@ add_ancillary_data(net_socket* socket, ancillary_data_container* container,
 		return B_NOT_SUPPORTED;
 
 	while (true) {
-		if (dataLen < sizeof(cmsghdr) || header->cmsg_len < CMSG_LEN(0)
-			|| header->cmsg_len > dataLen)
+		if (dataLen < sizeof(cmsghdr)
+				|| header->cmsg_len < CMSG_LEN(0)
+				|| header->cmsg_len > dataLen)
 			return B_BAD_VALUE;
 
 		status_t status = socket->first_info->add_ancillary_data(
@@ -253,18 +253,24 @@ process_ancillary_data(net_socket* socket, ancillary_data_container* container,
 		if (container != NULL && _truncated != NULL)
 			*_truncated = true;
 		messageHeader->msg_controllen = 0;
+		messageHeader->msg_flags |= MSG_CTRUNC;
 		return B_OK;
 	}
 
 	if (socket->first_info->process_ancillary_data == NULL)
 		return B_NOT_SUPPORTED;
 
+	// A protocol reports a control buffer too small for all of the data
+	// with MSG_CTRUNC (upstream's hook argument) or, in Renga's protocols,
+	// with NET_ANCILLARY_DATA_TRUNCATED in the result.
+	int protocolMessageFlags = 0;
 	ssize_t bytesWritten = socket->first_info->process_ancillary_data(
-		socket->first_protocol, container, dataBuffer, dataBufferLen, flags);
+		socket->first_protocol, container, dataBuffer, dataBufferLen, flags,
+		&protocolMessageFlags);
 	if (bytesWritten == B_NO_MEMORY && _truncated != NULL) {
 		// Renga (F-58): the control buffer is too small (unix.cpp): the
 		// message is delivered anyway, with MSG_CTRUNC
-		*_truncated = true;
+		protocolMessageFlags |= MSG_CTRUNC;
 		bytesWritten = 0;
 	}
 	if (bytesWritten < 0)
@@ -275,6 +281,12 @@ process_ancillary_data(net_socket* socket, ancillary_data_container* container,
 		if (_truncated != NULL)
 			*_truncated = true;
 		bytesWritten &= ~(ssize_t)NET_ANCILLARY_DATA_TRUNCATED;
+		protocolMessageFlags |= MSG_CTRUNC;
+	}
+	if ((protocolMessageFlags & MSG_CTRUNC) != 0) {
+		if (_truncated != NULL)
+			*_truncated = true;
+		messageHeader->msg_flags |= MSG_CTRUNC;
 	}
 
 	messageHeader->msg_controllen = bytesWritten;
@@ -627,7 +639,7 @@ socket_get_next_stat(uint32* _cookie, int family, struct net_stat* stat)
 
 	net_socket_private* socket = NULL;
 	SocketList::Iterator iterator = sSocketList.GetIterator();
-	uint32 cookie = *_cookie;
+	const uint32 cookie = *_cookie;
 	uint32 count = 0;
 
 	while (true) {
@@ -635,13 +647,21 @@ socket_get_next_stat(uint32* _cookie, int family, struct net_stat* stat)
 		if (socket == NULL)
 			return B_ENTRY_NOT_FOUND;
 
-		// TODO: also traverse the pending connections
-		if (count == cookie)
-			break;
+		if (family != -1 && family != socket->family)
+			continue;
 
-		if (family == -1 || family == socket->family)
+		// TODO: also traverse the pending connections
+		if (count != cookie) {
 			count++;
+			continue;
+		}
+
+		// If the socket is being deleted, skip it.
+		if (socket->GetWeakPointer()->Get() == NULL)
+			continue;
+		break;
 	}
+	locker.Unlock();
 
 	*_cookie = count + 1;
 
@@ -660,6 +680,7 @@ socket_get_next_stat(uint32* _cookie, int family, struct net_stat* stat)
 	socket->first_info->control(socket->first_protocol, socket->protocol,
 		NET_STAT_SOCKET, stat, &length);
 
+	socket->ReleaseReference();
 	return B_OK;
 }
 
@@ -676,11 +697,14 @@ socket_acquire(net_socket* _socket)
 	// endpoint protocol. We need to make sure the endpoint cannot acquire the
 	// socket anymore -- while not obvious, the endpoint protocol is responsible
 	// for the proper locking here.
-	if (socket->CountReferences() == 0)
-		return false;
-
-	socket->AcquireReference();
-	return true;
+	// Renga: the reference is taken only while the count is above zero, in
+	// one atomic step (WeakPointer::Get()). Checking CountReferences() first
+	// and calling AcquireReference() after let the last reference go in
+	// between: the count went from 0 back to 1 while the socket was being
+	// deleted (a use-after-free; with upstream's check in GetUnchecked() the
+	// KDL "illegal usage of GetUnchecked" in a device's consumer thread,
+	// mt7921e on real hardware, relay M-41).
+	return socket->GetWeakPointer()->Get() != NULL;
 }
 
 
@@ -819,6 +843,10 @@ socket_connected(net_socket* _socket)
 	net_socket_private* socket = (net_socket_private*)_socket;
 
 	TRACE("socket_connected(%p)\n", socket);
+	// Renga: a datagram socket (no parent) may connect() again to change its
+	// peer, and udp.cpp marks it connected each time; only a child socket
+	// must not be moved to its parent's connected queue twice.
+	ASSERT(socket->parent == NULL || !socket->is_connected);
 
 	if (socket->parent == NULL) {
 		socket->is_connected = true;
@@ -830,6 +858,12 @@ socket_connected(net_socket* _socket)
 		return B_BAD_VALUE;
 
 	MutexLocker _(parent->lock);
+
+	// Renga: the reference to the parent was taken without its lock; in the
+	// meantime, the parent may have dropped the socket (backlog trimmed).
+	// Only the parent's lock holder changes "parent".
+	if (socket->parent == NULL)
+		return B_BAD_VALUE;
 
 	parent->pending_children.Remove(socket);
 	parent->connected_children.Add(socket);
@@ -858,6 +892,15 @@ socket_aborted(net_socket* _socket)
 		return B_BAD_VALUE;
 
 	MutexLocker _(parent->lock);
+
+	// Renga: TCP checks has_parent() and calls set_aborted() later, without
+	// the parent's lock; in between, accept() (socket_dequeue_connected())
+	// or a trimmed backlog may already have taken the socket from the
+	// parent's list. Removing it again failed DoublyLinkedList's assertion
+	// in a consumer thread (found by net_socket_acquire_test, 2026-12-19).
+	// Only the parent's lock holder changes "parent".
+	if (socket->parent == NULL)
+		return B_BAD_VALUE;
 
 	if (socket->is_connected)
 		parent->connected_children.Remove(socket);
@@ -1309,6 +1352,7 @@ socket_receive(net_socket* socket, msghdr* header, void* data, size_t length,
 	if (buffer != NULL)
 		buffer->buffer_flags &= ~NET_BUFFER_CONTROL_TRUNCATED;
 	if (header != NULL) {
+		header->msg_flags = 0;
 		if (buffer != NULL && header->msg_control != NULL) {
 			size_t controlCapacity = header->msg_controllen;
 			ancillary_data_container* container
@@ -1334,7 +1378,6 @@ socket_receive(net_socket* socket, msghdr* header, void* data, size_t length,
 		// TODO: - consider the control buffer options
 		nameLen = header->msg_namelen;
 		header->msg_namelen = 0;
-		header->msg_flags = 0;
 		if (buffer != NULL
 			&& (buffer->buffer_flags & NET_BUFFER_CONTROL_TRUNCATED) != 0) {
 			header->msg_flags |= MSG_CTRUNC;
@@ -1383,7 +1426,7 @@ socket_receive(net_socket* socket, msghdr* header, void* data, size_t length,
 
 	if (bytesCopied < bytesReceived) {
 		if (header != NULL)
-			header->msg_flags = MSG_TRUNC;
+			header->msg_flags |= MSG_TRUNC;
 
 		if ((originalFlags & MSG_TRUNC) != 0)
 			return bytesReceived;
@@ -1434,7 +1477,10 @@ socket_send(net_socket* socket, msghdr* header, const void* data, size_t length,
 	else if (address == NULL)
 		return B_BAD_VALUE;
 
-	if (socket->peer.ss_len != 0) {
+	// Renga: connect() with AF_UNSPEC dissolves a datagram socket's
+	// association and leaves an AF_UNSPEC peer behind (udp.cpp); as in
+	// socket_getpeername(), that socket is unconnected again.
+	if (socket->peer.ss_len != 0 && socket->peer.ss_family != AF_UNSPEC) {
 		if (address != NULL)
 			return EISCONN;
 

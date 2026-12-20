@@ -27,6 +27,7 @@
 #include <util/list.h>
 #include <util/DoublyLinkedList.h>
 #include <util/MultiHashTable.h>
+#include <util/Vector.h>
 
 #include <netinet6/in6.h>
 #include <netinet/ip6.h>
@@ -317,13 +318,12 @@ FragmentPacket::FragmentPacket(const ipv6_packet_key &key)
 FragmentPacket::~FragmentPacket()
 {
 	// cancel the kill timer
-	gStackModule->set_timer(&fTimer, -1);
+	gStackModule->cancel_timer(&fTimer);
 
 	// delete all fragments
 	net_buffer* buffer;
-	while ((buffer = fFragments.RemoveHead()) != NULL) {
+	while ((buffer = fFragments.RemoveHead()) != NULL)
 		gBufferModule->free(buffer);
-	}
 }
 
 
@@ -506,7 +506,8 @@ FragmentPacket::StaleTimer(struct net_timer* timer, void* data)
 	TRACE("Assembling FragmentPacket %p timed out!", packet);
 
 	MutexLocker locker(&sFragmentLock);
-	sFragmentHash.Remove(packet);
+	if (!sFragmentHash.Remove(packet))
+		return;
 	locker.Unlock();
 
 	if (!packet->fFragments.IsEmpty()) {
@@ -771,13 +772,16 @@ deliver_multicast(net_protocol_module_info* module, net_buffer* buffer,
 	if (module->deliver_data == NULL)
 		return false;
 
-	MutexLocker _(sMulticastGroupsLock);
-
 	sockaddr_in6* multicastAddr = (sockaddr_in6*)buffer->destination;
 
 	uint32 index = buffer->index;
 	if (buffer->interface_address != NULL)
 		index = buffer->interface_address->interface->index;
+
+	net_socket* socketToRelease = NULL;
+	Vector<net_socket*> socketsToRelease;
+
+	MutexLocker locker(sMulticastGroupsLock);
 
 	MulticastState::ValueIterator it = sMulticastState->Lookup(std::make_pair(
 		&multicastAddr->sin6_addr, index));
@@ -797,11 +801,19 @@ deliver_multicast(net_protocol_module_info* module, net_buffer* buffer,
 
 		if (state->FilterAccepts(buffer)) {
 			net_protocol* protocol = ipProtocol;
-			if (protocol->module != module) {
+			net_socket* socket = ipProtocol->socket;
+
+			// make sure the socket isn't being destroyed
+			if (!sSocketModule->acquire_socket(socket)) {
+				protocol = NULL;
+				socket = NULL;
+			}
+
+			if (protocol != NULL && protocol->module != module) {
 				// as multicast filters are installed with an IPv6 protocol
 				// reference, we need to go and find the appropriate instance
 				// related to the 'receiving protocol' with module 'module'.
-				protocol = ipProtocol->socket->first_protocol;
+				protocol = socket->first_protocol;
 
 				while (protocol != NULL && protocol->module != module)
 					protocol = protocol->next;
@@ -811,8 +823,23 @@ deliver_multicast(net_protocol_module_info* module, net_buffer* buffer,
 				module->deliver_data(protocol, buffer);
 				count++;
 			}
+
+			if (socket != NULL) {
+				if (socketToRelease == NULL)
+					socketToRelease = socket;
+				else
+					socketsToRelease.Add(socket);
+			}
 		}
 	}
+
+	// We must release sockets without the multicast lock held.
+	locker.Unlock();
+
+	if (socketToRelease != NULL)
+		sSocketModule->release_socket(socketToRelease);
+	for (int32 i = 0; i < socketsToRelease.Count(); i++)
+		sSocketModule->release_socket(socketsToRelease[i]);
 
 	return count > 0;
 }
@@ -964,8 +991,10 @@ ipv6_delta_membership(ipv6_protocol* protocol, int option,
 	if (interface == NULL)
 		return B_DEVICE_NOT_FOUND;
 
-	return ipv6_delta_membership(protocol, option, interface,
+	status_t status = ipv6_delta_membership(protocol, option, interface,
 		groupAddr, sourceAddr);
+	sDatalinkModule->put_interface(interface);
+	return status;
 }
 
 
@@ -1075,10 +1104,9 @@ ipv6_close(net_protocol* _protocol)
 }
 
 
-status_t
+void
 ipv6_free(net_protocol* protocol)
 {
-	return B_OK;
 }
 
 
@@ -1387,6 +1415,9 @@ ipv6_send_routed_data(net_protocol* _protocol, struct net_route* route,
 	if (route == NULL)
 		return B_BAD_VALUE;
 
+	if (buffer->size > IPV6_MAXPACKET)
+		return EMSGSIZE;
+
 	ipv6_protocol* protocol = (ipv6_protocol*)_protocol;
 	net_interface* interface = route->interface_address->interface;
 	uint8 protocolNumber;
@@ -1416,9 +1447,6 @@ ipv6_send_routed_data(net_protocol* _protocol, struct net_route* route,
 	NetBufferPrepend<ip6_hdr> header(buffer);
 	if (header.Status() != B_OK)
 		return header.Status();
-
-	if (buffer->size > 0xffff)
-		return EMSGSIZE;
 
 	// Per-packet IPV6_TCLASS and IPV6_HOPLIMIT from sendmsg() control
 	// messages (ipv6_add_ancillary_data()) override the socket's options.
@@ -1774,7 +1802,12 @@ status_t
 ipv6_error_reply(net_protocol* protocol, net_buffer* cause, net_error error,
 	net_error_data* errorData)
 {
-	return B_ERROR;
+	// Directly obtain the ICMPV6 protocol module
+	net_protocol_module_info* icmpv6 = receiving_protocol(IPPROTO_ICMPV6);
+	if (icmpv6 == NULL)
+		return B_ERROR;
+
+	return icmpv6->error_reply(protocol, cause, error, errorData);
 }
 
 

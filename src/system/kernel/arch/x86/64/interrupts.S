@@ -453,7 +453,7 @@ FUNCTION(x86_64_syscall_entry):
 
 	// Check whether the syscall number is valid.
 	cmpq	$SYSCALL_COUNT, %r14
-	jae		.Lsyscall_return
+	jae		.Lsyscall_finished
 
 	// Get the system call table entry. Note I'm hardcoding the shift because
 	// sizeof(syscall_info) is 16 and scale factors of 16 aren't supported,
@@ -492,7 +492,7 @@ FUNCTION(x86_64_syscall_entry):
 
 	// TODO: post-syscall tracing
 
-.Lsyscall_return:
+.Lsyscall_finished:
 	// Restore the original stack pointer and return.
 	movq	%rbp, %rsp
 
@@ -517,10 +517,13 @@ FUNCTION(x86_64_syscall_entry):
 
 	UPDATE_THREAD_KERNEL_TIME()
 
-	// If we've just restored a signal frame, use the IRET path.
+	// If we've just restored a signal frame, use the IRET path: Renga
+	// restores the frame in the kernel (arch_restore_signal_frame()), also
+	// for 32-bit compat threads, instead of upstream's userland restore.
 	cmpq	$SYSCALL_RESTORE_SIGNAL_FRAME, %r14
 	je		.Lrestore_fpu
 
+.Lsyscall_return:
 	CLEAR_FPU_STATE()
 
 	// Restore the iframe and RCX/R11 for SYSRET.
@@ -708,7 +711,7 @@ FUNCTION(x86_64_syscall_entry):
 .Lbad_syscall_args:
 	movq	$0, THREAD_fault_handler(%r12)
 	movq	%rbp, %rsp
-	jmp		.Lsyscall_return
+	jmp		.Lsyscall_finished
 FUNCTION_END(x86_64_syscall_entry)
 
 

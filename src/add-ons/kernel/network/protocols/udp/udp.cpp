@@ -93,7 +93,7 @@ public:
 
 			status_t			Open();
 			status_t			Close();
-			status_t			Free();
+			void				Free();
 
 			status_t			SendRoutedData(net_buffer* buffer,
 									net_route* route);
@@ -185,7 +185,7 @@ public:
 	void Ref() { fEndpointCount++; }
 	bool Put() { fEndpointCount--; return fEndpointCount == 0; }
 
-	status_t DemuxIncomingBuffer(net_buffer* buffer);
+	status_t DemuxIncomingBuffer(net_buffer*& buffer);
 	status_t DeliverError(status_t error, net_buffer* buffer);
 
 	status_t BindEndpoint(UdpEndpoint *endpoint, const sockaddr *address);
@@ -202,8 +202,8 @@ private:
 
 	UdpEndpoint *_FindActiveEndpoint(const sockaddr *ourAddress,
 		const sockaddr *peerAddress, uint32 index = 0);
-	status_t _DemuxBroadcast(net_buffer *buffer);
-	status_t _DemuxUnicast(net_buffer *buffer);
+	status_t _DemuxBroadcast(net_buffer* buffer);
+	status_t _DemuxUnicast(net_buffer*& buffer);
 
 	uint16 _GetNextEphemeral();
 	UdpEndpoint *_EndpointWithPort(uint16 port) const;
@@ -224,6 +224,8 @@ private:
 	static const uint32		kNumHashBuckets = 0x800;
 							// if you change this, adjust the shifting in
 							// Hash() accordingly!
+
+	static const uint16		kLastReservedPort = 1023;
 };
 
 
@@ -243,7 +245,7 @@ public:
 			status_t			Deframe(net_buffer* buffer);
 
 			UdpDomainSupport*	OpenEndpoint(UdpEndpoint* endpoint);
-			status_t			FreeEndpoint(UdpDomainSupport* domain);
+			void				FreeEndpoint(UdpDomainSupport* domain);
 
 	static	int					DumpEndpoints(int argc, char *argv[]);
 
@@ -296,7 +298,7 @@ UdpDomainSupport::Init()
 
 
 status_t
-UdpDomainSupport::DemuxIncomingBuffer(net_buffer *buffer)
+UdpDomainSupport::DemuxIncomingBuffer(net_buffer*& buffer)
 {
 	// NOTE: multicast is delivered directly to the endpoint
 	MutexLocker _(fLock);
@@ -445,7 +447,12 @@ UdpDomainSupport::_BindEndpoint(UdpEndpoint *endpoint,
 status_t
 UdpDomainSupport::_Bind(UdpEndpoint *endpoint, const sockaddr *address)
 {
-	int socketOptions = endpoint->Socket()->options;
+	// TODO: this check follows very typical UNIX semantics
+	// and generally should be improved.
+	if (ntohs(AddressModule()->get_port(address)) <= kLastReservedPort && geteuid() != 0)
+		return B_PERMISSION_DENIED;
+
+	const int socketOptions = endpoint->Socket()->options;
 
 	EndpointTable::Iterator it = fActiveEndpoints.GetIterator();
 
@@ -473,8 +480,22 @@ UdpDomainSupport::_Bind(UdpEndpoint *endpoint, const sockaddr *address)
 				|| (socketOptions & (SO_REUSEADDR | SO_REUSEPORT)) == 0)
 				return EADDRINUSE;
 
-			// if both addresses are the same, SO_REUSEPORT is required:
+			// if both addresses are the same, SO_REUSEPORT is required --
+			// unless the other endpoint is connected, and we are not
+			// connected to the same peer: an incoming datagram goes to the
+			// endpoint that matches its source first, so the other endpoint
+			// keeps getting all of its peer's datagrams. This is how a server
+			// hands a connected socket to a client and binds a fresh one for
+			// the next (iperf3 does this for parallel streams). Two endpoints
+			// connected to the same peer from the same address would take
+			// each other's datagrams, so that still needs SO_REUSEPORT.
+			const bool otherConnected
+				= !otherEndpoint->PeerAddress().IsEmpty(true);
+			const bool samePeer = otherConnected
+				&& otherEndpoint->PeerAddress().EqualTo(
+					*endpoint->PeerAddress(), true);
 			if (otherEndpoint->LocalAddress().EqualTo(address, false)
+				&& (!otherConnected || samePeer)
 				&& ((otherEndpoint->Socket()->options & SO_REUSEPORT) == 0
 					|| (socketOptions & SO_REUSEPORT) == 0))
 				return EADDRINUSE;
@@ -595,7 +616,7 @@ UdpDomainSupport::_DemuxBroadcast(net_buffer* buffer)
 
 
 status_t
-UdpDomainSupport::_DemuxUnicast(net_buffer* buffer)
+UdpDomainSupport::_DemuxUnicast(net_buffer*& buffer)
 {
 	TRACE_DOMAIN("_DemuxUnicast(%p)", buffer);
 
@@ -626,7 +647,16 @@ UdpDomainSupport::_DemuxUnicast(net_buffer* buffer)
 		return B_NAME_NOT_FOUND;
 	}
 
-	endpoint->StoreData(buffer);
+	// Renga: a buffer looped back from a local sendmsg() still carries the
+	// sender's control messages (IP_TOS, IP_TTL) as ancillary data. A clone
+	// leaves them behind; queueing the buffer itself would hand them to the
+	// receiver, whose recvmsg() then fails (UDP has no container hook).
+	if (gBufferModule->get_ancillary_data(buffer) != NULL)
+		return endpoint->StoreData(buffer);
+
+	if (endpoint->Enqueue(buffer) == B_OK)
+		buffer = NULL;
+
 	return B_OK;
 }
 
@@ -749,9 +779,8 @@ UdpEndpointManager::ReceiveData(net_buffer *buffer)
 	DomainSupportDeleter deleter(domainSupport);
 
 	status_t status = Deframe(buffer);
-	if (status != B_OK) {
+	if (status != B_OK)
 		return status;
-	}
 
 	status = domainSupport->DemuxIncomingBuffer(buffer);
 	if (status != B_OK) {
@@ -762,7 +791,9 @@ UdpEndpointManager::ReceiveData(net_buffer *buffer)
 		return B_ERROR;
 	}
 
-	gBufferModule->free(buffer);
+	if (buffer != NULL)
+		gBufferModule->free(buffer);
+
 	return B_OK;
 }
 
@@ -836,9 +867,9 @@ UdpEndpointManager::Deframe(net_buffer* buffer)
 		destination.AsString(true).Data());
 
 	uint16 udpLength = ntohs(header.udp_length);
-	if (udpLength > buffer->size) {
-		TRACE_EPM("  Deframe(): buffer is too short, expected %hu.",
-			udpLength);
+	if (udpLength < sizeof(udp_header) || udpLength > buffer->size) {
+		TRACE_EPM("  Deframe(): buffer is too short, expected %" B_PRIuSIZE,
+			max_c(sizeof(udp_header), udpLength));
 		return B_MISMATCHED_VALUES;
 	}
 
@@ -872,7 +903,7 @@ UdpEndpointManager::OpenEndpoint(UdpEndpoint *endpoint)
 }
 
 
-status_t
+void
 UdpEndpointManager::FreeEndpoint(UdpDomainSupport *domain)
 {
 	MutexLocker _(fLock);
@@ -881,8 +912,6 @@ UdpEndpointManager::FreeEndpoint(UdpDomainSupport *domain)
 		fDomains.Remove(domain);
 		delete domain;
 	}
-
-	return B_OK;
 }
 
 
@@ -1035,12 +1064,12 @@ UdpEndpoint::Close()
 }
 
 
-status_t
+void
 UdpEndpoint::Free()
 {
 	TRACE_EP("Free()");
 	fManager->UnbindEndpoint(this);
-	return sUdpEndpointManager->FreeEndpoint(fManager);
+	sUdpEndpointManager->FreeEndpoint(fManager);
 }
 
 
@@ -1100,6 +1129,15 @@ UdpEndpoint::SendData(net_buffer *buffer)
 	fSocket->error = 0;
 	if (status != B_OK)
 		return status;
+
+	// As in Connect(), consider destination address INADDR_ANY as
+	// INADDR_LOOPBACK (Linux does the same).
+	const uint16 port = AddressModule()->get_port(buffer->destination);
+	if (port != 0
+		&& AddressModule()->is_empty_address(buffer->destination, false)) {
+		AddressModule()->get_loopback_address(buffer->destination);
+		AddressModule()->set_port(buffer->destination, port);
+	}
 
 	return gDatalinkModule->send_data(this, NULL, buffer);
 }
@@ -1232,10 +1270,10 @@ udp_close(net_protocol *protocol)
 }
 
 
-status_t
+void
 udp_free(net_protocol *protocol)
 {
-	return ((UdpEndpoint *)protocol)->Free();
+	((UdpEndpoint *)protocol)->Free();
 }
 
 
@@ -1405,6 +1443,7 @@ udp_error_received(net_error error, net_error_data* errorData, net_buffer* buffe
 			notifyError = EMSGSIZE;
 			break;
 		case B_NET_ERROR_PARAMETER_PROBLEM:
+		case B_NET_ERROR_UNREACH_BEYONDSCOPE:
 			notifyError = ENOPROTOOPT;
 			break;
 
