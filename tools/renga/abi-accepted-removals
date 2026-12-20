@@ -1,0 +1,74 @@
+# Symbols renga-abi-check accepts as removed (renga-abi-check reads this file).
+#
+# Renga's ABI is add-only (roadmap 1.2). A removal listed here was decided
+# by the maintainer and is reviewed like any protected-path change; each
+# entry names its reason. Format:
+#
+#   reason: <text>          applies to the entries below it
+#   <library> <symbol>      exactly as renga-abi-check prints it
+#
+# An entry without a reason above it is an error.
+
+# Upstream Haiku merge, batch 19 (maintainer, A-15, 2026-12-14): 50
+# private and BPrivate symbols, none declared in a public header's public
+# section; nothing else in the Renga tree uses them.
+
+reason: upstream 7fcc315fe1 replaced BSocketMessenger (headers/private/net) with BStreamMessenger (headers/private/shared); with it go the BPrivate AutoLocker, HashMap and SynchronizedHashMap instantiations it exported
+libbnetapi _ZN16BSocketMessenger10_ReadReplyElR8BMessagel
+libbnetapi _ZN16BSocketMessenger11SendMessageERK8BMessage
+libbnetapi _ZN16BSocketMessenger11SendMessageERK8BMessageR10BMessengerl
+libbnetapi _ZN16BSocketMessenger11SendMessageERK8BMessageRS0_l
+libbnetapi _ZN16BSocketMessenger12_ReadMessageER8BMessage
+libbnetapi _ZN16BSocketMessenger12_SendMessageERK8BMessage
+libbnetapi _ZN16BSocketMessenger14ReceiveMessageER8BMessagel
+libbnetapi _ZN16BSocketMessenger14_MessageReaderEPv
+libbnetapi _ZN16BSocketMessenger15_WaitForMessageEl
+libbnetapi _ZN16BSocketMessenger5SetToERK15BNetworkAddressl
+libbnetapi _ZN16BSocketMessenger5SetToERKS_l
+libbnetapi _ZN16BSocketMessenger5UnsetEv
+libbnetapi _ZN16BSocketMessenger5_InitEv
+libbnetapi _ZN16BSocketMessenger7Private13ClearMessagesEv
+libbnetapi _ZN16BSocketMessenger7PrivateC1Ev
+libbnetapi _ZN16BSocketMessenger7PrivateC2Ev
+libbnetapi _ZN16BSocketMessenger7PrivateD0Ev
+libbnetapi _ZN16BSocketMessenger7PrivateD1Ev
+libbnetapi _ZN16BSocketMessenger7PrivateD2Ev
+libbnetapi _ZN16BSocketMessenger9SendReplyERK8BMessageS2_
+libbnetapi _ZN16BSocketMessengerC1ERK15BNetworkAddressl
+libbnetapi _ZN16BSocketMessengerC1ERK7BSocket
+libbnetapi _ZN16BSocketMessengerC1Ev
+libbnetapi _ZN16BSocketMessengerC2ERK15BNetworkAddressl
+libbnetapi _ZN16BSocketMessengerC2ERK7BSocket
+libbnetapi _ZN16BSocketMessengerC2Ev
+libbnetapi _ZN16BSocketMessengerD0Ev
+libbnetapi _ZN16BSocketMessengerD1Ev
+libbnetapi _ZN16BSocketMessengerD2Ev
+libbnetapi _ZN8BPrivate10AutoLockerI13BMessageQueueNS_25AutoLockerStandardLockingIS1_EEE6UnlockEv
+libbnetapi _ZN8BPrivate10AutoLockerI7BLockerNS_25AutoLockerStandardLockingIS1_EEE6UnlockEv
+libbnetapi _ZN8BPrivate19SynchronizedHashMapINS_9HashKey64IlEE8BMessage7BLockerED0Ev
+libbnetapi _ZN8BPrivate19SynchronizedHashMapINS_9HashKey64IlEE8BMessage7BLockerED1Ev
+libbnetapi _ZN8BPrivate19SynchronizedHashMapINS_9HashKey64IlEE8BMessage7BLockerED2Ev
+libbnetapi _ZN8BPrivate7HashMapINS_9HashKey64IlEE8BMessageE5ClearEv
+libbnetapi _ZTI16BSocketMessenger
+libbnetapi _ZTIN16BSocketMessenger7PrivateE
+libbnetapi _ZTIN8BPrivate19SynchronizedHashMapINS_9HashKey64IlEE8BMessage7BLockerEE
+libbnetapi _ZTS16BSocketMessenger
+libbnetapi _ZTSN16BSocketMessenger7PrivateE
+libbnetapi _ZTSN8BPrivate19SynchronizedHashMapINS_9HashKey64IlEE8BMessage7BLockerEE
+libbnetapi _ZTV16BSocketMessenger
+libbnetapi _ZTVN16BSocketMessenger7PrivateE
+libbnetapi _ZTVN8BPrivate19SynchronizedHashMapINS_9HashKey64IlEE8BMessage7BLockerEE
+
+reason: upstream 1143c74b2d and 73337235d4 changed BLooper's private port readers (private section of Looper.h)
+libbe _ZN7BLooper15ReadRawFromPortEPil@@LIBBE_BASE
+libbe _ZN7BLooper19ReadMessageFromPortEl@@LIBBE_BASE
+
+reason: upstream 80d8d0505e (multi-byte shortcuts) changed BMenuItem's private _DrawControlChar
+libbe _ZN9BMenuItem16_DrawControlCharEc6BPoint@@LIBBE_BASE
+
+reason: upstream 5946f05b3b (BMessage::Unflatten(buffer, size)) changed the private BPrivate::MessageAdapter::Unflatten
+libbe _ZN8BPrivate14MessageAdapter9UnflattenEjP8BMessagePKc@@LIBBE_BASE
+
+reason: upstream fcfe57c306 and e5f4971526 changed libroot's internal BPrivate::Libroot::LocaleBackend constructor
+libroot _ZN8BPrivate7Libroot13LocaleBackendC1Ev
+libroot _ZN8BPrivate7Libroot13LocaleBackendC2Ev

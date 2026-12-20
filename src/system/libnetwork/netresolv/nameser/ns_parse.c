@@ -287,3 +287,11 @@ setsection(ns_msg *msg, ns_sect sect) {
 }
 
 /*! \file */
+
+/*
+ * Renga: upstream's nameser.h now maps this name to __ns_parserr2
+ * (517ba8a933); keep the plain name earlier builds exported (add-only ABI).
+ */
+#undef ns_parserr2
+extern __typeof(__ns_parserr2) ns_parserr2
+	__attribute__((weak, alias("__ns_parserr2")));
