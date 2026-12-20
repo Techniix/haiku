@@ -234,6 +234,13 @@ hpet_init(struct kernel_args *args)
 	}
 
 	sHPETPeriod = HPET_GET_PERIOD(sHPETRegs);
+	if (!HPET_PERIOD_VALID(sHPETPeriod)) {
+		// relay M-32: the timer divides by the period; another timer
+		// (the local APIC or the PIT) is used instead
+		dprintf("hpet_init: HPET reports an invalid period (%" B_PRIu64
+			" fs). Skipping.\n", (uint64)sHPETPeriod);
+		return B_ERROR;
+	}
 
 	TRACE("hpet_init: HPET is at %p.\n\tVendor ID: %llx, rev: %llx, period: %" B_PRId64 "\n",
 		sHPETRegs, HPET_GET_VENDOR_ID(sHPETRegs), HPET_GET_REVID(sHPETRegs),

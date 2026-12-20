@@ -1,0 +1,19 @@
+SubDir HAIKU_TOP 3rdparty ce tests efi_loader ;
+
+# The EFI loader's clock for starting the other CPUs (relay M-32): the
+# loader's own header, built into a userland test.
+
+UseHeaders [ FDirName $(HAIKU_TOP) headers private kernel ] : true ;
+UseHeaders [ FDirName $(HAIKU_TOP) src system boot platform efi arch x86 ]
+	: true ;
+UsePrivateHeaders kernel ;
+
+Application efi_spin_clock_test :
+	efi_spin_clock_test.cpp
+	: be [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: efi_spin_clock_test ;
+}

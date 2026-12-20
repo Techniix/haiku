@@ -274,7 +274,7 @@ COMPILE_TARGETS = ["kernel_x86_64", "libroot.so", "libgnu.so",
 	"renguin", "renguin_test", "toolchain_test", "kernel_x86_64",
 	"syncobj", "syncobj_node", "syncobj_test",
 	"wayland_compositor", "wayland_test", "wayland_protocols_test",
-	"wayland_gpusync_test", "displays_ui_test", "image_writer_test", "DriveSetup", "kdl_keyboard_test",
+	"wayland_gpusync_test", "displays_ui_test", "image_writer_test", "DriveSetup", "kdl_keyboard_test", "efi_spin_clock_test",
 	"<kdebug>usb_keyboard", "i2c_hid", "Screen", "session_bus", "session_bus_prompt",
 	"virtio_input", "<input>tablet", "<input>virtio",
 	"usb_audio", "usb", "<usb>xhci", "usb_audio_test",
@@ -2218,6 +2218,15 @@ def run_restore_point_boots(args, results_dir, report):
 MESA_UPGRADE_BOOTS = ("upgrade", "after")
 
 
+def machine_args(args):
+	"""QEMU machine options: none, or no HPET with --no-hpet (relay M-32:
+	VirtualBox's default VM has none, and the EFI loader divided by its
+	missing period when starting the other CPUs)."""
+	if getattr(args, "no_hpet", False):
+		return ["-machine", "hpet=off"]
+	return []
+
+
 def nic_args(args):
 	"""The QEMU network options: none, so runs are offline by design, except
 	for --mesa-upgrade and --package-integrity, which get QEMU's user-mode
@@ -3968,7 +3977,7 @@ def _boot(args, results_dir, report, image=None, extra_drives=(), tag="",
 		"-m", str(args.memory),
 		"-smp", str(args.smp),
 		"-display", "none",
-	] + (["-vga", "std"] if args.displays <= 1 else [
+	] + machine_args(args) + (["-vga", "std"] if args.displays <= 1 else [
 		# --displays: virtio-gpu with several outputs (<MultiHead.h>)
 		"-vga", "none", "-device", "virtio-gpu-pci,id=%s,max_outputs=%d,"
 			"xres=1024,yres=768" % (DISPLAYS_DEVICE, args.displays)]) + [
@@ -6103,6 +6112,8 @@ def write_report(results_dir, report):
 		"a CD-ROM" if report.get("media") == "cdrom"
 			else "a %s hard disk" % ("virtio" if report.get("disk_bus")
 				== "virtio" else "IDE")))
+	if report.get("no_hpet"):
+		lines[-1] += " The machine has no HPET (--no-hpet)."
 	if report.get("boot_menu_timeout"):
 		lines[-1] += " Its settings set a %d s boot menu timeout." \
 			% report["boot_menu_timeout"]
@@ -6368,6 +6379,10 @@ def main():
 	parser.add_argument("--memory", type=int, default=1024)
 	parser.add_argument("--smp", type=int, default=1,
 		help="number of virtual CPUs (2 or more to exercise SMP code)")
+	parser.add_argument("--no-hpet", action="store_true",
+		help="a machine without an HPET, as VirtualBox's default VM: with "
+			"--firmware uefi and --smp 2 the EFI loader must start the other "
+			"CPUs without it (relay M-32)")
 	parser.add_argument("--screenshots", default="",
 		type=lambda text: [float(t) for t in text.split(",") if t.strip()],
 		help="comma-separated seconds after QEMU starts at which to save "
@@ -6541,6 +6556,7 @@ def main():
 
 	report = {"started": started.isoformat(timespec="seconds"),
 		"profile": args.profile, "firmware": args.firmware,
+		"no_hpet": args.no_hpet,
 		"media": args.media, "disk_bus": args.disk_bus,
 		"two_installs": args.two_installs,
 		"other_systems": args.other_systems,

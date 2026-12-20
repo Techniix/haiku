@@ -27,6 +27,8 @@
 
 #include "mmu.h"
 #include "acpi.h"
+#include "efi_platform.h"
+#include "spin_clock.h"
 
 
 #define NO_SMP 0
@@ -48,9 +50,104 @@ uint32 get_sentinel(uint64 trampolineStack);
 static bool sX2APIC = false;
 
 
-// Other CPUs are booted after ExitBootServices, so we can't use the loader's spin().
-// Use the HPET (which we conveniently don't need to calibrate) instead.
-#define spin hpet_spin
+static spin_clock sSpinClock = SPIN_CLOCK_PAUSE;
+static hpet_regs* sSpinHPET = NULL;
+static uint64 sSpinHPETPeriod = 0;
+static uint64 sSpinTSCTicksPerMs = 0;
+
+
+/*!	Chooses the clock for smp_spin() while boot services still run
+	(relay M-32): the HPET when its period is valid and its counter moves,
+	else the TSC calibrated against Stall(), else a pause loop.
+*/
+static void
+spin_clock_init()
+{
+	// The loader runs on the firmware's identity mapping until it jumps to
+	// the kernel, before and after ExitBootServices: the HPET's physical
+	// address is the pointer to use. (arch_args.hpet becomes a kernel
+	// address only later, in convert_physical_ranges(); before that,
+	// platform_kernel_address_to_bootloader_address() finds no region.)
+	bool hpetPresent = gKernelArgs.arch_args.hpet_phys != 0;
+	uint64 hpetDelta = 0;
+	if (hpetPresent)
+		sSpinHPET = (hpet_regs*)(addr_t)gKernelArgs.arch_args.hpet_phys;
+	if (hpetPresent) {
+		sSpinHPETPeriod = HPET_GET_PERIOD(sSpinHPET);
+		if (HPET_PERIOD_VALID(sSpinHPETPeriod)) {
+			uint64 originalConfig = sSpinHPET->config;
+			sSpinHPET->config = originalConfig | HPET_CONF_MASK_ENABLED;
+			uint64 start = sSpinHPET->u0.counter64;
+			kBootServices->Stall(1000);
+			hpetDelta = sSpinHPET->u0.counter64 - start;
+			sSpinHPET->config = originalConfig;
+		}
+	}
+
+	if (!hpetPresent || !HPET_PERIOD_VALID(sSpinHPETPeriod) || hpetDelta == 0) {
+		uint64 start = __builtin_ia32_rdtsc();
+		kBootServices->Stall(10000);
+		sSpinTSCTicksPerMs = (__builtin_ia32_rdtsc() - start) / 10;
+	}
+
+	sSpinClock = spin_clock_choose(hpetPresent, sSpinHPETPeriod, hpetDelta,
+		sSpinTSCTicksPerMs);
+	switch (sSpinClock) {
+		case SPIN_CLOCK_HPET:
+			dprintf("smp: CPU start-up waits use the HPET (period %" B_PRIu64
+				" fs)\n", sSpinHPETPeriod);
+			break;
+		case SPIN_CLOCK_TSC:
+			dprintf("smp: no usable HPET (%s, period %" B_PRIu64 " fs, counter "
+				"moved %" B_PRIu64 "); CPU start-up waits use the TSC, %"
+				B_PRIu64 " ticks per ms\n", hpetPresent ? "present" : "none",
+				sSpinHPETPeriod, hpetDelta, sSpinTSCTicksPerMs);
+			break;
+		case SPIN_CLOCK_PAUSE:
+			dprintf("smp: WARNING: neither the HPET nor the TSC ticks; CPU "
+				"start-up waits use a long pause loop\n");
+			break;
+	}
+}
+
+
+/*!	Renga: named smp_spin(), not hpet_spin(): upstream's f98f92e74a (in
+	ce/main since #150) moved a shared hpet_spin() to
+	boot/arch/x86/arch_hpet.cpp, which trusts the HPET's period; this one
+	checks it (relay M-32: a zero period on the maintainer's firmware).
+*/
+static void
+smp_spin(bigtime_t microseconds)
+{
+	// Other CPUs are booted after ExitBootServices, so we can't use spin().
+	// The clock was chosen and checked by spin_clock_init().
+	switch (sSpinClock) {
+		case SPIN_CLOCK_HPET:
+		{
+			uint64 originalConfig = sSpinHPET->config;
+			sSpinHPET->config = originalConfig | HPET_CONF_MASK_ENABLED;
+			uint64 end = sSpinHPET->u0.counter64
+				+ spin_clock_hpet_ticks(microseconds, sSpinHPETPeriod);
+			while (sSpinHPET->u0.counter64 < end)
+				asm volatile("pause");
+			sSpinHPET->config = originalConfig;
+			break;
+		}
+		case SPIN_CLOCK_TSC:
+		{
+			uint64 end = __builtin_ia32_rdtsc()
+				+ spin_clock_tsc_ticks(microseconds, sSpinTSCTicksPerMs);
+			while (__builtin_ia32_rdtsc() < end)
+				asm volatile("pause");
+			break;
+		}
+		case SPIN_CLOCK_PAUSE:
+			for (uint64 i = spin_clock_pause_count(microseconds); i > 0; i--)
+				asm volatile("pause");
+			break;
+	}
+}
+#define spin smp_spin
 
 
 static uint32
@@ -301,6 +398,9 @@ arch_smp_init_other_cpus(void)
 
 	if (gKernelArgs.num_cpus < 2)
 		return;
+
+	// still before ExitBootServices: Stall() works
+	spin_clock_init();
 
 	for (uint32 i = 1; i < gKernelArgs.num_cpus; i++) {
 		// create a final stack the trampoline code will put the ap processor on
