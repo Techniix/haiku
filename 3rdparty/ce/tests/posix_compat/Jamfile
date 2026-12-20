@@ -188,9 +188,13 @@ LINKFLAGS on execinfo_test += -Wl,-z,separate-code
 	-Wl,-Ttext-segment=0x10000000 ;
 
 # Regression test of the December 2026 security fixes (fix/security-2026-12).
-Application security_regress_test :
-	security_regress_test.cpp
-;
+# x86_64 only: it probes x86_64 addresses (USER_TOP, the kernel image, the
+# non-canonical hole) and the x86 THREAD_SET_GS_BASE call.
+if $(TARGET_ARCH) = x86_64 {
+	Application security_regress_test :
+		security_regress_test.cpp
+	;
+}
 
 # Regression test of two network stack races on the receive path:
 # socket_acquire() took a reference after the last one had gone (KDL
@@ -216,7 +220,11 @@ Application net_interface_race_test :
 if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests : affinity_test epoll_test execinfo_test proc_test eventfd_test futex_test getdents_test inotify_test libc_ext_test memfd_test pidfd_test process_vm_test robust_mutex_test seqpacket_test
 		mqueue_test quic_udp_test shm_test signalfd_test socket_ext_test tcp_close_test tcp_info_test tcp_keepalive_test thread_atexit_test thread_stack_test thread_tls_test timerfd_test ucontext_test user_locks_test vm_semantics_test
-		security_regress_test net_interface_race_test ;
+		net_interface_race_test ;
+	if $(TARGET_ARCH) = x86_64 {
+		AddFilesToHaikuImage system non-packaged bin ce-tests :
+			security_regress_test ;
+	}
 	AddFilesToHaikuImage system non-packaged lib : libthread_tls_needed.so
 		libthread_tls_early.so libthread_tls_late.so libthread_tls_gone.so
 		libthread_tls_reuse.so libthread_tls_churn.so ;
