@@ -36,6 +36,8 @@ src/system/libroot/                   @full posix_compat
 src/system/libnetwork/                @full posix_compat
 src/system/glue/                      @full
 headers/                              @full
+headers/private/bluetooth/            @full bluetooth
+headers/os/bluetooth/                 @full bluetooth
 build/                                @full
 Jamrules                              @full
 Jamfile                               @full
@@ -44,12 +46,15 @@ src/servers/app/                      @full appserver largefont
 src/add-ons/kernel/drivers/           @full
 src/add-ons/kernel/drivers/input/     @full pointer gamepad kdl crashlog
 src/add-ons/kernel/drivers/misc/usb_ccidtest driver_choice
+src/add-ons/kernel/drivers/bluetooth/ @full bluetooth
+src/add-ons/kernel/bluetooth/         @full bluetooth
 src/add-ons/kernel/bus_managers/      @full
 src/add-ons/kernel/bus_managers/usb/  @full kdl crashlog usb_audio uvc driver_choice
 src/add-ons/kernel/busses/            @full
 src/add-ons/kernel/busses/usb/        @full kdl crashlog usb_audio uvc
 src/add-ons/kernel/generic/           @full syncobj
 src/add-ons/kernel/network/           @full posix_compat wifi
+src/add-ons/kernel/network/protocols/bluetooth/ @full bluetooth
 src/add-ons/kernel/file_systems/      @full
 src/add-ons/kernel/file_systems/packagefs/ @full packagefs package_priority
 src/add-ons/kernel/partitioning_systems/ @full installer storage
@@ -70,6 +75,7 @@ src/kits/shared/                      @full largefont
 # --- Harness suites themselves -------------------------------------------
 3rdparty/ce/tests/agents/             agents
 3rdparty/ce/tests/appserver/          appserver
+3rdparty/ce/tests/bluetooth/          bluetooth
 3rdparty/ce/tests/bootmenu/           bootmenu
 3rdparty/ce/tests/bootstate/          bootstate
 3rdparty/ce/tests/controlpanel/       controlpanel
@@ -158,6 +164,7 @@ src/preferences/notifications/        agents
 src/kits/tracker/                     tracker largefont
 src/kits/media/                       media
 src/kits/device/                      gamepad
+src/kits/bluetooth/                   bluetooth
 src/kits/game/                        media
 src/kits/network/                     posix_compat wifi
 src/kits/package/                     package_priority installer
@@ -173,6 +180,7 @@ src/servers/input/                    pointer shortcut_keys gamepad
 src/servers/notification/             agents
 src/servers/package/                  package_priority installer bootstate
 src/servers/keystore/                 dbus
+src/servers/bluetooth/                bluetooth
 src/servers/debug/                    crashlog
 src/servers/                          @full
 

@@ -116,7 +116,7 @@ Assemble(bluetooth_device* bluetoothDevice, bt_packet_t type, void* data,
 
 						if (count >= bluetoothDevice->fExpectedPacketSize[type]) {
 							// the whole packet is here so it can be already posted.
-							ERROR("%s: EVENT posted in HCI!!!\n", __func__);
+							TRACE("%s: EVENT posted in HCI!!!\n", __func__);
 							btCoreData->PostEvent(bluetoothDevice, data,
 								bluetoothDevice->fExpectedPacketSize[type]);
 
@@ -253,6 +253,7 @@ RegisterDriver(bt_hci_transport_hooks* hooks, bluetooth_device** _device)
 
 	device->info = NULL; // not yet used
 	device->hooks = hooks;
+	device->aclRoom = -1;
 	device->supportedPacketTypes = (HCI_DM1 | HCI_DH1 | HCI_HV1);
 	device->linkMode = (HCI_LM_ACCEPT);
 	device->mtu = L2CAP_MTU_MINIMUM; // TODO: ensure specs min value
@@ -276,6 +277,12 @@ RegisterDriver(bt_hci_transport_hooks* hooks, bluetooth_device** _device)
 }
 
 
+// Held while a packet goes to a driver, and while a device goes away: the
+// fragments of one packet stay together, and a device is not deleted under
+// a sender.
+static mutex sSendLock = MUTEX_INITIALIZER("bluetooth send");
+
+
 status_t
 UnregisterDriver(hci_id id)
 {
@@ -284,6 +291,12 @@ UnregisterDriver(hci_id id)
 	if (device == NULL)
 		return B_ERROR;
 
+	// The links of the controller go with it. Their connections point to the
+	// device, and the channels on them would wait for data forever.
+	if (btCoreData != NULL)
+		btCoreData->RemoveConnections(id);
+
+	MutexLocker sendLocker(sSendLock);
 	if (device->GetDoublyLinkedListLink()->next != NULL
 		|| device->GetDoublyLinkedListLink()->previous != NULL
 		|| device == sDeviceList.Head())
@@ -301,6 +314,7 @@ PostCommand(hci_id hciId, net_buffer* buffer)
 	if (buffer == NULL)
 		panic("passing null buffer");
 
+	MutexLocker sendLocker(sSendLock);
 	bluetooth_device* device = FindDeviceByID(hciId);
 	if (device == NULL) {
 		ERROR("%s: No device 0x%" B_PRIx32 "\n", __func__, hciId);
@@ -314,6 +328,8 @@ PostCommand(hci_id hciId, net_buffer* buffer)
 
 
 // PostACL
+
+
 status_t
 PostACL(hci_id hciId, net_buffer* buffer)
 {
@@ -326,6 +342,10 @@ PostACL(hci_id hciId, net_buffer* buffer)
 
 	uint16 handle = buffer->type; // TODO: CodeHandler
 
+	// The fragments of one packet go one after the other: L2CAP sends its
+	// data from the timer thread and its signaling from the receiving one,
+	// and fragments mixed are packets lost at the other side.
+	MutexLocker sendLocker(sSendLock);
 	bluetooth_device* device = FindDeviceByID(hciId);
 
 	if (device == NULL) {
@@ -337,7 +357,6 @@ PostACL(hci_id hciId, net_buffer* buffer)
 		" bytes (flags 0x%" B_PRIx32 "):\n", __func__, device->index,
 		buffer->size, buffer->flags);
 
-	// TODO: ATOMIC! any other thread should stop here
 	do {
 		// Divide packet if big enough
 		curr_frame = next_frame;
@@ -345,8 +364,11 @@ PostACL(hci_id hciId, net_buffer* buffer)
 		if (curr_frame->size > device->mtu) {
 			next_frame = curr_frame;
 			curr_frame = gBufferModule->split(next_frame, device->mtu);
-			if (curr_frame == NULL)
+			if (curr_frame == NULL) {
+				// what is left of the packet goes nowhere
+				gBufferModule->free(next_frame);
 				return B_NO_MEMORY;
+			}
 		} else {
 			next_frame = NULL;
 		}
@@ -356,8 +378,12 @@ PostACL(hci_id hciId, net_buffer* buffer)
 			NetBufferPrepend<struct hci_acl_header> bufferHeader(curr_frame);
 			status_t status = bufferHeader.Status();
 			if (status < B_OK) {
-				// free the buffer
-				continue;
+				// the rest would reach the other side as a packet with a
+				// hole: the whole packet is dropped
+				gBufferModule->free(curr_frame);
+				if (next_frame != NULL)
+					gBufferModule->free(next_frame);
+				return status;
 			}
 
 			bufferHeader->handle = pack_acl_handle_flags(handle, flag, 0);
