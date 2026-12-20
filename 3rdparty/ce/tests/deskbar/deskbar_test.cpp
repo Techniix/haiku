@@ -14,6 +14,16 @@
 	choice without restarting.
 
 	  deskbar.menu_search_item     "Search..." heads the Deskbar menu
+	  deskbar.set_always_on_top    BDeskbar::SetAlwaysOnTop(true) twice
+	                               leaves it on (it toggled before)
+	  deskbar.legacy_items_to_deskbar  "Legacy settings" items go to the
+	                               Deskbar (relay A-21)
+	  deskbar.legacy_item_opens_app    such an item opens the app's own
+	                               window ("--legacy"), not the Control
+	                               Panel
+	  deskbar.menu_settings        "Settings..." opens the Control Panel,
+	                               followed by "Legacy settings" (the
+	                               preference apps); no "Preferences"
 	  deskbar.menu_time            the menu builds in under 2 s (the time is
 	                               printed as INFO, F-60)
 	  deskbar.restart_into_menu    Shutdown has "Restart into" with "Boot
@@ -53,6 +63,7 @@
 
 
 #include <Application.h>
+#include <Deskbar.h>
 #include <Directory.h>
 #include <Entry.h>
 #include <File.h>
@@ -291,6 +302,85 @@ main(int argc, char** argv)
 	printf("CE-INFO deskbar: menu build %.2f ms cold, %.2f ms warm, %d "
 		"top-level items\n", first.GetInt64("time", -1) / 1000.0,
 		warm / 1000.0, (int)count_strings(second, "item"));
+
+	// Control Panel audit piece 7: "Settings…" (the Control Panel) right
+	// before the preference apps, which are now "Legacy settings"
+	int32 settingsIndex = -1;
+	int32 legacyIndex = -1;
+	bool preferences = false;
+	for (int32 i = 0; i < count_strings(first, "item"); i++) {
+		const char* label = first.GetString("item", i, "");
+		if (strcmp(label, "Settings\xE2\x80\xA6") == 0)
+			settingsIndex = i;
+		else if (strcmp(label, "Legacy settings") == 0)
+			legacyIndex = i;
+		else if (strcmp(label, "Preferences") == 0)
+			preferences = true;
+	}
+	report("menu_settings", settingsIndex >= 0
+			&& legacyIndex == settingsIndex + 1 && !preferences,
+		"\"Settings\xE2\x80\xA6\" at %" B_PRId32 ", \"Legacy settings\" at %"
+		B_PRId32 ", \"Preferences\" %s", settingsIndex, legacyIndex,
+		preferences ? "still there" : "gone");
+
+	// BDeskbar::SetAlwaysOnTop(true) when it is on already: the Deskbar
+	// toggled it off before (Control Panel audit piece 11 needs set values)
+	{
+		BDeskbar deskbar;
+		bool before = deskbar.IsAlwaysOnTop();
+		deskbar.SetAlwaysOnTop(true);
+		deskbar.SetAlwaysOnTop(true);
+		snooze(300000);
+		bool on = deskbar.IsAlwaysOnTop();
+		deskbar.SetAlwaysOnTop(false);
+		deskbar.SetAlwaysOnTop(false);
+		snooze(300000);
+		bool off = !deskbar.IsAlwaysOnTop();
+		deskbar.SetAlwaysOnTop(before);
+		report("set_always_on_top", on && off,
+			"true twice: on %d; false twice: off %d", on, off);
+	}
+
+	// relay A-21: the "Legacy settings" items open the apps' own windows
+	// ("--legacy"); a plain start would open their Control Panel page.
+	// The submenu sends to the Deskbar, which launches them.
+	report("legacy_items_to_deskbar", first.GetBool("legacyToDeskbar", false),
+		"the submenu's target is %s", first.GetBool("legacyToDeskbar", false)
+			? "the Deskbar" : "not the Deskbar");
+	{
+		const char* kKeymapSig = "application/x-vnd.Haiku-Keymap";
+		const char* kPanelSig = "application/x-vnd.Renga-ControlPanel";
+		const char* kItem = "/boot/system/data/deskbar/menu/Preferences/Keymap";
+		entry_ref ref;
+		bool haveItem = get_ref_for_path(kItem, &ref) == B_OK
+			&& BEntry(&ref).Exists();
+		bool panelBefore = be_roster->IsRunning(kPanelSig);
+		if (panelBefore) {
+			BMessenger(kPanelSig).SendMessage(B_QUIT_REQUESTED);
+			snooze(1500000);
+		}
+		BMessage refs(B_REFS_RECEIVED);
+		refs.AddRef("refs", &ref);
+		status_t sent = haveItem
+			? BMessenger(kDeskbarSignature).SendMessage(&refs) : B_ERROR;
+		bool keymap = false;
+		for (int i = 0; i < 40 && !keymap; i++) {
+			snooze(250000);
+			keymap = be_roster->IsRunning(kKeymapSig);
+		}
+		snooze(1500000);
+		bool panel = be_roster->IsRunning(kPanelSig);
+		report("legacy_item_opens_app", haveItem && sent == B_OK && keymap
+				&& !panel,
+			"%s %s; sent 0x%x; Keymap running %d, Control Panel running %d "
+			"(before %d)", kItem, haveItem ? "exists" : "missing",
+			(unsigned)sent, keymap, panel, panelBefore);
+		const char* kQuit[] = { kKeymapSig, kPanelSig };
+		for (size_t i = 0; i < 2; i++) {
+			BMessenger(kQuit[i]).SendMessage(B_QUIT_REQUESTED);
+		}
+		snooze(1000000);
+	}
 
 	// Restart into.
 	char statePath[B_PATH_NAME_LENGTH];

@@ -17,6 +17,8 @@
 #include <Catalog.h>
 #include <Locale.h>
 
+#include <control_panel_redirect.h>
+
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "SoundsHApp"
@@ -60,8 +62,14 @@ HApp::AboutRequested()
 
 
 int
-main()
+main(int argc, char** argv)
 {
+	// Control Panel audit (relay A-25): a plain start opens the Control
+	// Panel's "System sounds" page; "--legacy" (any argument) opens this
+	// window
+	if (BPrivate::redirect_to_control_panel(argc, argv, "sounds"))
+		return 0;
+
 	HApp app;
 	app.Run();
 

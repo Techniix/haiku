@@ -26,6 +26,9 @@
 	the boot menu offers them while it is open.
 
 	  BootMenu                         the window
+	  BootMenu                         the Control Panel's "Startup and
+	                                   recovery" page (audit piece 8)
+	  BootMenu --legacy                this window
 	  BootMenu --list                  the systems found, one per line
 	  BootMenu --show                  the current settings
 	  BootMenu --set-timeout <seconds> 0 turns the menu off
@@ -95,6 +98,7 @@
 #include <RosterPrivate.h>
 #include <boot_other_systems.h>
 #include <boot_state_file.h>
+#include <control_panel_redirect.h>
 #include <distro_name.h>
 
 
@@ -925,8 +929,9 @@ private:
 static int
 usage()
 {
-	fprintf(stderr, "usage: BootMenu [--list | --show | --set-timeout "
-		"<seconds> | --set-default <name> | --set-volume-system on|off\n"
+	fprintf(stderr, "usage: BootMenu [--legacy | --list | --show "
+		"| --set-timeout <seconds> | --set-default <name>\n"
+		"        | --set-volume-system on|off\n"
 		"        | --set-auto-recovery on|off | --set-boot-state on|off\n"
 		"        | --restart-into menu|system <name>|state <directory>]\n");
 	return 1;
@@ -936,6 +941,14 @@ usage()
 int
 main(int argc, char** argv)
 {
+	// Control Panel audit piece 8: started plainly, the Control Panel's
+	// "Startup and recovery" page, which now has every setting of this
+	// window; "--legacy" opens the window itself
+	if (BPrivate::redirect_to_control_panel(argc, argv, "boot"))
+		return 0;
+	if (argc == 2 && strcmp(argv[1], "--legacy") == 0)
+		argc = 1;
+
 	if (argc > 1) {
 		BootMenuSettings settings = read_settings();
 		if (strcmp(argv[1], "--list") == 0 && argc == 2) {

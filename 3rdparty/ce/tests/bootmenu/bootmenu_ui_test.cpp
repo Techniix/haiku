@@ -274,7 +274,10 @@ main()
 
 	// the window
 	team_id team = -1;
-	be_roster->Launch(kSignature, (BMessage*)NULL, &team);
+	// Control Panel audit piece 8: a plain start opens the Control Panel's
+	// "Startup and recovery" page; "--legacy" is the window tested here
+	const char* legacy[] = { "--legacy", NULL };
+	be_roster->Launch(kSignature, 1, legacy, &team);
 	BMessenger messenger(kSignature);
 	for (int i = 0; i < 40 && !messenger.IsValid(); i++) {
 		snooze(250000);

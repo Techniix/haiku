@@ -4,9 +4,11 @@ SubDir HAIKU_TOP src apps controlpanel ;
 # from their preferences' sources (Displays from the Screen preferences,
 # Audio from the Audio preferences), which still build those preferences.
 
-UsePrivateHeaders app interface media preferences shared system linuxkpi driverchoice kernel ;
+UsePrivateHeaders app interface locale media preferences shared system
+	linuxkpi driverchoice kernel mount tracker package ;
 UsePrivateSystemHeaders ;
 UsePrivateHeaders [ FDirName graphics common ] ;
+UsePrivateHeaders [ FDirName graphics radeon ] ;
 
 local screenDir = [ FDirName $(HAIKU_TOP) src preferences screen ] ;
 local audioDir = [ FDirName $(HAIKU_TOP) src preferences audio ] ;
@@ -28,6 +30,7 @@ Application ControlPanel :
 	DisplaysView.cpp
 	AlertWindow.cpp
 	WaylandSwitch.cpp
+	multimon.cpp
 	AudioDevices.cpp
 	AudioSettingsView.cpp
 	AudioMixingPages.cpp
@@ -42,7 +45,7 @@ Application ControlPanel :
 	WindowsPage.cpp
 	DriversPage.cpp
 	: liblinuxkpi_manage.a libdriverchoice.a
-		libcolumnlistview.a be media bnetapi network package localestub
+		libcolumnlistview.a libnotification.a <$(TARGET_PACKAGING_ARCH)>libshared.a be tracker media bnetapi network package localestub
 		[ TargetLibstdc++ ] [ TargetLibsupc++ ]
 	: ControlPanel.rdef ControlPanelIcon.rdef
 ;

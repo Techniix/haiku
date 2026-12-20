@@ -58,6 +58,7 @@ All rights reserved.
 #include "BarView.h"
 #include "DeskbarUtils.h"
 #include "IconMenuItem.h"
+#include "Model.h"
 #include "MountMenu.h"
 #include "RecentItems.h"
 #include "SearchWindow.h"
@@ -94,6 +95,7 @@ TDeskbarMenu::TDeskbarMenu(TBarView* barView)
 	:
 	BNavMenu("DeskbarMenu", B_REFS_RECEIVED, DefaultTarget()),
 	fAddState(kStart),
+	fSettingsAdded(false),
 	fBarView(barView)
 {
 }
@@ -144,6 +146,7 @@ TDeskbarMenu::StartBuildingItemList()
 {
 	RemoveItems(0, CountItems(), true);
 	fAddState = kStart;
+	fSettingsAdded = false;
 	return BNavMenu::StartBuildingItemList();
 }
 
@@ -158,6 +161,30 @@ TDeskbarMenu::DoneBuildingItemList()
 		AddItem(item);
 	} else
 		BNavMenu::DoneBuildingItemList();
+
+	// Control Panel audit piece 7 (decision 6): "Settings…" opens the
+	// Control Panel; the preference apps stay, as "Legacy settings". The
+	// folder and its links are unchanged. BNavMenu adds the folder's items
+	// only now, sorted, so this cannot be done as they are collected.
+	for (int32 i = 0; !fSettingsAdded && i < CountItems(); i++) {
+		BMenuItem* item = ItemAt(i);
+		if (!_IsPreferencesFolder(item))
+			continue;
+		item->SetLabel(B_TRANSLATE("Legacy settings"));
+		// relay A-21: its items open the apps themselves, with "--legacy"
+		// (a plain start opens their Control Panel page); the Deskbar
+		// launches them (TBarApp::RefsReceived), not Tracker. While
+		// something is dragged, items take drops as before.
+		BNavMenu* legacy = dynamic_cast<BNavMenu*>(item->Submenu());
+		if (legacy != NULL && (fBarView == NULL || !fBarView->Dragging()))
+			legacy->SetTarget(BMessenger(be_app));
+		BMenuItem* settings = new BMenuItem(
+			B_TRANSLATE("Settings" B_UTF8_ELLIPSIS),
+			new BMessage(kOpenControlPanel));
+		settings->SetTarget(be_app);
+		AddItem(settings, i);
+		fSettingsAdded = true;
+	}
 }
 
 
@@ -424,6 +451,24 @@ TDeskbarMenu::_BuildRestartIntoMenu()
 }
 
 
+/*!	Whether \a item is the Deskbar menu's "Preferences" folder (the
+	packages' data/deskbar/menu/Preferences, or the user's own), whatever
+	the label's language.
+*/
+/*static*/ bool
+TDeskbarMenu::_IsPreferencesFolder(BMenuItem* item)
+{
+	ModelMenuItem* modelItem = dynamic_cast<ModelMenuItem*>(item);
+	if (modelItem == NULL || item->Submenu() == NULL
+		|| modelItem->TargetModel() == NULL) {
+		return false;
+	}
+	const entry_ref* ref = modelItem->TargetModel()->EntryRef();
+	return ref != NULL && ref->name != NULL
+		&& strcmp(ref->name, "Preferences") == 0;
+}
+
+
 /*static*/ void
 TDeskbarMenu::BuildForTest(TBarView* bar, BMessage* reply)
 {
@@ -453,6 +498,11 @@ TDeskbarMenu::BuildForTest(TBarView* bar, BMessage* reply)
 		BMenuItem* item = menu->ItemAt(i);
 		reply->AddString("item", item->Label() != NULL ? item->Label() : "");
 		BMenu* submenu = item->Submenu();
+		if (_IsPreferencesFolder(item)) {
+			BNavMenu* legacy = dynamic_cast<BNavMenu*>(submenu);
+			reply->AddBool("legacyToDeskbar", legacy != NULL
+				&& legacy->Target() == BMessenger(be_app));
+		}
 		if (submenu == NULL
 			|| strcmp(item->Label(), B_TRANSLATE("Shutdown" B_UTF8_ELLIPSIS))
 				!= 0) {

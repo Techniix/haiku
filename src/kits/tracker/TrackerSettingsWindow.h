@@ -63,6 +63,13 @@ public:
 
 	void ShowPage(SettingsPage page);
 
+	// Renga (Control Panel audit piece 11): the named check boxes and
+	// radio buttons of every page, as int32 values and "<name>:enabled"
+	void AddSettingControls(BMessage* reply);
+	// sets one and invokes it, its page shown first (its handler needs
+	// the window), as a click does
+	status_t SetSettingControl(const char* name, int32 value);
+
 private:
 	SettingsView* _ViewAt(int32 i);
 

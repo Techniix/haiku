@@ -71,6 +71,11 @@ static const char* const kCategories[] = {
 	CP_MARK("Help"),
 };
 
+/*!	The last, collapsed group of the sidebar (decision 2, piece 7): every
+	preference app as it is, for whoever wants the app itself.
+*/
+static const char* const kLegacyCategory = CP_MARK("Legacy settings");
+
 
 /*!	The pages in sidebar order (decision 2), with review 2's plain titles
 	and descriptions (decision 3). Ids that changed stay as aliases
@@ -114,16 +119,21 @@ static const PageInfo kPages[] = {
 		CP_MARK("linuxkpi driver wifi wireless hardware device choose "
 			"switch") },
 	// Keyboard and mouse
+	// audit piece 10: the screen-off time's home (from Screen saver)
+	{ "power", CP_MARK("Hardware"), CP_MARK("Power and screen off"),
+		CP_MARK("When the screen turns off."),
+		NULL,
+		CP_MARK("power energy screen off monitor sleep dpms blank battery") },
 	{ "mouse", CP_MARK("Keyboard and mouse"), CP_MARK("Mouse and touchpad"),
-		CP_MARK("Pointer speed, clicking, scrolling and key repeat."),
+		CP_MARK("Pointer speed, clicking and scrolling."),
 		"/boot/system/preferences/Input",
-		CP_MARK("mouse pointer touchpad repeat acceleration scroll natural "
+		CP_MARK("mouse pointer touchpad acceleration scroll natural "
 			"double-click click trackpad speed input") },
 	{ "keyboard", CP_MARK("Keyboard and mouse"), CP_MARK("Keyboard"),
-		CP_MARK("The keyboard layout, switching between layouts, and the "
-			"shortcut key (Ctrl or Alt)."),
+		CP_MARK("The keyboard layout, key repeat, and the shortcut key (Ctrl "
+			"or Alt)."),
 		"/boot/system/preferences/Keymap",
-		CP_MARK("layout language keys keymap input method switch qwerty "
+		CP_MARK("layout language keys keymap input method repeat qwerty "
 			"azerty dvorak") },
 	{ "shortcuts", CP_MARK("Keyboard and mouse"),
 		CP_MARK("Keyboard shortcuts"),
@@ -136,6 +146,12 @@ static const PageInfo kPages[] = {
 		"/boot/system/preferences/Network",
 		CP_MARK("wifi wireless ethernet ip dns internet") },
 	// Privacy
+	// audit piece 10
+	{ "mail", CP_MARK("Network"), CP_MARK("E-mail accounts"),
+		CP_MARK("The accounts the mail daemon checks, how often, and its "
+			"filters."),
+		"/boot/system/preferences/E-mail",
+		CP_MARK("email e-mail mail account imap pop smtp inbox") },
 	{ "streaming", CP_MARK("Privacy"), CP_MARK("Streaming and privacy"),
 		CP_MARK("Hide private things while you stream or record the "
 			"screen."),
@@ -165,11 +181,10 @@ static const PageInfo kPages[] = {
 		CP_MARK("wallpaper desktop image background backgrounds picture "
 			"photo") },
 	{ "screensaver", CP_MARK("Appearance"), CP_MARK("Screen saver"),
-		CP_MARK("When the screen saver starts, turning the screen off, and "
-			"asking for a password."),
+		CP_MARK("When the screen saver starts and which one runs; its "
+			"password and screen corners."),
 		"/boot/system/preferences/ScreenSaver",
-		CP_MARK("blank lock screensaver password idle sleep monitor off "
-			"energy timeout") },
+		CP_MARK("blank lock screensaver password idle timeout") },
 	// Desktop and taskbar
 	{ "deskbar", CP_MARK("Desktop and taskbar"), CP_MARK("Deskbar"),
 		CP_MARK("Deskbar is Renga's taskbar: the main menu, running programs "
@@ -212,9 +227,17 @@ static const PageInfo kPages[] = {
 		"/boot/system/preferences/Locale",
 		CP_MARK("language region country format translation") },
 	{ "storage", CP_MARK("System"), CP_MARK("Storage and memory"),
-		CP_MARK("Disk space used as extra memory (the swap file)."),
+		CP_MARK("Disk space used as extra memory (the swap file), and "
+			"which disks are mounted."),
 		"/boot/system/preferences/VirtualMemory",
-		CP_MARK("swap memory virtual storage") },
+		CP_MARK("swap memory virtual storage mount disk usb drive volume "
+			"eject") },
+	// audit piece 10
+	{ "filetypes", CP_MARK("System"), CP_MARK("File types and translators"),
+		CP_MARK("Which program opens each kind of file, and the translators "
+			"that read and write image and other formats."),
+		"/boot/system/preferences/FileTypes",
+		CP_MARK("file type mime extension open with translator format") },
 	{ "renguin", CP_MARK("System"), CP_MARK("Linux programs (Renguin)"),
 		CP_MARK("Run Linux programs on Renga: install, update and "
 			"troubleshoot them."),
@@ -264,6 +287,12 @@ struct SettingInfo {
 	const char*	page;
 	const char*	name;
 	const char*	synonyms;
+	const char*	action;
+		// the button for the setting on a page that opens another program
+		// (Control Panel audit, decision 5): labelled with the setting, not
+		// with the program; NULL on pages with their own controls
+	const char*	program;
+		// the program the button opens; NULL for the page's program
 };
 
 
@@ -276,8 +305,9 @@ static const SettingInfo kSettings[] = {
 	{ "displays", CP_MARK("Variable refresh rate (VRR)"),
 		CP_MARK("freesync gsync") },
 	{ "displays", CP_MARK("HDR"), CP_MARK("high dynamic range") },
-	{ "displays", CP_MARK("Wayland programs"), CP_MARK("wayland compositor") },
-	{ "displays", CP_MARK("Workspaces"), CP_MARK("virtual desktops") },
+	{ "displays", CP_MARK("Brightness"), CP_MARK("backlight dim") },
+	{ "displays", CP_MARK("Hardware video decoding"),
+		CP_MARK("video acceleration gpu decode vaapi nvdec codec") },
 	{ "displays", CP_MARK("Graphics card information"),
 		CP_MARK("gpu nvidia quasar driver") },
 	{ "audio", CP_MARK("Output device"), CP_MARK("speakers headphones hdmi") },
@@ -286,9 +316,12 @@ static const SettingInfo kSettings[] = {
 	{ "audio", CP_MARK("Also play on"), CP_MARK("several outputs mirror") },
 	{ "audio", CP_MARK("Low-latency audio"),
 		CP_MARK("latency games emulators") },
-	{ "gamepads", CP_MARK("Gamepad mapping"), CP_MARK("buttons remap") },
-	{ "gamepads", CP_MARK("Test a gamepad"), CP_MARK("tester") },
-	{ "gamepads", CP_MARK("Player numbers"), CP_MARK("player lights") },
+	{ "gamepads", CP_MARK("Gamepad mapping"), CP_MARK("buttons remap"),
+		CP_MARK("Change what the buttons do" B_UTF8_ELLIPSIS) },
+	{ "gamepads", CP_MARK("Test a gamepad"), CP_MARK("tester"),
+		CP_MARK("Test a gamepad" B_UTF8_ELLIPSIS) },
+	{ "gamepads", CP_MARK("Player numbers"), CP_MARK("player lights"),
+		CP_MARK("Set player numbers" B_UTF8_ELLIPSIS) },
 	{ "devices", CP_MARK("Every device and its driver"),
 		CP_MARK("hardware pci list") },
 	{ "devices", CP_MARK("Linux drivers"), CP_MARK("linuxkpi") },
@@ -301,9 +334,32 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("default drivers restore") },
 	{ "devices", CP_MARK("Driver history"),
 		CP_MARK("changes log reverted crashed") },
+	// (piece 11: the Mouse page has these itself; touchpads stay in
+	// Input, behind the page's button)
 	{ "mouse", CP_MARK("Pointer speed"), CP_MARK("mouse acceleration") },
-	{ "mouse", CP_MARK("Key repeat"), CP_MARK("keyboard delay") },
+	{ "mouse", CP_MARK("Double-click speed"), CP_MARK("click double") },
+	{ "mouse", CP_MARK("Primary button (left-handed mouse)"),
+		CP_MARK("left handed swap buttons right") },
+	{ "mouse", CP_MARK("Window focus follows the pointer"),
+		CP_MARK("focus mode click raise") },
+	{ "mouse", CP_MARK("Touchpad scrolling"),
+		CP_MARK("scroll natural reverse direction trackpad tap") },
+	// (piece 11: the Keyboard page has these itself)
+	{ "keyboard", CP_MARK("Keyboard layout"),
+		CP_MARK("keymap qwerty azerty dvorak language") },
+	{ "keyboard", CP_MARK("Key repeat"), CP_MARK("delay rate") },
+	{ "keyboard", CP_MARK("Edit single keys and modifier keys"),
+		CP_MARK("keymap caps lock dead keys option") },
+	// (piece 11: the Network page shows each connection and turns it on or
+	// off; Wi-Fi networks, addresses and services stay in the Network
+	// window, behind its button)
 	{ "network", CP_MARK("Wi-Fi networks"), CP_MARK("ssid wireless") },
+	{ "network", CP_MARK("Addresses and network services"),
+		CP_MARK("ip dhcp dns ethernet wired") },
+	{ "network", CP_MARK("Turn a network connection on or off"),
+		CP_MARK("disable enable ethernet wifi offline airplane") },
+	{ "network", CP_MARK("Connection status and address"),
+		CP_MARK("connected ip cable link") },
 	{ "streaming", CP_MARK("Streamer mode"), CP_MARK("streaming obs") },
 	{ "streaming", CP_MARK("Hide notification content while streaming"),
 		CP_MARK("notifications private") },
@@ -312,10 +368,19 @@ static const SettingInfo kSettings[] = {
 	{ "streaming", CP_MARK("Hide windows from captures"),
 		CP_MARK("screenshot recording private password") },
 	{ "screenrecording", CP_MARK("Recording permissions"),
-		CP_MARK("allow deny") },
-	{ "screenrecording", CP_MARK("Recording indicator"), CP_MARK("red dot") },
+		CP_MARK("allow deny"),
+		CP_MARK("Choose which applications may record" B_UTF8_ELLIPSIS) },
+	{ "screenrecording", CP_MARK("Recording indicator"), CP_MARK("red dot"),
+		CP_MARK("Change the recording indicator" B_UTF8_ELLIPSIS) },
+	// (piece 11: the Notifications page has these itself; muting single
+	// programs stays in the app, behind the page's button)
 	{ "notifications", CP_MARK("Notification duration"), CP_MARK("timeout") },
-	{ "notifications", CP_MARK("Allowed applications"), CP_MARK("block mute") },
+	{ "notifications", CP_MARK("Where notifications appear"),
+		CP_MARK("position corner width") },
+	{ "notifications", CP_MARK("Allowed applications"),
+		CP_MARK("block mute") },
+	{ "notifications", CP_MARK("D-Bus services for Linux programs"),
+		CP_MARK("dbus session bus linux ported programs") },
 	{ "workspaces", CP_MARK("Snap layouts"),
 		CP_MARK("snap zones tile drag grid") },
 	{ "workspaces", CP_MARK("Zone editor"), CP_MARK("custom layout zones") },
@@ -327,6 +392,10 @@ static const SettingInfo kSettings[] = {
 	{ "workspaces", CP_MARK("Saved window arrangements"),
 		CP_MARK("restore positions") },
 	{ "workspaces", CP_MARK("Workspace names"), CP_MARK("label desktop") },
+	{ "workspaces", CP_MARK("Number of workspaces"),
+		CP_MARK("virtual desktops count add remove") },
+	{ "workspaces", CP_MARK("Workspace columns and rows"),
+		CP_MARK("grid layout virtual desktops") },
 	{ "workspaces", CP_MARK("Workspace switcher in the Deskbar"),
 		CP_MARK("plus add") },
 	{ "workspaces", CP_MARK("Workspaces overview"), CP_MARK("expose all") },
@@ -338,11 +407,21 @@ static const SettingInfo kSettings[] = {
 	{ "boot", CP_MARK("Restart into another system"),
 		CP_MARK("windows dual boot") },
 	{ "boot", CP_MARK("Boot menu timeout"), CP_MARK("countdown") },
+	{ "boot", CP_MARK("Show the boot menu at every start"),
+		CP_MARK("boot menu always shift space startup") },
+	{ "boot", CP_MARK("Show the system on each volume"),
+		CP_MARK("select boot volume haiku renga") },
 	{ "displays", CP_MARK("Write only changed pixels to the screen"),
 		CP_MARK("vesa framebuffer speed fast copy") },
 	{ "boot", CP_MARK("Native resolution at start"),
 		CP_MARK("edid monitor resolution vesa framebuffer gop") },
 	{ "boot", CP_MARK("Default system"), CP_MARK("windows dual boot") },
+	// (piece 11: the "Software and updates" page has these itself; adding,
+	// removing or turning off repositories stays in the Repositories
+	// window, behind its button)
+	{ "software", CP_MARK("Check for updates"), CP_MARK("upgrade") },
+	{ "software", CP_MARK("Get more software"),
+		CP_MARK("install apps store haikudepot") },
 	{ "software", CP_MARK("Repositories"),
 		CP_MARK("sources renga haikuports") },
 	{ "software", CP_MARK("Protect Renga's packages from replacement"),
@@ -351,25 +430,106 @@ static const SettingInfo kSettings[] = {
 			"packages"),
 		CP_MARK("remove delete restore point renga replace") },
 	{ "doctor", CP_MARK("Collect a hardware report"),
-		CP_MARK("renga doctor bug") },
-	{ "welcome", CP_MARK("Open the welcome again"),
-		CP_MARK("tour first login") },
+		CP_MARK("renga doctor bug"),
+		CP_MARK("Collect a report" B_UTF8_ELLIPSIS) },
+	{ "welcome", CP_MARK("Show the welcome tour again"),
+		CP_MARK("tour first login open"),
+		CP_MARK("Show the welcome tour again" B_UTF8_ELLIPSIS) },
+	// (piece 11: the "Date and time" page shows the zone and sets the
+	// clock from the internet; choosing the date, time and zone stays in
+	// the Time window, behind its button)
+	{ "time", CP_MARK("Date and time"), CP_MARK("day clock set") },
 	{ "time", CP_MARK("Time zone"), CP_MARK("clock") },
 	{ "time", CP_MARK("Synchronize the clock"), CP_MARK("ntp internet time") },
+	{ "time", CP_MARK("Hardware clock in UTC or local time"),
+		CP_MARK("rtc bios gmt dual boot linux windows") },
+	{ "time", CP_MARK("Clock in the Deskbar"),
+		CP_MARK("seconds day of week time zone show hide") },
+	// (A-25: the Locale page has the language, the formats, the 24-hour
+	// clock and translated names; the fallback languages stay in Locale)
 	{ "locale", CP_MARK("Language"), CP_MARK("translation") },
+	{ "locale", CP_MARK("Formats for dates, times, numbers and money"),
+		CP_MARK("format currency decimal region country") },
+	{ "locale", CP_MARK("24-hour clock"),
+		CP_MARK("12-hour am pm time format") },
+	{ "locale", CP_MARK("Program and folder names in my language"),
+		CP_MARK("translate names deskbar tracker") },
+	// (Q-23: the Appearance page has the text size, window borders,
+	// scroll bar arrows and LCD smoothing; colours, fonts and the controls'
+	// look stay in the Appearance window, behind its button)
 	{ "appearance", CP_MARK("Colours"), CP_MARK("colors theme") },
-	{ "appearance", CP_MARK("Fonts"), CP_MARK("text size") },
+	{ "appearance", CP_MARK("Fonts"), CP_MARK("typeface family") },
+	{ "appearance", CP_MARK("Text size"),
+		CP_MARK("font size bigger smaller larger points") },
+	// (relay A-25: Kasen's window settings get their own entries with
+	// their controls; until then their words find the "Windows" section)
+	{ "appearance", CP_MARK("Window borders and scroll bars"),
+		CP_MARK("decorator controls look style arrows shadows rounded "
+			"corners transparency animations kasen") },
+	{ "appearance", CP_MARK("Smooth text for LCD screens"),
+		CP_MARK("subpixel antialiasing cleartype font rendering") },
 	{ "keyboard", CP_MARK("Shortcut key (Ctrl or Alt)"),
 		CP_MARK("command control") },
-	{ "backgrounds", CP_MARK("Desktop background"), CP_MARK("wallpaper") },
-	{ "shortcuts", CP_MARK("Keyboard shortcuts"), CP_MARK("hotkeys") },
-	{ "storage", CP_MARK("Swap file"), CP_MARK("virtual memory") },
+	// (A-25: the Desktop background page has these; a picture for each
+	// workspace and folder backgrounds stay in Backgrounds)
+	{ "backgrounds", CP_MARK("Desktop background"),
+		CP_MARK("wallpaper picture image") },
+	{ "backgrounds", CP_MARK("Desktop colour"),
+		CP_MARK("background color") },
+	{ "backgrounds", CP_MARK("Outline icon labels"),
+		CP_MARK("desktop text readable") },
+	{ "shortcuts", CP_MARK("Keyboard shortcuts"), CP_MARK("hotkeys"),
+		CP_MARK("Add or change keyboard shortcuts" B_UTF8_ELLIPSIS) },
+	{ "storage", CP_MARK("Swap file"), CP_MARK("virtual memory size") },
+	{ "storage", CP_MARK("Mount disks when they are connected"),
+		CP_MARK("automount usb removable") },
+	{ "storage", CP_MARK("Disks mounted when Renga starts"),
+		CP_MARK("automount boot startup volumes") },
+	// (A-25: the System sounds page has the sound of each event and
+	// turns them all off and on)
+	{ "sounds", CP_MARK("Sound for each event"),
+		CP_MARK("alert beep event start-up") },
+	{ "sounds", CP_MARK("Turn event sounds off"),
+		CP_MARK("mute silence quiet") },
+	{ "printers", CP_MARK("Add a printer"), CP_MARK("new install"),
+		CP_MARK("Add a printer" B_UTF8_ELLIPSIS) },
+	{ "printers", CP_MARK("Default printer"), CP_MARK("main"),
+		CP_MARK("Choose the default printer" B_UTF8_ELLIPSIS) },
+	{ "printers", CP_MARK("Print a test page"), CP_MARK("check"),
+		CP_MARK("Print a test page" B_UTF8_ELLIPSIS) },
+	// (A-25: the Screen saver page has when it starts and which one runs;
+	// a password and screen corners stay in ScreenSaver)
+	{ "screensaver", CP_MARK("Start after"),
+		CP_MARK("idle minutes never off") },
+	{ "screensaver", CP_MARK("Which screen saver"),
+		CP_MARK("module blackness animation") },
+	{ "power", CP_MARK("Turn the screen off"),
+		CP_MARK("monitor off energy blank dpms sleep") },
+	{ "mail", CP_MARK("E-mail accounts"), CP_MARK("add account imap pop"),
+		CP_MARK("Add or change e-mail accounts" B_UTF8_ELLIPSIS) },
+	{ "mail", CP_MARK("How often to check for new mail"),
+		CP_MARK("interval check fetch"),
+		CP_MARK("Change how often mail is checked" B_UTF8_ELLIPSIS) },
+	{ "filetypes", CP_MARK("What opens each kind of file"),
+		CP_MARK("mime type open with application"),
+		CP_MARK("Change file types" B_UTF8_ELLIPSIS) },
+	{ "filetypes", CP_MARK("Translators"),
+		CP_MARK("image formats datatranslations convert"),
+		CP_MARK("Change the translators' settings" B_UTF8_ELLIPSIS),
+		"/boot/system/preferences/DataTranslations" },
+	{ "screensaver", CP_MARK("Ask for a password"), CP_MARK("lock") },
+	{ "screensaver", CP_MARK("Screen corners"), CP_MARK("hot corner") },
 	{ "renguin", CP_MARK("Linux programs"), CP_MARK("linux compatibility") },
+	{ "renguin", CP_MARK("Wayland programs"), CP_MARK("wayland compositor") },
+	{ "renguin", CP_MARK("Run X11 programs"), CP_MARK("xwayland x11 xorg") },
 	{ "renguin", CP_MARK("Linux root"), CP_MARK("alpine download setup") },
 	{ "renguin", CP_MARK("Update Linux packages"), CP_MARK("apk upgrade") },
 	{ "renguin", CP_MARK("Trace a Linux program"),
 		CP_MARK("diagnostics strace debug") },
-	{ "bluetooth", CP_MARK("Bluetooth devices"), CP_MARK("pairing") },
+	{ "bluetooth", CP_MARK("Bluetooth devices"), CP_MARK("pairing"),
+		CP_MARK("Connect a Bluetooth device" B_UTF8_ELLIPSIS) },
+	// (piece 11: the Deskbar page has these itself; recent items' counts
+	// and the icon size stay in the Deskbar's window, behind its button)
 	{ "deskbar", CP_MARK("Search in the Deskbar menu"),
 		CP_MARK("find launcher start apps run") },
 	{ "deskbar", CP_MARK("Calculator and unit conversion in the search"),
@@ -380,6 +540,16 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("reboot boot menu restore point windows") },
 	{ "deskbar", CP_MARK("Recent documents in application menus"),
 		CP_MARK("jump list recent files") },
+	{ "deskbar", CP_MARK("Where the Deskbar is"),
+		CP_MARK("position top bottom corner location") },
+	{ "deskbar", CP_MARK("Hide the Deskbar automatically"),
+		CP_MARK("auto hide always on top raise") },
+	{ "deskbar", CP_MARK("Sort running programs"),
+		CP_MARK("applications order tracker first expander") },
+	{ "deskbar", CP_MARK("Recent items in the Deskbar menu"),
+		CP_MARK("recent documents folders applications count") },
+	// (piece 11: the "Files and desktop" page has these itself; the space
+	// bar colours stay in Tracker's window, behind its button)
 	{ "tracker", CP_MARK("Show folder sizes"),
 		CP_MARK("size column disk usage") },
 	{ "tracker", CP_MARK("Keep both when names collide"),
@@ -392,6 +562,16 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("batch rename multiple") },
 	{ "tracker", CP_MARK("Type to filter"),
 		CP_MARK("type ahead filtering search") },
+	{ "tracker", CP_MARK("Hidden files"),
+		CP_MARK("dot files dotfiles show hide") },
+	{ "tracker", CP_MARK("Disks and volumes on the desktop"),
+		CP_MARK("drives icons mount desktop shared") },
+	{ "tracker", CP_MARK("Open folders in the same window"),
+		CP_MARK("single window navigation navigator browse") },
+	{ "tracker", CP_MARK("Thumbnails of pictures"),
+		CP_MARK("image preview icons") },
+	{ "tracker", CP_MARK("How full volumes are"),
+		CP_MARK("space bar disk usage free") },
 };
 
 

@@ -13,6 +13,8 @@
 #include <Roster.h>
 #include <TextView.h>
 
+#include <control_panel_redirect.h>
+
 #include "LocalePreflet.h"
 #include "LocaleWindow.h"
 
@@ -125,6 +127,11 @@ LocalePreflet::_RestartApp(const char* signature) const
 int
 main(int argc, char** argv)
 {
+	// Control Panel audit (relay A-25): a plain start opens the Control
+	// Panel's "Locale" page; "--legacy" (any argument) opens this window
+	if (BPrivate::redirect_to_control_panel(argc, argv, "locale"))
+		return 0;
+
 	LocalePreflet app;
 	app.Run();
 	return 0;

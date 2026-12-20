@@ -27,9 +27,11 @@
 
 #include <Alert.h>
 #include <Application.h>
-#include <Screen.h>
 #include <GroupLayout.h>
+#include <MenuField.h>
+#include <Screen.h>
 #include <Spinner.h>
+#include <TextView.h>
 
 #include <ScreenOutputs.h>
 
@@ -147,11 +149,37 @@ test_revert(BWindow* window, DisplaysView* page)
 		if (page->ModeAt(i, &mode) && !same_size(mode, original))
 			otherSize = true;
 	}
+	// the resolution and refresh menus are usable when there is a choice;
+	// with one mode (the UEFI framebuffer) greyed, with the note
+	BMenuField* resolution = dynamic_cast<BMenuField*>(
+		page->FindView("resolution"));
+	BMenuField* refresh = dynamic_cast<BMenuField*>(page->FindView("refresh"));
+	BView* note = page->FindView("modes_note");
+	int32 sizes = resolution != NULL ? resolution->Menu()->CountItems() : -1;
+	int32 rates = refresh != NULL ? refresh->Menu()->CountItems() : -1;
+	bool single = sizes == 1 && rates == 1;
+	bool resolutionEnabled = resolution != NULL && resolution->IsEnabled();
+	bool refreshEnabled = refresh != NULL && refresh->IsEnabled();
+	bool noteShown = note != NULL && !note->IsHidden(page);
+	BString noteText;
+	if (BTextView* text = dynamic_cast<BTextView*>(note))
+		noteText = text->Text();
 	window->Unlock();
-	if (index < 0 && !otherSize) {
-		printf("CE-INFO displays: the driver offers one screen size only "
-			"(%d x %d, e.g. the UEFI framebuffer), nothing to keep or "
-			"revert\n", original.virtual_width, original.virtual_height);
+	report("mode_choice", resolution != NULL && refresh != NULL
+			&& note != NULL && (single
+				? !resolutionEnabled && !refreshEnabled && noteShown
+				: resolutionEnabled == (sizes > 1)
+					&& refreshEnabled == (rates > 1) && !noteShown),
+		"%" B_PRId32 " sizes, %" B_PRId32 " refresh rates; resolution "
+		"enabled %d, refresh enabled %d; note shown %d (\"%s\")", sizes,
+		rates, resolutionEnabled, refreshEnabled, noteShown,
+		noteText.String());
+	if (index < 0 && (single || !otherSize)) {
+		// nothing to keep or revert: said, not passed (the other sweep
+		// configurations have several modes and run both)
+		printf("CE-INFO displays: revert and keep not run: the driver "
+			"offers one mode (%" B_PRId32 "x%" B_PRId32 ")\n",
+			(int32)original.virtual_width, (int32)original.virtual_height);
 		fflush(stdout);
 		return;
 	}
@@ -274,11 +302,17 @@ main()
 			&& page->FeatureEnabled("primary") == several
 			&& !page->FeatureEnabled("mirror");
 			// (mirroring is for the other displays; the primary is shown)
+		// the resolution menu is usable when it has more than one size (a
+		// driver with one mode greys it: mode_choice)
+		BMenuField* sizes = dynamic_cast<BMenuField*>(
+			page->FindView("resolution"));
+		bool choice = sizes != NULL && sizes->Menu()->CountItems() > 1;
 		bool usable = page->FeatureEnabled("wayland")
 			&& page->FeatureEnabled("workspaces")
-			&& page->FeatureEnabled("resolution");
+			&& page->FeatureEnabled("resolution") == choice;
 		report("greyed", greyed && usable, "not possible greyed %d, usable"
-			" %d", greyed, usable);
+			" %d (resolution: %s)", greyed, usable, choice
+			? "several sizes, enabled" : "one size, greyed");
 		BSpinner* spinner = dynamic_cast<BSpinner*>(
 			page->FindView("workspaces"));
 		report("workspaces", spinner != NULL

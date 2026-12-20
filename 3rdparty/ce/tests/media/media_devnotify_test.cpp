@@ -186,6 +186,9 @@ start(const char* const* args)
 	const char* argv[8];
 	int count = 0;
 	argv[count++] = kAudioPath;
+	// Control Panel audit piece 7: without "--legacy" a plain start opens
+	// the Control Panel's Audio page instead
+	argv[count++] = "--legacy";
 	while (args != NULL && *args != NULL && count < 7)
 		argv[count++] = *args++;
 	argv[count] = NULL;

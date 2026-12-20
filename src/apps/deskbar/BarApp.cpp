@@ -40,6 +40,7 @@ All rights reserved.
 #include <unistd.h>
 
 #include <locale.h>
+#include <string.h>
 #include <strings.h>
 
 #include <AppFileInfo.h>
@@ -50,6 +51,7 @@ All rights reserved.
 #include <Debug.h>
 #include <Directory.h>
 #include <Dragger.h>
+#include <Entry.h>
 #include <File.h>
 #include <FindDirectory.h>
 #include <IconUtils.h>
@@ -61,6 +63,7 @@ All rights reserved.
 #include <NodeInfo.h>
 #include <Path.h>
 #include <Roster.h>
+#include <String.h>
 #include <WindowInfo.h>
 
 #include <map>
@@ -467,6 +470,25 @@ TBarApp::InitSettings()
 }
 
 
+/*!	Renga: the new value of a switch. A check box sends it ("be:value"),
+	and so does BDeskbar (\a boolName, e.g. "always on top" from
+	BDeskbar::SetAlwaysOnTop()); without either it is toggled, as before.
+	Before, every one of these was toggled, so SetAlwaysOnTop(true) turned
+	"always on top" off when it was on.
+*/
+static bool
+setting_value(BMessage* message, const char* boolName, bool current)
+{
+	int32 value;
+	if (message->FindInt32("be:value", &value) == B_OK)
+		return value != B_CONTROL_OFF;
+	bool flag;
+	if (boolName != NULL && message->FindBool(boolName, &flag) == B_OK)
+		return flag;
+	return !current;
+}
+
+
 void
 TBarApp::MessageReceived(BMessage* message)
 {
@@ -512,6 +534,35 @@ TBarApp::MessageReceived(BMessage* message)
 
 		case kConfigShow:
 			ShowPreferencesWindow();
+			break;
+
+		case kMsgGetDeskbarSettings:
+		{
+			// Control Panel audit piece 11: the Deskbar page reads these
+			BMessage reply(B_REPLY);
+			reply.AddBool("alwaysOnTop", fSettings.alwaysOnTop);
+			reply.AddBool("autoRaise", fSettings.autoRaise);
+			reply.AddBool("autoHide", fSettings.autoHide);
+			reply.AddBool("trackerAlwaysFirst", fSettings.trackerAlwaysFirst);
+			reply.AddBool("sortRunningApps", fSettings.sortRunningApps);
+			reply.AddBool("superExpando", fSettings.superExpando);
+			reply.AddBool("expandNewTeams", fSettings.expandNewTeams);
+			reply.AddBool("hideLabels", fSettings.hideLabels);
+			reply.AddBool("showSearch", fSettings.showSearch);
+			reply.AddBool("searchCalculator", fSettings.searchCalculator);
+			reply.AddBool("searchFiles", fSettings.searchFiles);
+			reply.AddBool("showRestartInto", fSettings.showRestartInto);
+			reply.AddBool("appRecentDocuments", fSettings.appRecentDocuments);
+			reply.AddBool("switcherLinuxPrograms",
+				fSettings.switcherLinuxPrograms);
+			reply.AddBool("rengaStartButton", fSettings.rengaStartButton);
+			message->SendReply(&reply);
+			break;
+		}
+
+		case kOpenControlPanel:
+			// Control Panel audit piece 7: the menu's "Settings…"
+			be_roster->Launch("application/x-vnd.Renga-ControlPanel");
 			break;
 
 		case kConfigQuit:
@@ -651,7 +702,8 @@ TBarApp::MessageReceived(BMessage* message)
 
 		case kMsgAlwaysOnTop: // from BDeskbar
 		case kAlwaysTop:
-			fSettings.alwaysOnTop = !fSettings.alwaysOnTop;
+			fSettings.alwaysOnTop = setting_value(message, "always on top",
+				fSettings.alwaysOnTop);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -664,7 +716,7 @@ TBarApp::MessageReceived(BMessage* message)
 		case kMsgAutoRaise: // from BDeskbar
 		case kAutoRaise:
 			fSettings.autoRaise = fSettings.alwaysOnTop ? false
-				: !fSettings.autoRaise;
+				: setting_value(message, "auto raise", fSettings.autoRaise);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -672,7 +724,8 @@ TBarApp::MessageReceived(BMessage* message)
 
 		case kMsgAutoHide: // from BDeskbar
 		case kAutoHide:
-			fSettings.autoHide = !fSettings.autoHide;
+			fSettings.autoHide = setting_value(message, "auto hide",
+				fSettings.autoHide);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -683,7 +736,8 @@ TBarApp::MessageReceived(BMessage* message)
 			break;
 
 		case kTrackerFirst:
-			fSettings.trackerAlwaysFirst = !fSettings.trackerAlwaysFirst;
+			fSettings.trackerAlwaysFirst = setting_value(message, NULL,
+				fSettings.trackerAlwaysFirst);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -698,7 +752,8 @@ TBarApp::MessageReceived(BMessage* message)
 			break;
 
 		case kSortRunningApps:
-			fSettings.sortRunningApps = !fSettings.sortRunningApps;
+			fSettings.sortRunningApps = setting_value(message, NULL,
+				fSettings.sortRunningApps);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -721,7 +776,8 @@ TBarApp::MessageReceived(BMessage* message)
 		}
 
 		case kSuperExpando:
-			fSettings.superExpando = !fSettings.superExpando;
+			fSettings.superExpando = setting_value(message, NULL,
+				fSettings.superExpando);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -736,7 +792,8 @@ TBarApp::MessageReceived(BMessage* message)
 			break;
 
 		case kExpandNewTeams:
-			fSettings.expandNewTeams = !fSettings.expandNewTeams;
+			fSettings.expandNewTeams = setting_value(message, NULL,
+				fSettings.expandNewTeams);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -751,7 +808,8 @@ TBarApp::MessageReceived(BMessage* message)
 			break;
 
 		case kHideLabels:
-			fSettings.hideLabels = !fSettings.hideLabels;
+			fSettings.hideLabels = setting_value(message, NULL,
+				fSettings.hideLabels);
 
 			if (fPreferencesWindow != NULL)
 				fPreferencesWindow->PostMessage(kUpdatePreferences);
@@ -1030,6 +1088,25 @@ TBarApp::RefsReceived(BMessage* refs)
 {
 	entry_ref ref;
 	for (int32 i = 0; refs->FindRef("refs", i, &ref) == B_OK; i++) {
+		// relay A-21: an item of "Legacy settings" (the menu's Preferences
+		// folder) opens the preference app's own window
+		BPath path(&ref);
+		BPath parent;
+		if (path.InitCheck() == B_OK && path.GetParent(&parent) == B_OK
+			&& BString(parent.Path()).EndsWith("/deskbar/menu/Preferences")) {
+			BEntry app(&ref, true);
+			entry_ref appRef;
+			const char* argv[] = { "--legacy", NULL };
+			if (app.GetRef(&appRef) == B_OK && !app.IsDirectory()) {
+				status_t status = be_roster->Launch(&appRef, 1, argv);
+				if (status != B_OK && status != B_ALREADY_RUNNING) {
+					fprintf(stderr, "Deskbar: %s --legacy: %s\n",
+						appRef.name, strerror(status));
+				}
+				continue;
+			}
+		}
+
 		BMessage refsReceived(B_REFS_RECEIVED);
 		refsReceived.AddRef("refs", &ref);
 

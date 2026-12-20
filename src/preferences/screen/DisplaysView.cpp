@@ -27,16 +27,23 @@
 #include <MenuField.h>
 #include <MenuItem.h>
 #include <PopUpMenu.h>
+#include <Roster.h>
+#include <Slider.h>
 #include <Spinner.h>
 #include <StringView.h>
 
+#include <Directory.h>
+#include <Entry.h>
 #include <File.h>
+#include <FindDirectory.h>
+#include <Path.h>
 #include <Screen.h>
 #include <ScreenOutputs.h>
 
 #include "AlertWindow.h"
 #include "Constants.h"
 #include "WaylandSwitch.h"
+#include "multimon.h"
 
 
 #undef B_TRANSLATION_CONTEXT
@@ -54,6 +61,10 @@ static const uint32 kMsgPrimary = 'dpri';
 static const uint32 kMsgMirror = 'dmir';
 static const uint32 kMsgPosition = 'dpos';
 static const uint32 kMsgEnabled = 'denb';
+// audit piece 9
+static const uint32 kMsgBrightness = 'dbri';
+static const uint32 kMsgVideoDecoding = 'dvid';
+static const uint32 kMsgDualHead = 'ddhd';
 
 // where a display is, next to the primary one (batch 6)
 enum {
@@ -149,9 +160,30 @@ DisplaysView::DisplaysView()
 	:
 	BView("Displays", 0),
 	fCurrent(0),
+	fShowPage(0),
 	fRevertToMode(false),
 	fRevertScreen(B_MAIN_SCREEN_ID),
 	fRevertToSettings(false)
+{
+	_Init();
+}
+
+
+DisplaysView::DisplaysView(uint32 showPage)
+	:
+	BView("Displays", 0),
+	fCurrent(0),
+	fShowPage(showPage),
+	fRevertToMode(false),
+	fRevertScreen(B_MAIN_SCREEN_ID),
+	fRevertToSettings(false)
+{
+	_Init();
+}
+
+
+void
+DisplaysView::_Init()
 {
 	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 
@@ -215,15 +247,85 @@ DisplaysView::DisplaysView()
 	fColorField = new BMenuField("color", B_TRANSLATE("Colour profile:"),
 		colorMenu);
 
-	fWaylandBox = new BPrivate::WrappingCheckBox("wayland",
-		B_TRANSLATE("Show Wayland programs"), new BMessage(kMsgWayland));
-	// batch 18 (R12)
-	fXWaylandBox = new BPrivate::WrappingCheckBox("xwayland",
-		B_TRANSLATE("Run X11 programs (from the next login)"),
-		new BMessage(kMsgXWayland));
-	fWorkspaces = new BSpinner("workspaces", B_TRANSLATE("Workspaces:"),
-		new BMessage(kMsgWorkspaces));
-	fWorkspaces->SetRange(1, 32);
+	// in the Control Panel these are on other pages (audit piece 9)
+	fWaylandBox = NULL;
+	fXWaylandBox = NULL;
+	fWorkspaces = NULL;
+	if (fShowPage == 0) {
+		fWaylandBox = new BPrivate::WrappingCheckBox("wayland",
+			B_TRANSLATE("Show Wayland programs"), new BMessage(kMsgWayland));
+		// batch 18 (R12)
+		fXWaylandBox = new BPrivate::WrappingCheckBox("xwayland",
+			B_TRANSLATE("Run X11 programs (from the next login)"),
+			new BMessage(kMsgXWayland));
+		fWorkspaces = new BSpinner("workspaces", B_TRANSLATE("Workspaces:"),
+			new BMessage(kMsgWorkspaces));
+		fWorkspaces->SetRange(1, 32);
+	}
+
+	// audit piece 9: what was only in Screen, and the video decoding
+	// setting that had no GUI (system/video_acceleration)
+	fBrightness = new BSlider("brightness", B_TRANSLATE("Brightness:"),
+		NULL, 0, 255, B_HORIZONTAL);
+	fBrightness->SetModificationMessage(new BMessage(kMsgBrightness));
+	fVideoMenu = new BPopUpMenu("videoDecoding");
+	fVideoField = new BMenuField("videoDecoding", NULL, fVideoMenu);
+	fDualHead = NULL;
+	BView* linuxRow = NULL;
+	BView* workspacesRow = NULL;
+	if (fShowPage != 0) {
+		BMessage* show = new BMessage(fShowPage);
+		show->AddString("id", "workspaces");
+		workspacesRow = new BButton("goToWorkspaces", B_TRANSLATE(
+			"Windows and workspaces"), show);
+		show = new BMessage(fShowPage);
+		show->AddString("id", "renguin");
+		linuxRow = new BButton("goToLinux", B_TRANSLATE("Linux programs"),
+			show);
+		// Haiku's dual-head settings (combine, swap, laptop panel, video
+		// format) stay in Screen; only drivers with that interface have
+		// them
+		BScreen screen;
+		bool dummy;
+		uint32 dummy32;
+		if (TestMultiMonSupport(&screen) == B_OK
+			|| GetUseLaptopPanel(&screen, &dummy) == B_OK
+			|| GetTVStandard(&screen, &dummy32) == B_OK) {
+			BMessage* open = new BMessage(kMsgDualHead);
+			fDualHead = new BButton("dualHead", B_TRANSLATE(
+				"Dual-head settings" B_UTF8_ELLIPSIS), open);
+			fDualHead->SetToolTip(B_TRANSLATE("Combine displays, swap "
+				"displays, laptop panel and video format, in Screen"));
+		}
+	}
+
+	// in Screen the switches; in the Control Panel links to their pages
+	BGroupView* moved = new BGroupView("movedSettings", B_VERTICAL);
+	if (fShowPage == 0) {
+		BLayoutBuilder::Group<>(moved)
+			.Add(fWaylandBox)
+			.Add(fXWaylandBox)
+			.AddGroup(B_HORIZONTAL)
+				.Add(fWorkspaces)
+				.AddGlue()
+			.End();
+	} else {
+		// short buttons in a row that wraps, after a note that wraps
+		// (long button labels made the page scroll sideways at 24 pt)
+		BLayoutBuilder::Group<>(moved)
+			.Add(new BPrivate::WrappingNote("movedNote", B_TRANSLATE(
+				"The number of workspaces, and the switches for Wayland and "
+				"X11 programs, are on their own pages:")))
+			.Add((new BPrivate::FlowRow("movedLinks"))->Add(workspacesRow)
+				->Add(linuxRow));
+		if (fDualHead != NULL) {
+			BLayoutBuilder::Group<>(moved)
+				.AddGroup(B_HORIZONTAL)
+					.Add(fDualHead)
+					.AddGlue()
+				.End();
+		}
+	}
 
 	fGpuName = new BStringView("gpu_name", "");
 	fGpuChipset = new BStringView("gpu_chipset", "");
@@ -235,6 +337,10 @@ DisplaysView::DisplaysView()
 
 	// One row per setting; features that cannot work yet are greyed, with
 	// the reason next to them.
+	// batch 21: a driver with a single mode (the UEFI framebuffer, VESA
+	// without a mode list) greys both menus and says why
+	fModesNote = new BPrivate::WrappingNote("modes_note", "");
+	fModesNote->Hide();
 	const char* oneDisplay = B_TRANSLATE("Needs a second display");
 	const char* driver = B_TRANSLATE("Needs driver support (multi-head "
 		"interface)");
@@ -250,14 +356,15 @@ DisplaysView::DisplaysView()
 			.AddMenuField(fDisplayField, 0, 0)
 			.AddMenuField(fResolutionField, 0, 1)
 			.AddMenuField(fRefreshField, 0, 2)
-			.AddMenuField(fScaleField, 0, 3)
+			.Add(fModesNote, 1, 3)
+			.AddMenuField(fScaleField, 0, 4)
 			.Add(new BPrivate::WrappingNote("scale_note", B_TRANSLATE(
-				"Follows the system font size (Appearance)")), 1, 4)
-			.AddMenuField(fRotationField, 0, 5)
-			.Add(new BPrivate::WrappingNote("rotation_note", driver), 1, 6)
-			.AddMenuField(fColorField, 0, 7)
+				"Follows the system font size (Appearance)")), 1, 5)
+			.AddMenuField(fRotationField, 0, 6)
+			.Add(new BPrivate::WrappingNote("rotation_note", driver), 1, 7)
+			.AddMenuField(fColorField, 0, 8)
 			.Add(new BPrivate::WrappingNote("color_note", B_TRANSLATE(
-				"Colour management is not available yet")), 1, 8)
+				"Colour management is not available yet")), 1, 9)
 		.End()
 		.Add(BPrivate::labeled_flow("positionRow", B_TRANSLATE("Position:"),
 			fPositionField))
@@ -266,12 +373,14 @@ DisplaysView::DisplaysView()
 		.Add(_Feature("mirror", fMirrorBox, oneDisplay))
 		.Add(_Feature("vrr", fVrrBox, gpuStage))
 		.Add(_Feature("hdr", fHdrBox, gpuStage))
-		.Add(fWaylandBox)
-		.Add(fXWaylandBox)
-		.AddGroup(B_HORIZONTAL)
-			.Add(fWorkspaces)
-			.AddGlue()
-		.End()
+		.Add(fBrightness)
+		// the label above the menu when the page is narrow (fit_1024x600)
+		.Add(BPrivate::labeled_flow("videoDecodingRow", B_TRANSLATE(
+			"Hardware video decoding:"), fVideoField))
+		.Add(new BPrivate::WrappingNote("videoDecoding_note", B_TRANSLATE(
+			"Automatic uses the graphics card when it can decode the "
+			"video; Off always decodes in software."), B_DARKEN_2_TINT))
+		.Add(moved)
 		.AddGroup(B_VERTICAL, 0)
 			.Add(new BStringView("gpu_title", B_TRANSLATE("Graphics card")))
 			.Add(fGpuName)
@@ -293,6 +402,122 @@ DisplaysView::DisplaysView()
 }
 
 
+//! The selected display's brightness; hidden when the driver has none.
+void
+DisplaysView::_UpdateBrightness()
+{
+	float brightness;
+	BScreen screen(fDisplays.empty() ? B_MAIN_SCREEN_ID
+		: fDisplays[fCurrent].id);
+	bool has = screen.GetBrightness(&brightness) == B_OK;
+	if (has)
+		fBrightness->SetValue((int32)(brightness * 255 + 0.5f));
+	if (has && fBrightness->IsHidden(fBrightness))
+		fBrightness->Show();
+	else if (!has && !fBrightness->IsHidden(fBrightness))
+		fBrightness->Hide();
+}
+
+
+/*!	The choice in system/video_acceleration, as libmedia reads it
+	(src/kits/media/VideoAcceleration.cpp, read_choice()): the last
+	"backend <name>" line, "auto" without one.
+*/
+static BString
+video_decoding_choice()
+{
+	BPath path;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
+		|| path.Append("system/video_acceleration") != B_OK) {
+		return "auto";
+	}
+	BString choice;
+	FILE* file = fopen(path.Path(), "r");
+	if (file != NULL) {
+		char line[256];
+		while (fgets(line, sizeof(line), file) != NULL) {
+			char name[128];
+			if (sscanf(line, " backend %127s", name) == 1)
+				choice = name;
+		}
+		fclose(file);
+	}
+	return choice.IsEmpty() ? BString("auto") : choice;
+}
+
+
+/*!	"Automatic" and "Off"; a back end chosen by name (by hand or by a
+	program) is shown as the marked third item. Listing the back ends
+	would load libmedia, which Screen does not link (the minimum image has
+	none).
+*/
+void
+DisplaysView::_FillVideoDecoding()
+{
+	while (BMenuItem* item = fVideoMenu->RemoveItem((int32)0))
+		delete item;
+	BString choice = video_decoding_choice();
+	struct { const char* value; const char* label; } fixed[] = {
+		{ "auto", B_TRANSLATE("Automatic") },
+		{ "off", B_TRANSLATE("Off (software only)") },
+	};
+	bool marked = false;
+	for (size_t i = 0; i < B_COUNT_OF(fixed); i++) {
+		BMessage* message = new BMessage(kMsgVideoDecoding);
+		message->AddString("choice", fixed[i].value);
+		BMenuItem* item = new BMenuItem(fixed[i].label, message);
+		fVideoMenu->AddItem(item);
+		if (choice == fixed[i].value) {
+			item->SetMarked(true);
+			marked = true;
+		}
+	}
+	if (!marked) {
+		BMessage* message = new BMessage(kMsgVideoDecoding);
+		message->AddString("choice", choice);
+		BMenuItem* item = new BMenuItem(choice.String(), message);
+		fVideoMenu->AddItem(item);
+		item->SetMarked(true);
+	}
+	fVideoMenu->SetTargetForItems(this);
+}
+
+
+/*!	Writes "backend <choice>" to ~/config/settings/system/video_acceleration
+	(read by libmedia, VideoAcceleration.cpp), through a temporary file.
+*/
+status_t
+DisplaysView::_WriteVideoDecoding(const char* choice)
+{
+	BPath path;
+	status_t status = find_directory(B_USER_SETTINGS_DIRECTORY, &path,
+		true);
+	if (status == B_OK)
+		status = path.Append("system");
+	if (status != B_OK)
+		return status;
+	create_directory(path.Path(), 0755);
+	path.Append("video_acceleration");
+	BString temporary(path.Path());
+	temporary << ".new";
+	BString text;
+	text << "# Hardware video decoding: auto, off or a back end's name\n"
+		<< "backend " << choice << "\n";
+	BFile file(temporary.String(), B_WRITE_ONLY | B_CREATE_FILE
+		| B_ERASE_FILE);
+	if ((status = file.InitCheck()) != B_OK)
+		return status;
+	if (file.Write(text.String(), text.Length()) != text.Length())
+		return B_IO_ERROR;
+	file.Sync();
+	file.Unset();
+	status = BEntry(temporary.String()).Rename(path.Path(), true);
+	printf("Displays: video decoding \"%s\": %s\n", choice,
+		strerror(status));
+	return status;
+}
+
+
 BView*
 DisplaysView::_Feature(const char* name, BView* control, const char* note)
 {
@@ -301,8 +526,14 @@ DisplaysView::_Feature(const char* name, BView* control, const char* note)
 	// batch 12: notes wrap (large-font audit)
 	BView* noteView = new BPrivate::WrappingNote(noteName.String(), note,
 		B_DARKEN_2_TINT);
-	// batch 21: the note goes under the control when the page is narrow
-	return (new BPrivate::FlowRow(name))->Add(control)->Add(noteView);
+	// batch 21: the note goes under the control when the page is narrow.
+	// The row is "<name>Row": named as the control, FindView() found the
+	// row first and FeatureEnabled() said no (audit piece 4's regression,
+	// displays_multi.page_controls)
+	BString rowName(name);
+	rowName << "Row";
+	return (new BPrivate::FlowRow(rowName.String()))->Add(control)
+		->Add(noteView);
 }
 
 
@@ -311,19 +542,28 @@ DisplaysView::AttachedToWindow()
 {
 	BView::AttachedToWindow();
 	fDisplayMenu->SetTargetForItems(this);
-	fWaylandBox->SetTarget(this);
-	fXWaylandBox->SetTarget(this);
-	fWorkspaces->SetTarget(this);
+	if (fShowPage == 0) {
+		fWaylandBox->SetTarget(this);
+		fXWaylandBox->SetTarget(this);
+		fWorkspaces->SetTarget(this);
+	}
+	fBrightness->SetTarget(this);
+	if (fDualHead != NULL)
+		fDualHead->SetTarget(this);
+	_FillVideoDecoding();
 	fApplyButton->SetTarget(this);
 	fPrimaryBox->SetTarget(this);
 	fMirrorBox->SetTarget(this);
 	fEnabledBox->SetTarget(this);
 	fPositionMenu->SetTargetForItems(this);
 
-	fWaylandBox->SetValue(wayland_compositor_enabled()
-		? B_CONTROL_ON : B_CONTROL_OFF);
-	fXWaylandBox->SetValue(xwayland_enabled() ? B_CONTROL_ON : B_CONTROL_OFF);
-	fWorkspaces->SetValue(count_workspaces());
+	if (fShowPage == 0) {
+		fWaylandBox->SetValue(wayland_compositor_enabled()
+			? B_CONTROL_ON : B_CONTROL_OFF);
+		fXWaylandBox->SetValue(xwayland_enabled() ? B_CONTROL_ON
+			: B_CONTROL_OFF);
+		fWorkspaces->SetValue(count_workspaces());
+	}
 
 	_ScanDisplays();
 	_SelectDisplay(0);
@@ -454,6 +694,7 @@ DisplaysView::_SelectDisplay(int32 index)
 	_UpdateControls();
 	_FillModes();
 	_UpdateGpuInfo();
+	_UpdateBrightness();
 	std::vector<BRect> frames;
 	std::vector<BString> names;
 	for (size_t i = 0; i < fDisplays.size(); i++) {
@@ -558,6 +799,34 @@ DisplaysView::_FillRefreshRates()
 	}
 	if (fRefreshMenu->FindMarked() == NULL && fRefreshMenu->CountItems() > 0)
 		fRefreshMenu->ItemAt(0)->SetMarked(true);
+	_UpdateModeChoice();
+}
+
+
+/*!	Batch 21: the resolution and refresh rate menus are usable only with
+	something to choose; otherwise they are greyed, with the reason below
+	them (a driver with one mode, or a display other than the primary,
+	whose mode list the page does not have yet).
+*/
+void
+DisplaysView::_UpdateModeChoice()
+{
+	bool sizes = fResolutionMenu->CountItems() > 1;
+	bool rates = fRefreshMenu->CountItems() > 1;
+	fResolutionField->SetEnabled(sizes);
+	fRefreshField->SetEnabled(rates);
+	if (sizes || rates) {
+		if (!fModesNote->IsHidden())
+			fModesNote->Hide();
+		return;
+	}
+	bool secondary = fDisplays.size() > 1 && !fDisplays[fCurrent].primary;
+	static_cast<BPrivate::WrappingNote*>(fModesNote)->SetText(secondary
+		? B_TRANSLATE("The mode of a display other than the primary one "
+			"cannot be changed here yet")
+		: B_TRANSLATE("The display driver offers only this mode"));
+	if (fModesNote->IsHidden())
+		fModesNote->Show();
 }
 
 
@@ -854,15 +1123,44 @@ DisplaysView::MessageReceived(BMessage* message)
 		case kMsgRefresh:
 			break;
 		case kMsgWayland:
+			if (fWaylandBox == NULL)
+				break;
 			set_wayland_compositor_enabled(
 				fWaylandBox->Value() == B_CONTROL_ON);
 			break;
 		case kMsgXWayland:
-			xwayland_check_box_changed(fXWaylandBox);
+			if (fXWaylandBox != NULL)
+				xwayland_check_box_changed(fXWaylandBox);
 			break;
 		case kMsgWorkspaces:
-			set_workspace_count(fWorkspaces->Value());
+			if (fWorkspaces != NULL)
+				set_workspace_count(fWorkspaces->Value());
 			break;
+		case kMsgBrightness:
+		{
+			// at once, as Screen does
+			BScreen screen(fDisplays.empty() ? B_MAIN_SCREEN_ID
+				: fDisplays[fCurrent].id);
+			screen.SetBrightness(fBrightness->Value() / 255.f);
+			break;
+		}
+		case kMsgVideoDecoding:
+		{
+			const char* choice;
+			if (message->FindString("choice", &choice) == B_OK)
+				_WriteVideoDecoding(choice);
+			break;
+		}
+		case kMsgDualHead:
+		{
+			entry_ref ref;
+			const char* arguments[] = { "--legacy", NULL };
+			if (get_ref_for_path("/boot/system/preferences/Screen", &ref)
+					== B_OK) {
+				be_roster->Launch(&ref, 1, arguments);
+			}
+			break;
+		}
 		case kMsgApply:
 			_Apply();
 			break;

@@ -595,6 +595,11 @@ TTracker::MessageReceived(BMessage* message)
 			ShowSettingsWindow();
 			break;
 
+		case kGetTrackerSettings:
+		case kSetTrackerSetting:
+			_ControlPanelSettings(message);
+			break;
+
 		case kOpenTerminalHere:
 		{
 			// Renga (F-66, batch 9): the context menu's "Open Terminal
@@ -1862,6 +1867,47 @@ TTracker::ShowSettingsWindow()
 			fSettingsWindow->Unlock();
 		}
 	}
+}
+
+
+/*!	Renga: the settings window, made without showing it when it does not
+	exist yet; its looper runs (Hide() then Show() starts it and keeps it
+	hidden), so its controls' messages are handled.
+*/
+TrackerSettingsWindow*
+TTracker::_SettingsWindowHidden()
+{
+	if (fSettingsWindow == NULL) {
+		fSettingsWindow = new TrackerSettingsWindow();
+		fSettingsWindow->Hide();
+		fSettingsWindow->Show();
+	}
+	return fSettingsWindow;
+}
+
+
+/*!	Renga (Control Panel audit piece 11): kGetTrackerSettings and
+	kSetTrackerSetting, through TrackerSettingsWindow's
+	AddSettingControls() and SetSettingControl().
+*/
+void
+TTracker::_ControlPanelSettings(BMessage* message)
+{
+	TrackerSettingsWindow* window = _SettingsWindowHidden();
+	BMessage reply(B_REPLY);
+	status_t status = B_ERROR;
+	if (window->Lock()) {
+		if (message->what == kSetTrackerSetting) {
+			status = window->SetSettingControl(message->GetString("name", ""),
+				message->GetInt32("value", 0));
+		} else {
+			window->AddSettingControls(&reply);
+			status = B_OK;
+		}
+		window->Unlock();
+	}
+	reply.AddInt32("status", status);
+	message->SendReply(&reply);
 }
 
 

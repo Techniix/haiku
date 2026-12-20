@@ -15,6 +15,8 @@
 #include <TrackerAddOnAppLaunch.h>
 #include <Window.h>
 
+#include <control_panel_redirect.h>
+
 #include "BackgroundsView.h"
 
 
@@ -42,11 +44,15 @@ protected:
 
 class BackgroundsApplication : public BApplication {
 public:
-							BackgroundsApplication();
+							BackgroundsApplication(bool legacy);
+	virtual	void			ReadyToRun();
 	virtual	void			MessageReceived(BMessage* message);
 	virtual	void			RefsReceived(BMessage* message);
 
 private:
+			void			_ShowWindow();
+
+			bool				fLegacy;
 			BackgroundsWindow*	fWindow;
 };
 
@@ -54,11 +60,41 @@ private:
 //	#pragma mark - BackgroundsApplication
 
 
-BackgroundsApplication::BackgroundsApplication()
+BackgroundsApplication::BackgroundsApplication(bool legacy)
 	:
 	BApplication(kSignature),
+	fLegacy(legacy),
 	fWindow(NULL)
 {
+}
+
+
+/*!	Control Panel audit (relay A-25): a plain start opens the Control
+	Panel's "Desktop background" page. The window opens when started with
+	an argument ("--legacy"), with files or folders (the Tracker add-on
+	"Set a background for this folder", whose refs arrive before this), or
+	when the Control Panel cannot be started.
+*/
+void
+BackgroundsApplication::ReadyToRun()
+{
+	if (fWindow == NULL && !fLegacy) {
+		char name[] = "Backgrounds";
+		char* argv[] = { name, NULL };
+		if (BPrivate::redirect_to_control_panel(1, argv, "backgrounds")) {
+			Quit();
+			return;
+		}
+	}
+	_ShowWindow();
+}
+
+
+void
+BackgroundsApplication::_ShowWindow()
+{
+	if (fWindow != NULL)
+		return;
 	fWindow = new BackgroundsWindow();
 	fWindow->Show();
 }
@@ -70,14 +106,16 @@ BackgroundsApplication::MessageReceived(BMessage* message)
 	const void *data;
 	ssize_t size;
 
-	if (message->WasDropped() && message->FindData("RGBColor", B_RGB_COLOR_TYPE,
-			&data, &size) == B_OK) {
+	if (fWindow != NULL && message->WasDropped()
+		&& message->FindData("RGBColor", B_RGB_COLOR_TYPE, &data, &size)
+			== B_OK) {
 		// This is the desktop telling us that it was changed by a color drop
 		BMessenger(fWindow).SendMessage(message);
 		return;
 	}
 	switch (message->what) {
 		case B_SILENT_RELAUNCH:
+			_ShowWindow();
 			fWindow->Activate();
 			break;
 		default:
@@ -90,6 +128,7 @@ BackgroundsApplication::MessageReceived(BMessage* message)
 void
 BackgroundsApplication::RefsReceived(BMessage* message)
 {
+	_ShowWindow();
 	fWindow->RefsReceived(message);
 }
 
@@ -148,7 +187,7 @@ BackgroundsWindow::WorkspaceActivated(int32 oldWorkspaces, bool active)
 int
 main(int argc, char** argv)
 {
-	BackgroundsApplication app;
+	BackgroundsApplication app(argc > 1);
 	app.Run();
 	return 0;
 }

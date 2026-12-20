@@ -138,6 +138,8 @@ public:
 	void CloseParent(node_ref closeThis);
 
 	void ShowSettingsWindow();
+	TrackerSettingsWindow* _SettingsWindowHidden();
+	void _ControlPanelSettings(BMessage* message);
 
 	void PostMessageToAllContainerWindows(BMessage& message) const;
 	BContainerWindow* FindContainerWindow(const node_ref*,
