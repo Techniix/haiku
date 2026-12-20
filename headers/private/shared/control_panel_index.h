@@ -18,6 +18,8 @@
 */
 
 
+#include <Catalog.h>
+
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -47,111 +49,215 @@ struct PageInfo {
 };
 
 
-static const PageInfo kPages[] = {
-	{ "displays", "Hardware", "Displays",
-		"Arrangement, resolution, refresh rate, scale, rotation and the "
-		"graphics card.", "/boot/system/preferences/Screen",
-		"screen monitor resolution refresh display gpu graphics scaling dpi "
-		"brightness" },
-	{ "audio", "Hardware", "Audio",
-		"Outputs, inputs, per-application volume and routing.",
-		"/boot/system/preferences/Audio",
-		"sound speakers headphones microphone volume" },
-	{ "gamepads", "Hardware", "Gamepads",
-		"Controllers, their mapping, tests and player numbers.",
-		"/boot/system/preferences/Gamepads",
-		"controller joystick xbox dualsense 8bitdo switch pad" },
-	{ "devices", "Hardware", "Devices and drivers",
-		"Every device, the driver that runs it and why; choose another.",
-		"/boot/system/apps/LinuxKPIManager",
-		"linuxkpi driver wifi wireless hardware device choose switch" },
-	{ "input", "Hardware", "Mouse, keyboard and touchpad",
-		"Pointer speed and acceleration, keyboard repeat.",
-		"/boot/system/preferences/Input",
-		"mouse pointer touchpad keyboard repeat acceleration scroll natural "
-		"double-click click trackpad speed" },
-	{ "keymap", "Hardware", "Keymap", "The keyboard layout.",
-		"/boot/system/preferences/Keymap", "layout language keys keyboard "
-		"input method switch qwerty azerty dvorak" },
-	{ "network", "Network", "Network",
-		"Wi-Fi, Ethernet, addresses and services.",
-		"/boot/system/preferences/Network",
-		"wifi wireless ethernet ip dns internet" },
-	{ "streaming", "Privacy", "Streaming and privacy",
-		"Streamer mode and windows hidden from captures.",
-		"/boot/system/preferences/ScreenRecording",
-		"stream obs twitch capture record privacy dnd hide" },
-	{ "screenrecording", "Privacy", "Screen recording",
-		"Which applications may record the screen.",
-		"/boot/system/preferences/ScreenRecording",
-		"capture permission recording" },
-	{ "notifications", "System", "Notifications",
-		"Which applications may show notifications, and for how long.",
-		"/boot/system/preferences/Notifications", "alerts popup dnd "
-		"do not disturb quiet" },
-	{ "boot", "System", "Boot and recovery",
-		"Restore points, automatic recovery, the boot menu.",
-		"/boot/system/preferences/BootMenu",
-		"restore rollback recovery startup boot menu windows dual" },
-	{ "software", "System", "Software and repositories",
-		"Package repositories and updates.",
-		"/boot/system/preferences/Repositories",
-		"packages update updates upgrade repository haikudepot install "
-		"uninstall apps store softwareupdater system" },
-	{ "renguin", "System", "Linux programs (Renguin)",
-		"The Linux compatibility layer, the Linux root and its packages, "
-		"diagnostics.", "/boot/system/apps/RenguinManager",
-		"linux renguin chrome alpine apk trace" },
-	{ "doctor", "System", "Hardware report",
-		"Renga Doctor: one report with the hardware, drivers, logs and "
-		"crash reports, for a bug report.",
-		"/boot/system/apps/RengaDoctor",
-		"doctor bug report diagnostics logs crash support problem help "
-		"feedback" },
-	{ "welcome", "System", "Welcome",
-		"The first-login tour: network, drivers, software, Linux programs, "
-		"gamepads and the shortcut key.", "/boot/system/apps/Welcome",
-		"welcome tour setup first start getting started" },
-	{ "time", "System", "Date and time", "Time zone, clock and time sync.",
-		"/boot/system/preferences/Time", "clock timezone time zone ntp date" },
-	{ "locale", "System", "Language and region",
-		"Language, formats and translations.",
-		"/boot/system/preferences/Locale",
-		"language region country format translation" },
-	{ "memory", "System", "Virtual memory", "The swap file.",
-		"/boot/system/preferences/VirtualMemory", "swap memory" },
-	{ "appearance", "Appearance", "Appearance",
-		"Colours, fonts, the window style and scroll bars.",
-		"/boot/system/preferences/Appearance",
-		"theme colour color font decorator dark light mode night accent" },
-	{ "workspaces", "Appearance", "Windows and workspaces",
-		"Snap layouts, the window menu, workspaces and their names.",
-		NULL,
-		"snap tile tiling zone layout grid workspace virtual desktop "
-		"overview arrange " RENGA_DESKTOP_NAME_LOWER " window menu" },
-	{ "backgrounds", "Appearance", "Backgrounds",
-		"The desktop background of each workspace.",
-		"/boot/system/preferences/Backgrounds", "wallpaper desktop image "
-		"background picture photo" },
-	{ "deskbar", "Appearance", "Deskbar", "Deskbar's menu and options.",
-		"/boot/system/preferences/Deskbar", "taskbar panel menu" },
-	{ "tracker", "Appearance", "Tracker", "File manager options.",
-		"/boot/system/preferences/Tracker", "files folders desktop "
-		"file manager explorer finder" },
-	{ "shortcuts", "Appearance", "Shortcuts", "Keyboard shortcuts.",
-		"/boot/system/preferences/Shortcuts", "hotkeys keys" },
-	{ "screensaver", "Appearance", "Screen saver",
-		"The screen saver and its timeout.",
-		"/boot/system/preferences/ScreenSaver", "blank lock screensaver "
-		"password idle sleep monitor off energy" },
-	{ "sounds", "Appearance", "Sounds", "The system's sound events.",
-		"/boot/system/preferences/Sounds", "beep events alerts mute "
-		"system sound silence" },
-	{ "printers", "Hardware", "Printers", "Printers and their drivers.",
-		"/boot/system/preferences/Printers", "print printer add" },
-	{ "bluetooth", "Hardware", "Bluetooth", "Bluetooth devices.",
-		"/boot/system/preferences/Bluetooth", "wireless headset pairing" },
+/*!	Strings of the tables are marked for translation in the context
+	"ControlPanelIndex" (Control Panel audit, decision 10) and translated
+	where they are shown, with tr(); every program that includes this
+	header collects them into its own catalog.
+*/
+#define CP_MARK(string) B_TRANSLATE_MARK_CONTEXT(string, "ControlPanelIndex")
+
+
+/*!	The sidebar's categories, in order (Control Panel audit, decision 2:
+	review 1's tree; the "Legacy settings" group comes with piece 7).
+*/
+static const char* const kCategories[] = {
+	CP_MARK("Hardware"),
+	CP_MARK("Keyboard and mouse"),
+	CP_MARK("Network"),
+	CP_MARK("Privacy"),
+	CP_MARK("Appearance"),
+	CP_MARK("Desktop and taskbar"),
+	CP_MARK("System"),
+	CP_MARK("Help"),
 };
+
+
+/*!	The pages in sidebar order (decision 2), with review 2's plain titles
+	and descriptions (decision 3). Ids that changed stay as aliases
+	(kAliases), as scripts, tests and the Deskbar search use them.
+*/
+static const PageInfo kPages[] = {
+	// Hardware
+	{ "displays", CP_MARK("Hardware"), CP_MARK("Displays"),
+		CP_MARK("Arrangement, resolution, refresh rate, scale, rotation and "
+			"the graphics card."), "/boot/system/preferences/Screen",
+		CP_MARK("screen monitor resolution refresh display gpu graphics "
+			"scaling dpi brightness") },
+	{ "audio", CP_MARK("Hardware"), CP_MARK("Audio"),
+		CP_MARK("Outputs, inputs, per-application volume and routing."),
+		"/boot/system/preferences/Audio",
+		CP_MARK("sound speakers headphones microphone volume") },
+	{ "sounds", CP_MARK("Hardware"), CP_MARK("System sounds"),
+		CP_MARK("Sounds for events such as alerts and start-up, or no "
+			"sounds."),
+		"/boot/system/preferences/Sounds",
+		CP_MARK("beep events alerts mute system sound silence") },
+	{ "gamepads", CP_MARK("Hardware"), CP_MARK("Gamepads"),
+		CP_MARK("Game controllers: test them, change what the buttons do, "
+			"and set player numbers."),
+		"/boot/system/preferences/Gamepads",
+		CP_MARK("controller joystick xbox dualsense 8bitdo switch pad "
+			"mapping") },
+	{ "printers", CP_MARK("Hardware"), CP_MARK("Printers"),
+		CP_MARK("Add a printer, choose the default printer, and print a "
+			"test page."),
+		"/boot/system/preferences/Printers", CP_MARK("print printer add") },
+	{ "bluetooth", CP_MARK("Hardware"), CP_MARK("Bluetooth"),
+		CP_MARK("Connect Bluetooth headphones, mice, keyboards and other "
+			"devices."),
+		"/boot/system/preferences/Bluetooth",
+		CP_MARK("wireless headset pairing") },
+	{ "devices", CP_MARK("Hardware"), CP_MARK("Devices and drivers"),
+		CP_MARK("Every device in this computer, the driver it uses and why; "
+			"choose another. Some drivers come from Linux."),
+		"/boot/system/apps/LinuxKPIManager",
+		CP_MARK("linuxkpi driver wifi wireless hardware device choose "
+			"switch") },
+	// Keyboard and mouse
+	{ "mouse", CP_MARK("Keyboard and mouse"), CP_MARK("Mouse and touchpad"),
+		CP_MARK("Pointer speed, clicking, scrolling and key repeat."),
+		"/boot/system/preferences/Input",
+		CP_MARK("mouse pointer touchpad repeat acceleration scroll natural "
+			"double-click click trackpad speed input") },
+	{ "keyboard", CP_MARK("Keyboard and mouse"), CP_MARK("Keyboard"),
+		CP_MARK("The keyboard layout, switching between layouts, and the "
+			"shortcut key (Ctrl or Alt)."),
+		"/boot/system/preferences/Keymap",
+		CP_MARK("layout language keys keymap input method switch qwerty "
+			"azerty dvorak") },
+	{ "shortcuts", CP_MARK("Keyboard and mouse"),
+		CP_MARK("Keyboard shortcuts"),
+		CP_MARK("Your own keyboard shortcuts for programs and actions."),
+		"/boot/system/preferences/Shortcuts", CP_MARK("hotkeys keys") },
+	// Network
+	{ "network", CP_MARK("Network"), CP_MARK("Network"),
+		CP_MARK("Connect to Wi-Fi or a wired network; addresses and network "
+			"services."),
+		"/boot/system/preferences/Network",
+		CP_MARK("wifi wireless ethernet ip dns internet") },
+	// Privacy
+	{ "streaming", CP_MARK("Privacy"), CP_MARK("Streaming and privacy"),
+		CP_MARK("Hide private things while you stream or record the "
+			"screen."),
+		"/boot/system/preferences/ScreenRecording",
+		CP_MARK("stream obs twitch capture record privacy dnd hide streamer "
+			"mode") },
+	{ "screenrecording", CP_MARK("Privacy"), CP_MARK("Screen recording"),
+		CP_MARK("Which applications may record the screen."),
+		"/boot/system/preferences/ScreenRecording",
+		CP_MARK("capture permission recording") },
+	// Appearance
+	{ "appearance", CP_MARK("Appearance"), CP_MARK("Appearance"),
+		CP_MARK("Colours, fonts, and the look of windows and scroll bars."),
+		"/boot/system/preferences/Appearance",
+		CP_MARK("theme colour color font decorator dark light mode night "
+			"accent style") },
+	{ "workspaces", CP_MARK("Appearance"), CP_MARK("Windows and workspaces"),
+		CP_MARK("Arrange windows side by side, and use several desktops "
+			"(workspaces)."),
+		NULL,
+		CP_MARK("snap tile tiling zone layout grid workspace virtual desktop "
+			"overview arrange " RENGA_DESKTOP_NAME_LOWER " window menu") },
+	{ "backgrounds", CP_MARK("Appearance"), CP_MARK("Desktop background"),
+		CP_MARK("The picture or colour behind your windows, for each "
+			"workspace."),
+		"/boot/system/preferences/Backgrounds",
+		CP_MARK("wallpaper desktop image background backgrounds picture "
+			"photo") },
+	{ "screensaver", CP_MARK("Appearance"), CP_MARK("Screen saver"),
+		CP_MARK("When the screen saver starts, turning the screen off, and "
+			"asking for a password."),
+		"/boot/system/preferences/ScreenSaver",
+		CP_MARK("blank lock screensaver password idle sleep monitor off "
+			"energy timeout") },
+	// Desktop and taskbar
+	{ "deskbar", CP_MARK("Desktop and taskbar"), CP_MARK("Deskbar"),
+		CP_MARK("Deskbar is Renga's taskbar: the main menu, running programs "
+			"and the clock. Its options."),
+		"/boot/system/preferences/Deskbar", CP_MARK("taskbar panel menu") },
+	{ "tracker", CP_MARK("Desktop and taskbar"), CP_MARK("Files and desktop"),
+		CP_MARK("Tracker is Renga's file manager, which shows your files and "
+			"the desktop. Its options."),
+		"/boot/system/preferences/Tracker",
+		CP_MARK("tracker files folders desktop file manager explorer "
+			"finder") },
+	{ "notifications", CP_MARK("Desktop and taskbar"),
+		CP_MARK("Notifications"),
+		CP_MARK("Which applications may show notifications, and for how "
+			"long."),
+		"/boot/system/preferences/Notifications",
+		CP_MARK("alerts popup dnd do not disturb quiet") },
+	// System
+	{ "software", CP_MARK("System"), CP_MARK("Software and updates"),
+		CP_MARK("Updates, installing software, and where software comes "
+			"from."),
+		"/boot/system/preferences/Repositories",
+		CP_MARK("packages update updates upgrade repository repositories "
+			"haikudepot install uninstall apps store softwareupdater "
+			"system") },
+	{ "boot", CP_MARK("System"), CP_MARK("Startup and recovery"),
+		CP_MARK("Go back to an earlier version of the system, recover from "
+			"failed starts, and the start-up menu."),
+		"/boot/system/preferences/BootMenu",
+		CP_MARK("restore rollback recovery startup start-up boot menu "
+			"windows dual") },
+	{ "time", CP_MARK("System"), CP_MARK("Date and time"),
+		CP_MARK("Time zone, date and time, and setting the clock from the "
+			"internet."),
+		"/boot/system/preferences/Time",
+		CP_MARK("clock timezone time zone ntp date sync") },
+	{ "locale", CP_MARK("System"), CP_MARK("Language and region"),
+		CP_MARK("The language of Renga, and how dates, times, numbers and "
+			"money are shown."),
+		"/boot/system/preferences/Locale",
+		CP_MARK("language region country format translation") },
+	{ "storage", CP_MARK("System"), CP_MARK("Storage and memory"),
+		CP_MARK("Disk space used as extra memory (the swap file)."),
+		"/boot/system/preferences/VirtualMemory",
+		CP_MARK("swap memory virtual storage") },
+	{ "renguin", CP_MARK("System"), CP_MARK("Linux programs (Renguin)"),
+		CP_MARK("Run Linux programs on Renga: install, update and "
+			"troubleshoot them."),
+		"/boot/system/apps/RenguinManager",
+		CP_MARK("linux renguin chrome alpine apk trace compatibility") },
+	// Help
+	{ "welcome", CP_MARK("Help"), CP_MARK("Welcome tour"),
+		CP_MARK("The tour shown at first login: network, drivers, software, "
+			"Linux programs, gamepads and the shortcut key."),
+		"/boot/system/apps/Welcome",
+		CP_MARK("welcome tour setup first start getting started") },
+	{ "doctor", CP_MARK("Help"), CP_MARK("Report a problem"),
+		CP_MARK("Renga Doctor collects your hardware, drivers, logs and crash "
+			"reports into one file you can attach to a bug report."),
+		"/boot/system/apps/RengaDoctor",
+		CP_MARK("doctor bug report diagnostics logs crash support problem "
+			"help feedback hardware") },
+};
+
+
+/*!	Former page ids (before the audit's tree, decision 2) and the page
+	each now opens.
+*/
+static const struct {
+	const char*	alias;
+	const char*	id;
+} kAliases[] = {
+	{ "input", "mouse" },
+	{ "keymap", "keyboard" },
+	{ "memory", "storage" },
+};
+
+
+/*!	\a text in the running program's language (the English text when the
+	catalog has none); NULL and "" unchanged.
+*/
+static inline const char*
+tr(const char* text)
+{
+	if (text == NULL || text[0] == '\0')
+		return text;
+	return B_TRANSLATE_NOCOLLECT_CONTEXT(text, "ControlPanelIndex");
+}
 
 
 struct SettingInfo {
@@ -162,110 +268,147 @@ struct SettingInfo {
 
 
 static const SettingInfo kSettings[] = {
-	{ "displays", "Display arrangement", "multi monitor position" },
-	{ "displays", "Resolution and refresh rate", "hz mode" },
-	{ "displays", "Scale", "hidpi zoom" },
-	{ "displays", "Rotation", "portrait" },
-	{ "displays", "Variable refresh rate (VRR)", "freesync gsync" },
-	{ "displays", "HDR", "high dynamic range" },
-	{ "displays", "Wayland programs", "wayland compositor" },
-	{ "displays", "Workspaces", "virtual desktops" },
-	{ "displays", "Graphics card information", "gpu nvidia quasar driver" },
-	{ "audio", "Output device", "speakers headphones hdmi" },
-	{ "audio", "Input device", "microphone mic" },
-	{ "audio", "Application volumes", "per app mixer" },
-	{ "audio", "Also play on", "several outputs mirror" },
-	{ "audio", "Low-latency audio", "latency games emulators" },
-	{ "gamepads", "Gamepad mapping", "buttons remap" },
-	{ "gamepads", "Test a gamepad", "tester" },
-	{ "gamepads", "Player numbers", "player lights" },
-	{ "devices", "Every device and its driver", "hardware pci list" },
-	{ "devices", "Linux drivers", "linuxkpi" },
-	{ "devices", "Wi-Fi statistics", "throughput speed" },
-	{ "devices", "Change driver", "choose switch alternative use driver" },
-	{ "devices", "Disable a device", "turn off device no driver" },
-	{ "devices", "Reset all drivers", "default drivers restore" },
-	{ "devices", "Driver history", "changes log reverted crashed" },
-	{ "input", "Pointer speed", "mouse acceleration" },
-	{ "input", "Key repeat", "keyboard delay" },
-	{ "network", "Wi-Fi networks", "ssid wireless" },
-	{ "streaming", "Streamer mode", "streaming obs" },
-	{ "streaming", "Hide notification content while streaming",
-		"notifications private" },
-	{ "streaming", "Hold notifications while streaming",
-		"do not disturb dnd pause" },
-	{ "streaming", "Hide windows from captures",
-		"screenshot recording private password" },
-	{ "screenrecording", "Recording permissions", "allow deny" },
-	{ "screenrecording", "Recording indicator", "red dot" },
-	{ "notifications", "Notification duration", "timeout" },
-	{ "notifications", "Allowed applications", "block mute" },
-	{ "workspaces", "Snap layouts", "snap zones tile drag grid" },
-	{ "workspaces", "Zone editor", "custom layout zones" },
-	{ "workspaces", "Zone shortcuts", "keyboard snap keys" },
-	{ "workspaces", "Window menu on the tab", "move to workspace right click" },
-	{ "workspaces", "Per-application window rules", "rule zone open" },
-	{ "workspaces", "Saved window arrangements", "restore positions" },
-	{ "workspaces", "Workspace names", "label desktop" },
-	{ "workspaces", "Workspace switcher in the Deskbar", "plus add" },
-	{ "workspaces", "Workspaces overview", "expose all" },
-	{ "workspaces", "Saved workspace sets", "profiles" },
-	{ "boot", "System restore points", "rollback undo update" },
-	{ "boot", "Automatic recovery after failed starts",
-		"boot counting safe mode" },
-	{ "boot", "Restart into another system", "windows dual boot" },
-	{ "boot", "Boot menu timeout", "countdown" },
-	{ "displays", "Write only changed pixels to the screen", "vesa "
-		"framebuffer speed fast copy" },
-	{ "boot", "Native resolution at start", "edid monitor resolution vesa "
-		"framebuffer gop" },
-	{ "boot", "Default system", "windows dual boot" },
-	{ "software", "Repositories", "sources renga haikuports" },
-	// M-4 PR 5: the Renga package boundary's switch (Repositories)
-	{ "software", "Protect Renga's packages from replacement",
-		"protect renga packages haikuports replace boundary guard" },
-	{ "boot", "Keep restore points made before replacing Renga packages",
-		"remove delete restore point renga replace" },
-	{ "doctor", "Collect a hardware report", "renga doctor bug" },
-	{ "welcome", "Open the welcome again", "tour first login" },
-	{ "time", "Time zone", "clock" },
-	{ "time", "Synchronize the clock", "ntp internet time" },
-	{ "locale", "Language", "translation" },
-	{ "appearance", "Colours", "colors theme" },
-	{ "appearance", "Fonts", "text size" },
-	{ "keymap", "Shortcut key (Ctrl or Alt)", "command control" },
-	{ "backgrounds", "Desktop background", "wallpaper" },
-	{ "shortcuts", "Keyboard shortcuts", "hotkeys" },
-	{ "memory", "Swap file", "virtual memory" },
-	{ "renguin", "Linux programs", "linux compatibility" },
-	{ "renguin", "Linux root", "alpine download setup" },
-	{ "renguin", "Update Linux packages", "apk upgrade" },
-	{ "renguin", "Trace a Linux program", "diagnostics strace debug" },
-	{ "bluetooth", "Bluetooth devices", "pairing" },
-	// batch 9 (F-41)
-	{ "deskbar", "Search in the Deskbar menu", "find launcher start apps "
-		"run" },
-	{ "deskbar", "Calculator and unit conversion in the search",
-		"calculate math convert units" },
-	{ "deskbar", "Find files by name in the search", "query files" },
-	{ "deskbar", "Restart into in the Shutdown menu", "reboot boot menu "
-		"restore point windows" },
-	{ "deskbar", "Recent documents in application menus", "jump list "
-		"recent files" },
-	// batch 9 (F-66)
-	{ "tracker", "Show folder sizes", "size column disk usage" },
-	{ "tracker", "Keep both when names collide", "replace copy conflict "
-		"duplicate" },
-	{ "tracker", "Open Terminal here", "shell command line folder" },
-	{ "tracker", "Quick Look with the space bar", "preview space" },
-	{ "tracker", "Rename several items at once", "batch rename multiple" },
-	{ "tracker", "Type to filter", "type ahead filtering search" },
+	{ "displays", CP_MARK("Display arrangement"),
+		CP_MARK("multi monitor position") },
+	{ "displays", CP_MARK("Resolution and refresh rate"), CP_MARK("hz mode") },
+	{ "displays", CP_MARK("Scale"), CP_MARK("hidpi zoom") },
+	{ "displays", CP_MARK("Rotation"), CP_MARK("portrait") },
+	{ "displays", CP_MARK("Variable refresh rate (VRR)"),
+		CP_MARK("freesync gsync") },
+	{ "displays", CP_MARK("HDR"), CP_MARK("high dynamic range") },
+	{ "displays", CP_MARK("Wayland programs"), CP_MARK("wayland compositor") },
+	{ "displays", CP_MARK("Workspaces"), CP_MARK("virtual desktops") },
+	{ "displays", CP_MARK("Graphics card information"),
+		CP_MARK("gpu nvidia quasar driver") },
+	{ "audio", CP_MARK("Output device"), CP_MARK("speakers headphones hdmi") },
+	{ "audio", CP_MARK("Input device"), CP_MARK("microphone mic") },
+	{ "audio", CP_MARK("Application volumes"), CP_MARK("per app mixer") },
+	{ "audio", CP_MARK("Also play on"), CP_MARK("several outputs mirror") },
+	{ "audio", CP_MARK("Low-latency audio"),
+		CP_MARK("latency games emulators") },
+	{ "gamepads", CP_MARK("Gamepad mapping"), CP_MARK("buttons remap") },
+	{ "gamepads", CP_MARK("Test a gamepad"), CP_MARK("tester") },
+	{ "gamepads", CP_MARK("Player numbers"), CP_MARK("player lights") },
+	{ "devices", CP_MARK("Every device and its driver"),
+		CP_MARK("hardware pci list") },
+	{ "devices", CP_MARK("Linux drivers"), CP_MARK("linuxkpi") },
+	{ "devices", CP_MARK("Wi-Fi statistics"), CP_MARK("throughput speed") },
+	{ "devices", CP_MARK("Change driver"),
+		CP_MARK("choose switch alternative use driver") },
+	{ "devices", CP_MARK("Disable a device"),
+		CP_MARK("turn off device no driver") },
+	{ "devices", CP_MARK("Reset all drivers"),
+		CP_MARK("default drivers restore") },
+	{ "devices", CP_MARK("Driver history"),
+		CP_MARK("changes log reverted crashed") },
+	{ "mouse", CP_MARK("Pointer speed"), CP_MARK("mouse acceleration") },
+	{ "mouse", CP_MARK("Key repeat"), CP_MARK("keyboard delay") },
+	{ "network", CP_MARK("Wi-Fi networks"), CP_MARK("ssid wireless") },
+	{ "streaming", CP_MARK("Streamer mode"), CP_MARK("streaming obs") },
+	{ "streaming", CP_MARK("Hide notification content while streaming"),
+		CP_MARK("notifications private") },
+	{ "streaming", CP_MARK("Hold notifications while streaming"),
+		CP_MARK("do not disturb dnd pause") },
+	{ "streaming", CP_MARK("Hide windows from captures"),
+		CP_MARK("screenshot recording private password") },
+	{ "screenrecording", CP_MARK("Recording permissions"),
+		CP_MARK("allow deny") },
+	{ "screenrecording", CP_MARK("Recording indicator"), CP_MARK("red dot") },
+	{ "notifications", CP_MARK("Notification duration"), CP_MARK("timeout") },
+	{ "notifications", CP_MARK("Allowed applications"), CP_MARK("block mute") },
+	{ "workspaces", CP_MARK("Snap layouts"),
+		CP_MARK("snap zones tile drag grid") },
+	{ "workspaces", CP_MARK("Zone editor"), CP_MARK("custom layout zones") },
+	{ "workspaces", CP_MARK("Zone shortcuts"), CP_MARK("keyboard snap keys") },
+	{ "workspaces", CP_MARK("Window menu on the tab"),
+		CP_MARK("move to workspace right click") },
+	{ "workspaces", CP_MARK("Per-application window rules"),
+		CP_MARK("rule zone open") },
+	{ "workspaces", CP_MARK("Saved window arrangements"),
+		CP_MARK("restore positions") },
+	{ "workspaces", CP_MARK("Workspace names"), CP_MARK("label desktop") },
+	{ "workspaces", CP_MARK("Workspace switcher in the Deskbar"),
+		CP_MARK("plus add") },
+	{ "workspaces", CP_MARK("Workspaces overview"), CP_MARK("expose all") },
+	{ "workspaces", CP_MARK("Saved workspace sets"), CP_MARK("profiles") },
+	{ "boot", CP_MARK("System restore points"),
+		CP_MARK("rollback undo update") },
+	{ "boot", CP_MARK("Automatic recovery after failed starts"),
+		CP_MARK("boot counting safe mode") },
+	{ "boot", CP_MARK("Restart into another system"),
+		CP_MARK("windows dual boot") },
+	{ "boot", CP_MARK("Boot menu timeout"), CP_MARK("countdown") },
+	{ "displays", CP_MARK("Write only changed pixels to the screen"),
+		CP_MARK("vesa framebuffer speed fast copy") },
+	{ "boot", CP_MARK("Native resolution at start"),
+		CP_MARK("edid monitor resolution vesa framebuffer gop") },
+	{ "boot", CP_MARK("Default system"), CP_MARK("windows dual boot") },
+	{ "software", CP_MARK("Repositories"),
+		CP_MARK("sources renga haikuports") },
+	{ "software", CP_MARK("Protect Renga's packages from replacement"),
+		CP_MARK("protect renga packages haikuports replace boundary guard") },
+	{ "boot", CP_MARK("Keep restore points made before replacing Renga "
+			"packages"),
+		CP_MARK("remove delete restore point renga replace") },
+	{ "doctor", CP_MARK("Collect a hardware report"),
+		CP_MARK("renga doctor bug") },
+	{ "welcome", CP_MARK("Open the welcome again"),
+		CP_MARK("tour first login") },
+	{ "time", CP_MARK("Time zone"), CP_MARK("clock") },
+	{ "time", CP_MARK("Synchronize the clock"), CP_MARK("ntp internet time") },
+	{ "locale", CP_MARK("Language"), CP_MARK("translation") },
+	{ "appearance", CP_MARK("Colours"), CP_MARK("colors theme") },
+	{ "appearance", CP_MARK("Fonts"), CP_MARK("text size") },
+	{ "keyboard", CP_MARK("Shortcut key (Ctrl or Alt)"),
+		CP_MARK("command control") },
+	{ "backgrounds", CP_MARK("Desktop background"), CP_MARK("wallpaper") },
+	{ "shortcuts", CP_MARK("Keyboard shortcuts"), CP_MARK("hotkeys") },
+	{ "storage", CP_MARK("Swap file"), CP_MARK("virtual memory") },
+	{ "renguin", CP_MARK("Linux programs"), CP_MARK("linux compatibility") },
+	{ "renguin", CP_MARK("Linux root"), CP_MARK("alpine download setup") },
+	{ "renguin", CP_MARK("Update Linux packages"), CP_MARK("apk upgrade") },
+	{ "renguin", CP_MARK("Trace a Linux program"),
+		CP_MARK("diagnostics strace debug") },
+	{ "bluetooth", CP_MARK("Bluetooth devices"), CP_MARK("pairing") },
+	{ "deskbar", CP_MARK("Search in the Deskbar menu"),
+		CP_MARK("find launcher start apps run") },
+	{ "deskbar", CP_MARK("Calculator and unit conversion in the search"),
+		CP_MARK("calculate math convert units") },
+	{ "deskbar", CP_MARK("Find files by name in the search"),
+		CP_MARK("query files") },
+	{ "deskbar", CP_MARK("Restart into in the Shutdown menu"),
+		CP_MARK("reboot boot menu restore point windows") },
+	{ "deskbar", CP_MARK("Recent documents in application menus"),
+		CP_MARK("jump list recent files") },
+	{ "tracker", CP_MARK("Show folder sizes"),
+		CP_MARK("size column disk usage") },
+	{ "tracker", CP_MARK("Keep both when names collide"),
+		CP_MARK("replace copy conflict duplicate") },
+	{ "tracker", CP_MARK("Open Terminal here"),
+		CP_MARK("shell command line folder") },
+	{ "tracker", CP_MARK("Quick Look with the space bar"),
+		CP_MARK("preview space") },
+	{ "tracker", CP_MARK("Rename several items at once"),
+		CP_MARK("batch rename multiple") },
+	{ "tracker", CP_MARK("Type to filter"),
+		CP_MARK("type ahead filtering search") },
 };
 
 
+/*!	The page with \a id, or with the id that \a id was before the audit's
+	tree (kAliases); NULL if there is none.
+*/
 static inline const PageInfo*
 find_page(const char* id)
 {
+	if (id == NULL)
+		return NULL;
+	for (size_t i = 0; i < sizeof(kAliases) / sizeof(kAliases[0]); i++) {
+		if (strcmp(kAliases[i].alias, id) == 0) {
+			id = kAliases[i].id;
+			break;
+		}
+	}
 	for (size_t i = 0; i < sizeof(kPages) / sizeof(kPages[0]); i++) {
 		if (strcmp(kPages[i].id, id) == 0)
 			return &kPages[i];
@@ -367,6 +510,21 @@ query_words(const char* text)
 }
 
 
+/*!	\a word starts a word of \a text in English or in the running
+	program's language (review 2: a translated Control Panel is searched in
+	its own words, and the English ones still work).
+*/
+static inline bool
+matches_both(const char* text, const std::string& word)
+{
+	if (matches_word(text, word))
+		return true;
+	const char* translated = tr(text);
+	return translated != text && translated != NULL
+		&& strcmp(translated, text) != 0 && matches_word(translated, word);
+}
+
+
 /*!	The settings and pages matching \a text, best first (Control Panel
 	audit, docs/design/control-panel-audit.md, decision 4). Every word of
 	the query (filler words like "change" or "turn" left out) must start a
@@ -401,11 +559,11 @@ search(const char* text)
 		bool pageMatches = true;
 		for (size_t w = 0; w < words.size(); w++) {
 			int score = 0;
-			if (matches_word(page.title, words[w]))
+			if (matches_both(page.title, words[w]))
 				score = 5;
-			else if (matches_word(page.synonyms, words[w]))
+			else if (matches_both(page.synonyms, words[w]))
 				score = 4;
-			else if (matches_word(page.description, words[w]))
+			else if (matches_both(page.description, words[w]))
 				score = 2;
 			if (score == 0)
 				pageMatches = false;
@@ -421,24 +579,24 @@ search(const char* text)
 			bool own = false;
 			int score = 0;
 			for (size_t w = 0; w < words.size() && matches; w++) {
-				if (matches_word(setting.name, words[w])) {
+				if (matches_both(setting.name, words[w])) {
 					score += 5;
 					own = true;
-				} else if (matches_word(setting.synonyms, words[w])) {
+				} else if (matches_both(setting.synonyms, words[w])) {
 					score += 4;
 					own = true;
-				} else if (matches_word(page.title, words[w]))
+				} else if (matches_both(page.title, words[w]))
 					score += 3;
-				else if (matches_word(page.synonyms, words[w]))
+				else if (matches_both(page.synonyms, words[w]))
 					score += 2;
-				else if (matches_word(page.description, words[w]))
+				else if (matches_both(page.description, words[w]))
 					score += 1;
 				else
 					matches = false;
 			}
 			if (matches && own) {
 				Hit hit = { score, hits.size(), &page,
-					std::string(setting.name) };
+					std::string(tr(setting.name)) };
 				hits.push_back(hit);
 				listed = true;
 			}
@@ -446,7 +604,7 @@ search(const char* text)
 		if (pageMatches && !listed) {
 			// the page itself, ranked with what its own text matched
 			Hit hit = { pageScore, hits.size(), &page,
-				std::string(page.title) };
+				std::string(tr(page.title)) };
 			hits.push_back(hit);
 		}
 	}
