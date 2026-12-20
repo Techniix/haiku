@@ -424,10 +424,17 @@ A suite is a program in `tests/<suite>/` that prints one line per check:
 
     CE-SUITE <suite> START
     CE-TEST <suite>.<check> PASS|FAIL <short detail>
+    CE-METRIC <suite>.<name> <value> [<unit>]
     CE-SUITE <suite> DONE failures=<n>
 
-Add it to `tests/Jamfile`, install it from its own Jamfile under
-`if $(CE_HARNESS)`, and list it in `harness/guest/runner.sh`. Checks that
+`CE-METRIC` lines (batch 21) are measured numbers, not checks: they never
+pass or fail a run, `results.json` keeps them under `metrics` and
+`summary.md` lists them. `tools/renga/renga-perf-compare` compares two sets
+of runs (see `docs/design/desktop-perf-gate.md`).
+
+Add it to `tests/Jamfile` and install it from its own Jamfile under
+`if $(CE_HARNESS)`; `harness/guest/runner.sh` runs every program installed
+in `ce-tests`. Checks that
 need host-side evidence, like the audio analysis, go in `ce-test.py`. Each
 should get a known-bad case in `selftest.py`, so a broken check can't pass
 silently.
