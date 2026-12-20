@@ -271,3 +271,31 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin
 		: heap_fork_threaded_init_check ;
 }
+
+# UDP (RenkuOS imports, relay M-22 a: Renku #1039, #1081): the tests
+# imported with the fixes (src/tests), built as *_check, and
+# udp_imports_test, which runs them and reports.
+SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src tests system network ] ;
+Application udp_bind_connected_check : udp_bind_connected_test.cpp
+	: $(TARGET_NETWORK_LIBS) root ;
+Application udp_sendto_any_check : udp_sendto_any_test.cpp
+	: $(TARGET_NETWORK_LIBS) root ;
+Application udp_imports_test : udp_imports_test.cpp
+	: be [ TargetLibstdc++ ] ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: udp_imports_test ;
+	AddFilesToHaikuImage system non-packaged bin : udp_bind_connected_check
+		udp_sendto_any_check ;
+}
+
+# TCP window fixes (RenkuOS import, relay M-22 a: Renku #1041): a loopback
+# bulk transfer to a slow reader never enters fast recovery.
+Application tcp_window_test : tcp_window_test.cpp
+	: $(TARGET_NETWORK_LIBS) root ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: tcp_window_test ;
+}
