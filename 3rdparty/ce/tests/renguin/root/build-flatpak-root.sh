@@ -58,7 +58,12 @@ host=$work/host
 mkdir -p "$root" "$host"
 
 # fetch <pins file> <kind> <file> <sha256>: a pinned file into the cache,
-# checked
+# checked; $fetched is its path. A base root package (alpine.pins) that
+# Alpine replaced is taken in the branch's current version, as
+# build-root.sh does, so this host copy matches the root it built: before,
+# only build-root.sh did that, and a fresh cache failed here once Alpine
+# moved a base package (libffi 3.5.2-r1, 2026-12). Files from flatpak.pins
+# stay strict.
 fetch()
 {
 	fetchBranch=$(sed -n 's/^branch //p' "$1")
@@ -67,9 +72,14 @@ fetch()
 	else
 		url=$mirror/$fetchBranch/$2/x86_64/$3
 	fi
+	fetched=$cache/$3
 	if [ ! -f "$cache/$3" ]; then
 		wget -q --timeout 60 -O "$cache/$3.part" "$url" || {
 			rm -f "$cache/$3.part"
+			if [ "$1" = "$basePins" ] && [ "$2" != release ]; then
+				fetch_current "$fetchBranch" "$2" "$3"
+				return
+			fi
 			echo "build-flatpak-root.sh: cannot fetch $3 (Alpine replaced" \
 				"it? root/update-pins.py $(basename "$1"))" >&2
 			exit 1
@@ -81,6 +91,36 @@ fetch()
 		rm -f "$cache/$3"
 		exit 1
 	fi
+}
+
+# fetch_current <branch> <kind> <file>: the branch's current version of
+# <file>'s package (build-root.sh's rule, same cache files); sets $fetched
+fetch_current()
+{
+	name=$(echo "$3" | sed 's/-[0-9][^-]*-r[0-9]*\.apk$//')
+	[ -f "$cache/APKINDEX-$2" ] || {
+		wget -q --timeout 60 -O "$cache/APKINDEX-$2.tar.gz" \
+			"$mirror/$1/$2/x86_64/APKINDEX.tar.gz" || exit 1
+		tar -xzf "$cache/APKINDEX-$2.tar.gz" -O APKINDEX \
+			> "$cache/APKINDEX-$2"
+	}
+	version=$(awk -v p="$name" 'BEGIN { RS = ""; FS = "\n" }
+		{ n = ""; v = ""; for (i = 1; i <= NF; i++) {
+			if ($i ~ /^P:/) n = substr($i, 3);
+			if ($i ~ /^V:/) v = substr($i, 3) }
+		  if (n == p) print v }' "$cache/APKINDEX-$2")
+	[ -n "$version" ] || {
+		echo "build-flatpak-root.sh: no $name in Alpine $1" >&2
+		exit 1
+	}
+	echo "build-flatpak-root.sh: $3 is gone from Alpine $1;" \
+		"using $name-$version (update alpine.pins)" >&2
+	fetched=$cache/$name-$version.apk
+	[ -f "$fetched" ] || wget -q --timeout 60 -O "$fetched" \
+		"$mirror/$1/$2/x86_64/$name-$version.apk" || {
+		rm -f "$fetched"
+		exit 1
+	}
 }
 
 # relative_links <directory>: absolute symbolic links become relative ones
@@ -125,7 +165,7 @@ unpack()
 grep -v '^#' "$basePins" | grep -v '^branch ' | while read -r kind file sum; do
 	[ -n "$kind" ] || continue
 	fetch "$basePins" "$kind" "$file" "$sum"
-	unpack "$cache/$file" "$host"
+	unpack "$fetched" "$host"
 done
 
 mkdir -p "$work/busybox"

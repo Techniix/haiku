@@ -304,11 +304,14 @@ ApplicationVolumesView::_Rebuild()
 		if (!_IsRunning(stream))
 			continue;
 		// one row per running program: a program's further streams join
-		// the row of its first one
+		// the row of its first one. R10 part 1: by team and signature,
+		// since pulse_server's team plays for several Linux programs,
+		// each with a signature of its own (PulseStreamIdentity.h)
 		if (stream->team >= 0) {
 			Row* existing = NULL;
 			for (int32 j = 0; j < fRows.CountItems(); j++) {
-				if (fRows.ItemAt(j)->team == stream->team)
+				if (fRows.ItemAt(j)->team == stream->team
+					&& fRows.ItemAt(j)->signature == stream->signature)
 					existing = fRows.ItemAt(j);
 			}
 			if (existing != NULL) {

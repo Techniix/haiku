@@ -150,6 +150,12 @@ That revision has no vendor-neutral GPU interface, no RADV or Zink on it, and no
 must live in another Renku repository, which is still to be found and read, licence first, before
 [gpu-stack.md](gpu-stack.md) decision 2. Details: graphics-ui.md, section 4.
 
+## Other projects (design references, nothing imported)
+
+| Project | Licence | Verdict | Use |
+| --- | --- | --- | --- |
+| VitruvianOS (github.com/VitruvianOS): Haiku's userland on the Linux kernel, with Linux modules for node monitoring and messaging and an app_server backend on Linux KMS/DRM | GPL-2.0 (its own code) | Nothing to import (relay M-33, 2026-12-18): it goes the opposite way from Renga, its own code cannot enter the MIT app_server (M-6), and its Haiku code is what Renga already has | Reference only for F-26's DRM bridge: how app_server maps onto KMS (modesetting, page flips, cursor planes, hot-plug). Renga writes its own code |
+
 ## Rescan
 
 The next scan starts from `25d5ad3271`:

@@ -125,10 +125,10 @@ unix_close(net_protocol *_protocol)
 }
 
 
-status_t
+void
 unix_free(net_protocol *_protocol)
 {
-	return ((UnixEndpoint*)_protocol)->Free();
+	((UnixEndpoint*)_protocol)->Free();
 }
 
 
@@ -388,7 +388,7 @@ unix_add_ancillary_data(net_protocol *self, ancillary_data_container *container,
 ssize_t
 unix_process_ancillary_data(net_protocol *self,
 	const ancillary_data_container *container, void *buffer,
-	size_t bufferSize, int flags)
+	size_t bufferSize, int flags, int *msg_flags)
 {
 	TRACE("[%" B_PRId32 "] unix_process_ancillary_data(%p, %p, %p, %p, %lu)\n",
 		find_thread(NULL), self, container, buffer, bufferSize);

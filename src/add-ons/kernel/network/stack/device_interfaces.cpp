@@ -400,6 +400,20 @@ put_device_interface(struct net_device_interface* interface)
 	sInterfaces.Remove(interface);
 	locker.Unlock();
 
+	// A device still counted up has a reader thread running in its module:
+	// bring it down (which waits for the reader) before the module goes.
+	// Nothing should leave one up; say so if something did.
+	{
+		RecursiveLocker receiveLocker(interface->receive_lock);
+		if (interface->up_count > 0) {
+			dprintf("net_stack: device %s released while up (%" B_PRIu32
+				"), taken down\n", interface->device->name,
+				interface->up_count);
+			interface->up_count = 0;
+			down_device_interface(interface);
+		}
+	}
+
 	uninit_fifo(&interface->receive_queue);
 	wait_for_thread(interface->consumer_thread, NULL);
 

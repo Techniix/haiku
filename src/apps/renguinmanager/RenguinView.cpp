@@ -351,6 +351,11 @@ static const renguin_switch kSwitches[] = {
 	{ "ptrace_restricted", true, B_TRANSLATE_MARK("Linux debuggers may "
 		"attach only to their own child processes, or to programs that "
 		"allow it") },
+	// batch 19 (R10 part 1, relay M-21): pulse_server, on by default; the
+	// launch file (user_pulse_server) and the server read the same key
+	{ "linux_audio", false, B_TRANSLATE_MARK("Sound for Linux programs "
+		"(through the Media Kit). Experimental, not yet tested (tests in "
+		"batch 20)") },
 };
 static const int32 kSwitchCount = sizeof(kSwitches) / sizeof(kSwitches[0]);
 static_assert(kSwitchCount <= 24, "RenguinView::fSwitches holds 24");
@@ -1055,6 +1060,15 @@ RenguinView::_SaveSwitches()
 		BMessage push('RgLC');
 		push.AddBool("push", true);
 		compositor.SendMessage(&push, (BHandler*)NULL, 0);
+	}
+
+	// "linux_audio" (batch 19): the server refuses new connections at
+	// once when it is off; turned on, it is started now if it is not
+	// running (it was off at login)
+	static const char* kPulseServer = "application/x-vnd.Renga-PulseServer";
+	if (SwitchValue("linux_audio") && !be_roster->IsRunning(kPulseServer)
+		&& access("/boot/system/servers/pulse_server", X_OK) == 0) {
+		be_roster->Launch(kPulseServer);
 	}
 
 	// "flatpak" (batch 14): Renga's bwrap goes into the Linux root, or

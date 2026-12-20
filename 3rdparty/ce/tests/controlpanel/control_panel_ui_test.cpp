@@ -12,6 +12,13 @@
 	  control_panel.fit_<screen>     no page scrolls sideways at 12 to
 	                                 24 pt on 1024x600 and 1280x800
 	                                 (batch 21, Control Panel audit)
+	  control_panel.keys_*           the search has the focus at start;
+	                                 Down, Escape and Return in it; arrow
+	                                 keys in the results only select
+	                                 (batch 21, Control Panel audit)
+	  control_panel.sidebar_*        the sidebar shows the open page (and
+	                                 its first heading at start) and steps
+	                                 over category headings
 	  control_panel.window_search    the window's search lists the results
 	  control_panel.window_page_*    the window shows a page, built in
 	                                 (Displays, Audio, Streaming and privacy,
@@ -65,6 +72,8 @@ static const char* kApp = "/boot/system/apps/ControlPanel";
 static const char* kSignature = "application/x-vnd.Renga-ControlPanel";
 static const uint32 kMsgSearch = 'cpSr';
 static const uint32 kMsgShowPage = 'cpPg';
+static const uint32 kMsgTestState = 'cpSt';
+static const uint32 kMsgTestKey = 'cpKy';
 static int sFailures = 0;
 
 extern void _set_system_font_(const char* which, font_family family,
@@ -383,6 +392,107 @@ show_page(BMessenger& app, const char* id)
 }
 
 
+//! The window's focus, page, sidebar selection and results.
+static BMessage
+window_state(BMessenger& app)
+{
+	BMessage request(kMsgTestState);
+	BMessage reply;
+	if (app.SendMessage(&request, &reply, 5000000, 5000000) != B_OK)
+		reply.MakeEmpty();
+	return reply;
+}
+
+
+//! A key, as typed into the focused view (or into \a view first).
+static void
+press(BMessenger& app, char byte, const char* view = NULL)
+{
+	BMessage key(kMsgTestKey);
+	key.AddInt8("byte", byte);
+	if (view != NULL)
+		key.AddString("view", view);
+	app.SendMessage(&key);
+	snooze(400000);
+}
+
+
+static BString
+describe(const BMessage& state)
+{
+	BString text;
+	text.SetToFormat("focus \"%s\", page \"%s\", sidebar \"%s\"%s (%s), "
+		"%" B_PRId32 " results, selected %" B_PRId32,
+		state.GetString("focus", "?"), state.GetString("page", "?"),
+		state.GetString("sidebar", "?"),
+		state.GetBool("sidebar_visible", false) ? " (visible)" : "",
+		state.GetString("sidebar_geometry", ""),
+		state.GetInt32("results", -1), state.GetInt32("result_selected", -1));
+	return text;
+}
+
+
+/*!	Control Panel audit piece 3 (decision 8; reviews 2 and 3): the
+	search has the focus at start, Command+F/Escape/Down/Return work in
+	it, arrow keys in the results only select, the sidebar shows the open
+	page and steps over category headings.
+*/
+static void
+keyboard_checks(BMessenger& app)
+{
+	BMessage state = window_state(app);
+	report("keys_focus_at_start", BString(state.GetString("focus", ""))
+		== "search", "%s", describe(state).String());
+	report("sidebar_heading_at_start", state.GetFloat("sidebar_top", -1)
+			== 0 && state.GetBool("sidebar_visible", false),
+		"top %g: %s", state.GetFloat("sidebar_top", -1),
+		describe(state).String());
+
+	BMessage request(kMsgSearch);
+	request.AddString("text", "snap");
+	BMessage reply;
+	app.SendMessage(&request, &reply, 5000000, 5000000);
+	show_page(app, "sounds");
+	// a page shown by message clears nothing: search again
+	app.SendMessage(&request, &reply, 5000000, 5000000);
+	press(app, B_DOWN_ARROW);
+	press(app, B_DOWN_ARROW);
+	state = window_state(app);
+	report("keys_arrows_select", BString(state.GetString("focus", ""))
+			== "results" && state.GetInt32("result_selected", -1) == 1
+			&& BString(state.GetString("page", "")) == "sounds",
+		"Down twice from the search: %s", describe(state).String());
+
+	press(app, B_ESCAPE);
+	press(app, B_ENTER);
+	state = window_state(app);
+	report("keys_return_opens", BString(state.GetString("page", ""))
+			== "workspaces"
+			&& BString(state.GetString("focus", "")) == "search",
+		"Escape, Return: %s", describe(state).String());
+
+	press(app, B_ESCAPE);
+	state = window_state(app);
+	report("keys_escape_clears", state.GetInt32("results", -1) == 0,
+		"Escape in the search: %s", describe(state).String());
+
+	show_page(app, "sounds");
+	snooze(300000);
+	state = window_state(app);
+	report("sidebar_follows_page", BString(state.GetString("sidebar", ""))
+			== "Sounds" && state.GetBool("sidebar_visible", false),
+		"page sounds: %s", describe(state).String());
+
+	show_page(app, "streaming");
+	press(app, B_UP_ARROW, "sidebar");
+	state = window_state(app);
+	report("sidebar_skips_category", BString(state.GetString("page", ""))
+			== "network" && BString(state.GetString("sidebar", ""))
+			== "Network",
+		"Up from Streaming and privacy: %s", describe(state).String());
+}
+
+
 int
 main()
 {
@@ -455,6 +565,8 @@ main()
 	}
 	snooze(2000000);
 
+	keyboard_checks(messenger);
+
 	BMessage request(kMsgSearch);
 	request.AddString("text", "recovery");
 	BMessage reply;
@@ -515,6 +627,10 @@ main()
 
 	// batch 7 (F-25): Windows and workspaces
 	search_check("search_snap", "snap", "workspaces", "Snap layouts");
+	// the desktop's name (A-18, renga_desktop_name.h) finds its page;
+	// change the word here with the define
+	search_check("search_desktop_name", "kasen", "workspaces",
+		"Snap layouts");
 	search_check("search_workspace_names", "workspace names", "workspaces",
 		"Workspace names");
 	shown = show_page(messenger, "workspaces");
