@@ -95,7 +95,11 @@ quit_browser() {
 	wait "$browser" 2>/dev/null
 	status=$?
 	[ "$rc" = timeout ] || rc=$status
-	sleep 2
+	# its children (zygote, renderers, GPU and utility processes) end on
+	# their own once the browser is gone; a fixed 2 s was too short for
+	# them now and then on a loaded host (3 left, run 20261218-053454),
+	# so wait for them up to 10 s, and only count what is still there then
+	wait_for 10 '[ -z "$(chromium_pids)" ]' > /dev/null
 	left=$(chromium_pids | wc -l)
 	[ "$left" -gt 0 ] && kill -KILL $(chromium_pids) 2>/dev/null
 	dumps=$(find "$profile" -name '*.dmp' 2>/dev/null | wc -l)

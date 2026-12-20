@@ -491,7 +491,21 @@ renguin_sys_lseek(int fd, int64 offset, int whence)
 	int64 procResult;
 	if (renguin_proc_lseek(fd, offset, whence, &procResult))
 		return procResult;
-	return renguin_encode(_user_seek(fd, offset, whence));
+	off_t position = _user_seek(fd, offset, whence);
+	if (position == ESPIPE) {
+		// R19: Haiku's directory descriptors have no seek operation.
+		// lseek(fd, 0, SEEK_SET) rewinds a directory, as glibc's and musl's
+		// rewinddir() expect; other positions are EINVAL (getdents64's
+		// d_off counts within one call, so seekdir() has nothing to go to).
+		struct stat st;
+		if (vfs_read_stat(fd, NULL, false, &st, false) == B_OK
+			&& S_ISDIR(st.st_mode)) {
+			if (whence != SEEK_SET || offset != 0)
+				return -LX_EINVAL;
+			return renguin_encode(_user_rewind_dir(fd));
+		}
+	}
+	return renguin_encode(position);
 }
 
 
@@ -850,6 +864,48 @@ renguin_sys_getdents64(int fd, uint64 buffer, uint64 count)
 		readPos += haikuLength;
 	}
 	return writePos;
+}
+
+
+/*!	R19: getdents(), the old call with struct linux_dirent: the same
+	records as getdents64() but d_type in the record's last byte, after the
+	name's NUL and padding. A linux_dirent record of a name is exactly as
+	long as the linux_dirent64 one (both 8-byte aligned, 19 or 18 bytes of
+	header plus 1 or 2 after the name), so the getdents64() records are
+	rewritten in place.
+*/
+int64
+renguin_sys_getdents(int fd, uint64 buffer, uint64 count)
+{
+	int64 total = renguin_sys_getdents64(fd, buffer, count);
+	if (total <= 0)
+		return total;
+
+	uint8* records = (uint8*)malloc(total);
+	if (records == NULL)
+		return -LX_ENOMEM;
+	MemoryDeleter recordsDeleter(records);
+	if (user_memcpy(records, (void*)(addr_t)buffer, total) != B_OK)
+		return -LX_EFAULT;
+
+	const size_t header64 = offsetof(linux_dirent64, d_name);	// 19
+	const size_t header = 8 + 8 + 2;	// d_ino, d_off, d_reclen
+	for (int64 position = 0; position < total; ) {
+		linux_dirent64* entry = (linux_dirent64*)(records + position);
+		uint16 length = entry->d_reclen;
+		if (length < header64 + 1 || position + length > total)
+			return -LX_EFAULT;
+		uint8 type = entry->d_type;
+		// the name (NUL included) one byte to the left, d_type at the end
+		memmove(records + position + header, records + position + header64,
+			length - header64);
+		records[position + length - 1] = type;
+		position += length;
+	}
+
+	if (user_memcpy((void*)(addr_t)buffer, records, total) != B_OK)
+		return -LX_EFAULT;
+	return total;
 }
 
 

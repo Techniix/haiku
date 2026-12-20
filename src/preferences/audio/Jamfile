@@ -1,5 +1,10 @@
 SubDir HAIKU_TOP src preferences audio ;
 
+# Two programs with catalogs here: each gets its own catalog directory.
+# With one, both DoCatalogs wrote the same en.catkeys and a parallel build
+# of a fresh tree could fail (as src/apps/screenshot and src/bin do).
+HAIKU_MULTIPLE_LOCALIZED_TARGETS on $(SUBDIR) = 1 ;
+
 # The Audio preferences (roadmap F-32): the audio settings brought together
 # in one window with a sidebar and search, built as a view the Control Panel
 # (F-28) can take over. The per-application controls are shared with the

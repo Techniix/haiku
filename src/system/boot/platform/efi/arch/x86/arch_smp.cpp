@@ -23,7 +23,7 @@
 #include <arch/x86/apic.h>
 #include <arch/x86/arch_cpu.h>
 #include <arch/x86/arch_system_info.h>
-#include <arch/x86/arch_hpet.h>
+#include <boot/arch/x86/arch_hpet.h>
 
 #include "mmu.h"
 #include "acpi.h"
@@ -56,7 +56,7 @@ static uint64 sSpinHPETPeriod = 0;
 static uint64 sSpinTSCTicksPerMs = 0;
 
 
-/*!	Chooses the clock for hpet_spin() while boot services still run
+/*!	Chooses the clock for smp_spin() while boot services still run
 	(relay M-32): the HPET when its period is valid and its counter moves,
 	else the TSC calibrated against Stall(), else a pause loop.
 */
@@ -111,8 +111,13 @@ spin_clock_init()
 }
 
 
+/*!	Renga: named smp_spin(), not hpet_spin(): upstream's f98f92e74a (in
+	ce/main since #150) moved a shared hpet_spin() to
+	boot/arch/x86/arch_hpet.cpp, which trusts the HPET's period; this one
+	checks it (relay M-32: a zero period on the maintainer's firmware).
+*/
 static void
-hpet_spin(bigtime_t microseconds)
+smp_spin(bigtime_t microseconds)
 {
 	// Other CPUs are booted after ExitBootServices, so we can't use spin().
 	// The clock was chosen and checked by spin_clock_init().
@@ -142,7 +147,7 @@ hpet_spin(bigtime_t microseconds)
 			break;
 	}
 }
-#define spin hpet_spin
+#define spin smp_spin
 
 
 static uint32

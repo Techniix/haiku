@@ -32,6 +32,13 @@ typedef struct select_info {
 	(B_EVENT_ERROR | B_EVENT_DISCONNECTED | B_EVENT_INVALID \
 		| SELECT_FLAG(B_SELECT_READ_DISCONNECTED))
 
+// Renga: the events poll(), wait_for_objects() and event queues report
+// whether or not they were requested (POLLERR, POLLHUP, POLLNVAL). Unlike
+// SELECT_OUTPUT_ONLY_FLAGS it leaves out POLLRDHUP, which is reported only
+// when asked for.
+#define SELECT_ALWAYS_REPORTED_FLAGS \
+	(B_EVENT_ERROR | B_EVENT_DISCONNECTED | B_EVENT_INVALID)
+
 #define SELECT_TYPE_IS_OUTPUT_ONLY(type) \
 	((SELECT_FLAG(type) & SELECT_OUTPUT_ONLY_FLAGS) != 0)
 

@@ -20,6 +20,7 @@
 #include <sys/sockio.h>
 
 #include <KernelExport.h>
+#include <kernel.h>
 
 #include <lock.h>
 #include <net_datalink.h>
@@ -329,10 +330,9 @@ link_close(net_protocol* protocol)
 }
 
 
-static status_t
+static void
 link_free(net_protocol* protocol)
 {
-	return B_OK;
 }
 
 
@@ -394,7 +394,7 @@ link_control(net_protocol* _protocol, int level, int option, void* value,
 		case SIOCGIFCOUNT:
 		{
 			// count number of interfaces
-			struct ifconf config;
+			struct ifconf config = {};
 			config.ifc_value = count_device_interfaces();
 
 			return user_memcpy(value, &config, sizeof(struct ifconf));
@@ -405,6 +405,10 @@ link_control(net_protocol* _protocol, int level, int option, void* value,
 			// retrieve available interfaces
 			struct ifconf config;
 			if (user_memcpy(&config, value, sizeof(struct ifconf)) < B_OK)
+				return B_BAD_ADDRESS;
+			if (config.ifc_len <= 0)
+				return B_BAD_VALUE;
+			if (IS_USER_ADDRESS(value) && !IS_USER_ADDRESS(config.ifc_buf))
 				return B_BAD_ADDRESS;
 
 			status_t result = list_device_interfaces(config.ifc_buf,

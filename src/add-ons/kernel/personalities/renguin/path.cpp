@@ -933,7 +933,9 @@ renguin_exec_keep(team_id team, const char* root,
 			|| creds->inheritable != 0 || creds->securebits != 0
 			|| creds->nosuid
 			// R13b: a personality() other than PER_LINUX stays too
-			|| creds->persona != RENGUIN_PER_LINUX);
+			|| creds->persona != RENGUIN_PER_LINUX
+			// R19: and so does an oom_score_adj other than 0
+			|| creds->oom_score_adj != 0 || creds->oom_score_adj_min != 0);
 	exec_root* entry = NULL;
 	if ((root != NULL && root[0] != '\0') || confined || special
 		|| program != NULL) {
