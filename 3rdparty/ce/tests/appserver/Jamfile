@@ -2,7 +2,7 @@ SubDir HAIKU_TOP 3rdparty ce tests appserver ;
 
 # Passing descriptors from applications to app_server (F-58, the Quasar
 # driver's R-1 prerequisite), see the source.
-UsePrivateHeaders app interface shared ;
+UsePrivateHeaders app interface preferences shared ;
 ObjectHdrs [ FGristFiles appserver_fd_test$(SUFOBJ) ]
 	: [ FDirName $(HAIKU_TOP) headers compatibility gnu ] ;
 Application appserver_fd_test :
@@ -64,13 +64,15 @@ if $(CE_HARNESS) {
 # sources, see the source.
 local screenPrefsDir = [ FDirName $(HAIKU_TOP) src preferences screen ] ;
 ObjectHdrs [ FGristFiles displays_ui_test$(SUFOBJ) DisplaysView$(SUFOBJ)
-		WaylandSwitch$(SUFOBJ) displays_multi_test$(SUFOBJ) ]
+		WaylandSwitch$(SUFOBJ) displays_multi_test$(SUFOBJ)
+		AlertWindow$(SUFOBJ) ]
 	: $(screenPrefsDir) ;
 SEARCH_SOURCE += $(screenPrefsDir) ;
 Application displays_ui_test :
 	displays_ui_test.cpp
 	DisplaysView.cpp
 	WaylandSwitch.cpp
+	AlertWindow.cpp
 	: be localestub [ TargetLibstdc++ ]
 ;
 
@@ -80,6 +82,7 @@ Application displays_multi_test :
 	displays_multi_test.cpp
 	DisplaysView.cpp
 	WaylandSwitch.cpp
+	AlertWindow.cpp
 	: be localestub [ TargetLibstdc++ ]
 ;
 if $(CE_HARNESS) {

@@ -927,7 +927,13 @@ kernel_debugger_loop(const char* messagePrefix, const char* message,
 	// thread we are running.
 	set_debug_variable("_cpu", sDebuggerOnCPU);
 
-	Thread* thread = thread_get_current_thread();
+	Thread* thread = arch_debug_get_current_thread();
+	if (thread == NULL && gCPU[cpu].running_thread != NULL) {
+		kprintf("Current thread pointer is unset, but should be %p\n",
+			gCPU[cpu].running_thread);
+		thread = gCPU[cpu].running_thread;
+	}
+
 	if (thread == NULL) {
 		kprintf("Running on CPU %" B_PRId32 "\n", sDebuggerOnCPU);
 	} else if (!debug_is_kernel_memory_accessible((addr_t)thread,
@@ -1401,7 +1407,7 @@ syslog_sender(void* data)
 		}
 
 		status_t status = write_port_etc(sSyslogPort, SYSLOG_MESSAGE,
-			sSyslogMessage, sizeof(struct syslog_message) + length,
+			sSyslogMessage, offsetof(syslog_message, message) + length,
 			B_RELATIVE_TIMEOUT, 0);
 		if (status == B_BAD_PORT_ID) {
 			// The port is gone, there is no need to run anymore
@@ -2312,7 +2318,7 @@ panic(const char* format, ...)
 	cpu_status state = disable_interrupts();
 
 	kernel_debugger_internal("PANIC: ", format, args,
-		thread_get_current_thread() ? smp_get_current_cpu() : 0);
+		arch_debug_get_current_thread() ? smp_get_current_cpu() : 0);
 
 	restore_interrupts(state);
 
@@ -2457,7 +2463,7 @@ Thread*
 debug_get_debugged_thread()
 {
 	return sDebuggedThread != NULL
-		? sDebuggedThread : thread_get_current_thread();
+		? sDebuggedThread : arch_debug_get_current_thread();
 }
 
 

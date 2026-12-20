@@ -10,7 +10,7 @@ those of `abi/linux_syscall_names.h` (FreeBSD's `syscalls.master`,
 `syscall.cpp`. Roadmap F-27 keeps the plan; the harness's `renguin` suite
 tests what is listed as implemented (3rdparty/ce/README.md).
 
-- **Implemented** (251): handled, mostly on Haiku's own calls with Linux
+- **Implemented** (277): handled, mostly on Haiku's own calls with Linux
   structures, flags and errno values translated; event and memory
   descriptors (epoll, eventfd, timerfd, signalfd, inotify, memfd with
   seals) are Renga's own implementations (`fds.cpp`); sockets are Haiku's
@@ -18,11 +18,22 @@ tests what is listed as implemented (3rdparty/ce/README.md).
   POSIX timers on Haiku's user timers (`timers.cpp`), System V shared
   memory, semaphores and message queues on Haiku's XSI IPC (`ipc.cpp`,
   shared with native programs), extended attributes on Haiku's file
-  attributes (`xattr.cpp`).
+  attributes (`xattr.cpp`). Batch 19 (R19): POSIX message queues on Renga's
+  native ones (`mqueue.cpp`), and the calls listed at the end of the
+  section.
 - **Stubbed** (7): accepted without effect, or refused with a fixed error
   that Linux programs handle (in brackets).
-- **Missing** (92): -ENOSYS, logged once per program in the syslog
+- **Refused on purpose** (66, batch 19, R19): the errno a Linux kernel gives
+  an unprivileged program, or one built without the feature; no syslog
+  line. Listed below with their errno.
+- **Missing** (0): since R19 every one of the 350 calls has a case in
+  `syscall.cpp`'s dispatch (counted from the source); a number outside the
+  table is still -ENOSYS, logged once per program in the syslog
   ("unimplemented Linux syscall").
+
+As of 2026-12-14 (batch 19, R19; recounted from the dispatch: the table
+above had fallen behind R4-R16, which implemented `ptrace`,
+`process_vm_readv`/`writev` and `futex_waitv` without moving them here).
 
 ## Implemented
 
@@ -107,47 +118,56 @@ shared with native programs; also `waitid(P_PIDFD)` and `CLONE_PIDFD`); `unshare
 first); `unshare`, `clone` and `setns` with `CLONE_NEWUTS`, `CLONE_NEWIPC`, `CLONE_NEWNET`,
 `CLONE_NEWCGROUP` (R4 PR B)
 
+Batch 19 (R19) and calls implemented earlier but listed only now:
+`101 ptrace`, `310 process_vm_readv`, `311 process_vm_writev` (R7, `ptrace.cpp`), `449 futex_waitv`
+(R16), `78 getdents` (struct linux_dirent, from getdents64's records), `240 mq_open`,
+`241 mq_unlink`, `242 mq_timedsend`, `243 mq_timedreceive`, `244 mq_notify` (no `SIGEV_THREAD`:
+glibc's netlink cookie), `245 mq_getsetattr` (`mqueue.cpp`), `322 execveat` (no `AT_EMPTY_PATH`
+with an empty path: ENOSYS, Haiku cannot exec a descriptor), `314 sched_setattr`,
+`315 sched_getattr` (SCHED_OTHER with nice; real-time and deadline EPERM), `275 splice`,
+`278 vmsplice` (by copying, `fsops.cpp`), `159 adjtimex`, `305 clock_adjtime` (read-only:
+an unsynchronised clock; changes EPERM), `251 ioprio_set`, `252 ioprio_get` (best effort 4;
+real time EPERM), `329 pkey_mprotect` (key -1 only, as on a CPU without protection keys;
+`coverage.cpp`)
+
 ## Stubbed
 
 `149 mlock (0)`, `150 munlock (0)`, `151 mlockall (0)`
 `152 munlockall (0)`, `325 mlock2 (0)`
 `326 copy_file_range (ENOSYS)`, `334 rseq (ENOSYS)`
 
-## Missing
+## Refused on purpose
 
-`78 getdents`, `101 ptrace`, `103 syslog`, `136 ustat`, `139 sysfs`, `153 vhangup`, `154 modify_ldt`
-`156 sysctl`, `159 adjtimex`, `163 acct`
-`164 settimeofday`, `167 swapon`, `168 swapoff`
-`169 reboot`, `172 iopl`
-`173 ioperm`, `175 init_module`, `176 delete_module`, `179 quotactl`
-`206 io_setup`, `207 io_destroy`, `208 io_getevents`, `209 io_submit`
-`210 io_cancel`, `212 lookup_dcookie`, `216 remap_file_pages`
-`219 restart_syscall`, `227 clock_settime`, `237 mbind`, `238 set_mempolicy`
-`239 get_mempolicy`, `240 mq_open`, `241 mq_unlink`, `242 mq_timedsend`
-`243 mq_timedreceive`, `244 mq_notify`, `245 mq_getsetattr`
-`246 kexec_load`, `248 add_key`, `249 request_key`
-`250 keyctl`, `251 ioprio_set`, `252 ioprio_get`, `256 migrate_pages`
-`275 splice`, `276 tee`, `278 vmsplice`, `279 move_pages`
-`298 perf_event_open`, `300 fanotify_init`, `301 fanotify_mark`
-`303 name_to_handle_at`, `304 open_by_handle_at`, `305 clock_adjtime`
-`310 process_vm_readv`, `311 process_vm_writev`, `312 kcmp`
-`313 finit_module`, `314 sched_setattr`, `315 sched_getattr`
-`320 kexec_file_load`, `321 bpf`, `322 execveat`
-`323 userfaultfd`, `329 pkey_mprotect`, `330 pkey_alloc`
-`331 pkey_free`, `333 io_pgetevents`
-`425 io_uring_setup`, `426 io_uring_enter`, `427 io_uring_register`
-`428 open_tree`, `429 move_mount`, `430 fsopen`, `431 fsconfig`
-`432 fsmount`, `433 fspick`
-`437 openat2`, `440 process_madvise`
-`442 mount_setattr`, `443 quotactl_fd`, `444 landlock_create_ruleset`
-`445 landlock_add_rule`, `446 landlock_restrict_self`, `447 memfd_secret`
-`448 process_mrelease`, `449 futex_waitv`, `450 set_mempolicy_home_node`
-`451 cachestat`, `453 map_shadow_stack`
+EPERM (privileged operations on the machine; Renguin never grants them):
+`175 init_module`, `313 finit_module`, `176 delete_module`, `246 kexec_load`,
+`320 kexec_file_load`, `167 swapon`, `168 swapoff`, `169 reboot`, `172 iopl`, `173 ioperm`,
+`163 acct`, `153 vhangup`, `164 settimeofday`, `227 clock_settime`; `103 syslog` (except
+SYSLOG_ACTION_CLOSE and OPEN, which succeed: Linux's dmesg_restrict)
 
-Next, by use in the application ladder (F-27): `execveat`, `restart_syscall`; the POSIX
-message queues (`mq_*`), which Renga has natively and only need mapping; `copy_file_range` and
-`splice`/`tee` (coreutils, cat and cp fall back today); `getdents` (old ABI);
-`ptrace` (gdb, strace; a kernel addition); `io_uring` only if F-52 adds it.
+ENOSYS (Linux built without the feature; their users fall back): Linux AIO `206 io_setup`,
+`207 io_destroy`, `208 io_getevents`, `209 io_submit`, `210 io_cancel`, `333 io_pgetevents`;
+`425 io_uring_setup`, `426 io_uring_enter`, `427 io_uring_register`; kernel keys `248 add_key`,
+`249 request_key`, `250 keyctl`; `321 bpf`, `298 perf_event_open`, `300 fanotify_init`,
+`301 fanotify_mark`, `323 userfaultfd`; NUMA `237 mbind`, `238 set_mempolicy`,
+`239 get_mempolicy`, `256 migrate_pages`, `279 move_pages`, `450 set_mempolicy_home_node`; the
+mount API `428 open_tree`, `429 move_mount`, `430 fsopen`, `431 fsconfig`, `432 fsmount`,
+`433 fspick`, `442 mount_setattr` (util-linux falls back to `mount`); Landlock `444`, `445`,
+`446`; `447 memfd_secret`, `179 quotactl`, `443 quotactl_fd`, `453 map_shadow_stack`,
+`451 cachestat`, `312 kcmp`, `440 process_madvise`, `448 process_mrelease`; removed or
+obsolete `156 sysctl`, `139 sysfs`, `136 ustat`, `212 lookup_dcookie`, `216 remap_file_pages`;
+`154 modify_ldt` on x86-64 (CONFIG_MODIFY_LDT_SYSCALL=n; i386's is implemented, R13b);
+`276 tee` between two pipes (Haiku's pipes cannot be read without consuming; EINVAL otherwise)
+
+Others: `330 pkey_alloc` ENOSPC and `331 pkey_free` EINVAL (no protection keys);
+`219 restart_syscall` EINTR (Renguin restarts interrupted calls in the kernel, so there is never
+a restart block to continue)
+
+The measure (R19): `renguin_ltp.subset` runs a pinned subset of LTP's system call tests (379
+programs, the first two of each implemented call; 3rdparty/ce/README.md): 205 pass, 72 fail and
+101 are skipped (TCONF) as of 2026-12-14; the failures and LTP's reasons are in
+`3rdparty/ce/tests/renguin/root/ltp-known-failures.txt`, the next work list. Candidates to move from
+"refused" to "implemented" when a program needs them: `io_uring` (only with F-52), `userfaultfd` (CRIU,
+some JITs), `kcmp` (systemd, CRIU), `tee` (pipe peeking in Haiku's FIFOs).
 
 ## Beyond system calls
 

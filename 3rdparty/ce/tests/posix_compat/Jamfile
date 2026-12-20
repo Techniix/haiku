@@ -199,11 +199,135 @@ Application security_regress_test :
 	security_regress_test.cpp
 ;
 
+# Regression test of two network stack races on the receive path:
+# socket_acquire() took a reference after the last one had gone (KDL
+# "illegal usage of GetUnchecked" on real hardware, relay M-41), and
+# socket_aborted() removed a child socket that accept() had already taken.
+Application net_socket_acquire_test :
+	net_socket_acquire_test.cpp
+	: network
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: net_socket_acquire_test ;
+}
+
+# Regression test of a network stack race: an interface removed while
+# another thread brings it up (interfaces.cpp, 2026-12-16).
+Application net_interface_race_test :
+	net_interface_race_test.cpp
+	: network
+;
+
 if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests : affinity_test epoll_test execinfo_test proc_test eventfd_test futex_test getdents_test inotify_test libc_ext_test memfd_test pidfd_test process_vm_test robust_mutex_test seqpacket_test
 		mqueue_test quic_udp_test shm_test signalfd_test socket_ext_test syslog_lines_test tcp_close_test tcp_info_test tcp_keepalive_test thread_atexit_test thread_stack_test thread_tls_test timerfd_test ucontext_test user_locks_test vm_semantics_test
-		security_regress_test ;
+		security_regress_test net_interface_race_test ;
 	AddFilesToHaikuImage system non-packaged lib : libthread_tls_needed.so
 		libthread_tls_early.so libthread_tls_late.so libthread_tls_gone.so
 		libthread_tls_reuse.so libthread_tls_churn.so ;
+}
+
+# posix_spawn() and abort() (RenkuOS imports, relay M-22 a: Renku #829,
+# #671, #1082): the tests imported with the fixes (src/tests), built as
+# *_check (renga-test takes every "Application *_test" of a suite for a
+# harness test program), and spawn_abort_test, which runs them and reports.
+SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src tests system libroot posix ] ;
+Application posix_spawn_zombie_check : posix_spawn_zombie_test.c : root ;
+Application posix_spawn_sigdef_check : posix_spawn_sigdef_test.c : root ;
+Application abort_signal_check : abort_signal_test.cpp
+	: root [ TargetLibstdc++ ] ;
+Application spawn_abort_test : spawn_abort_test.cpp
+	: be [ TargetLibstdc++ ] ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: spawn_abort_test ;
+	AddFilesToHaikuImage system non-packaged bin : posix_spawn_zombie_check
+		posix_spawn_sigdef_check abort_signal_check ;
+}
+
+# fork() while threads of the team exit (RenkuOS import, relay M-22 a:
+# Renku #695): the test imported with the fix (src/tests), built as
+# fork_thread_exit_check, and fork_exit_test, which runs it and reports.
+SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src tests system kernel ] ;
+Application fork_thread_exit_check : fork_thread_exit_test.cpp
+	: root [ TargetLibstdc++ ] ;
+Application fork_exit_test : fork_exit_test.cpp
+	: be [ TargetLibstdc++ ] ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: fork_exit_test ;
+	AddFilesToHaikuImage system non-packaged bin : fork_thread_exit_check ;
+}
+
+# The heap's pools (RenkuOS import, relay M-22 a: Renku #1034 after upstream
+# 13af6e77f2): heap_fork_threaded_init_test from Renku #697 (src/tests),
+# built as heap_fork_threaded_init_check, and malloc_pools_test, which runs
+# it and checks MALLOC_OPTIONS and many threads.
+Application heap_fork_threaded_init_check : heap_fork_threaded_init_test.cpp
+	: root [ TargetLibstdc++ ] ;
+Application malloc_pools_test : malloc_pools_test.cpp
+	: be [ TargetLibstdc++ ] ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: malloc_pools_test ;
+	AddFilesToHaikuImage system non-packaged bin
+		: heap_fork_threaded_init_check ;
+}
+
+# UDP (RenkuOS imports, relay M-22 a: Renku #1039, #1081): the tests
+# imported with the fixes (src/tests), built as *_check, and
+# udp_imports_test, which runs them and reports.
+SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src tests system network ] ;
+Application udp_bind_connected_check : udp_bind_connected_test.cpp
+	: $(TARGET_NETWORK_LIBS) root ;
+Application udp_sendto_any_check : udp_sendto_any_test.cpp
+	: $(TARGET_NETWORK_LIBS) root ;
+Application udp_imports_test : udp_imports_test.cpp
+	: be [ TargetLibstdc++ ] ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: udp_imports_test ;
+	AddFilesToHaikuImage system non-packaged bin : udp_bind_connected_check
+		udp_sendto_any_check ;
+}
+
+# TCP window fixes (RenkuOS import, relay M-22 a: Renku #1041): a loopback
+# bulk transfer to a slow reader never enters fast recovery.
+Application tcp_window_test : tcp_window_test.cpp
+	: $(TARGET_NETWORK_LIBS) root ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: tcp_window_test ;
+}
+
+# tty and pty (RenkuOS import, relay M-22 a: Renku #1078): the tests imported
+# with the fixes (src/tests), built as *_check, and tty_imports_test, which
+# runs them and reports.
+SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src tests add-ons kernel drivers tty ] ;
+Application pty_open_check : pty_open_test.cpp : root ;
+Application tty_termios_check : tty_termios_test.cpp : root ;
+Application tty_imports_test : tty_imports_test.cpp
+	: be [ TargetLibstdc++ ] ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: tty_imports_test ;
+	AddFilesToHaikuImage system non-packaged bin : pty_open_check
+		tty_termios_check ;
+}
+
+# dup() and fcntl(F_DUPFD) racing close() (upstream c828ab397b, found
+# through RenkuOS #1095; Renga's F_DUPFD and pidfd_getfd).
+Application fd_dup_race_test : fd_dup_race_test.cpp : root ;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: fd_dup_race_test ;
 }

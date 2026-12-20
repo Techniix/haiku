@@ -284,7 +284,7 @@ free_sem_slot(int slot, sem_id nextID)
 	else
 		sem->u.unused.next_id = nextID;
 	// append the entry to the list
-	if (sFreeSemsTail)
+	if (sFreeSemsTail != NULL)
 		sFreeSemsTail->u.unused.next = sem;
 	else
 		sFreeSemsHead = sem;
@@ -460,13 +460,9 @@ haiku_sem_init(kernel_args *args)
 
 
 /*!	Creates a semaphore with the given parameters.
-
-	This function is only available from within the kernel, and
-	should not be made public - if possible, we should remove it
-	completely (and have only create_sem() exported).
 */
-sem_id
-create_sem_etc(int32 count, const char* name, team_id owner)
+static sem_id
+create_sem(int32 count, const char* name, Team* team)
 {
 	if (count < 0)
 		return B_BAD_VALUE;
@@ -475,12 +471,6 @@ create_sem_etc(int32 count, const char* name, team_id owner)
 
 	if (name == NULL)
 		name = "unnamed semaphore";
-
-	// get the owning team
-	Team* team = Team::Get(owner);
-	if (team == NULL)
-		return B_BAD_TEAM_ID;
-	BReference<Team> teamReference(team, true);
 
 	// clone the name
 	size_t nameLength = strlen(name) + 1;
@@ -491,45 +481,51 @@ create_sem_etc(int32 count, const char* name, team_id owner)
 
 	strlcpy(tempName, name, nameLength);
 
-	InterruptsSpinLocker _(&sSemsSpinlock);
+	InterruptsLocker interruptsLocker;
+	SpinLocker semListLocker(sSemsSpinlock);
 
 	// get the first slot from the free list
 	struct sem_entry* sem = sFreeSemsHead;
-	sem_id id = B_NO_MORE_SEMS;
-	if (sem != NULL) {
-		// remove it from the free list
-		sFreeSemsHead = sem->u.unused.next;
-		if (!sFreeSemsHead)
-			sFreeSemsTail = NULL;
-
-		// init the slot
-		SpinLocker semLocker(sem->lock);
-		sem->id = sem->u.unused.next_id;
-		sem->u.used.count = count;
-		sem->u.used.net_count = count;
-		new(&sem->queue) ThreadQueue;
-		sem->u.used.name = tempName;
-		sem->u.used.owner = team->id;
-		sem->u.used.select_infos = NULL;
-		id = sem->id;
-
-		list_add_item(&team->sem_list, &sem->u.used.team_link);
-
-		semLocker.Unlock();
-
-		atomic_add(&sUsedSems, 1);
-
-		KTRACE("create_sem_etc(count: %ld, name: %s, owner: %ld) -> %ld",
-			count, name, owner, id);
-
-		T_SCHEDULING_ANALYSIS(CreateSemaphore(id, name));
-		NotifyWaitObjectListeners(&WaitObjectListener::SemaphoreCreated, id,
-			name);
+	if (sem == NULL) {
+		semListLocker.Unlock();
+		free(tempName);
+		return B_NO_MORE_SEMS;
 	}
 
-	if (sem == NULL)
-		free(tempName);
+	// remove it from the free list
+	sFreeSemsHead = sem->u.unused.next;
+	if (sFreeSemsHead == NULL)
+		sFreeSemsTail = NULL;
 
+	SpinLocker semLocker(sem->lock);
+	sem->id = sem->u.unused.next_id;
+	list_add_item(&team->sem_list, &sem->u.used.team_link);
+	atomic_add(&sUsedSems, 1);
+
+	semListLocker.Unlock();
+
+	// init the slot
+	sem->u.used.count = count;
+	sem->u.used.net_count = count;
+	new(&sem->queue) ThreadQueue;
+	sem->u.used.name = tempName;
+	sem->u.used.owner = team->id;
+	sem->u.used.select_infos = NULL;
+	sem->u.used.last_acquirer = 0;
+#if DEBUG_SEM_LAST_ACQUIRER
+	sem->u.used.last_acquire_count = 0;
+	sem->u.used.last_releaser = 0;
+	sem->u.used.last_release_count = 0;
+#endif
+
+	sem_id id = sem->id;
+	semLocker.Unlock();
+
+	KTRACE("create_sem_etc(count: %ld, name: %s, owner: %ld) -> %ld",
+		count, name, owner, id);
+
+	T_SCHEDULING_ANALYSIS(CreateSemaphore(id, name));
+	NotifyWaitObjectListeners(&WaitObjectListener::SemaphoreCreated, id, name);
 	return id;
 }
 
@@ -645,7 +641,7 @@ remove_thread_from_sem(queued_thread *entry, struct sem_entry *sem)
 void
 sem_delete_owned_sems(Team* team)
 {
-	while (true) {
+	while (!list_is_empty(&team->sem_list)) {
 		char* name;
 
 		{
@@ -653,8 +649,7 @@ sem_delete_owned_sems(Team* team)
 			InterruptsLocker _;
 			SpinLocker semListLocker(sSemsSpinlock);
 			sem_entry* sem = (sem_entry*)list_remove_head_item(&team->sem_list);
-			if (sem == NULL)
-				break;
+			ASSERT(sem != NULL);
 
 			// delete the semaphore
 			SpinLocker semLocker(sem->lock);
@@ -689,7 +684,7 @@ sem_used_sems(void)
 sem_id
 create_sem(int32 count, const char* name)
 {
-	return create_sem_etc(count, name, team_get_kernel_team_id());
+	return create_sem(count, name, team_get_kernel_team());
 }
 
 
@@ -741,7 +736,8 @@ switch_sem_etc(sem_id semToBeReleased, sem_id id, int32 count,
 	if (id < 0)
 		return B_BAD_SEM_ID;
 	if (count <= 0
-		|| (flags & (B_RELATIVE_TIMEOUT | B_ABSOLUTE_TIMEOUT)) == (B_RELATIVE_TIMEOUT | B_ABSOLUTE_TIMEOUT)) {
+			|| (flags & (B_RELATIVE_TIMEOUT | B_ABSOLUTE_TIMEOUT))
+				== (B_RELATIVE_TIMEOUT | B_ABSOLUTE_TIMEOUT)) {
 		return B_BAD_VALUE;
 	}
 
@@ -1086,8 +1082,8 @@ _get_next_sem_info(team_id teamID, int32 *_cookie, struct sem_info *info,
 }
 
 
-status_t
-set_sem_owner(sem_id id, team_id newTeamID)
+static status_t
+set_sem_owner(sem_id id, team_id newTeamID, bool kernel)
 {
 	if (sSemsActive == false)
 		return B_NO_MORE_SEMS;
@@ -1111,12 +1107,21 @@ set_sem_owner(sem_id id, team_id newTeamID)
 		TRACE(("set_sem_owner: invalid sem_id %ld\n", id));
 		return B_BAD_SEM_ID;
 	}
+	if (!kernel && sSems[slot].u.used.owner != team_get_current_team_id())
+		return B_NOT_ALLOWED;
 
 	list_remove_link(&sSems[slot].u.used.team_link);
 	list_add_item(&newTeam->sem_list, &sSems[slot].u.used.team_link);
 
 	sSems[slot].u.used.owner = newTeam->id;
 	return B_OK;
+}
+
+
+status_t
+set_sem_owner(sem_id id, team_id newTeamID)
+{
+	return set_sem_owner(id, newTeamID, true);
 }
 
 
@@ -1144,13 +1149,13 @@ _user_create_sem(int32 count, const char *userName)
 	char name[B_OS_NAME_LENGTH];
 
 	if (userName == NULL)
-		return create_sem_etc(count, NULL, team_get_current_team_id());
+		return create_sem(count, NULL, thread_get_current_thread()->team);
 
 	if (!IS_USER_ADDRESS(userName)
 		|| user_strlcpy(name, userName, B_OS_NAME_LENGTH) < B_OK)
 		return B_BAD_ADDRESS;
 
-	return create_sem_etc(count, name, team_get_current_team_id());
+	return create_sem(count, name, thread_get_current_thread()->team);
 }
 
 
@@ -1247,7 +1252,7 @@ _user_get_sem_count(sem_id id, int32 *userCount)
 status_t
 _user_get_sem_info(sem_id id, struct sem_info *userInfo, size_t size)
 {
-	struct sem_info info;
+	struct sem_info info = {};
 	status_t status;
 
 	if (userInfo == NULL || !IS_USER_ADDRESS(userInfo))
@@ -1265,7 +1270,7 @@ status_t
 _user_get_next_sem_info(team_id team, int32 *userCookie, struct sem_info *userInfo,
 	size_t size)
 {
-	struct sem_info info;
+	struct sem_info info = {};
 	int32 cookie;
 	status_t status;
 
@@ -1289,5 +1294,5 @@ _user_get_next_sem_info(team_id team, int32 *userCookie, struct sem_info *userIn
 status_t
 _user_set_sem_owner(sem_id id, team_id team)
 {
-	return set_sem_owner(id, team);
+	return set_sem_owner(id, team, false);
 }
