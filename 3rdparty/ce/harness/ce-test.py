@@ -1864,8 +1864,11 @@ priority=1
 """
 # targets of make_patched_image whose directory may not exist yet
 CREATE_DIRECTORY_FOR = (INSTALLER_SOURCE_MIGRATION_MARKER,)
-# MB; the Chromium layer of the Linux root is about 500 MB extracted
-CHROMIUM_IMAGE_SIZE = 1600
+# MB; the Chromium layer of the Linux root is about 500 MB extracted. 1600
+# left a renga-raw image (1400 MB without it) 97 MiB free on /boot, under
+# renguin.boot_free's 128 MiB (run 20261218-052811); the default profile
+# had 574 MiB free
+CHROMIUM_IMAGE_SIZE = 1800
 # MB; the Wine layers of the Debian root (--wine) are 789 MiB extracted
 # (310 MiB to download) on top of a renga-* image (1400 MB): measured
 # 2026-12-08, R16 PR 4. The prefix renguin_test makes needs about 500 MiB
