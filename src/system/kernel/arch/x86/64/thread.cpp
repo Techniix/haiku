@@ -472,10 +472,19 @@ arch_setup_signal_frame(Thread* thread, struct sigaction* action,
 
 	// Get the stack to use and copy the frame data to it.
 	uint8* userStack = get_signal_stack(thread, frame, action,
-		sizeof(*signalFrameData) + sizeof(frame->ip));
+		sizeof(*signalFrameData) + sizeof(frame->ip) + 63);
 
 	signal_frame_data* userSignalFrameData
 		= (signal_frame_data*)(userStack + sizeof(frame->ip));
+
+	// XRSTOR needs the FPU data to be 64-byte-aligned, so make sure it is.
+	// (This is what the extra space we requested from get_signal_stack is for.)
+	addr_t misalignment = ((addr_t)&userSignalFrameData->context.uc_mcontext.fpu) % 64;
+	if (misalignment != 0) {
+		userSignalFrameData = (signal_frame_data*)
+			((uint8*)userSignalFrameData + (64 - misalignment));
+		userStack = ((uint8*)userSignalFrameData) - sizeof(frame->ip);
+	}
 
 	if (user_memcpy(userSignalFrameData, signalFrameData,
 			sizeof(*signalFrameData)) != B_OK) {
@@ -614,7 +623,6 @@ int64
 arch_restore_signal_frame(struct signal_frame_data* signalFrameData)
 {
 	iframe* frame = x86_get_current_iframe();
-
 	frame->orig_rax = signalFrameData->syscall_restart_return_value;
 	frame->ax = signalFrameData->context.uc_mcontext.rax;
 	frame->bx = signalFrameData->context.uc_mcontext.rbx;

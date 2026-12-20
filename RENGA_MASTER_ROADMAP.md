@@ -144,7 +144,7 @@ Upstream maturity uses the audit's classes: **A** complete/mature, **B** nearly 
 4. **Core components to build around:**
    - **LinuxKPI_HaikuOS**: Linux kernel drivers on Haiku through a FreeBSD-style LinuxKPI layer. MediaTek MT7921/MT7922 Wi-Fi comes first. A separate repository (`F-26`).
    - **Renguin**: a FreeBSD-Linuxulator-style Linux binary compatibility layer. A separate repository (`F-27`).
-   - **Lumina_HaikuOS** as the core desktop shell, but only after its S1-S8 acceptance checklist passes (`F-25`).
+   - **Kasen** (formerly Lumina; design from Lumina_HaikuOS) as the core desktop, but only after its S1-S8 acceptance checklist passes (`F-25`).
 5. **User-facing redesigns:** a graphical multiboot boot loader in the Renga style (airy gust, leaves, dappled light; `F-22`), a redesigned installer (`F-23`) and an advanced partition manager (`F-24`), a Control Panel suite covering installed software, hardware and a LinuxKPI device manager (`F-28`), and an audio settings redesign after the Media Kit work, with per-app volume and routing, loopback and mixing, and an advanced view (`F-32`).
 
 ### 1.2 Architectural principles
@@ -162,10 +162,10 @@ These come from the audit's architecture report and apply to every change:
 - **Tiered test gates** (maintainer, 2026-11-11; replaces "all four full runs before every commit"). *Every commit (change-based selection, maintainer 2026-11-12, replaces the per-commit full renga-raw run):* a fresh build, `selftest.py` with 0 failures, and the suites that cover the changed files (`--only`, on renga-raw and on default) plus a boot check; the commit message lists the changed areas and the suites chosen. Changes to shared foundations still get the full four-way set on that commit: the kernel, drivers, the boot loader and installer, app_server, libbe/libroot and other shared libraries, locking or memory management, the harness itself, and any file the selection map does not cover (unknown means full). Until the selection map (`F-67`, `ce-select`) exists, the helper chooses the suites by hand, conservatively. Notes-only commits (the roadmap, `docs/partners/`) do not change the gate key (`ce-gates.sh`), so they never force a re-run. *Also full default, `--smp 2` and UEFI runs on that commit* when it touches the kernel, drivers, the boot loader or installer, locking, memory management, libroot, the harness itself, or anything else where SMP or firmware can differ. *End of every batch* (before reporting it done) *and before every image handed to the maintainer:* the full four-way sweep on the final tree; a regression found there is bisected over the batch's commits and fixed before the batch counts as done. *Known flaky checks* (`KNOWN_FLAKY` in `ce-gates.sh`, one line of reason each) are retried once automatically and reported either way; a repeated failure blocks. Commit messages state which tier ran and its numbers.
 - **Grouped testing for independent items** (maintainer, 2026-11-12, at the main session's discretion). Application, media, UI and test items that do not depend on each other are written in sets of 2-4, tested together with one full four-way gate set on the combined tree, then committed one item per commit citing the shared run. Kernel, scheduler, memory, locking, driver and boot changes are still gated one piece at a time. A failure in a combined run is traced to its item from the failing checks and only the affected suites are re-run after the fix.
 - **Lean by design, never at the cost of what the user is doing** (maintainer, 2026-11-11). Renga's own background services start on demand and stay idle when they have nothing to do (an indexer pauses under load, Bluetooth services need Bluetooth hardware). Renga never throttles, delays or batches a program's own work to save resources (no "data saver" or "app standby" behaviour that delays mail or notifications). Fresh-desktop memory, idle CPU, idle wake-ups and boot time are measured every batch (`F-61`); a regression must be justified in its commit.
-- **Responsiveness first, including Lumina.** Lumina and every Renga component follow the BeOS approach: one thread per window, nothing slow on a UI or media thread, measured by `F-61`.
+- **Responsiveness first, including Kasen.** Kasen and every Renga component follow the BeOS approach: one thread per window, nothing slow on a UI or media thread, measured by `F-61`.
 - **Advanced customization, easy to find** (maintainer, 2026-11-12). Every behaviour Renga adds or changes can be turned on and off or adjusted (title-bar buttons, snapping, tiling, overview, animations, notifications, previews, indexing, ...), with sensible defaults. Settings live where people look for them: the Control Panel (`F-28`) is the single home, organised by topic with a search that finds every individual setting by name and synonym; each feature also links to its own settings in place (a "Settings..." entry in its right-click menu or window menu, a gear in its popup) so nobody has to hunt; every page has "Restore defaults"; advanced options sit behind an "Advanced" expander on the same page, not in hidden files. Settings that exist only as files or command-line switches do not count (see the GUI rule above). Harness checks confirm each new toggle exists, is found by the Control Panel search and takes effect.
 - **Polish while in there** (maintainer, 2026-11-13). When a batch already works in an area, it adds sensible polish to that area as it goes (lean, toggleable where user-facing, named in the commit message), instead of leaving it for a later pass. Example: the dynamic Deskbar network icon added with the Wi-Fi fixes.
-- **Icons for Renga's own programs** (maintainer, 2026-11-13). Every program, preference panel, agent and tool window Renga adds gets its own HVIF icon in the Renga style (Haiku's icon guidelines: the three-quarter perspective, gradients and outline, plus the Renga palette), recognisably about what it does. Done as polish when a batch next works in that area; known gaps as of 2026-11-13: Boot menu preferences, Screen recording preferences, the audio device agent's prompt; later ones (Renguin Manager, Test Station, Lumina tools) get theirs when they are written. A harness check lists Renga's applications without a vector icon.
+- **Icons for Renga's own programs** (maintainer, 2026-11-13). Every program, preference panel, agent and tool window Renga adds gets its own HVIF icon in the Renga style (Haiku's icon guidelines: the three-quarter perspective, gradients and outline, plus the Renga palette), recognisably about what it does. Done as polish when a batch next works in that area; known gaps as of 2026-11-13: Boot menu preferences, Screen recording preferences, the audio device agent's prompt; later ones (Renguin Manager, Test Station, Kasen tools) get theirs when they are written. A harness check lists Renga's applications without a vector icon.
 - **No KPTI or other always-on costs by default.** The compositor, if built, is optional and off by default.
 - **AI-written work stays in the fork.** Upstream's `AGENTS.md` (at `4197d30f`) forbids AI-generated or AI-assisted contributions. The maintainer files upstream reports himself, in his own words. That is not a priority now; candidates are collected in the [upstream bug reports doc](https://claude.ai/artifact/FVtf9E5sE982Ty1zWf9Sm9).
 - **Imports from RenkuOS** (maintainer, M-9, 2026-12-13). RenkuOS (github.com/RenkuOS/Source) is a source under M-6. (1) Compare first: for every candidate, record what Renga and upstream Haiku already have, and take Renku's change only where it adds something missing or fixes a bug Renga still has. (2) Never replace a Renga component wholesale; Renku code is merged into Renga's. (3) Alternatives coexist: a second way (first case: OpenBSD mwx(4) beside the LinuxKPI MediaTek driver) is an option with a GUI switch; the better-tested path stays the default; one driver binds a device at a time. (4) No regressions: the changed paths' suites, the four-way sweep at the batch end, the ABI check, largefont for UI, a regression test per fix. (5) `git cherry-pick -x` or a hand port naming the Renku commit; every import in `docs/THIRD-PARTY-IMPORTS.md`; licences per M-6; an upstream Haiku commit is taken from upstream. (6) Protected paths per A-3. (7) New or changed drivers go on the hardware list. (8) The ledger `docs/design/renku-imports.md` (one row per candidate, the last Renku commit scanned) is rescanned as the first piece of every batch. (9) Nothing is posted to Renku's or Haiku's trackers.
@@ -361,7 +361,7 @@ The full entries are in the [Feature register](#feature-register). This table is
 | F-22 | Graphical boot loader | First part QEMU Tested, Windows entry verified on real hardware (2026-11-11); graphical menu Designed | 10 `other_systems.*`/`other_media.*` (UEFI) and 9 (BIOS) with `--other-systems`; 9 `bootmenu.*` + screenshot (renga-raw) |
 | F-23 | Installer redesign | Early part (in-place replacement) QEMU Tested, upgrade verified on real hardware (2026-11-11; stale non-packaged driver issue in F-59); wizard Designed | `installer.*` with `--installer-upgrade` (27 BIOS, 28 UEFI checks in the installer suite); 4 `installer_ui.*` + screenshot (renga-raw) |
 | F-24 | Partition manager | Shared engine first part QEMU Tested (`rengadisk`); GUI Designed | 10 `disk_engine.*` (disk images only) |
-| F-25 | Lumina, rebuilt into Renga (window management, title bars, panel) | Snap layouts, window menu and visible workspaces QEMU Tested in app_server (`afec25b4`, 2026-11-20); panel, title-bar buttons, overview of windows not started | Host unit tests only |
+| F-25 | Kasen desktop (formerly Lumina), rebuilt into Renga (window management, title bars, panel) | Snap layouts, window menu and visible workspaces QEMU Tested in app_server (`afec25b4`, 2026-11-20); panel, title-bar buttons, overview of windows not started | Host unit tests only |
 | F-26 | LinuxKPI_HaikuOS | QEMU Tested (core, in-tree build, Manager and `lkpictl`); `mt7921e` Implemented in Renga, hardware regression check pending | 31 `linuxkpi.*` (every image), 10 `linuxkpi_ui.*` + `linuxkpi_ui.screenshots` (renga-raw) |
 | F-27 | Renguin | In Development (static and dynamic Linux programs, networking QEMU Tested 2026-11-14) | `renguin` 32 |
 | F-28 | Control Panel suite | Partly QEMU Tested (2026-11-20, batch 5: window with sidebar and search; built-in Displays, Audio, Streaming and privacy, Boot and recovery, Linux programs (Renguin Manager); the other pages open their preferences) | 14 `control_panel.*` + 3 screenshots (renga-raw) |
@@ -400,7 +400,7 @@ The full entries are in the [Feature register](#feature-register). This table is
 | F-62 | BFS queries as the system's search: smart folders, tags, content index | Designed | None |
 | F-63 | Media graph made visible: patchbay and Linux audio as nodes (go/no-go per part) | Investigating | None |
 | F-64 | Automation app (modern successor to `hey` scripting) | Designed | None |
-| F-65 | Live widgets: replicants for the modern desktop, with Lumina | Designed | None |
+| F-65 | Live widgets: replicants for the modern desktop, with Kasen | Designed | None |
 | F-66 | Tracker modernisation | Designed | None |
 | F-67 | Quality engineering: Test Station, bisect, warnings, fuzzing, stress tests | Designed | None |
 | F-68 | First public release readiness: README, polish pass, licence audit, names and trademarks, release engineering | Planned | None |
@@ -423,13 +423,13 @@ Each entry is the single source of status for its component. Fields: Upstream ma
 | Renga maturity | Headless QEMU harness used for every commit since `8bca4a27` |
 | Status | **QEMU Tested** |
 | Completed | `ce-test.py`: builds the test targets and image, boots headless QEMU, parses `CE-TEST` lines, and records audio and checks it with a Goertzel tone detector. Fails the run on driver `ERROR()` output, QEMU guest errors, rejected memory accesses (`qemu.invalid_accesses`) or a panic. KDL session on panic. Stall detection: after 90 s of silence it presses Alt+SysRq+D and saves `kdl.log` with every backtrace and mutex holder (`125ff214`). `--screenshots` (`15a619d6`). `--smp N` (`5da78dc1`). `--firmware uefi` with OVMF pflash and a fresh variable store, `--media cdrom` (`5c308487`). `--disk-bus virtio`, scratch disks with host-side space checks (`5b068a5e`). `CE-HOST block_resize` requests (`d83a00e3`). NVMe two-namespace controller with byte-for-byte host verification (`0758b116`). `--two-installs` decoy (`4b26e677`). `--boot-menu-timeout` (`2b728fa3`). Branding checks (`22bf89ca`). Image identity checks for `renga-*` (`0b6a27a6`, `85bff35a`). `CE-HOST sendkey` key injection (`23ca3768`). `debug_server` "kill" default so crashing tests do not hang (`c6cbef2e`). `selftest.py` covers the analysis with known-bad cases (12/12 at introduction; 0 failures at `23ca3768`). |
-| Remaining | Lumina S1-S8 automation. The efficiency budget the audit asks for (boot-to-desktop time, idle RAM, idle wakeups, image size) is not measured yet. Real-hardware test procedure. |
+| Remaining | Kasen S1-S8 automation. The efficiency budget the audit asks for (boot-to-desktop time, idle RAM, idle wakeups, image size) is not measured yet. Real-hardware test procedure. |
 | Known bugs/limitations | QEMU only (TCG/KVM). Desktop-level UI (AboutSystem, Installer) cannot yet be opened automatically. `renga-anyboot`/`renga-vmware` images are not booted by the harness. |
 | Dependencies | QEMU, OVMF (`OVMF_VARS_4M.fd`), xorriso (ISO checks), optional Pillow (PNG screenshots) |
 | Difficulty | 4 (audit Tier 1, "kernel/POSIX test harness") |
 | Risk | Low |
 | Testing status | Every run; `selftest.py` 0 failures |
-| Next milestone | Commit pointer and screenshot requests; add a scripted Lumina S1-S8 run |
+| Next milestone | Commit pointer and screenshot requests; add a scripted Kasen S1-S8 run |
 | Recommended next action | Add efficiency metrics (boot time, idle RAM) to `summary.md` so regressions against the lightweight goal show up |
 | Links | [3rdparty/ce/README.md](https://github.com/Techniix/haiku/blob/ce/main/3rdparty/ce/README.md); commits above |
 
@@ -459,7 +459,7 @@ Each entry is the single source of status for its component. Fields: Upstream ma
 | Renga maturity | Three Renga profiles |
 | Status | **QEMU Tested** (`renga-raw` only) |
 | Completed | `renga-raw`, `renga-anyboot` and `renga-vmware` in `3rdparty/ce/build/RengaBuildProfiles`, hooked from `Jamrules` (the only upstream build-file change for this). Full desktop image, volume label "Renga", Techniix repository configured, and an `HAIKU_RENGA_EXTRA_PACKAGES` list (empty) (`0b6a27a6`). Harness images disable media_server so it does not grab the test sound card. |
-| Remaining | Boot `renga-anyboot` and `renga-vmware` in the harness. Add Lumina to `HAIKU_RENGA_EXTRA_PACKAGES` once `F-25` passes S1-S8. Settle a Renga version scheme. |
+| Remaining | Boot `renga-anyboot` and `renga-vmware` in the harness. Add Kasen to `HAIKU_RENGA_EXTRA_PACKAGES` once `F-25` passes S1-S8. Settle a Renga version scheme. |
 | Known bugs/limitations | Image slimming dropped (decision 2026-11-09). `HAIKU_VERSION` is still upstream's `r1~beta6`. |
 | Dependencies | `F-01`, `F-13` |
 | Difficulty | Not rated |
@@ -866,7 +866,7 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 
 **Feature set approved by the maintainer (2026-11-12).** Every feature is reachable and switchable from intuitive places (rule "Advanced customization, easy to find"): the Renguin Manager is feature complete and easy to navigate, with a Control Panel page, Tracker and Deskbar integration, and "Settings..." links from each feature.
 
-- [ ] **First-class Linux windows:** Linux programs (Wayland, XWayland) get Renga's window decorations (the yellow tab, Lumina snapping and tiling, `F-25`), their own Deskbar entries and icons, shared clipboard both ways, drag and drop between Linux and native programs, file dialogs through the portal shown as Renga's file panel, notifications through Renga's notification server, tray icons (StatusNotifierItem) in the Deskbar tray. **Status (2026-11-20):** partly: Wayland compositor with decorations and clipboard both ways (`18c31b13`, `ebbeb2d9`, `6578efda`), Deskbar entries and icons from `.desktop` files (`0565a62b`); XWayland, DnD, portal file panel, notifications and tray open.
+- [ ] **First-class Linux windows:** Linux programs (Wayland, XWayland) get Renga's window decorations (the yellow tab, Kasen snapping and tiling, `F-25`), their own Deskbar entries and icons, shared clipboard both ways, drag and drop between Linux and native programs, file dialogs through the portal shown as Renga's file panel, notifications through Renga's notification server, tray icons (StatusNotifierItem) in the Deskbar tray. **Status (2026-11-20):** partly: Wayland compositor with decorations and clipboard both ways (`18c31b13`, `ebbeb2d9`, `6578efda`), Deskbar entries and icons from `.desktop` files (`0565a62b`); XWayland, DnD, portal file panel, notifications and tray open.
 - [ ] **A Renguin badge** so Linux programs are told apart from native ones at a glance: a small emblem (a leaf with a penguin silhouette, Renga style, HiDPI) on the program's icon in Deskbar, Tracker, the window list and the overview, and optionally a subtle tint or emblem on the window tab; each place switchable, badge position selectable, in the Renguin page of the Control Panel. **Status (2026-11-21):** partly: HVIF badge on Linux programs' Deskbar and Tracker entries, switchable in the Renguin Manager (`9469f615`); window list, overview, window tab and badge position open. **Batch 11:** window tab and window list: not done.
 - [ ] **Matching look:** GTK 3/4 and Qt 5/6 themes generated from Renga's appearance (colours, light/dark, accent), Renga's fonts and font settings shared, HiDPI scale passed to toolkits; updated live when Appearance changes. **Status (2026-11-21):** partly: GTK 3/4 settings and colours and qt5ct/qt6ct schemes from Renga's appearance, switchable, refreshed by `linux` when the appearance changes (`9469f615`); live light/dark and accent for GTK 4/Qt 6 through the portal (earlier); HiDPI scale and live GTK 3 updates open. **Batch 11:** HiDPI scale from Renga's font size passed as `GDK_SCALE`/`GDK_DPI_SCALE`/`QT_SCALE_FACTOR`, switch "hidpi" (`de1f4da4`, QEMU Tested `linux_apps.hidpi`).
 - [ ] **Files without walls:** the user's home folder is the Linux home; BFS attributes appear as Linux `user.*` extended attributes and back (`F-52` xattr mapping); Tracker's "Open with" lists Linux programs by MIME type; Linux `.desktop` entries become Renga launchers. **Status (2026-11-21):** partly: `.desktop` entries become Deskbar launchers (`0565a62b`); Renga's home is the Linux home (the `linux` command), BFS attributes as `user.*` xattrs (`d7aa83f6`), Open with by MIME type (`9469f615`); passwd home of the root's user still `/root`. **Batch 11:** "Open with" works: an upstream bug in `BMimeType::SetSupportedTypes()` never sent the types (fixed, `de1f4da4`); the launcher still copies its file only in some harness runs (open).
@@ -883,7 +883,7 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 - [ ] **New Renga kernel APIs Renguin needs** (each added once, usable by native code too where it makes sense): per-team ABI personality and syscall dispatch; Linux signal numbering and frame layout per team; `ptrace` (for `gdb`, `strace` and Wine-style tools); process groups, sessions and controlling terminals with Linux semantics; `SCM_RIGHTS` across the boundary; minimal `netlink` (`NETLINK_ROUTE` for addresses, routes and links, which `ip`, glibc and many programs query); `seccomp` filters later for sandboxed programs (Chromium, Steam); `io_uring` only if the end-of-roadmap investigation (`F-52`) adds it. **Status (2026-11-20):** partly: per-team ABI personality and dispatch (`9e1e5fa1`), Linux pseudo-terminals (`7b2c3135`), read-only `NETLINK_ROUTE` (`3f1e180a`); `ptrace`, sessions with Linux semantics, netlink notifications and `seccomp` open. **Batch 17 (R1a, R1b):** `no_new_privs`, seccomp strict mode and filter mode (Linux's BPF checker, all actions but TRACE, TRAP with SIGSYS siginfo, inheritance), QEMU Tested (`renguin.libc-seccomp`, `renguin.libc-seccomp-filter`). **R1c:** `TSYNC`/`TSYNC_ESRCH`, non-deferrable TRAP `SIGSYS`, escaped log names, libseccomp's live tests 9 of 11, QEMU Tested (`renguin.libc-seccomp-tsync`, `renguin.libseccomp_live`); Linux core files of confined teams open (none written, no core flag). **R3a:** mount namespaces: a mount table per namespace (binds, read-only binds, locked mounts, mountinfo, `statfs`/`getmntent`, `openat2`), every path walked by vnode with no fall-through to Haiku's tree; memfd files without a name, `/proc` directories as descriptors of Renguin's own, QEMU Tested (`renguin.libc-mountns`); security review fixed (descriptor and working-directory mount flags, scoped `..`, `/proc` links by vnode, limits, `EBUSY`), QEMU Tested (`libc-mountns` startmount, beneath, proclinks, busy, limits); the bwrap shim must mask `/boot` and `/dev` until R3b/R5; tmpfs, `proc`, `pivot_root` R3b. **R3b:** `tmpfs`, `proc`, `devpts`, `mqueue` mounts, `pivot_root`, `MS_MOVE`, chroot rule, `mount_too_revealing()`, pre-`unshare()` descriptors with Linux's flags, QEMU Tested (`renguin.libc-mountns2`); security review fixed (tmpfs names, attributes and link targets charged, `pivot_root` for every team, scoped magic links `EXDEV`, noexec at mapping creation), QEMU Tested (`libc-mountns2` tmpfsmeta, pivotsibling, proclinkscope, noexecrace); native `/proc` mount point to batch 19. **R8:** generated read-only `/sys` and `NETLINK_KOBJECT_UEVENT` (kernel and udevd formats; input, USB, sound hot-plug), libudev in both roots, QEMU Tested (`renguin.libc-sysfs`, `dyn.udev_musl`); sysfs in mount namespaces deferred. **R9:** SDL2 finds pads through udev, QEMU Tested (`debian.sdl_gamepad`); hardware pad pending. **R6:** Linux Chromium's own sandbox on by default (namespaces and seccomp-bpf; `clone(CLONE_FS)`, `/proc/<pid>/fdinfo`, `chroot()` to it), switch "chromium_no_sandbox" (off), QEMU Tested (`renguin.chrome.sandbox_*`, `renguin.libc-chromens`); hardware pending. **R5 PR A:** Alpine's bubblewrap runs Flatpak sandboxed (setting `flatpak_sandbox`, shim when off), loopback ports per network namespace, `/sys` in namespaces, binds through `/proc/self/fd`, `O_PATH` of devices, `max_user_namespaces` per namespace, QEMU Tested (`renguin.flatpak.sandboxed_app`, `libc-ns` net_loopback/net_bwrap, `libc-mountns2` bwrapreal/bwrapsys, `libc-userns` maxns). **R5 PR B:** `xdg-dbus-proxy`, Flathub remote, Manager Flatpak tab (search, install, remove, permissions with enforced and not-confined marks), QEMU Tested (`renguin.flatpak.dbus_proxy`, `renguin.flatpak.session_bus`, `renguin_manager_test` flatpak_*); HW pending: one Flathub app. Flathub's signing key expires 2027-06-14: refresh `FlathubRepo.h` and the `flathub.flatpakrepo` pin before then (the Manager flags an expired key).
 - [ ] **Finish the syscall coverage** in priority order from the research report's matrix: terminal programs (busybox, coreutils, bash, git), then networking (sockets, netlink, DNS), then graphical programs. **Status (2026-11-21):** partly: 238 of 350 calls (`COVERAGE.md`, `d7aa83f6`); IPv4-mapped IPv6 open (needs dual-stack lookups in Haiku's TCP/UDP), `ptrace` open; busybox, GNU coreutils, sockets and `wget` from an Alpine root (`3f1e180a`), single-process Linux Chrome (`d08b600e`); graphical programs beyond Chrome open. **Batch 11:** IPv4-mapped IPv6 (dual-stack client, listener on a mapped address, UDP) by replacing the socket in place, QEMU Tested (`libc-dualstack`, `de1f4da4`); a [::] listener taking IPv4 too, ptrace, sysfs/udev, V4L2: not done.
 - [ ] **Linux Chromium (2026-11-21):** first hardware result: Alpine's Chromium 158 under Renguin opened a window through Renga's Wayland compositor and browsed real sites with `--no-sandbox --no-zygote --single-process --in-process-gpu --disable-gpu --ozone-platform=wayland` (maintainer, batch 10 image). Batch 11: normal user instead of root, `/etc/chromium/renguin.conf` with `--no-sandbox --no-zygote --in-process-gpu --disable-gpu --ozone-platform=wayland` (switch "chromium_flags"), mincore, hard links as copies (`fba02669`); resize/maximize and scale 1.0 in the compositor (`238208d5`). Batch 12: flags written before Chromium is installed (`02a7d936`); windowed multi-process Chromium works in QEMU (`02f9edc2`); D-Bus as the normal user and one bus for session and system (`20d215eb`); Renga's title bar (`23dcea60`). Open: zygote child never pings, GPU process launch error 1002 (not reproduced in QEMU; retest on hardware), shared mappings beyond a file's end, a libxkbcommon crash (once in QEMU), the content-smaller-than-window report (retest). **Batch 16 (QEMU Tested):** zygote, renderers and the GPU process run as on Linux (SCM_CREDENTIALS #59, `/proc/<pid>/task` links #60, capget/capset #61); `renguin.conf` is `--no-sandbox --disable-gpu --ozone-platform=wayland` (no GL driver in the root); `chrome.usable_*` checks script, window size, video, downloads and a clean quit. Chromium sandbox: needs user/PID/net namespaces and seccomp-bpf with SIGSYS; also needed by Flatpak's bwrap; separate item.
-- [ ] **Linux GUI programs:** through the Wayland compatibility layer (`F-43` phase C; Linux Wayland clients connect to the same server native Wayland ports use) and XWayland for X11 programs; D-Bus session bus and portals (`F-43` phase D); audio through a PipeWire/PulseAudio-protocol server on the Media Kit (`pipewire-pulse` compatible); GPU through the drivers' Linux-facing interfaces later (`F-35`, LinuxKPI DRM). **Status (2026-11-20):** partly: Linux Wayland clients on Renga's compositor (`ebbeb2d9`), D-Bus session bus (`90c0defc`), Linux Chrome in a window (`9c7c3479`); XWayland, portals, PipeWire/Pulse and GPU open. **Batch 18 (R12):** Xwayland started on demand by the compositor (socket and cookie only in the user's runtime directory, RengaPorts package), off by default until its window manager (R12b); QEMU Tested (`wayland.xwayland_*`, 10 checks). **R12b:** the compositor is Xwayland's window manager (wlroots' XWM ported): X windows are Renga windows with titles, menus, transients, input, the CLIPBOARD bridged to the Haiku clipboard and HiDPI; on by default; QEMU Tested (`wayland.xwayland_*`); Flatpak's X11 grant and MIT-SHM across IPC namespaces are R12c.
+- [ ] **Linux GUI programs:** through the Wayland compatibility layer (`F-43` phase C; Linux Wayland clients connect to the same server native Wayland ports use) and XWayland for X11 programs; D-Bus session bus and portals (`F-43` phase D); audio through a PipeWire/PulseAudio-protocol server on the Media Kit (`pipewire-pulse` compatible); GPU through the drivers' Linux-facing interfaces later (`F-35`, LinuxKPI DRM). **Status (2026-11-20):** partly: Linux Wayland clients on Renga's compositor (`ebbeb2d9`), D-Bus session bus (`90c0defc`), Linux Chrome in a window (`9c7c3479`); XWayland, portals, PipeWire/Pulse and GPU open. **Batch 18 (R12):** Xwayland started on demand by the compositor (socket and cookie only in the user's runtime directory, RengaPorts package), off by default until its window manager (R12b); QEMU Tested (`wayland.xwayland_*`, 10 checks). **R12b:** the compositor is Xwayland's window manager (wlroots' XWM ported): X windows are Renga windows with titles, menus, transients, input, the CLIPBOARD bridged to the Haiku clipboard and HiDPI; on by default; QEMU Tested (`wayland.xwayland_*`); Flatpak's X11 grant and MIT-SHM across IPC namespaces are R12c. **Batch 19 (R10 part 1, M-21):** sound for Linux programs: `pulse_server`, a PulseAudio-protocol server on the Media Kit (playback only, one application per Linux program, switch `linux_audio`); Implemented, experimental, not yet tested (tests in batch 20).
 - [ ] **Discord Rich Presence bridge** (maintainer's wish): native Haiku games publishing presence to the Linux Discord client under Renguin, and Linux games' presence visible natively, through Discord's IPC socket bridged both ways.
 - [ ] **GUI (Renguin Manager, Interface Kit):** set up and manage Linux roots (create from Alpine, Debian or Arch images, update, remove), list and launch Linux programs with their icons in Deskbar and Tracker, per-program settings, running Linux processes, logs and diagnostics (with System logs, `F-51`); a Control Panel page later (`F-28`). **Status (2026-11-21):** partly: Renguin Manager with Linux programs, the Linux root and diagnostics (`a1a83da2`), the `linux` command and the "Linux shell" Deskbar entry (`a5c62e4b`); tabs with program icons, per-program settings, running Linux processes, every switch, root removal (`9469f615`); roots from Debian or Arch open (the module's root path is fixed). **Batch 11:** HiDPI switch added; Debian/Arch roots not done.
 - [ ] **Harness:** the ordered test series, Alpine busybox, a glibc shell, `git`, a small Wayland client, and the Rich Presence bridge, each as automated checks. **Status (2026-11-21):** partly: `renguin` suite with static and dynamic musl and glibc programs, busybox and coreutils (`ee4a05a7`, `3f1e180a`), a Wayland client (`ebbeb2d9`), Linux Chrome single- and multi-process (`535f3db1`, `9c7c3479`, `d7aa83f6`), ladder rungs 1-3 (bash, git, python3, curl, apk) in the Chromium root (`d7aa83f6`); `apk add` over the network and the Rich Presence bridge open.
@@ -935,7 +935,7 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 
 ### Boot and installation
 
-**Renga redesign review (maintainer, 2026-11-12): LinuxKPI as a built-in Renga subsystem, with driver choice made visible.** Same rule as Lumina, Quasar and Renguin: Renga is its own fork, so LinuxKPI no longer needs to fit a stock Haiku kernel; it is redesigned to be fast, correct and part of the system. Approved direction; implementation slotted before the GPU stage (its DRM layer is how Intel and AMD graphics arrive).
+**Renga redesign review (maintainer, 2026-11-12): LinuxKPI as a built-in Renga subsystem, with driver choice made visible.** Same rule as Kasen, Quasar and Renguin: Renga is its own fork, so LinuxKPI no longer needs to fit a stock Haiku kernel; it is redesigned to be fast, correct and part of the system. Approved direction; implementation slotted before the GPU stage (its DRM layer is how Intel and AMD graphics arrive).
 
 *Architecture*
 - [ ] **One shared LinuxKPI module** in the kernel instead of a copy per driver; Linux drivers become small modules on top of it (smaller memory use, one place to fix bugs).
@@ -943,6 +943,7 @@ Each rung's programs also run in the `F-61` responsiveness suite where relevant 
 - [ ] **Shared Linux definitions with Renguin** (`F-27`): one set of Linux structures, errno and ioctl tables used by both layers.
 - [ ] **A driver database** generated at build time from each Linux driver's PCI and USB ID tables plus the native drivers' tables, so the system knows for any device which drivers exist, native and Linux, and which is recommended (by tested status, features, performance).
 - [ ] **DRM/KMS core** for i915/xe and amdgpu (with `F-35`, `F-47`): the Linux DRM drivers drive the hardware; a bridge exposes them as a Renga accelerant implementing the vendor-neutral `GpuPresent.h` interface, so app_server and Vulkan use them like Quasar.
+  - Design reference (relay M-33): when the bridge is designed, study VitruvianOS's app_server KMS/DRM backend (GPL-2.0, reference only; Renga writes its own code) for modesetting, page flips, cursor planes and hot-plug. Ledger: `docs/design/renku-imports.md`, "Other projects".
 - [ ] **More drivers through it**, in order of value: Wi-Fi (Intel `iwlwifi`, Realtek `rtw88`/`rtw89`, Qualcomm `ath11k`/`ath12k`, more MediaTek), Bluetooth (`btusb` and controllers' firmware), then whatever the driver database shows users need most (`F-60`-style report from the hardware list).
 
 *Driver choice, made visible (maintainer's ideas, extended)*
@@ -1206,34 +1207,35 @@ Required capabilities (maintainer, 2026-11-09), with design notes:
 
 ### Desktop
 
-#### F-25 Lumina shell (Lumina_HaikuOS)
+#### F-25 Kasen desktop (formerly Lumina)
 
 | Field | Value |
 | --- | --- |
 | Upstream maturity | Not applicable; shell integration points verified (launch_daemon overrides, `kDesktopWindowFeel`, `BDeskbar` protocol on `x-vnd.Be-TSKB`) |
 | Renga maturity | External repository at `53f2467`; about 18k lines; never run on Haiku |
 | Status | **In Development** |
+| Name | Kasen (maintainer, 2026-12-15), formerly Lumina, renamed under M-15 item 2: one define (`headers/private/shared/renga_desktop_name.h`), one docs term; Lumina Desktop and Lumina_HaikuOS credited as design inspiration in `docs/THIRD-PARTY-IMPORTS.md`. "Lumina_HaikuOS" still names that repository and its code |
 | Completed | Portable core (config, profiles, rules, animation, fx) tested on the host: 43 unit tests, 480+ checks. liblumina, Window Engine (decorator add-on), lumina_server, Panel, CLI, Mode preflet, input filter: compile-verified only. An independent review on 2026-11-07 found 12 issues, all fixed. |
-| Remaining | S1-S8 acceptance checklist (S1 classic mode identical; S2 window list matches Deskbar; S3 snap with spring motion; S4 stock mode ×20 snapshot stable; S5 server crash ×3 restores stock; S6 Safe Mode and emergency chord; S7 wrong-hrev engine inactive; S8 fx experiments complete). Then the audit plan: built-in ShellListener in app_server (6), work-area API (4-5), Deskbar tray protocol in the Panel (5), Lumina settings in the Control Panel's Appearance tool (3, decided 2026-11-09), image integration (2), optional compositor (9). |
-| Known bugs/limitations | Lumina status lists 13 known limitations (e.g. Stack & Tile not notified of engine moves; panel polls once a second). Lumina's docs still plan a separate Qt 6/QML Settings Center; superseded for Renga by the 2026-11-09 decision (Lumina settings and customization live in the Control Panel, in Appearance). |
+| Remaining | S1-S8 acceptance checklist (S1 classic mode identical; S2 window list matches Deskbar; S3 snap with spring motion; S4 stock mode ×20 snapshot stable; S5 server crash ×3 restores stock; S6 Safe Mode and emergency chord; S7 wrong-hrev engine inactive; S8 fx experiments complete). Then the audit plan: built-in ShellListener in app_server (6), work-area API (4-5), Deskbar tray protocol in the Panel (5), Kasen settings in the Control Panel's Appearance tool (3, decided 2026-11-09), image integration (2), optional compositor (9). |
+| Known bugs/limitations | Lumina_HaikuOS status lists 13 known limitations (e.g. Stack & Tile not notified of engine moves; panel polls once a second). Lumina_HaikuOS's docs still plan a separate Qt 6/QML Settings Center; superseded for Renga by the 2026-11-09 decision (Kasen settings and customization live in the Control Panel, in Appearance). |
 | Dependencies | `F-01` key/pointer injection and screenshots (`F-19`) for automation; `F-18` image integration |
 | Difficulty | S1-S8 run 3; ShellListener 6 |
 | Risk | Medium (lock nesting in app_server hooks; private API details) |
 | Testing status | Host unit tests only; zero runs on Haiku |
 | Next milestone | S1-S8 pass in QEMU (automated) |
-| Recommended next action | Script S1-S8 in the harness against a `renga-raw` image with Lumina installed |
+| Recommended next action | Script S1-S8 in the harness against a `renga-raw` image with the Kasen desktop |
 | Links | [docs/status.md](https://github.com/Techniix/Lumina_HaikuOS/blob/main/docs/status.md), [tools/vm/README.md](https://github.com/Techniix/Lumina_HaikuOS/blob/main/tools/vm/README.md); audit section 5 |
 
 **Rework (maintainer, 2026-11-12): Lumina becomes part of Renga, not a shell bolted on.** Renga is its own fork, so Lumina is no longer limited to add-ons, input filters and hooks into an unchanged app_server. Its repository (`Techniix/Lumina_HaikuOS`) is merged into Renga's tree and rebuilt in place, keeping what is good (the tested portable core: configuration, profiles, rules, animation) and dropping the workarounds (the separate `lumina_server`, the input filter, polling, the private-API decorator tricks). Principles: as fast and light as stock Haiku or better (no extra server process, no polling, measured by `F-61`); the BeOS feel kept and made easier; one implementation shared by Deskbar, the panel and the Control Panel (`F-41` hybrid approach). The S1-S8 checklist is rewritten for the in-tree design (same intent: classic mode identical to stock, stability, crash recovery, safe-mode escape).
 
-- **Window management in app_server** (`Desktop`, `Window`, decorators): native work areas for panels; edge and corner snapping with a live drop preview; **both tiling styles, the user's choice**: snap zones by default (halves, thirds, quarters; neighbours resize together) and automatic tiling as a per-workspace option; window rules and profiles from Lumina's core; animations on the app_server's own timing, never blocking drawing.
+- **Window management in app_server** (`Desktop`, `Window`, decorators): native work areas for panels; edge and corner snapping with a live drop preview; **both tiling styles, the user's choice**: snap zones by default (halves, thirds, quarters; neighbours resize together) and automatic tiling as a per-workspace option; window rules and profiles from Lumina_HaikuOS's core; animations on the app_server's own timing, never blocking drawing.
 - **Title bars: the BeOS yellow sliding tab, modernised (all on by default, each switchable):** snap layouts when hovering the zoom button (pick a half, third or quarter, Windows 11 style); a minimize button on the tab; a right-click menu on the tab (always on top, move to workspace, snap, minimize, close); double-click on the tab maximizes (today it minimizes; the old behaviour stays as a setting); larger hit targets and HiDPI.
 - **Keeping windows from getting lost (all four approved):** a window overview on one key showing every window side by side (live with the optional GPU compositor `F-33`/`F-47`, scaled snapshots without it); edge snapping with drag preview; Stack & Tile made discoverable (drop a tab on another window to group them as tabs; visible hints while dragging); peek at the desktop on a hotkey and a "find window" search that brings any window forward (shared with the system search `F-62`).
-- **Panel, Deskbar, widgets:** per `F-41` and `F-65`; Lumina's panel becomes a Deskbar layout on shared components.
+- **Panel, Deskbar, widgets:** per `F-41` and `F-65`; Kasen's panel becomes a Deskbar layout on shared components.
 - **Settings:** the Control Panel's Appearance and Windows pages (`F-28`), one settings model.
 - **Tests:** harness checks for every behaviour above with screenshots, plus the `F-61` responsiveness suite with window dragging, snapping and the overview under load.
 
-**Target default desktop (maintainer's choice, 2026-11-09): concept A, "Haiku Evolved"**, from the [desktop and Control Panel concepts](https://claude.ai/artifact/CMRPzCHhP5nVLYtL7BkcCq) ("pretty close"). Stock Haiku refined: gold tabbed window titles, a Deskbar whose menu has search, light leaf accents in the Renga palette; this is Lumina's classic mode as the default look. On top of it, the advanced features and customisation that Lumina brings (modern mode with edge snapping, rules and profiles, effects, mode switching) stay available as options rather than the default. The mockup is a reference for the look, not a pixel specification.
+**Target default desktop (maintainer's choice, 2026-11-09): concept A, "Haiku Evolved"**, from the [desktop and Control Panel concepts](https://claude.ai/artifact/CMRPzCHhP5nVLYtL7BkcCq) ("pretty close"). Stock Haiku refined: gold tabbed window titles, a Deskbar whose menu has search, light leaf accents in the Renga palette; this is Kasen's classic mode as the default look. On top of it, the advanced features and customisation that Kasen brings (modern mode with edge snapping, rules and profiles, effects, mode switching) stay available as options rather than the default. The mockup is a reference for the look, not a pixel specification.
 
 #### F-41 Deskbar modernisation
 
@@ -1243,25 +1245,25 @@ Required capabilities (maintainer, 2026-11-09), with design notes:
 | Renga maturity | Batch 9 (2026-11-21): menu search with calculator and unit conversion, Restart into, recent documents per application; start-button designs |
 | Status | **In Development** (QEMU Tested parts below) |
 | Completed | 2026-11-21, QEMU Tested (`deskbar`, 26 checks): "Search..." heading the Deskbar menu (applications, Control Panel settings through the shared index `control_panel_index.h`, recent documents and folders, files by name, calculator through libshared's ExpressionParser, unit conversion), "Restart into" in Shutdown (boot menu, restore points, other systems through Boot menu preferences), "Recent documents" in each application's window menu; five switches in Deskbar preferences (`02de5116`). Start button: four design options, not implemented (`7d616929`, below) |
-| Remaining | **Open after batch 9:** start button (after the maintainer's choice); pinned apps and drag and drop onto them; menu editing (right-click Hide, Rename, Move to; Customize window; overlay file); typing in the open menu goes to the search; window list grouped per app with keyboard navigation; status area (Wi-Fi, per-app volume, battery, notifications, clock with calendar); per-monitor Deskbars (with several screens' Deskbar per output); hover previews only once a compositor exists (`F-33`). **Original list:** Modernise both the design and the functionality as part of the Lumina work, in the look of desktop concept A; easy to use and full featured (maintainer). Proposed feature set, to be confirmed in the design step: search in the main menu (apps, settings, files, recent items); pinned apps; window list grouped per app with keyboard navigation (and window previews once the optional compositor exists, `F-33`); modern status area (network and Wi-Fi, sound with per-app volume from `F-31`/`F-32`, battery, notifications, clock with calendar); workspace switcher; power and session menu; positions and auto-hide; per-monitor Deskbars with `F-38`; drag and drop to pinned apps; settings in the Control Panel (`F-28`); existing replicants keep working |
+| Remaining | **Open after batch 9:** start button (after the maintainer's choice); pinned apps and drag and drop onto them; menu editing (right-click Hide, Rename, Move to; Customize window; overlay file); typing in the open menu goes to the search; window list grouped per app with keyboard navigation; status area (Wi-Fi, per-app volume, battery, notifications, clock with calendar); per-monitor Deskbars (with several screens' Deskbar per output); hover previews only once a compositor exists (`F-33`). **Original list:** Modernise both the design and the functionality as part of the Kasen work, in the look of desktop concept A; easy to use and full featured (maintainer). Proposed feature set, to be confirmed in the design step: search in the main menu (apps, settings, files, recent items); pinned apps; window list grouped per app with keyboard navigation (and window previews once the optional compositor exists, `F-33`); modern status area (network and Wi-Fi, sound with per-app volume from `F-31`/`F-32`, battery, notifications, clock with calendar); workspace switcher; power and session menu; positions and auto-hide; per-monitor Deskbars with `F-38`; drag and drop to pinned apps; settings in the Control Panel (`F-28`); existing replicants keep working |
 | Known bugs/limitations | Not applicable |
-| Dependencies | `F-25` (Lumina: panel, rules, modes), `F-28` (settings pages); optional `F-33` (previews), `F-38` (multi-monitor), `F-31`/`F-32` (per-app sound) |
+| Dependencies | `F-25` (Kasen: panel, rules, modes), `F-28` (settings pages); optional `F-33` (previews), `F-38` (multi-monitor), `F-31`/`F-32` (per-app sound) |
 | Difficulty | Not rated yet |
 | Risk | Medium (central UI; must stay as fast and reliable as today's Deskbar) |
 | Testing status | None |
 | Next milestone | Design: feature list and mockups in the concept A style, following the hybrid approach below |
-| Recommended next action | Do the design step together with the Lumina phase (after S1-S8) |
+| Recommended next action | Do the design step together with the Kasen phase (after S1-S8) |
 | Links | [Concepts](https://claude.ai/artifact/CMRPzCHhP5nVLYtL7BkcCq) (concept A shows the starting point) |
 
 **Additions (maintainer, 2026-11-20), each a switchable feature:** a calculator and unit conversion in the menu search; right-click an application's entry for its recent files (jump list); hover previews of windows once the compositor exists (`F-33`).
 
 **Start button designs for the maintainer's choice (batch 9, `7d616929`):** `docs/design/start-button/start-button-options.png` (overview on light and dark Deskbar strips, 16-48 px and large), with SVGs and PNGs per option: A three leaves (`A-three-leaves-*`), B leaf and sun (`B-leaf-and-sun-*`), C leaf pinwheel (`C-leaf-pinwheel-*`), D badge with a ray of light (`D-badge-ray-*`); generator `3rdparty/ce/artwork/make_start_button_designs.py`.
 
-**Start button (maintainer, 2026-11-11):** replace the Deskbar's leaf "start" button with one that fits Renga: a Renga emblem drawn as a vector icon (leaf and light motif from the boot splash, without the wordmark), in light and dark variants, scaling to the panel size and HiDPI; with a subtle hover and press animation in the Renga style. Lumina's panel launcher uses the same emblem. Designs to be shown to the maintainer for choice before implementation.
+**Start button (maintainer, 2026-11-11):** replace the Deskbar's leaf "start" button with one that fits Renga: a Renga emblem drawn as a vector icon (leaf and light motif from the boot splash, without the wordmark), in light and dark variants, scaling to the panel size and HiDPI; with a subtle hover and press animation in the Renga style. Kasen's panel launcher uses the same emblem. Designs to be shown to the maintainer for choice before implementation.
 
-**Menu editing (maintainer request, 2026-11-11; decided: a Deskbar change now, shared with Lumina later).** Today the Applications menu merges the packaged entries (`data/deskbar/menu` in each package, read-only on packagefs) with the user's `~/config/settings/deskbar/menu` folder, so items that come from packages cannot be removed, renamed or moved, and editing means knowing that folder. Add: (1) a right-click menu on any entry in the Deskbar menu: Hide, Rename, Move to... (category or top level), Pin to top, Open file location; (2) a "Customize menu..." window (Deskbar preferences, later a Control Panel page `F-28`) with the merged tree, drag and drop to reorder and regroup, hide/show check boxes, new folders and separators, and Restore defaults; (3) a small overlay settings file (hidden entries by signature or path, renames, order, extra folders) applied over the merged directories, so package updates keep the user's changes and new packages still appear; (4) the same model used by Lumina's panel launcher and the start menu search (`F-25`), per the hybrid approach below. Existing `deskbar/menu` folders and symlinks keep working. Scheduled with bundled apps batch 1 (`F-44`), as the first piece of `F-41`; harness checks with screenshots.
+**Menu editing (maintainer request, 2026-11-11; decided: a Deskbar change now, shared with Kasen later).** Today the Applications menu merges the packaged entries (`data/deskbar/menu` in each package, read-only on packagefs) with the user's `~/config/settings/deskbar/menu` folder, so items that come from packages cannot be removed, renamed or moved, and editing means knowing that folder. Add: (1) a right-click menu on any entry in the Deskbar menu: Hide, Rename, Move to... (category or top level), Pin to top, Open file location; (2) a "Customize menu..." window (Deskbar preferences, later a Control Panel page `F-28`) with the merged tree, drag and drop to reorder and regroup, hide/show check boxes, new folders and separators, and Restore defaults; (3) a small overlay settings file (hidden entries by signature or path, renames, order, extra folders) applied over the merged directories, so package updates keep the user's changes and new packages still appear; (4) the same model used by Kasen's panel launcher and the start menu search (`F-25`), per the hybrid approach below. Existing `deskbar/menu` folders and symlinks keep working. Scheduled with bundled apps batch 1 (`F-44`), as the first piece of `F-41`; harness checks with screenshots.
 
-**Approach (maintainer's decision, 2026-11-09): a hybrid, "somewhere in the middle".** Deskbar stays the host: its process, its public `BDeskbar` API and its replicant tray are kept, so existing tray add-ons and apps that talk to Deskbar keep working. Its insides are modernised by sharing Lumina's parts instead of duplicating them: liblumina's configuration, rules and profiles, its animation and effects, and Lumina Panel's widgets (search, pinned apps, grouped window list, status items) built as components both can use. Lumina Panel's other layouts (for example modern mode) are separate front ends on the same components. One implementation of each feature, two presentations, the same principle as the shared disk engine for the Installer and partition manager (`F-23`, `F-24`).
+**Approach (maintainer's decision, 2026-11-09): a hybrid, "somewhere in the middle".** Deskbar stays the host: its process, its public `BDeskbar` API and its replicant tray are kept, so existing tray add-ons and apps that talk to Deskbar keep working. Its insides are modernised by sharing Kasen's parts instead of duplicating them: liblumina's configuration, rules and profiles, its animation and effects, and Kasen Panel's widgets (search, pinned apps, grouped window list, status items) built as components both can use. Kasen Panel's other layouts (for example modern mode) are separate front ends on the same components. One implementation of each feature, two presentations, the same principle as the shared disk engine for the Installer and partition manager (`F-23`, `F-24`).
 
 #### F-42 Gamepad support and configurator
 
@@ -1313,7 +1315,7 @@ Required capabilities (maintainer, 2026-11-09), with design notes:
 | Field | Value |
 | --- | --- |
 | Upstream maturity | Separate preflets (A/B); no power preferences, no services manager, no hardware inspector |
-| Renga maturity | Started (batch 5) |
+| Renga maturity | Started (batch 5). Audit (M-15 item 5, 2026-12-16): inventory, three reviews, decisions and a 12-piece build order in `docs/design/control-panel-audit.md`; `control_panel_tour` screenshots every page at 100-200 % |
 | Status | **Partly QEMU Tested** |
 | Completed | 2026-11-20: `/boot/system/apps/ControlPanel` (Deskbar, HVIF icon): categories in a sidebar, a search over every page's settings with synonyms, built-in pages Displays and Audio (from their preferences' sources), Streaming and privacy, Boot and recovery; 21 more pages list their settings and open their preference, which keeps working |
 | Remaining | Turn the remaining preferences' windows into pages (Gamepads, Notifications, Network, Input, ...); Restore defaults per page; "Settings..." links from features; One place for installed software, hardware and settings; LinuxKPI device manager. Related audit proposals: Services manager (3), System Report / hardware inspector (3), Power preferences (3), Repository manager (4). |
@@ -1326,22 +1328,22 @@ Required capabilities (maintainer, 2026-11-09), with design notes:
 | Recommended next action | Write a design that maps existing preflets into the suite; start once the needed APIs exist |
 | Links | Audit section 4 proposals |
 
-**Target design (maintainer's choice, 2026-11-09): concept 1, "Sidebar & search"**, from the [desktop and Control Panel concepts](https://claude.ai/artifact/CMRPzCHhP5nVLYtL7BkcCq). One window with categories in a sidebar and a global search; pages such as Sound (per-app volume, routing, loopback), Keyboard (Ctrl or Alt shortcut key), Software (packages, updates, repositories), Hardware (devices and the LinuxKPI device manager). Lumina's customisation settings get their own pages here.
+**Target design (maintainer's choice, 2026-11-09): concept 1, "Sidebar & search"**, from the [desktop and Control Panel concepts](https://claude.ai/artifact/CMRPzCHhP5nVLYtL7BkcCq). One window with categories in a sidebar and a global search; pages such as Sound (per-app volume, routing, loopback), Keyboard (Ctrl or Alt shortcut key), Software (packages, updates, repositories), Hardware (devices and the LinuxKPI device manager). Kasen's customisation settings get their own pages here.
 
-**Where Lumina's settings go (maintainer's direction, 2026-11-09: Lumina settings live in the Control Panel, as part of Appearance; sorted where they make sense).** Everyday choices sit on the category pages; anything that needs its own editor opens as a configurator window from that page. Every option is reachable from the global search.
+**Where Kasen's settings go (maintainer's direction, 2026-11-09: Kasen settings live in the Control Panel, as part of Appearance; sorted where they make sense).** Everyday choices sit on the category pages; anything that needs its own editor opens as a configurator window from that page. Every option is reachable from the global search.
 
-| Control Panel category | Page | Lumina settings (from Lumina's personality files) and existing preflets merged in | Configurator windows |
+| Control Panel category | Page | Kasen settings (from Lumina_HaikuOS's personality files) and existing preflets merged in | Configurator windows |
 | --- | --- | --- | --- |
 | Appearance | Style | Personality (Classic, Modern, Minimal, Power user, Stock) with live preview; colours, fonts, scroll bars (today's Appearance preflet); decorator style; Renga themes (`F-40`) | Personality editor: save the current settings as a personality, import or export one |
 | Appearance | Windows | Window engine on or off; snapping (on or off, edge distance, layout: halves, halves and quarters); window animation (on or off, curve, duration; spring stiffness and damping under Advanced; resize mode, frame-rate cap) | Window rules editor (per-application rules); snap layout editor |
 | Appearance | Effects | Quality preset (off, low, medium, high), frame budget; panel glass (blur radius, tint and amount, saturation, refresh rate); window proxies | None |
 | Desktop and taskbar | Deskbar and panels | Deskbar mode (normal, auto-hide, hidden); each panel's edge, thickness, length, alignment, style, reserved space and spacing; Deskbar's own options (today's Deskbar settings) | Panel layout editor: add, remove and reorder applets (launcher, window list, workspaces, clock, tray) by dragging |
 | Desktop and taskbar | Workspaces and desktop | Workspace count and layout (today's Workspaces preflet), desktop background and icons (today's Backgrounds and Tracker desktop settings) | None |
-| Keyboard | Shortcuts | Lumina's window and panel shortcuts next to the system shortcuts (today's Shortcuts preflet) and the Ctrl or Alt shortcut-key choice (`F-18`); the emergency restore chord (Ctrl+Alt+Shift+Backspace) is shown here but cannot be removed | Shortcut editor (today's Shortcuts preflet) |
+| Keyboard | Shortcuts | Kasen's window and panel shortcuts next to the system shortcuts (today's Shortcuts preflet) and the Ctrl or Alt shortcut-key choice (`F-18`); the emergency restore chord (Ctrl+Alt+Shift+Backspace) is shown here but cannot be removed | Shortcut editor (today's Shortcuts preflet) |
 | Accessibility | Motion and transparency | "Reduce motion" (turns window animation and snapping motion off) and "Reduce transparency" (turns glass effects off), overriding the personality | None |
-| System | Desktop shell | Lumina on or off at login; "Restore the stock desktop now"; engine status (active, or inactive with the reason); what happens after repeated shell crashes (fall back to stock, notify) | None |
+| System | Desktop shell | Kasen on or off at login; "Restore the stock desktop now"; engine status (active, or inactive with the reason); what happens after repeated shell crashes (fall back to stock, notify) | None |
 
-Not settings and therefore not in the Control Panel: the `lumina` command (scripting, tests) and Lumina's developer experiments.
+Not settings and therefore not in the Control Panel: Lumina_HaikuOS's `lumina` command (scripting, tests) and its developer experiments.
 
 **Renga user guide (maintainer, 2026-11-11, polish):** a built-in, searchable user guide (the Help entry in Deskbar and every application's Help menu), with a page per Control Panel page and per bundled application, written as each item lands; screenshots taken by the harness so they stay current.
 
@@ -1371,7 +1373,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Renga maturity | None |
 | Status | **In Progress** |
 | Completed | Phase 1, tear-free drawing (M-30): `FramePacer` copies the back buffer once per frame (retrace or timer), on by default, off in safe mode, Displays switch; QEMU Tested 2026-12-18 (`front_copy.tearfree_*`) |
-| Remaining | Optional compositing app_server, off by default |
+| Remaining | Optional compositing app_server, off by default. Plan: Kasen on RenkuOS's compositor family in five phases (M-22 item 2, `docs/design/kasen-renku-compositor.md`) |
 | Known bugs/limitations | Not applicable |
 | Dependencies | Accelerant extension (buffer import, page-flip, vblank; 7), ideally GPU drivers |
 | Difficulty | 9-10 (Tier 5) |
@@ -1379,7 +1381,7 @@ Not settings and therefore not in the Control Panel: the `lumina` command (scrip
 | Testing status | `front_copy.tearfree_*`, `control_panel.window_page_displays` (QEMU); page flipping and the host tearing check to come |
 | Next milestone | Stage 6 |
 | Recommended next action | None now |
-| Links | Audit sections 3, 5 |
+| Links | Audit sections 3, 5; `docs/design/kasen-renku-compositor.md` |
 
 #### F-38 Multi-monitor and HiDPI
 
@@ -1708,7 +1710,7 @@ Order (most used first, adjustable after the report): Tracker, Deskbar, Terminal
 | Recommended next action | Build the suite early so it guards everything after it |
 | Links | Maintainer, 2026-11-11: "fast and responsive is the goal"; BeOS's founding promise |
 
-**Also measured (maintainer, 2026-11-11):** boot time to a usable desktop, with a target to set after the first baseline (BeOS booted in seconds), and the lean-by-design figures from section 1.2 (fresh-desktop memory, idle CPU, idle wake-ups). Lumina is held to the same gate as Deskbar.
+**Also measured (maintainer, 2026-11-11):** boot time to a usable desktop, with a target to set after the first baseline (BeOS booted in seconds), and the lean-by-design figures from section 1.2 (fresh-desktop memory, idle CPU, idle wake-ups). Kasen is held to the same gate as Deskbar.
 
 **Flaky checks fixed with the suite (maintainer, 2026-11-12):** (a) `media_latency.low_latency_latency` measures audio latency on a shared 2-CPU QEMU host, where the same code measured 19-37 ms against a 30 ms limit: measure the host's own timing noise during the run and judge the latency relative to it (or compare low-latency against normal mode in the same run), with absolute numbers coming from the F-61 suite on the maintainer's PC; (b) `linuxkpi.edu_dma_*` on UEFI: QEMU's `edu` device sometimes does not answer under OVMF; find the cause (interrupt routing, BAR mapping or DMA mask under UEFI) and fix the setup, or run those checks on BIOS only and say so; (c) `media_drift.skew_*` if the F-58 sweep shows them host-timing dependent. Goal: no check in the "known flaky" list; each one removed with the evidence (repeated runs under load) in its commit.
 
@@ -1724,7 +1726,7 @@ Order (most used first, adjustable after the report): Tracker, Deskbar, Terminal
 | Renga maturity | None |
 | Status | **Designed** (maintainer, 2026-11-11) |
 | Completed | None |
-| Remaining | Live queries as everyday features: smart folders in Tracker (saved live queries shown as folders in the sidebar and Deskbar), tags as an indexed attribute with a tag editor in Tracker's info panel and context menu, a full-text content index (a background indexer writing words to an index attribute, with plug-ins per file type, throttled and pausable, off for removable media unless asked), and one system-wide instant search (apps, settings pages, files, mail, contacts, recent items) on top of queries, shared with the Deskbar and Lumina launcher (`F-41`, `F-44` item 8); query speed measured on large volumes; extended attributes mapped to BFS attributes (`F-52`) so ported programs share them. **Smart search (maintainer, 2026-11-11), opt-in:** find photos by what is in them ("grass", "beach at sunset") with a small local image-text model (CLIP/SigLIP class, quantised, roughly 100-300 MB, an optional package, never sent off the machine): an indexer computes one embedding per image and stores it as a BFS attribute; a search turns the words into an embedding and compares (milliseconds for tens of thousands of photos). Indexing runs only when the machine is idle, on low priority, pausable, under the lean-by-design rule (seconds per hundred photos on a modern CPU, GPU later through `F-35`); text inside images (OCR, Tesseract) as a second optional part. Go/no-go after a measured prototype: if indexing visibly affects responsiveness (`F-61`) or the model is too heavy, it stays out |
+| Remaining | Live queries as everyday features: smart folders in Tracker (saved live queries shown as folders in the sidebar and Deskbar), tags as an indexed attribute with a tag editor in Tracker's info panel and context menu, a full-text content index (a background indexer writing words to an index attribute, with plug-ins per file type, throttled and pausable, off for removable media unless asked), and one system-wide instant search (apps, settings pages, files, mail, contacts, recent items) on top of queries, shared with the Deskbar and Kasen launcher (`F-41`, `F-44` item 8); query speed measured on large volumes; extended attributes mapped to BFS attributes (`F-52`) so ported programs share them. **Smart search (maintainer, 2026-11-11), opt-in:** find photos by what is in them ("grass", "beach at sunset") with a small local image-text model (CLIP/SigLIP class, quantised, roughly 100-300 MB, an optional package, never sent off the machine): an indexer computes one embedding per image and stores it as a BFS attribute; a search turns the words into an embedding and compares (milliseconds for tens of thousands of photos). Indexing runs only when the machine is idle, on low priority, pausable, under the lean-by-design rule (seconds per hundred photos on a modern CPU, GPU later through `F-35`); text inside images (OCR, Tesseract) as a second optional part. Go/no-go after a measured prototype: if indexing visibly affects responsiveness (`F-61`) or the model is too heavy, it stays out |
 | Known bugs/limitations | Not applicable |
 | Dependencies | `F-52` (xattr mapping), `F-41`/`F-25` (launcher), `F-60` (Tracker review) |
 | Difficulty | 6 |
@@ -1770,7 +1772,7 @@ Order (most used first, adjustable after the report): Tracker, Deskbar, Terminal
 | Recommended next action | Polish stage, after bundled apps batch 2 |
 | Links | Maintainer, 2026-11-11 |
 
-#### F-65 Live widgets: replicants for the modern desktop, with Lumina
+#### F-65 Live widgets: replicants for the modern desktop, with Kasen
 
 | Field | Value |
 | --- | --- |
@@ -1778,14 +1780,14 @@ Order (most used first, adjustable after the report): Tracker, Deskbar, Terminal
 | Renga maturity | None |
 | Status | **Designed** (maintainer, 2026-11-11) |
 | Completed | None |
-| Remaining | Modern widgets on the replicant mechanism, so existing replicants keep working: a widget gallery (add from a panel, drag onto the desktop, the Lumina panel or a Lumina widget area), resizable widgets with size classes, snapping and alignment on the desktop, Renga styling and dark mode, per-widget settings, widgets that update without polling (notifications, queries `F-62`, media `F-31`), widgets running in their own team so a broken widget cannot take Tracker or the panel down (crash shown in place, restart button), and a set of built-in widgets (clock and calendar, system monitor, now playing with controls, weather, notes, a shortcut button `F-64`, a live query `F-62`, network, battery). Lumina integration: Lumina's panel and desktop are widget hosts, Lumina's layout profiles remember widget arrangements, and the same widget works in Deskbar, Lumina and on the desktop. Responsiveness: widgets are measured by `F-61` |
+| Remaining | Modern widgets on the replicant mechanism, so existing replicants keep working: a widget gallery (add from a panel, drag onto the desktop, the Kasen panel or a Kasen widget area), resizable widgets with size classes, snapping and alignment on the desktop, Renga styling and dark mode, per-widget settings, widgets that update without polling (notifications, queries `F-62`, media `F-31`), widgets running in their own team so a broken widget cannot take Tracker or the panel down (crash shown in place, restart button), and a set of built-in widgets (clock and calendar, system monitor, now playing with controls, weather, notes, a shortcut button `F-64`, a live query `F-62`, network, battery). Kasen integration: Kasen's panel and desktop are widget hosts, Kasen's layout profiles remember widget arrangements, and the same widget works in Deskbar, Kasen and on the desktop. Responsiveness: widgets are measured by `F-61` |
 | Known bugs/limitations | Not applicable |
-| Dependencies | `F-25` (Lumina), `F-41` (Deskbar), `F-40` (design language) |
+| Dependencies | `F-25` (Kasen), `F-41` (Deskbar), `F-40` (design language) |
 | Difficulty | 6 |
 | Risk | Medium (Tracker's desktop shelf, compatibility with existing replicants) |
 | Testing status | None |
-| Next milestone | Design with mockups, together with the Lumina phase |
-| Recommended next action | With Lumina (`F-25`) |
+| Next milestone | Design with mockups, together with the Kasen phase |
+| Recommended next action | With Kasen (`F-25`) |
 | Links | Maintainer, 2026-11-11 |
 
 #### F-66 Tracker modernisation
@@ -1873,7 +1875,7 @@ Order (most used first, adjustable after the report): Tracker, Deskbar, Terminal
 | Completed | None |
 | Remaining | Checklist below, in three batches |
 | Known bugs/limitations | Missing compared with current Windows, macOS and Linux desktops: network shares, user-data backup, document viewer, programmer's editor, archive creation, on-screen keyboard, global search, notification history, clipboard history, a passwords UI, screen recording, a full task manager |
-| Dependencies | Batch 1: userlandfs fixes for network shares. Batch 2: `F-28` Control Panel (restore and backup pages), `F-25` Lumina launcher. Screen recording: `F-31` phases 3-4. Batch 3: `F-25`/`F-41` panel and Deskbar |
+| Dependencies | Batch 1: userlandfs fixes for network shares. Batch 2: `F-28` Control Panel (restore and backup pages), `F-25` Kasen launcher. Screen recording: `F-31` phases 3-4. Batch 3: `F-25`/`F-41` panel and Deskbar |
 | Difficulty | 2-5 per item (audit scale) |
 | Risk | Low to medium (backup and restore: medium, user data) |
 | Testing status | None. Each item gets a harness check where it can run headless (archive round trips, share mounts against QEMU's built-in SMB server, backup/restore round trips, package-state restore) plus screenshots for the GUIs |
@@ -1893,12 +1895,12 @@ Checklist:
   - [ ] **Document viewer.** Build on BePDF (Haiku-native, GPL, xpdf 4.0 core; already searches, prints, opens encrypted files and adds annotations): update the xpdf core, add form filling, thumbnails, continuous scrolling, HiDPI and dark mode. Later, optionally, PDFium (BSD, the engine Chromium builds anyway for `F-43`) as a second back end for forms and JavaScript-heavy files.
 - [ ] **Batch 2, larger features:**
   - [ ] **Backup and restore, built on package states.** Haiku already keeps a package state for every change to the installed packages and can boot an older state from the boot menu. Renga turns this into one feature in the Control Panel (System, Backup and restore): restore points listed by date and label, with the packages that changed; SoftwareUpdater and HaikuDepot label and pin the state they create before an update; "restore this point" activates an older state from the running system (next boot, through package_daemon) instead of only through the boot menu; old states pruned by policy, pinned ones kept. User data: scheduled incremental, versioned backups of home (and chosen folders) to a disk or network share (batch 1), with hard-link snapshots made through the Storage Kit so BFS attributes and MIME types survive; each backup records the package state current at the time, so "restore everything to Tuesday" restores both the files and the matching system state. The installer's rollback (`F-23`) uses the same engine.
-  - [ ] **On-screen keyboard.** An input_server add-on with a floating keyboard window, drawn from the Keymap preference's existing keyboard view (`KeyboardLayoutView`), following the active keymap and dead keys, sending real key events; opened from Deskbar or the Lumina panel and from Accessibility in the Control Panel. Works in Chromium and other Wayland programs once the Wayland layer bridges text input (`F-43` phase C). Screen reader and AT-SPI stay in `F-43` phase H.
-  - [ ] **Global search launcher.** A Spotlight-style window on a shortcut, built on QuickLaunch (Haiku-native, in HaikuPorts) and Tracker's live queries over BFS indices: applications, files by name and attribute, Control Panel settings (`F-28` publishes its search index), simple calculations. Opens from the Lumina launcher applet and Deskbar; results open in Tracker; Lumina's settings choose the shortcut.
+  - [ ] **On-screen keyboard.** An input_server add-on with a floating keyboard window, drawn from the Keymap preference's existing keyboard view (`KeyboardLayoutView`), following the active keymap and dead keys, sending real key events; opened from Deskbar or the Kasen panel and from Accessibility in the Control Panel. Works in Chromium and other Wayland programs once the Wayland layer bridges text input (`F-43` phase C). Screen reader and AT-SPI stay in `F-43` phase H.
+  - [ ] **Global search launcher.** A Spotlight-style window on a shortcut, built on QuickLaunch (Haiku-native, in HaikuPorts) and Tracker's live queries over BFS indices: applications, files by name and attribute, Control Panel settings (`F-28` publishes its search index), simple calculations. Opens from the Kasen launcher applet and Deskbar; results open in Tracker; Kasen's settings choose the shortcut.
   - [x] **Screen recording in Screenshot.** A record button (screen, window or region, with optional system audio and microphone) on the `F-31` phase-3 capture session. Done 2026-11-10 (`30e05e0b`, **QEMU Tested**): "Record video" for the chosen whole screen, active window or selected area, "Record system audio", "Record microphone", a frame rate menu, a status line; Matroska files with MPEG-4 video and PCM audio through the FFmpeg plug-in (better codecs with phase 4); `Screenshot --record <s> [--region] [--file] [--system-audio] [--microphone] [--frame-rate] [--quit]`.
   - [ ] **Task manager in ActivityMonitor.** A per-application table (CPU, memory, disk and network use), ProcessController's actions (quit, kill, priority), and a startup-programs list (launch_daemon user jobs and the boot launch folder). Per-team disk and network accounting is added to the kernel where it is missing.
 - [ ] **Batch 3, low priority:**
-  - [ ] Notification history and Do Not Disturb (notification_server; a notification centre in the Lumina panel and Deskbar).
+  - [ ] Notification history and Do Not Disturb (notification_server; a notification centre in the Kasen panel and Deskbar).
   - [ ] Clipboard history (building on Clipdinger, HaikuPorts) and an emoji picker on a shortcut (CharacterMap data).
   - [ ] Passwords app for the key store (BKeyStore), also the store behind Chromium's saved passwords (`F-43` phase D).
 
@@ -2221,7 +2223,7 @@ These have no full entries. All are **Not Started** in Renga unless noted. Diff 
 | Branding | F-17 | Icons (Deskbar leaf, app icons), version scheme, translations, on-screen checks |
 | Build profiles | F-18 | `renga-anyboot` and `renga-vmware` not booted in the harness |
 | VM mouse integration | F-19 | VirtualBox/VMware not checked by hand |
-| Lumina | F-25 | Never run on Haiku |
+| Lumina_HaikuOS | F-25 | Never run on Haiku |
 | Package repository | F-13 | Techniix `repo.info` priority; no signing |
 
 ### 4.2 Upstream gaps by audit class (not yet addressed in Renga)
@@ -2261,8 +2263,8 @@ The audit's inventory lists about 70 gaps. Items closed in Renga are marked.
 13. **Renguin** (`F-27`), placed by the maintainer (2026-11-11): integrate the Renguin repository into Renga and finish it as it goes, with its GUI (Renguin Manager) and the Renga APIs it needs (see `F-27`).
 14. **Periodic NTP sync** (`F-30`).
 15. **Bundled applications, batch 1** (`F-44`): network shares, programmer's editor, archives in Expander and Tracker, document viewer.
-16. **Bundled applications, batch 2** (`F-44`): backup and restore on package states, on-screen keyboard, search launcher, task manager in ActivityMonitor; screen recording ships with Media Kit phase 3-4. Batch 3 (notification history, clipboard history and emoji picker, passwords app) goes with the Lumina and Control Panel phase.
-17. In parallel: **Lumina S1-S8 automated in QEMU** (`F-25`).
+16. **Bundled applications, batch 2** (`F-44`): backup and restore on package states, on-screen keyboard, search launcher, task manager in ActivityMonitor; screen recording ships with Media Kit phase 3-4. Batch 3 (notification history, clipboard history and emoji picker, passwords app) goes with the Kasen and Control Panel phase.
+17. In parallel: **Kasen S1-S8 automated in QEMU** (`F-25`).
 
 Pending outside this list: NVMe real-hardware test by the maintainer (`F-04`).
 
@@ -2275,7 +2277,7 @@ Later, with the GPU stage (needs the maintainer's NVIDIA hardware): zero-copy pr
 | Graphical multiboot boot loader, Renga theme | F-22 | First part QEMU Tested; graphics Designed | Audit section 6 |
 | Installer wizard | F-23 | Early part QEMU Tested; wizard Designed | Audit section 7 |
 | Advanced partition manager | F-24 | Designed | Audit section 7 |
-| Lumina as core shell (after S1-S8) | F-25 | In Development | Audit section 5; Lumina docs |
+| Kasen as core shell (after S1-S8) | F-25 | In Development | Audit section 5; Lumina_HaikuOS docs |
 | Control Panel suite incl. LinuxKPI device manager | F-28 | Not Started | Maintainer notes; audit proposals |
 | Audio settings redesign | F-32 | In Progress (phase-1 and phase-2 controls QEMU Tested) | Maintainer notes |
 | LinuxKPI_HaikuOS integration | F-26 | QEMU Tested (core); Wi-Fi Implemented, hardware check pending | In-tree since 2026-11-11 |
@@ -2310,28 +2312,28 @@ All are proposals (no Renga code). Diff/effort as in the audit.
 
 ### 6.1 Seven-stage plan
 
-The audit reordered the original draft. Boot/install moves ahead of Lumina, and a Stage 0 builds the harness first. Stages 1-4 run as parallel tracks once Stage 0 is done.
+The audit reordered the original draft. Boot/install moves ahead of Kasen, and a Stage 0 builds the harness first. Stages 1-4 run as parallel tracks once Stage 0 is done.
 
 | Stage | Name | Scope (summary) | Gate | State on 2026-11-09 |
 | --- | --- | --- | --- | --- |
-| 0 | Fork foundation | Branch model, headless QEMU harness, image profile and branding, Lumina reality check | Harness green on an unmodified image; Lumina engine seen working or its failures logged | 3 of 4 items done; **gate open** (Lumina S1-S8 not run) |
+| 0 | Fork foundation | Branch model, headless QEMU harness, image profile and branding, Kasen reality check | Harness green on an unmodified image; Lumina_HaikuOS engine seen working or its failures logged | 3 of 4 items done; **gate open** (Kasen S1-S8 not run) |
 | 1 | Quick wins and polish | Tier 1 + userland Tier 2 | None (ongoing) | 8 of 14 audit Tier 1 rows done; image slimming removed from scope |
 | 2 | Boot and installation | Boot menu → chainloading → graphical; resize backend → DriveSetup queue → BFS resize → GPT move; installer wizard; EFI variables | Install alongside Windows and Linux in QEMU/OVMF, choose each from the menu, reboot into the last choice | Boot build-order steps: 1 of 8 complete, 1 partial |
-| 3 | Desktop modernization and Lumina | ShellListener, work-area API, pushed window events, tray protocol, settings center, themes, Lumina in image | Lumina default only after ShellListener + work-area API + Deskbar tray protocol (from the audit's critical-dependency table) | Not started (blocked on Stage 0 Lumina item) |
+| 3 | Desktop modernization and Kasen | ShellListener, work-area API, pushed window events, tray protocol, settings center, themes, Kasen in image | Kasen default only after ShellListener + work-area API + Deskbar tray protocol (from the audit's critical-dependency table) | Not started (blocked on Stage 0 Kasen item) |
 | 4 | Porting APIs and ecosystem | mqueue, shm, eventfd/timerfd/memfd → kqueue filters, inotify → epoll; Renguin ABI hook; FUSE 3 → SMB; mDNS → printing; SLAAC → DHCPv6; signing | Unblocks Electron, Wine, Renguin | Pack 1 6 of 6 (100%); epoll, inotify, signalfd done |
 | 5 | Hardware and multimedia | UVC, screen capture, HDMI audio, mixer; GPIO/i2c_hid; sensors; SMART; BT; iflib; LinuxKPI Wi-Fi → WPA3; accelerant extension | Mostly needs hardware | In progress (Media Kit phase 1 and `virtio_sound` capture done) |
 | 6 | Advanced modernization | Suspend, multi-monitor, global HiDPI, compositor, HarfBuzz/BiDi, hardware decode, accessibility, pf, A2DP/BLE, mitigations, IOMMU | Pick by value | Not started |
 
 The audit's roadmap diagram is captioned "7 stages, 3 gates", but its text spells out gates for Stages 0 and 2 only. The Stage 3 gate above is taken from the audit's critical-dependency table.
 
-**Current stage:** Stage 0 is complete except its Lumina gate item. Work is running in Stage 1 (quick wins), Stage 2 (boot menu steps 1-2) and Stage 4 (Porting API pack 1 complete). The next work-order items fall in Stages 4 (`signalfd`), 1 (NTP, virtio capture) and 5 (Media Kit).
+**Current stage:** Stage 0 is complete except its Kasen gate item. Work is running in Stage 1 (quick wins), Stage 2 (boot menu steps 1-2) and Stage 4 (Porting API pack 1 complete). The next work-order items fall in Stages 4 (`signalfd`), 1 (NTP, virtio capture) and 5 (Media Kit).
 
 ### 6.2 Stage 0 checklist
 
 - [x] Branch model: `master` = upstream, work on `ce/main`; `hrev` tag workflow (`5ab6008b`)
 - [x] Headless QEMU test harness, including OVMF and SeaBIOS boots (`8bca4a27`, `5c308487`)
 - [x] Image profile and branding (`0b6a27a6`, `22bf89ca`)
-- [ ] Lumina S1-S8 reality check (to be automated in QEMU; originally planned on the maintainer's machine)
+- [ ] Kasen S1-S8 reality check (to be automated in QEMU; originally planned on the maintainer's machine)
 
 Milestone count: 3 of 4 (75%).
 
@@ -2362,7 +2364,7 @@ Milestone count: 6 of 6 (100%).
 | 10 | Colour scheme presets and theme bundles | No |
 | 11 | HiDPI widget sweep | No |
 | 12 | Intel coretemp + sensor API | No |
-| 13 | Lumina S1-S8 | No |
+| 13 | Kasen S1-S8 | No |
 | 14 | Headless QEMU harness | Yes `8bca4a27` |
 
 Milestone count: 8 of 14 (57%).
@@ -2372,14 +2374,14 @@ Milestone count: 8 of 14 (57%).
 | # | Project | State |
 | --- | --- | --- |
 | 1 | Fork foundation (branch model, profile, harness, virtio_sound) | Done |
-| 2 | Lumina on real hardware (S1-S8) | Open (to be automated in QEMU) |
+| 2 | Kasen on real hardware (S1-S8) | Open (to be automated in QEMU) |
 | 3 | Boot menu basics (timeout, default, pin disk, ESP config, remember-last) | Partial: timeout, default and disk preference done |
 | 4 | EFI OS discovery + chainloading | Open |
 | 5 | Partition resize backend + DriveSetup queue | Open |
 | 6 | Visual identity pack | Partial: splash and logos only |
 | 7 | Porting API pack 1 | Done |
 | 8 | Media pack 1 (encoders, per-app volume) | Open (work order item 6) |
-| 9 | Lumina in-tree engine | Open |
+| 9 | Kasen in-tree engine | Open |
 | 10 | Installer wizard | Open |
 
 ### 6.6 Next milestones (prioritized)
@@ -2423,8 +2425,8 @@ graph LR
   CAP[F-02 virtio_sound capture]:::done
   MEDIA[F-31 Media Kit]:::todo
   AUD[F-32 Audio settings]:::todo
-  S18[Lumina S1-S8 automated]:::todo
-  LUM[F-25 Lumina core shell]:::todo
+  S18[Kasen S1-S8 automated]:::todo
+  LUM[F-25 Kasen core shell]:::todo
   SHELL[ShellListener + work-area API + tray protocol]:::todo
   BOOT[F-20 Boot menu steps 1-2]:::done
   ESP[ESP config + remember-last]:::todo
@@ -2473,8 +2475,8 @@ graph LR
 | Any kernel change | Stage 0 test harness | Done (F-01) |
 | Installer "Install alongside" | Userland resize + DriveSetup queue | Not started |
 | Installer Boot page (UEFI coexistence) | EFI chainloading (NVRAM optional) | Not started |
-| Lumina as default shell | S1-S8 pass + ShellListener + work-area API + Deskbar tray protocol | None done |
-| Lumina S1-S8 automation | Key injection, pointer injection, screenshots in the harness | Keys, pointer and screenshots done |
+| Kasen as default shell | S1-S8 pass + ShellListener + work-area API + Deskbar tray protocol | None done |
+| Kasen S1-S8 automation | Key injection, pointer injection, screenshots in the harness | Keys, pointer and screenshots done |
 | Electron, modern Node | `eventfd`/`timerfd` → `epoll` | All three done (`epoll` `71101ac5`); ports to be rebuilt |
 | Renguin in-kernel | Per-team syscall ABI hook, epoll | Not started |
 | SMB, rclone, sshfs 3 | FUSE 3 | Not started |
@@ -2610,7 +2612,7 @@ Extra checks by run type: UEFI anyboot adds `branding.iso_volume_id` (284). `ren
 | Crash reports across a reboot (`F-51`) | Yes (warm reboot from the debugger, BIOS and OVMF) | No | No | Pending (maintainer's PC: does the 63 MiB region survive POST) |
 | Sandboxed Flatpak (R5): a Flathub app installed and run | Local repository and pinned Flathub file only (`renguin.flatpak.*`, `renguin_manager_test` flatpak_*) | No | No | Pending (Flathub needs the network: one app from the Manager's Flatpak tab) |
 | VM mouse integration | In development | Planned (USB Tablet setting) | Not tested | Not applicable |
-| Lumina | No | Lumina docs describe a VirtualBox setup; never run | No | No |
+| Lumina_HaikuOS | No | Lumina_HaikuOS docs describe a VirtualBox setup; never run | No | No |
 
 Practices that keep QEMU results meaningful: new tests are run against the old code first and must fail (done for NVMe, TCP close, boot menu, two-installs, branding, package priority, shortcut keys, virtio_block resize); soak runs for races (31 clean boots after `18e25c7d`; 20 after `a44b1890`); multi-CPU runs; artificial widening of race windows (`a44b1890`).
 
@@ -2623,7 +2625,7 @@ Practices that keep QEMU results meaningful: new tests are run against the old c
 | Blocker | Affects | Owner | Unblock action |
 | --- | --- | --- | --- |
 | No real-hardware test of any Renga change | Every QEMU Tested entry | Maintainer | Install Renga over Haiku with the Installer's upgrade mode and test the boot menu with Windows (`F-22`, `F-23`; steps in `REAL-HARDWARE-TEST.md`); NVMe (F-04) and boot splash (F-16) come with it |
-| Lumina never run on Haiku | F-25, Stage 0 gate, Stage 3 | Agent (automation) | Script S1-S8 in the harness (key, pointer and screenshot injection now exist) |
+| Lumina_HaikuOS never run on Haiku | F-25, Stage 0 gate, Stage 3 | Agent (automation) | Script S1-S8 in the harness (key, pointer and screenshot injection now exist) |
 | `epoll` missing | Electron, Node, Chromium patches, Renguin | Agent | **Resolved** 2026-11-09 by `71101ac5` (row kept for history) |
 | Per-team syscall ABI hook missing | F-27 | Agent | Design after or with epoll |
 | Partition resize backend missing | F-23, F-24 | Agent | Stage 2 track |
@@ -2643,11 +2645,11 @@ Practices that keep QEMU results meaningful: new tests are run against the old c
 | Performance regressions | KPTI, compositor, polling i2c_hid, daemons; the boot splash thread | Medium-High | Opt-in; off by default; measure | Splash runs at `B_NORMAL_PRIORITY - 2` and stops when a graphics driver takes the framebuffer; no efficiency metrics in the harness yet |
 | Security model surprises | Port/semaphore permissions | High | Opt-in per-team policy only | Not touched |
 | Enabling deliberately disabled hardware | radeon_hd `#if 0`, Intel IDs | Medium | Per-ID, only on tested hardware | Not touched |
-| Out-of-tree coupling | Lumina engine, Quasar, LinuxKPI private headers | Medium | Move Lumina engine in-tree; CI-build the others against the fork | LinuxKPI moved in-tree 2026-11-11 (`80944266`), built and tested with every image; Lumina and Quasar not started |
+| Out-of-tree coupling | Lumina_HaikuOS engine, Quasar, LinuxKPI private headers | Medium | Move Lumina_HaikuOS engine in-tree; CI-build the others against the fork | LinuxKPI moved in-tree 2026-11-11 (`80944266`), built and tested with every image; Kasen and Quasar not started |
 | Unsigned packages | Techniix repo, HaikuPorts | Medium | Additive ed25519 signing | Not started; Techniix now wins over HaikuPorts, which raises the stakes of an unsigned repo |
 | Licensing | x264 (GPL) in FFmpeg; GRUB/rEFInd (GPLv3) | Medium | Optional packages; tree stays MIT | Fonts used in artwork are Lato (SIL OFL) |
 | Upstream bus factor | 76% of kernel commits from one developer | Medium | Track upstream; do not depend on upstream accepting features | Unchanged |
-| Lumina runtime unknowns | app_server lock nesting, private APIs | Medium | Validate before further investment | S1-S8 pending |
+| Lumina_HaikuOS runtime unknowns | app_server lock nesting, private APIs | Medium | Validate before further investment | S1-S8 pending |
 | Intermittent harness failures in code not changed by the Media Kit phase 2 work | `media_audio.route_click_free` (3 of 14 renga runs, a step about the tone's peak, likely a host-timed SDL dropout), a `shortcut_keys` stall in the pointer phase (first run after a rebuild), `virtio_sound.capture.phase2` timing, one `release_spinlock: lock ... was already released` panic in `ConditionVariable::_Notify()` from the DPC thread during `timerfd_test` with 2 CPUs (2026-11-10, `ce-test-results/20261110-003610/kdl.log`) | Medium | Reruns pass; each needs its own investigation | Open; the timerfd panic points at a timerfd/DPC race (`F-07`) |
 | Trademark | Name and logo | Medium | Renga name, original artwork, based-on-Haiku attribution | Done (F-16, F-17); `uname` stays Haiku by design |
 

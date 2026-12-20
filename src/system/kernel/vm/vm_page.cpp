@@ -2419,7 +2419,9 @@ reserve_pages(uint32 missing, int priority, bool dontWait,
 			return 0;
 
 		if (sUnsatisfiedPageReservations == 0) {
-			missing -= free_cached_pages(missing, dontWait);
+			// We don't want to wait for cache locks here, as that could cause
+			// deadlocks or double locks (or be otherwise unnecessarily slow.)
+			missing -= free_cached_pages(missing, true);
 			if (missing == 0)
 				return 0;
 		}
@@ -3225,7 +3227,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
 	// ones, the odds are that we won't find enough contiguous ones, so we skip
 	// the first iteration in this case.
 	int32 freePages = sUnreservedFreePages;
-	bool useCached = (freePages > 0) && ((page_num_t)freePages > (length * 2));
+	bool useCached = (freePages <= 0) || ((page_num_t)freePages < (length * 2));
 
 	// Renga (roadmap F-61): a run that may lie anywhere (B_CONTIGUOUS,
 	// 32-bit DMA, LinuxKPI coherent buffers) is searched above 16 MiB first

@@ -16,7 +16,7 @@ Baseline facts that decide many rows:
   the decision is `upstream`, plus a `port` of whatever Renku covers and upstream does not.
 - **Renga's app_server has no compositor.** Renga's app_server changes are listed below; none of them
   composites:
-  - Lumina snap layouts, the window menu and workspaces (afec25b4c7, 743638a025, 77a8e2ffa3);
+  - Kasen (formerly Lumina) snap layouts, the window menu and workspaces (afec25b4c7, 743638a025, 77a8e2ffa3);
   - MultiHead.h v2 and MultiOutput (a55e2329f8);
   - FrontCopy changed-pixel SIMD copies (4e8d4a26bb, f99374e18e);
   - screen capture with permission and CapturePrivacy (4d383de9e7 and later);
@@ -99,7 +99,7 @@ Baseline facts that decide many rows:
 | direct 8c089628f3 | app_server | `parallel_rows()`: back-to-front copy and bitmap scaling on up to 4 cores (StarFive JH7110 uncached FB) | Renga's FrontCopy (4e8d4a26bb) uses SIMD changed-pixel copies on one thread; nothing in parallel | port (optional; merge into FrontCopy rather than `_CopyToFront`; measure on QEMU and real x86 first) | d | yes | none (commit has a benchmark) | MIT |
 | #1124 b453381be6, 8ccfcd59cb | app_server Painter | Fast paths for B_ALPHA_COMPOSITE fills and unscaled, tiled and translated bitmaps (WebKit); fixes renderer offset in the direct paths | None in Renga or upstream. The offset bug is latent without the new paths | port (after 8c089628f3 or without its NoScale hunk); bit-exact test included | d | yes | AlphaCompositeExactTest and Benchmark (SimpleTest, run in guest) | MIT |
 | #436 859caaf6c2 | app_server fonts | Colour emoji fonts (CBDT, FT_LOAD_COLOR); Noto Color Emoji in fallbacks | None in Renga or upstream | port (d; independent of the compositor; check with Renga's largefont and the Ctrl-key font paths) | d | yes | none | MIT |
-| #761 19a892add8 | app_server, Interface Kit | `BPrivate::begin_window_drag()`: app_server drags a self-drawn title bar (Wine) | None; Lumina snapping applies only to tab drags | option (useful for Renguin and Wine with Lumina snapping; protocol code outside the sequential range) | d | yes | none | MIT |
+| #761 19a892add8 | app_server, Interface Kit | `BPrivate::begin_window_drag()`: app_server drags a self-drawn title bar (Wine) | None; Kasen snapping applies only to tab drags | option (useful for Renguin and Wine with Kasen snapping; protocol code outside the sequential range) | d | yes | none | MIT |
 | #428 9513ecc420 | app_server | Screen observer for remote-desktop capture | Renga has ScreenCaptureManager, ScreenReader and CapturePrivacy (4d383de9e7, a22d9aba98), with permission and an indicator | have (Renga's capture API; Renku's has no permission model) | d | yes | none | MIT |
 | #440 a925c549f9, 09d5c325bd, de7c48f14d | app_server, input_server, Interface Kit | Screen rotation (ScreenRotation.h; AccelerantHWInterface; touch and tablet turned with it) | None; it conflicts with Renga's MultiOutput and FrontCopy in AccelerantHWInterface | option (architect; a rework onto MultiOutput is needed) | d | yes | ScreenRotation unit test | MIT |
 | #442 0ee9101e6c | Screen prefs, screenmode | Rotation menu and `screenmode -r/-R` | None | option (with #440) | d | no | none | MIT |
