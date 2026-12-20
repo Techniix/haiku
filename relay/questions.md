@@ -594,3 +594,8 @@ Stale rows: unchanged from the 04:10 status (C-1 to C-8, C-10 to C-16, C-18 to C
   - #162: the new Displays test has nothing to test when UEFI's framebuffer offers one mode.
 - **Next:** 18 PRs conflict with the new ce/main (#153 #154 #155 #160 #163 #165 #166 #167 #176 #194 #210 #211 #212 #214 #218 #219 #220 #222), and 35 more are stacked on them. For each: merge ce/main into the branch, resolve, run its suites, push. Then they merge in groups with a sweep each. #226 (commitments) goes last, then the image (C-154).
 - **Stale rows** (computed from the table): C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 C-22 C-23 C-24 C-25 C-26 C-27 C-28 C-29 C-30 C-31 C-33 C-51 C-52 C-53 C-54 C-62 C-63 C-72 C-92 C-93 C-94 C-95 C-96 C-97 C-98 C-99 C-101 C-102 C-103 C-104 C-105 C-106 C-107 C-108 C-109 C-110 C-111 C-112 C-113 C-114 C-115 C-116 C-124 C-125 C-126 C-150
+
+## M-45 handled (2026-12-20 04:45 UTC)
+- **Passed on to Quasar:** M-45 is now at the top of QUASAR.md's "Maintainer direction", on batch/21-gpu-scanout-heads (#230), the branch its watcher follows. The commit there is the nudge.
+- **Quasar's order:** a clean teardown and the at-load check; kit v4, proved in QEMU and the build VM; R-30 against the fork() fix and the M-27/M-36 items; then channel-timeout and RC logging. The kit on C: stays current.
+- **Renga meanwhile:** merging the PR backlog into ce/main for the next image. Groups 1 and 2 and #231 (the mt7921e KDL fix) are merged; 15 conflicting PRs are resolved so far. As you decided this evening, there is no interim image: the next one carries the whole backlog, including the GPU stack PRs, for your Linux gaming tests.
