@@ -23,6 +23,7 @@
 #include <Catalog.h>
 #include <LayoutBuilder.h>
 #include <StringView.h>
+#include <TextView.h>
 #include <Window.h>
 
 #include <stdio.h>
@@ -58,7 +59,8 @@ public:
 		limit.height -= 2 * inset;
 		BLayoutBuilder::Group<>(this, B_VERTICAL)
 			.SetInsets(B_USE_WINDOW_SPACING)
-			.Add(BPrivate::fit_to_screen(new RenguinView(), limit));
+			.Add(BPrivate::fit_to_screen(new RenguinView(), limit,
+				true));
 		BPrivate::size_window_to_screen(this);
 		CenterOnScreen();
 	}
@@ -80,9 +82,15 @@ print_status()
 	const char* names[] = { "layer", "root", "release", "packages",
 		"chromiumSandbox", "flatpakSandboxStatus" };
 	for (size_t i = 0; i < B_COUNT_OF(names); i++) {
-		BStringView* line = dynamic_cast<BStringView*>(
-			view->FindView(names[i]));
-		printf("%s\t%s\n", names[i], line != NULL ? line->Text() : "");
+		// a status line is a BStringView, or a note that wraps
+		// (BTextView, batch 21)
+		BView* found = view->FindView(names[i]);
+		const char* text = "";
+		if (BStringView* line = dynamic_cast<BStringView*>(found))
+			text = line->Text();
+		else if (BTextView* note = dynamic_cast<BTextView*>(found))
+			text = note->Text();
+		printf("%s\t%s\n", names[i], text);
 	}
 	RenguinView::PrintSwitches();
 	window->Quit();

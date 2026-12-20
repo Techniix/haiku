@@ -14,6 +14,9 @@
 	                                 batch 21)
 	  control_panel.search_ranked    "keyboard layout": Keymap first
 	  control_panel.search_word_start "date" finds no "update"
+	  control_panel.fit_<screen>     no page scrolls sideways at 12 to
+	                                 24 pt on 1024x600 and 1280x800
+	                                 (batch 21, Control Panel audit)
 	  control_panel.keys_*           the search has the focus at start;
 	                                 Down, Escape and Return in it; arrow
 	                                 keys in the results only select
@@ -37,6 +40,8 @@
 
 
 #include <Application.h>
+#include <Font.h>
+#include <Menu.h>
 #include <Messenger.h>
 #include <OS.h>
 #include <Roster.h>
@@ -61,6 +66,9 @@ static const uint32 kMsgShowPage = 'cpPg';
 static const uint32 kMsgTestState = 'cpSt';
 static const uint32 kMsgTestKey = 'cpKy';
 static int sFailures = 0;
+
+extern void _set_system_font_(const char* which, font_family family,
+	font_style style, float size);
 
 
 static void
@@ -165,6 +173,75 @@ search_check(const char* name, const char* text, const char* page,
 	output.ReplaceAll("\n", "; ");
 	report(name, status == 0 && found, "\"%s\": %s", text,
 		output.String());
+}
+
+
+/*!	Control Panel audit piece 4 (review 3, fix 1): no page scrolls
+	sideways at 100 to 200 % (12 to 24 pt) on a 1024x600 or 1280x800
+	screen. "ControlPanel --fit WxH" lays the window out for that screen
+	at the current system font and prints "fits" or "hscroll" per page.
+*/
+static void
+fit_checks()
+{
+	font_family plainFamily, boldFamily;
+	font_style plainStyle, boldStyle;
+	be_plain_font->GetFamilyAndStyle(&plainFamily, &plainStyle);
+	be_bold_font->GetFamilyAndStyle(&boldFamily, &boldStyle);
+	float plainSize = be_plain_font->Size();
+	float boldSize = be_bold_font->Size();
+	menu_info menu;
+	get_menu_info(&menu);
+	menu_info savedMenu = menu;
+
+	const float kSizes[] = { 12.0f, 15.0f, 18.0f, 24.0f };
+	const char* kScreens[] = { "1024x600", "1280x800" };
+	for (size_t screen = 0; screen < 2; screen++) {
+		BString wide;
+		int pages = 0;
+		for (size_t s = 0; s < 4; s++) {
+			_set_system_font_("plain", plainFamily, plainStyle, kSizes[s]);
+			_set_system_font_("bold", boldFamily, boldStyle, kSizes[s]);
+			menu.font_size = kSizes[s];
+			set_menu_info(&menu);
+			snooze(500000);
+			BString command;
+			command << kApp << " --fit " << kScreens[screen] << " 2>&1";
+			BString output = run(command.String());
+			int32 start = 0;
+			while (start < output.Length()) {
+				int32 end = output.FindFirst('\n', start);
+				if (end < 0)
+					end = output.Length();
+				BString line;
+				output.CopyInto(line, start, end - start);
+				start = end + 1;
+				char id[64];
+				float width, max;
+				if (sscanf(line.String(), "ControlPanel: fits %63s %f %f",
+						id, &width, &max) == 3) {
+					pages++;
+				} else if (sscanf(line.String(),
+						"ControlPanel: hscroll %63s %f %f", id, &width,
+						&max) == 3) {
+					pages++;
+					wide << " " << id << "@" << (int)kSizes[s] << "pt("
+						<< (int)width << ">" << (int)max << ")";
+				}
+			}
+		}
+		BString name;
+		name << "fit_" << kScreens[screen];
+		report(name.String(), pages > 0 && wide.IsEmpty(),
+			"%d page layouts at 12/15/18/24 pt; %s%s", pages,
+			wide.IsEmpty() ? "none scrolls sideways" : "sideways:",
+			wide.String());
+	}
+
+	_set_system_font_("plain", plainFamily, plainStyle, plainSize);
+	_set_system_font_("bold", boldFamily, boldStyle, boldSize);
+	set_menu_info(&savedMenu);
+	snooze(1000000);
 }
 
 
@@ -356,6 +433,8 @@ main()
 	StreamerMode::defaults(streamer);
 	streamer.enabled = true;
 	StreamerMode::save(streamer);
+
+	fit_checks();
 
 	team_id team = -1;
 	be_roster->Launch(kSignature, (BMessage*)NULL, &team);

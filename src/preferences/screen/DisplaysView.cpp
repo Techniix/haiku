@@ -201,8 +201,9 @@ DisplaysView::DisplaysView()
 		fPositionMenu->AddItem(new BMenuItem(positions[i], message));
 	}
 	fPositionMenu->ItemAt(0)->SetMarked(true);
-	fPositionField = new BMenuField("position", B_TRANSLATE("Position:"),
-		fPositionMenu);
+	// batch 21: out of the grid, with its label apart: its items are the
+	// longest, and they made the menu column too wide at 24 pt on 1024x600
+	fPositionField = new BMenuField("position", NULL, fPositionMenu);
 	fVrrBox = new BCheckBox("vrr", B_TRANSLATE("Variable refresh rate"),
 		NULL);
 	fHdrBox = new BCheckBox("hdr", B_TRANSLATE("HDR"), NULL);
@@ -214,10 +215,10 @@ DisplaysView::DisplaysView()
 	fColorField = new BMenuField("color", B_TRANSLATE("Colour profile:"),
 		colorMenu);
 
-	fWaylandBox = new BCheckBox("wayland",
+	fWaylandBox = new BPrivate::WrappingCheckBox("wayland",
 		B_TRANSLATE("Show Wayland programs"), new BMessage(kMsgWayland));
 	// batch 18 (R12)
-	fXWaylandBox = new BCheckBox("xwayland",
+	fXWaylandBox = new BPrivate::WrappingCheckBox("xwayland",
 		B_TRANSLATE("Run X11 programs (from the next login)"),
 		new BMessage(kMsgXWayland));
 	fWorkspaces = new BSpinner("workspaces", B_TRANSLATE("Workspaces:"),
@@ -242,20 +243,24 @@ DisplaysView::DisplaysView()
 	BLayoutBuilder::Group<>(this, B_VERTICAL)
 		.SetInsets(B_USE_WINDOW_SPACING)
 		.Add(fArrangement, 2)
+		// batch 21 (Control Panel audit): the notes under their menu, not
+		// in a third column beside it (the page scrolled sideways from
+		// 18 pt on a 1024x600 screen)
 		.AddGrid(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING)
 			.AddMenuField(fDisplayField, 0, 0)
 			.AddMenuField(fResolutionField, 0, 1)
 			.AddMenuField(fRefreshField, 0, 2)
 			.AddMenuField(fScaleField, 0, 3)
 			.Add(new BPrivate::WrappingNote("scale_note", B_TRANSLATE(
-				"Follows the system font size (Appearance)")), 2, 3)
-			.AddMenuField(fRotationField, 0, 4)
-			.Add(new BPrivate::WrappingNote("rotation_note", driver), 2, 4)
-			.AddMenuField(fColorField, 0, 5)
+				"Follows the system font size (Appearance)")), 1, 4)
+			.AddMenuField(fRotationField, 0, 5)
+			.Add(new BPrivate::WrappingNote("rotation_note", driver), 1, 6)
+			.AddMenuField(fColorField, 0, 7)
 			.Add(new BPrivate::WrappingNote("color_note", B_TRANSLATE(
-				"Colour management is not available yet")), 2, 5)
-			.AddMenuField(fPositionField, 0, 6)
+				"Colour management is not available yet")), 1, 8)
 		.End()
+		.Add(BPrivate::labeled_flow("positionRow", B_TRANSLATE("Position:"),
+			fPositionField))
 		.Add(_Feature("enabled", fEnabledBox, oneDisplay))
 		.Add(_Feature("primary", fPrimaryBox, oneDisplay))
 		.Add(_Feature("mirror", fMirrorBox, oneDisplay))
@@ -296,11 +301,8 @@ DisplaysView::_Feature(const char* name, BView* control, const char* note)
 	// batch 12: notes wrap (large-font audit)
 	BView* noteView = new BPrivate::WrappingNote(noteName.String(), note,
 		B_DARKEN_2_TINT);
-	return BLayoutBuilder::Group<>(B_HORIZONTAL)
-		.Add(control)
-		.Add(noteView)
-		.AddGlue()
-		.View();
+	// batch 21: the note goes under the control when the page is narrow
+	return (new BPrivate::FlowRow(name))->Add(control)->Add(noteView);
 }
 
 

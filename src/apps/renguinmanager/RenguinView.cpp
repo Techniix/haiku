@@ -501,6 +501,28 @@ in_terminal(const char* title, const char* command)
 }
 
 
+/*!	A tab view that has the views above it lay out again when the shown
+	tab changes: tabs differ in height, and the change did not reach the
+	scroll view around the Control Panel page or the Renguin Manager's
+	window (batch 21, found by the largefont audit).
+*/
+class RelayoutTabView : public BTabView {
+public:
+	RelayoutTabView(const char* name)
+		:
+		BTabView(name, B_WIDTH_FROM_LABEL)
+	{
+	}
+
+	virtual void Select(int32 index)
+	{
+		BTabView::Select(index);
+		if (Window() != NULL)
+			BPrivate::invalidate_ancestors(this);
+	}
+};
+
+
 RenguinView::RenguinView()
 	:
 	BGroupView("renguin", B_VERTICAL),
@@ -508,7 +530,7 @@ RenguinView::RenguinView()
 	fFlatpak(NULL),
 	fSwitchCount(0)
 {
-	fTabs = new BTabView("renguinTabs", B_WIDTH_FROM_LABEL);
+	fTabs = new RelayoutTabView("renguinTabs");
 	BTab* tab = new BTab();
 	fTabs->AddTab(_SystemTab(), tab);
 	tab->SetLabel(B_TRANSLATE("Linux system"));
@@ -545,10 +567,10 @@ RenguinView::~RenguinView()
 BView*
 RenguinView::_SystemTab()
 {
-	fLayer = new BStringView("layer", "");
-	fRoot = new BStringView("root", "");
-	fRelease = new BStringView("release", "");
-	fPackages = new BStringView("packages", "");
+	fLayer = new BPrivate::WrappingNote("layer", "");
+	fRoot = new BPrivate::WrappingNote("root", "");
+	fRelease = new BPrivate::WrappingNote("release", "");
+	fPackages = new BPrivate::WrappingNote("packages", "");
 	fShell = new BButton("openShell", B_TRANSLATE("Open the Linux shell"),
 		new BMessage(kMsgShell));
 	fSetup = new BButton("getRoot", B_TRANSLATE("Download a Linux root"),
@@ -568,24 +590,21 @@ RenguinView::_SystemTab()
 		.Add(fRoot)
 		.Add(fRelease)
 		.Add(fPackages)
-		.AddGroup(B_HORIZONTAL)
-			.Add(fShell)
-			.Add(fSetup)
-			.Add(fUpgrade)
-			.AddGlue()
-		.End()
-		.AddGroup(B_HORIZONTAL)
-			.Add(new BPrivate::WrappingNote("deskbarNote", B_TRANSLATE("Linux programs "
-				"appear in the Deskbar under Applications, Linux.")))
-			.Add(fDeskbar)
-			.AddGlue()
-		.End()
-		.AddGroup(B_HORIZONTAL)
-			.Add(new BPrivate::WrappingNote("rootsNote", B_TRANSLATE("The Linux root is "
-				"Alpine Linux. Debian and Arch roots are planned.")))
-			.AddGlue()
-			.Add(fRemoveRoot)
-		.End()
+		// batch 21 (Control Panel audit): rows that wrap when narrow
+		// (BPrivate::FlowRow), instead of the Control Panel's Linux
+		// programs page scrolling sideways from 12 pt on 1024x600
+		.Add((new BPrivate::FlowRow("systemButtons"))->Add(fShell)
+			->Add(fSetup)->Add(fUpgrade))
+		.Add((new BPrivate::FlowRow("deskbarRow"))
+			->Add(new BPrivate::WrappingNote("deskbarNote", B_TRANSLATE(
+				"Linux programs appear in the Deskbar under Applications, "
+				"Linux.")))
+			->Add(fDeskbar))
+		.Add((new BPrivate::FlowRow("rootsRow"))
+			->Add(new BPrivate::WrappingNote("rootsNote", B_TRANSLATE(
+				"The Linux root is Alpine Linux. Debian and Arch roots are "
+				"planned.")))
+			->Add(fRemoveRoot))
 		.AddGlue();
 	return view;
 }
@@ -596,14 +615,14 @@ RenguinView::_ProgramsTab()
 {
 	fPrograms = new BListView("programList");
 	fPrograms->SetSelectionMessage(new BMessage(kMsgProgramSelected));
-	fProgramHidden = new BCheckBox("programHidden", B_TRANSLATE("Leave out "
+	fProgramHidden = new BPrivate::WrappingCheckBox("programHidden", B_TRANSLATE("Leave out "
 		"of the Deskbar"), NULL);
 	fProgramOptions = new BTextControl("programOptions",
 		B_TRANSLATE("Extra options:"), "", NULL);
 	fProgramApply = new BButton("programApply", B_TRANSLATE("Apply"),
 		new BMessage(kMsgProgramApply));
-	fProgramScale = new BMenuField("programScale",
-		B_TRANSLATE("Display scale:"), scale_menu(kMsgProgramScale, true));
+	fProgramScale = new BMenuField("programScale", NULL,
+		scale_menu(kMsgProgramScale, true));
 
 	BGroupView* view = new BGroupView(B_TRANSLATE("Programs"), B_VERTICAL);
 	BLayoutBuilder::Group<>(view)
@@ -612,14 +631,11 @@ RenguinView::_ProgramsTab()
 		.Add(short_note("programNote", B_TRANSLATE("For the selected "
 			"program (used by its Deskbar entry and \"Open with\"):")))
 		.Add(fProgramHidden)
-		.AddGroup(B_HORIZONTAL)
-			.Add(fProgramScale)
-			.AddGlue()
-		.End()
-		.AddGroup(B_HORIZONTAL)
-			.Add(fProgramOptions)
-			.Add(fProgramApply)
-		.End();
+		// batch 21 (Control Panel audit): wrap when narrow
+		.Add(BPrivate::labeled_flow("programScaleRow", B_TRANSLATE(
+			"Display scale:"), fProgramScale))
+		.Add((new BPrivate::FlowRow("programOptionsRow"))
+			->Add(fProgramOptions)->Add(fProgramApply));
 	return view;
 }
 
@@ -654,28 +670,27 @@ RenguinView::_SettingsTab()
 		BString name("switch_");
 		name << kSwitches[i].key;
 		BMessage* message = new BMessage(kMsgSwitch);
-		fSwitches[i] = new BCheckBox(name.String(),
+		fSwitches[i] = new BPrivate::WrappingCheckBox(name.String(),
 			B_TRANSLATE_NOCOLLECT(kSwitches[i].label), message);
 		builder.Add(fSwitches[i]);
 	}
 	fSwitchCount = kSwitchCount;
 	// batch 17 (R6): said plainly, whatever the switches are
-	fChromiumSandbox = new BStringView("chromiumSandbox", "");
+	fChromiumSandbox = new BPrivate::WrappingNote("chromiumSandbox", "");
 	builder.Add(fChromiumSandbox);
 	// R5 PR B: and Flatpak's
-	fFlatpakSandbox = new BStringView("flatpakSandboxStatus", "");
+	fFlatpakSandbox = new BPrivate::WrappingNote("flatpakSandboxStatus", "");
 	builder.Add(fFlatpakSandbox);
 	builder.Add(short_note("switchNote", B_TRANSLATE("Changes apply to "
 		"Linux programs started from now on.")));
 
 	// batch 12: the display scale (100% is off)
-	fDisplayScale = new BMenuField("displayScale",
-		B_TRANSLATE("Display scale for Linux programs:"),
+	// batch 21 (Control Panel audit): the label apart, so that the menu
+	// goes under it when narrow
+	fDisplayScale = new BMenuField("displayScale", NULL,
 		scale_menu(kMsgDisplayScale, false));
-	builder.AddGroup(B_HORIZONTAL)
-			.Add(fDisplayScale)
-			.AddGlue()
-		.End();
+	builder.Add(BPrivate::labeled_flow("displayScaleRow", B_TRANSLATE(
+		"Display scale for Linux programs:"), fDisplayScale));
 	builder.Add(new BPrivate::WrappingNote("displayScaleNote", B_TRANSLATE(
 		"Applies at once. Programs that support scaling draw sharply at the "
 		"new size; others are enlarged. A program can have its own scale "
@@ -688,12 +703,12 @@ RenguinView::_SettingsTab()
 BView*
 RenguinView::_DiagnosticsTab()
 {
-	fTrace = new BCheckBox("trace", B_TRANSLATE("Trace a Linux program's "
+	fTrace = new BPrivate::WrappingCheckBox("trace", B_TRANSLATE("Trace a Linux program's "
 		"processes (for bug reports; written to the system log)"),
 		new BMessage(kMsgTrace));
 	fTracePattern = new BTextControl("tracePattern",
 		B_TRANSLATE("Program:"), "", new BMessage(kMsgTrace));
-	fTraceBuffer = new BCheckBox("traceBuffer", B_TRANSLATE("Keep the trace "
+	fTraceBuffer = new BPrivate::WrappingCheckBox("traceBuffer", B_TRANSLATE("Keep the trace "
 		"in memory until the program ends (does not slow it down)"),
 		new BMessage(kMsgTrace));
 	BGroupView* view = new BGroupView(B_TRANSLATE("Diagnostics"), B_VERTICAL);
@@ -935,7 +950,7 @@ RenguinView::Refresh()
 				"only the permissions they show).")
 			: B_TRANSLATE("Flatpak's sandbox: off. Flatpak programs run with "
 				"all your rights."));
-	fFlatpakSandbox->SetHighUIColor(flatpakOn && !flatpakSandbox
+	fFlatpakSandbox->SetTextColor(flatpakOn && !flatpakSandbox
 		? B_FAILURE_COLOR : B_PANEL_TEXT_COLOR);
 	// review of PR #109, finding 6: without a GPU render node the launcher
 	// runs the GPU process without its sandbox (--disable-gpu-sandbox,
@@ -950,8 +965,8 @@ RenguinView::Refresh()
 				"seccomp-bpf); GPU process unsandboxed (no GPU driver).")
 			: B_TRANSLATE("Linux Chromium's sandbox: on (namespaces and "
 				"seccomp-bpf)."));
-	fChromiumSandbox->SetHighUIColor(sandboxOff ? B_FAILURE_COLOR
-		: B_PANEL_TEXT_COLOR);
+	fChromiumSandbox->SetTextColor(sandboxOff
+		? B_FAILURE_COLOR : B_PANEL_TEXT_COLOR);
 }
 
 
