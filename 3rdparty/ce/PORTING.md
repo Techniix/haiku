@@ -1670,6 +1670,53 @@ cross build uses, or extract it into the sysroot with `package extract -C
 <sysroot>/boot/system`). It holds the same Renga headers and libraries as
 `haiku_devel`.
 
+Native builds without Renga hardware (relay M-28, Quasar's R-22): a port
+that builds natively (meson or cmake run on Renga, `getarch`, its own
+build-time tools) can build in a Renga VM under QEMU+KVM on the Linux host,
+driven over SSH with `tools/renga/renga-buildvm` (the build VM of
+`docs/claude/build-and-release.md`). Give each port its own VM directory
+and port, so it never touches the RengaPorts build VM:
+
+```sh
+# a renga-raw image of ce/main with room for build dependencies
+cd generated.x86_64 && jam -q -sHAIKU_IMAGE_SIZE=8000 @renga-raw && cd ..
+export RENGA_BUILDVM_DIR=$HOME/<port>/buildvm/vm SSH_PORT=2223 MEMORY=8G CPUS=6
+tools/renga/renga-buildvm prepare generated.x86_64/renga.image
+tools/renga/renga-buildvm start     # a first boot boots twice (sshd)
+tools/renga/renga-buildvm setup     # /Ports: 120 GB data volume, swap
+tools/renga/renga-buildvm stop && tools/renga/renga-buildvm start
+tools/renga/renga-buildvm ssh 'echo n | pkgman install meson ninja cmake'   # read the plan
+```
+
+The default 1.4 GB image has about 650 MB free, too little for LLVM and
+Mesa's build tools; an 8 GB image leaves about 5 GB after them. Build in
+`/Ports`, not on the system volume. Check `pkgman`'s plan before applying
+it and refuse one that replaces the `haiku` package; HaikuPorts may
+upgrade a few libraries beyond the image's (zstd, sqlite and xz_utils
+did in December 2026), which matters only for a library a port links
+against. A Mesa or NVK build needs, beyond the compilers in the image:
+`meson ninja cmake make git pkgconfig flex bison glslang spirv_tools
+spirv_tools_devel spirv_headers vulkan_headers libelf_devel cbindgen
+bindgen wayland_protocols mako_python3.14 pyyaml_python3.14
+packaging_python3.14 llvm21 llvm21_clang llvm21_openmp zlib_devel
+zstd_devel libxml2_devel` (LLVM 21 matches the image's `llvm21_libs`;
+LLVM's CMake files name `libomp`, zlib, zstd and libxml2). Copy the source
+in with `tar | renga-buildvm ssh 'tar --no-same-owner -x'` (git refuses a
+checkout owned by another user; the guest user is `baron`, uid 0) or clone
+it in the guest. Open: a blobless partial clone (`--filter=blob:none`)
+hangs in the guest's git once it fetches missing objects (seen with
+llvm-project's sparse checkout); clone such trees on the host and copy
+them in. Start long builds detached (`nohup ... </dev/null >log 2>&1 &`;
+Haiku's sshd keeps the session open while they run, so cut the client
+off) and fetch the results with `renga-buildvm get`. A Wayland client
+built there must link Renga's `libwayland-client-renga` (see "Wayland
+compositor" below): HaikuPorts' `wayland_devel`, needed for
+`wayland-scanner`, also installs a `wayland-client.pc`, and meson's
+`-Dpkg_config_path` replaces `PKG_CONFIG_PATH`, so put
+`/boot/system/data/renga_wayland/pkgconfig` first in that option and check
+the result with `readelf -d`. The VM is QEMU: build there, test what
+needs no hardware, and report results as QEMU Tested.
+
 Open: in the harness, gcc started as plain `gcc` (found along `PATH`,
 even with `/boot/system/bin` first) does not find `cc1`; started by its
 full path, `/boot/system/bin/gcc`, it does. Whether a Terminal's `gcc`

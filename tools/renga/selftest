@@ -63,6 +63,12 @@
 #    nothing to compare (2). A-19: --mode stock compares only the desktop
 #    processes (a worse system-wide idle CPU is not judged), --mode drift
 #    has no margins (+0.5 MiB is listed), --history appends one row.
+# 13. buildvm-prepare: renga-buildvm prepare puts its boot job, the SSH keys
+#    and host keys into a stand-in image both with and without the
+#    harness's launch job. Before, an image built without the harness (no
+#    /system/settings/launch) failed: "bfs_shell did not put these into the
+#    image: renga-buildvm" (found preparing Quasar's build VM, M-28).
+#    Skipped when no bfs_shell is built.
 #
 # Creates a temporary detached worktree of HEAD (or of RENGA_SELFTEST_REV,
 # to show a check failing on older scripts) and removes it again.
@@ -403,5 +409,36 @@ pc_want 1 "drift: +0.5 MiB listed" --mode drift --base "$dir/pc/base" --new "$di
 pc_want 0 "history row" --base "$dir/pc/base" --new "$dir/pc/same" --history "$dir/pc/history.md" --label batch-21
 grep -q '^| batch-21 | 1 | 1.000 |' "$dir/pc/history.md" 2>/dev/null || pc_fail="$pc_fail; history row missing"
 check perf-compare "$([ -z "$pc_fail" ] && echo 0 || echo 1)" "${pc_fail#; }"
+# 13. buildvm-prepare: two small BFS images made with bfs_shell, one like a
+# harness image (with system/settings/launch/ce-harness), one without the
+# launch directory, each prepared into its own VM directory
+bvp_fail=
+bvp_shell=
+for f in "$RENGA_OUTPUT"/objects/*/*/release/tools/bfs_shell/bfs_shell \
+	"$(git worktree list --porcelain | sed -n '1s/^worktree //p')"/generated.x86_64/objects/*/*/release/tools/bfs_shell/bfs_shell; do
+	[ -x "$f" ] && { bvp_shell=$f; break; }
+done
+if [ -z "$bvp_shell" ]; then
+	echo "SKIP buildvm-prepare: no bfs_shell built (jam -q '<build>bfs_shell')"
+else
+	for kind in harness plain; do
+		image=$dir/bvp-$kind.image
+		truncate -s 32M "$image"
+		"$bvp_shell" --initialize "$image" Selftest >/dev/null 2>&1
+		{
+			echo "mkdir -p /myfs/system/settings/ssh"
+			echo "mkdir -p /myfs/home/config/settings"
+			if [ $kind = harness ]; then
+				echo "mkdir -p /myfs/system/settings/launch"
+				echo "cp -f :$dir/wt/tools/renga/selftest /myfs/system/settings/launch/ce-harness"
+			fi
+			echo "quit"
+		} | "$bvp_shell" "$image" >/dev/null 2>&1
+		out=$(cd "$dir/wt" && RENGA_BUILDVM_DIR=$dir/bvp-$kind DATA_SIZE=64M \
+			tools/renga/renga-buildvm prepare "$image" 2>&1) || \
+			bvp_fail="${bvp_fail:+$bvp_fail; }$kind: $(echo "$out" | tail -n 1)"
+	done
+fi
+[ -z "$bvp_shell" ] || check buildvm-prepare "$([ -z "$bvp_fail" ] && echo 0 || echo 1)" "$bvp_fail"
 
 [ $failures = 0 ]
