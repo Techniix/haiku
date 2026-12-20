@@ -405,6 +405,28 @@ test_family(const Family& family)
 		"received %zd with %d control messages", received.bytes,
 		received.messages);
 
+	// connect() twice and then AF_UNSPEC on one datagram socket: QUIC and
+	// DNS clients change the peer this way. The upstream merge's
+	// ASSERT(!is_connected) in socket_connected() panicked on the second;
+	// after AF_UNSPEC, send() wants EDESTADDRREQ and sendto() works (before
+	// the fix: ENETUNREACH and EISCONN).
+	int first = connect(sender, (struct sockaddr*)&address, length);
+	int second = connect(sender, (struct sockaddr*)&address, length);
+	struct sockaddr unspecified = {};
+	unspecified.sa_family = AF_UNSPEC;
+	connect(sender, &unspecified, sizeof(unspecified));
+	sent = send(sender, "again", 5, 0);
+	int unconnectedError = sent < 0 ? errno : 0;
+	sent = sendto(sender, "again", 5, 0, (struct sockaddr*)&address, length);
+	received = receive(family, receiver);
+	snprintf(name, sizeof(name), "%s_reconnect", family.name);
+	report(name, first == 0 && second == 0
+			&& unconnectedError == EDESTADDRREQ && sent == 5
+			&& received.bytes == 5,
+		"connect %d, connect again %d, send after AF_UNSPEC: %s, sendto %zd, "
+		"received %zd", first, second, strerror(unconnectedError), sent,
+		received.bytes);
+
 	close(sender);
 	close(receiver);
 }

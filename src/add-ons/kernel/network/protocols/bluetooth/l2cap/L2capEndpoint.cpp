@@ -203,12 +203,10 @@ L2capEndpoint::Close()
 }
 
 
-status_t
+void
 L2capEndpoint::Free()
 {
 	CALLED();
-
-	return B_OK;
 }
 
 

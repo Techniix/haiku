@@ -324,7 +324,8 @@ arp_entry::MarkValid()
 
 		memcpy(buffer->destination, &hardware_address,
 			hardware_address.sdl_len);
-		protocol->next->module->send_data(protocol->next, buffer);
+		if (protocol->next->module->send_data(protocol->next, buffer) < B_OK)
+			gBufferModule->free(buffer);
 	}
 }
 
@@ -370,13 +371,21 @@ arp_update_entry(in_addr_t protocolAddress, sockaddr_dl *hardwareAddress,
 			&& memcmp(LLADDR(&entry->hardware_address),
 				LLADDR(hardwareAddress), ETHER_ADDRESS_LENGTH)) {
 			uint8* data = LLADDR(hardwareAddress);
-			dprintf("ARP host " FMT_IPv4 " updated with different hardware address " FMT_MAC ".\n",
-				PRINTF_IPv4(ntohl(protocolAddress)), PRINTF_MAC(data));
+			dprintf("ARP host " FMT_IPv4 " update with different hardware address " FMT_MAC
+				" rejected.\n", PRINTF_IPv4(ntohl(protocolAddress)), PRINTF_MAC(data));
 			return B_ERROR;
 		}
 
+		// Reject non-PERMANENT updates to PERMANENT entries.
+		if ((flags & ARP_FLAG_PERMANENT) == 0 && (entry->flags & ARP_FLAG_PERMANENT) != 0)
+			return B_ERROR;
+
+		sStackModule->cancel_timer(&entry->timer);
+		entry->timer_state = ARP_NO_STATE;
+
 		entry->hardware_address = *hardwareAddress;
 		entry->timestamp = system_time();
+		entry->flags = flags;
 	} else {
 		entry = arp_entry::Add(protocolAddress, hardwareAddress, flags);
 		if (entry == NULL)
@@ -407,7 +416,7 @@ static net_buffer*
 arp_prepare_request(net_device* device, in_addr_t protocolSender, in_addr_t protocolTarget)
 {
 	TRACE(("%s(): sender " FMT_IPv4 " == " FMT_MAC "\n", __FUNCTION__,
-		PRINTF_IPv4(ntohl(protocolSender)), PRINTF_MAC(LLADDR(&protocol->hardware_address))));
+		PRINTF_IPv4(ntohl(protocolSender)), PRINTF_MAC(device->address.data)));
 
 	// prepare ARP request
 
@@ -491,8 +500,10 @@ arp_set_local_entry(arp_protocol* protocol, const sockaddr* local)
 		// Gratuitous ARP Announcement
 		net_buffer* buffer = arp_prepare_request(protocol->interface->device,
 			inetAddress, inetAddress);
-		if (buffer != NULL)
-			protocol->next->module->send_data(protocol->next, buffer);
+		if (buffer != NULL) {
+			if (protocol->next->module->send_data(protocol->next, buffer) < B_OK)
+				gBufferModule->free(buffer);
+		}
 	}
 
 	arp_entry* entry;
@@ -602,9 +613,10 @@ arp_update_local(arp_protocol* protocol)
 
 
 static status_t
-handle_arp_request(net_buffer *buffer, arp_header &header)
+handle_arp_request(net_buffer *buffer, NetBufferHeaderReader<arp_header> &bufferHeader)
 {
 	MutexLocker locker(sCacheLock);
+	arp_header& header = bufferHeader.Data();
 
 	if (!sIgnoreReplies) {
 		arp_update_entry(header.protocol_sender,
@@ -644,7 +656,9 @@ handle_arp_request(net_buffer *buffer, arp_header &header)
 	buffer->msg_flags = 0;
 		// make sure this won't be a broadcast message
 
+	bufferHeader.Sync();
 	gBufferModule->trim(buffer, sizeof(arp_header));
+
 	return entry->protocol->next->module->send_data(entry->protocol->next,
 		buffer);
 }
@@ -695,7 +709,7 @@ arp_receive(void *cookie, net_device *device, net_buffer *buffer)
 	switch (opcode) {
 		case ARP_OPCODE_REQUEST:
 			TRACE(("  got ARP request\n"));
-			if (handle_arp_request(buffer, header) == B_OK) {
+			if (handle_arp_request(buffer, bufferHeader) == B_OK) {
 				// the function will take care of the buffer if everything
 				// went well
 				return B_OK;
@@ -834,10 +848,13 @@ static status_t
 arp_control(const char *subsystem, uint32 function, void *buffer,
 	size_t bufferSize)
 {
+	if (geteuid() != 0)
+		return B_NOT_ALLOWED;
+
 	struct arp_control control;
 	if (bufferSize != sizeof(struct arp_control))
 		return B_BAD_VALUE;
-	if (user_memcpy(&control, buffer, sizeof(struct arp_control)) < B_OK)
+	if (user_memcpy(&control, buffer, sizeof(struct arp_control)) != B_OK)
 		return B_BAD_ADDRESS;
 
 	MutexLocker locker(sCacheLock);

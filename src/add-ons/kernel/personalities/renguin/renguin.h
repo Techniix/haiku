@@ -232,6 +232,8 @@ struct renguin_exec_creds {
 	bool	nosuid;				// R3a: the program is on a nosuid mount
 	uint32	mount_flags;		// RENGUIN_MNT_* of the program's mount
 								// (/proc/self/exe, security review of R3a)
+	int32	oom_score_adj;		// R19: kept across exec, with
+	int32	oom_score_adj_min;	// its lower bound for unprivileged writes
 };
 
 #define RENGUIN_ALL_CAPABILITIES	((1ULL << 41) - 1)	// CAP_LAST_CAP 40
@@ -323,6 +325,14 @@ struct renguin_team {
 	uint32	umask;				// file creation mask. Haiku's kernel does not
 								// apply one (libroot does, in userland), so
 								// Renguin applies it for Linux programs
+	int32	oom_score_adj;		// R19: /proc/<pid>/oom_score_adj (-1000 to
+								// 1000), kept across fork() and exec as on
+								// Linux; Haiku has no OOM killer that reads
+								// it. Under the team's lock (procfs.cpp).
+	int32	oom_score_adj_min;	// R19: the lowest value a team without
+								// CAP_SYS_RESOURCE may set (Linux's
+								// signal->oom_score_adj_min): 0, or what a
+								// privileged write set; kept as the above
 	char	exe_path[B_PATH_NAME_LENGTH];
 		// host path of the executable (for /proc/self/exe)
 	addr_t	arg_start, arg_end;	// argument strings on the initial stack,
@@ -527,6 +537,13 @@ int64		renguin_sys_close_range(uint32 first, uint32 last,
 				uint64 flags);
 int64		renguin_sys_execve(uint64 path, uint64 argv, uint64 envp,
 				bool pointers32 = false);
+int64		renguin_execve_common(const char* kernelPath, uint64 userPath,
+				uint64 argv, uint64 envp, bool pointers32, bool noFollow);
+int64		renguin_sys_execveat(int64 dirFD, uint64 path, uint64 argv,
+				uint64 envp, uint64 flags, bool pointers32 = false);
+	// R19 (exec.cpp)
+status_t	renguin_fd_dir_linux_path(int fd, char* path, size_t size);
+	// R19 (procfs.cpp): the Linux path of a directory descriptor
 	// R13b PR 3: with \a pointers32, argv and envp are i386 arrays
 
 // threads.cpp
@@ -1344,6 +1361,36 @@ addr_t		renguin_find_free_topdown(team_id team, addr_t top, addr_t floor,
 	// R16 PR 4: the highest free range below top (i386 mmap(), the i386
 	// interpreter), or 0
 int64		renguin_sys_mprotect(uint64 addr, uint64 length, uint64 prot);
+
+// coverage.cpp (R19)
+#define LINUX_CLOCK_REALTIME_ID	0
+int64		renguin_sys_adjtimex(int32 clock, uint64 userTimex);
+int64		renguin_sys_ioprio(int32 which, int32 who, int32 ioprio);
+
+// R19: getdents() (file.cpp), sched_getattr()/sched_setattr() (sysinfo.cpp)
+int64		renguin_sys_getdents(int fd, uint64 buffer, uint64 count);
+int64		renguin_sys_sched_getattr(int64 pid, uint64 attr, uint64 size,
+				uint64 flags);
+int64		renguin_sys_sched_setattr(int64 pid, uint64 attr, uint64 flags);
+
+// R19 (fsops.cpp): splice, tee, vmsplice
+int64		renguin_sys_splice(int inFD, uint64 inOffset, int outFD,
+				uint64 outOffset, uint64 length, uint32 flags);
+int64		renguin_sys_tee(int inFD, int outFD, uint64 length, uint32 flags);
+int64		renguin_sys_vmsplice(int fd, uint64 iov, uint64 count,
+				uint32 flags);
+
+// mqueue.cpp (R19)
+int64		renguin_sys_mq_open(uint64 name, uint64 flags, uint64 mode,
+				uint64 attr);
+int64		renguin_sys_mq_unlink(uint64 name);
+int64		renguin_sys_mq_timedsend(uint64 fd, uint64 buffer, uint64 length,
+				uint64 priority, uint64 timeout);
+int64		renguin_sys_mq_timedreceive(uint64 fd, uint64 buffer,
+				uint64 length, uint64 priority, uint64 timeout);
+int64		renguin_sys_mq_notify(uint64 fd, uint64 event);
+int64		renguin_sys_mq_getsetattr(uint64 fd, uint64 newAttr,
+				uint64 oldAttr);
 int64		renguin_sys_mremap(uint64 oldAddr, uint64 oldSize, uint64 newSize,
 				uint64 flags, uint64 newAddr);
 int64		renguin_sys_msync(uint64 addr, uint64 length, uint64 flags);
