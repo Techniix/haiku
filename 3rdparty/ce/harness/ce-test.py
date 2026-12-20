@@ -4378,12 +4378,17 @@ def parse_serial(results_dir, report, parts=()):
 		# The runner's lines can land in the middle of another program's
 		# (batch 13: "package_daemon: [...] CE-INFO running
 		# pointer_logic_test" on UEFI), so they count after a space too.
-		match = re.search(r"(?:^|\s)(CE-INFO|CE-HARNESS) (.*)$",
+		match = re.search(r"(?:^|\s)(CE-INFO|CE-HARNESS|CE-TEST) (.*)$",
 			line.rstrip("\r"))
 		if not match:
 			continue
 		kind, rest = match.group(1), match.group(2)
-		if kind == "CE-HARNESS" and rest.startswith("START"):
+		if kind == "CE-TEST":
+			# the checks a program printed while it ran (see
+			# harness.programs_reported)
+			if timing and "seconds" not in timing[-1]:
+				timing[-1]["checks"] = timing[-1].get("checks", 0) + 1
+		elif kind == "CE-HARNESS" and rest.startswith("START"):
 			# the first boot's (crashlog_test reboots the guest; the
 			# runner's time then spans every boot)
 			timed.setdefault("runner_start", stamp)
@@ -4417,6 +4422,20 @@ def parse_serial(results_dir, report, parts=()):
 				"; missing: " + ", ".join(missing) if missing else "",
 				"; not selected but ran: " + ", ".join(extra)
 					if extra else "")})
+
+	# A program that exits with a failure status without printing a single
+	# check (it could not be loaded: a library missing from the image, a
+	# crash before its first line) would otherwise not fail the run: a
+	# failed check is what fails it (20261218-125950, bluetooth_stores_test
+	# exited with 3, "selection passed").
+	silent = ["%s (exit status %d)" % (t["test"], t["status"])
+		for t in timing if t.get("status", 0) != 0 and not t.get("checks")]
+	if timing:
+		tests.append({"name": "harness.programs_reported",
+			"pass": not silent,
+			"detail": "every program that failed printed checks" if not silent
+				else "exited with a failure status and no check: "
+					+ ", ".join(silent)})
 
 	tests += firmware_stall_checks(report)
 
