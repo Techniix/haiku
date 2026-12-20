@@ -237,7 +237,8 @@ WELCOME_SCREENSHOTS = ["welcome_graphics", "welcome_setup"]
 RENGUIN_MANAGER_SCREENSHOTS = ["renguin_manager"]
 CONTROL_PANEL_SCREENSHOTS = ["control_panel_search",
 	"control_panel_streaming", "control_panel_displays",
-	"control_panel_devices", "control_panel_workspaces"]
+	"control_panel_devices", "control_panel_workspaces",
+	"control_panel_input"]
 # Driver choice's page and its "Change driver" sheet (driver_choice_ui).
 DRIVER_CHOICE_SCREENSHOTS = ["driver_choice_page", "driver_choice_disabled",
 	"driver_choice_struck", "driver_choice_sheet"]

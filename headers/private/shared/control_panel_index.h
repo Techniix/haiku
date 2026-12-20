@@ -125,7 +125,8 @@ static const PageInfo kPages[] = {
 		NULL,
 		CP_MARK("power energy screen off monitor sleep dpms blank battery") },
 	{ "mouse", CP_MARK("Keyboard and mouse"), CP_MARK("Mouse and touchpad"),
-		CP_MARK("Pointer speed, clicking and scrolling."),
+		CP_MARK("Pointer speed, clicking and scrolling; laptop touchpads and "
+			"keys."),
 		"/boot/system/preferences/Input",
 		CP_MARK("mouse pointer touchpad acceleration scroll natural "
 			"double-click click trackpad speed input") },
@@ -344,6 +345,18 @@ static const SettingInfo kSettings[] = {
 		CP_MARK("focus mode click raise") },
 	{ "mouse", CP_MARK("Touchpad scrolling"),
 		CP_MARK("scroll natural reverse direction trackpad tap") },
+	// relay M-22 item c (PR #210): the laptop input drivers from RenkuOS,
+	// switched on the Mouse page itself
+	{ "mouse", CP_MARK("Synaptics touchpads over SMBus (InterTouch)"),
+		CP_MARK("rmi4 smbus intertouch synaptics thinkpad touchpad "
+			"trackpoint") },
+	{ "mouse", CP_MARK("Precision Touchpads over I2C"),
+		CP_MARK("ptp i2c hid multitouch gestures two finger touchpad") },
+	{ "mouse", CP_MARK("Elan I2C touchpads"),
+		CP_MARK("elan chromebook i2c touchpad") },
+	{ "mouse", CP_MARK("ThinkPad Fn keys"),
+		CP_MARK("thinkpad hotkeys volume brightness microphone mute fn "
+			"lenovo") },
 	// (piece 11: the Keyboard page has these itself)
 	{ "keyboard", CP_MARK("Keyboard layout"),
 		CP_MARK("keymap qwerty azerty dvorak language") },

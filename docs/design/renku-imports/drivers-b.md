@@ -149,8 +149,8 @@ Columns:
 | **Input** | | | | | | | | |
 | #958 `b3f3191402` | usb_hid, ps2, input_server | checks key repeat values and keycodes (bitmap bounds) | absent; applies over Renga's KDL changes | take | c | Y-drv | none | MIT |
 | #884 `7f1a39f68b` | ps2_synaptics | finger width for packets without a finger (taps cancelled, false right clicks) | absent; applies | take | c | – | none | MIT |
-| #877 `6e9cc6dfde` | ps2, rmi4_smbus, i801 | InterTouch by default | Renga has no rmi4_smbus or i801 | skip until the Renku rmi4/i801 import is decided | d | Y-drv | – | MIT |
-| #1019 `869c70abfb` | hid_shared, i2c_hid | Precision Touchpad protocol handler | absent | port (new capability; merge with Renga's hid_shared) | d | Y-drv | none | MIT |
+| #877 `6e9cc6dfde` | ps2, rmi4_smbus, i801 | InterTouch by default | Renga has no rmi4_smbus or i801 | taken (batch 21, M-22 c, after the rmi4/i801 import): 2df49046cf | d | Y-drv | – | MIT |
+| #1019 `869c70abfb` | hid_shared, i2c_hid | Precision Touchpad protocol handler | absent | taken (batch 21, M-22 c): 80c79e1323, applied cleanly onto Renga's hid_shared (i2c_hid only). Control Panel switch "precision_touchpad" | d | Y-drv | none | MIT |
 | #805 `6785eba4af`, #807 `60c07ba137`, #806 `b009578439`, #1010 `cad288eadd` | i2c_hid | reset and power fixes; read thread; Tiger Lake-LP and plain-IRQ input-ready line | Renga lacks Renku's InputReadyLine base; upstream `8f5b65a505` adds interrupts differently | port after deciding upstream `8f5b65a505` against Renku's InputReadyLine (drivers-a) | d | Y-drv | none | MIT |
 | #779 `b7f0b646e1`, #804 `50a842c45f` | pch_i2c | recovers the bus after a timeout; waits again after an early wake-up | absent; upstream `77df5e3921`, `9a317bda66` touch the same code | port after the upstream pch_i2c commits | a | – | none | MIT |
 | #542 `d6902b734e` | pch_i2c | clears interrupts by reading; ends a transfer on an abort | clear-by-read is upstream `9a317bda66` | upstream; port the abort hunk | a | – | – | MIT |
