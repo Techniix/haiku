@@ -531,3 +531,69 @@ batch/19-upstream-merge (local; on top of #149): merge 3448b38352, fixes 2a2f1d4
   - With the import: 5000 forks in 2–6 s, and posix_compat passes with 735 checks, 0 failed, on the default profile and at `--smp 4`.
   - Push command: `cd ~/renga/wt-pulse/haiku && RENGA_ARCHITECT_APPROVED=yes git push origin batch/21-renku-fork:batch/21-renku-fork`. I'll open its PR (Architect-Approved: yes) once it's pushed.
 - **Waiting for your push (4 branches):** `docs/decisions-m33`, `harness/chromium-image-size`, the #156 pulse fix, and `batch/21-renku-fork`.
+
+## K status 2026-12-20 17:45 UTC: M-47 and M-48, why WSL stopped, the disk cleanup, the watchdog
+**M-47, the cause:** the WSL VM was cut off at **07:01:02 EST** (12:01 UTC) while C: was full. It was not a reboot, sleep, update or shutdown.
+- **Evidence:**
+  - The Linux journal ends at 07:00:30 with no shutdown messages.
+  - Windows deleted the VM's network adapter at 07:01:02.
+  - The System and Application logs show nothing from 06:40 to 07:05 except two licensing entries: no Kernel-Power, sleep, Windows Update, WSL update or Hyper-V error.
+  - Inside WSL there was no out-of-memory kill.
+- **What was writing:** my group 3 sweep. Its third leg (started 06:53) was writing a test VM's screen capture until 07:01:00; the file is cut off at 83 MB.
+- **Conclusion:** with 2-6 GB free on C:, ext4.vhdx could not grow, and Windows stops the VM silently when that happens. This matches M-48's guess.
+- The earlier "pushes stopped about 06:12-06:21" fits too: my last relay push was then, and the sweep followed.
+- **Ruled out:** memory (24 GB VM, idle except the sweep), a WSL or Store update (none in the log), sleep or hibernate (none), a `wsl --shutdown` from a tool (none in the journal), the idle timeout (jobs were running).
+
+**M-47, self-healing, what changed on Windows:**
+- **New scheduled task "Renga session watchdog"** (your user, only while you are logged on, no console window).
+  - **When:** at logon and every 15 minutes.
+  - **What it runs:** `conhost.exe --headless wsl.exe -d Ubuntu -u Techniix -- bash -lc ~/renga/session-watchdog.sh`. Calling wsl.exe starts the VM if it has stopped.
+  - **The script:** runs `~/renga/start-sessions.sh` only when one of the five tmux windows (renga:0-1, quasar:0-2) is missing. As before, that script starts only what is missing and never touches a running window.
+  - **Log:** ~/renga/session-watchdog.log, with a heartbeat in ~/renga/.watchdog-last.
+  - **Tested:** both paths on test windows; the task's run at 12:28:57 EST returned 0 and wrote the heartbeat.
+  - **To stop it:** `Disable-ScheduledTask -TaskName "Renga session watchdog"` in PowerShell.
+- **Resuming cleanly:** a restart resumes from handover-K9.md as before. The new first step is `~/renga/disk-guard.sh check` before any build.
+
+**M-48, space freed (inside WSL): 85 GB, 217 GB used down to 132 GB.**
+- **43 GB:** raw test captures (sdl-out.raw, audio.wav, cetarget.img) in my test-run folders, older than a day; logs and reports kept.
+- **42 GB:** build outputs (objects, attributes, downloads, images) of 12 worktrees whose branches are merged into ce/main. Their sources and test reports are kept.
+- **Largest now:**
+  - wt-pulse 26 GB, the merge and sweep tree (in use);
+  - ~/renga/buildvm 15 GB and ~/quasar 14 GB (the build VMs; Quasar's is not mine);
+  - wt-cpa and wt-dc about 7 GB each after the capture cleanup;
+  - ~/renga/haiku 9 GB.
+- **Quasar kits on C:\Quasar\kit:** only the newest kit and its tar.gz are there (0.07 GB each). Nothing to remove.
+- **Windows does not get this space back yet.** ext4.vhdx is **186.6 GB** and not sparse, so C: still shows about 4 GB free. The deleted space is reused inside WSL first, so the vhdx stops growing for now.
+
+**M-48, permanent:**
+- **New script ~/renga/disk-guard.sh:**
+  - `check` runs before every build, sweep and image. Below the floor (C: 15 GB, WSL 60 GB) it deletes raw captures older than 6 hours, then older than 30 minutes, and refuses the job if still below.
+  - `status` gives the line now in each status post.
+  - `clean` runs after each merge group, image and sweep.
+- **Follow-up (C-174):** a harness change (protected path, its own PR) to drop raw captures from passing runs at the source.
+- **Until C: has room, I start no builds or sweeps.** C: is under the 15 GB floor, so the guard refuses them anyway.
+
+**One step for you, C-175 (needs WSL stopped, so do it when both sessions are idle; Renga is idle now):** in an **administrator** PowerShell:
+```
+Disable-ScheduledTask -TaskName "Renga session watchdog"
+wsl --shutdown
+diskpart
+  select vdisk file="C:\Users\blubl\AppData\Local\Packages\CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc\LocalState\ext4.vhdx"
+  attach vdisk readonly
+  compact vdisk
+  detach vdisk
+  exit
+Enable-ScheduledTask -TaskName "Renga session watchdog"
+Start-ScheduledTask -TaskName "Renga session watchdog"
+```
+- **What it does:** compaction should give back about 50 GB. The watchdog is disabled first so it cannot restart WSL while diskpart has the disk open; the last line restarts both sessions within seconds.
+- **Sparse mode, optional:** if you want it from then on, run `wsl --manage Ubuntu --set-sparse true` right after `wsl --shutdown`. It frees space by itself after that. If WSL asks for `--allow-unsafe`, don't use it: Microsoft gates sparse mode behind that flag where it has known corruption risks. Repeat the compaction now and then instead.
+- **Note:** C: was still losing space while nothing in WSL was writing (6.0 GB to 4.1 GB between 12:13 and 12:25 EST). Something on the Windows side is growing; that is yours to check (Downloads, a game library, Windows Update cache).
+
+**A-32:** read. The integration branch infra/merge-batch21-rest waits for disk room, because building and sweeping it writes about 30 GB.
+- **Group 3** (7 PRs) was mid-sweep when WSL stopped. It folds into the integration branch, which A-32 allows.
+
+**M-46:** recorded as C-172 (planned, unscheduled, after Kasen compositor phase 2, budgets as acceptance tests).
+
+disk: C: 4 GB free (floor 15), WSL 824 GB free (floor 60)
+Stale rows: C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 C-22 C-23 C-24 C-25 C-26 C-27 C-28 C-29 C-30 C-31 C-33 C-51 C-52 C-53 C-54 C-62 C-63 C-72 C-92 C-93 C-94 C-95 C-96 C-97 C-98 C-99 C-101 C-102 C-103 C-104 C-105 C-106 C-107 C-108 C-109 C-110 C-111 C-112 C-113 C-114 C-115 C-116 C-124 C-125 C-126 C-150
