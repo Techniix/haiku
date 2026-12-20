@@ -16,7 +16,9 @@
 	device or go back to the default. Everything goes through
 	libdriverchoice, the driver policy's only writer.
 */
-BView*	create_drivers_page(BView* heading);
+BView*	create_drivers_page(BView* heading, bool printColumns = false);
+	// printColumns: "--fit" prints each titled column's width and its
+	// title's width (batch 21, Control Panel audit piece 4b)
 
 // Test hooks the Control Panel window forwards to the page (the harness
 // drives the page with these, the same code the buttons use):

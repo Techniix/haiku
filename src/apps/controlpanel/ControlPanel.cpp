@@ -41,6 +41,7 @@
 #include <ColumnListView.h>
 #include <ColumnTypes.h>
 #include <ControlLook.h>
+#include <File.h>
 #include <FindDirectory.h>
 #include <GroupView.h>
 #include <LayoutBuilder.h>
@@ -945,6 +946,21 @@ private:
 };
 
 
+/*!	The Control Panel's own settings (batch 21): the window frame, as a
+	flattened BMessage in ~/config/settings/Renga/ControlPanel.
+*/
+static bool
+control_panel_settings_path(BPath& path, bool create)
+{
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path, create) != B_OK)
+		return false;
+	path.Append("Renga");
+	if (create)
+		mkdir(path.Path(), 0755);
+	return path.Append("ControlPanel") == B_OK;
+}
+
+
 /*!	Keys of the search field and the results list (Control Panel audit,
 	decision 8, review 2 and 3): Escape clears the search (or goes back
 	to the field from the results), Down goes from the field to the
@@ -1095,9 +1111,24 @@ public:
 		float width = std::min(preferred.width, screen.Width() - 2 * inset);
 		float height = std::min(preferred.height,
 			screen.Height() - 2 * inset - 30);
+		// batch 21 (audit piece 4): the size the user left it at, still
+		// within the screen and the layout's minimum; the place too, when
+		// the whole window is on the screen there
+		BRect saved;
+		bool remembered = !sFitScreen.IsValid() && _LoadFrame(saved);
+		if (remembered) {
+			width = std::min(saved.Width(), screen.Width() - 2 * inset);
+			height = std::min(saved.Height(),
+				screen.Height() - 2 * inset - 30);
+		}
 		ResizeTo(std::max(width, minimum.width),
 			std::max(height, minimum.height));
-		CenterOnScreen();
+		BRect placed = Frame().OffsetToCopy(saved.LeftTop());
+		if (remembered && placed.top >= screen.top + 30
+			&& screen.Contains(placed)) {
+			MoveTo(saved.LeftTop());
+		} else
+			CenterOnScreen();
 
 		// typing goes to the search at once (review 3: nothing had focus)
 		AddShortcut('F', B_COMMAND_KEY, new BMessage(kMsgFocusSearch));
@@ -1107,6 +1138,13 @@ public:
 		// the open page then (scrolling now, in a list still a few pixels
 		// high, hid the "Hardware" heading)
 		PostMessage(kMsgScrollSidebar);
+	}
+
+	virtual bool QuitRequested()
+	{
+		if (!sFitScreen.IsValid())
+			_SaveFrame();
+		return true;
 	}
 
 	virtual void MessageReceived(BMessage* message)
@@ -1280,6 +1318,29 @@ public:
 	}
 
 private:
+	static bool _LoadFrame(BRect& frame)
+	{
+		BPath path;
+		if (!control_panel_settings_path(path, false))
+			return false;
+		BFile file(path.Path(), B_READ_ONLY);
+		BMessage settings;
+		return file.InitCheck() == B_OK && settings.Unflatten(&file) == B_OK
+			&& settings.FindRect("frame", &frame) == B_OK && frame.IsValid();
+	}
+
+	void _SaveFrame()
+	{
+		BPath path;
+		if (!control_panel_settings_path(path, true))
+			return;
+		BMessage settings;
+		settings.AddRect("frame", Frame());
+		BFile file(path.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+		if (file.InitCheck() == B_OK)
+			settings.Flatten(&file);
+	}
+
 	BView* _MakePage(const PageInfo* page)
 	{
 		if (strcmp(page->id, "displays") == 0) {
@@ -1312,7 +1373,8 @@ private:
 		if (strcmp(page->id, "streaming") == 0)
 			return new StreamingPage();
 		if (strcmp(page->id, "devices") == 0)
-			return create_drivers_page(page_heading(page));
+			return create_drivers_page(page_heading(page),
+				sFitScreen.IsValid());
 		if (strcmp(page->id, "boot") == 0)
 			return new BootPage();
 		return new PreferencePage(page);

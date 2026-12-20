@@ -18,6 +18,7 @@
 
 #include "DriversPage.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -721,7 +722,7 @@ static DriversPage* sPage = NULL;
 
 class DriversPage : public BGroupView {
 public:
-	DriversPage(BView* heading)
+	DriversPage(BView* heading, bool printColumns)
 		:
 		BGroupView("devices", B_VERTICAL)
 	{
@@ -739,6 +740,21 @@ public:
 			170 * scale, 60 * scale, 360 * scale, B_TRUNCATE_END), 3);
 		fList->AddColumn(new BStringColumn(B_TRANSLATE("Why"),
 			240 * scale, 60 * scale, 700 * scale, B_TRUNCATE_END), 4);
+		if (printColumns) {
+			// "--fit": the titled columns against their titles, numbered
+			// from 0 without the status light (batch 21, Control Panel
+			// audit piece 4b; control_panel.devices_columns reads these)
+			int32 index = 0;
+			for (int32 i = 0; i < fList->CountColumns(); i++) {
+				BString title;
+				fList->ColumnAt(i)->GetColumnName(&title);
+				if (title.IsEmpty())
+					continue;
+				printf("ControlPanel: column %" B_PRId32 " %.0f %.0f\n",
+					index++, fList->ColumnAt(i)->Width(),
+					ceilf(be_plain_font->StringWidth(title.String())));
+			}
+		}
 		fList->SetExplicitMinSize(BSize(400 * scale, 220));
 			// wider with the font, not taller: the page must still fit a
 			// 768-pixel screen at 200 % (the list scrolls)
@@ -1103,9 +1119,9 @@ private:
 
 
 BView*
-create_drivers_page(BView* heading)
+create_drivers_page(BView* heading, bool printColumns)
 {
-	return new DriversPage(heading);
+	return new DriversPage(heading, printColumns);
 }
 
 
