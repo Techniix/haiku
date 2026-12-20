@@ -34,20 +34,6 @@ BAbstractSocket::BAbstractSocket()
 }
 
 
-BAbstractSocket::BAbstractSocket(const BAbstractSocket& other)
-	:
-	fInitStatus(other.fInitStatus),
-	fLocal(other.fLocal),
-	fPeer(other.fPeer),
-	fIsConnected(other.fIsConnected),
-	fIsListening(other.fIsListening)
-{
-	fSocket = dup(other.fSocket);
-	if (fSocket < 0)
-		fInitStatus = errno;
-}
-
-
 BAbstractSocket::~BAbstractSocket()
 {
 	Disconnect();
@@ -232,7 +218,12 @@ BAbstractSocket::Connect(const BNetworkAddress& peer, int type,
 		return fInitStatus;
 
 	BNetworkAddress normalized = peer;
-	if (connect(fSocket, normalized, normalized.Length()) != 0) {
+	while (true) {
+		if (connect(fSocket, normalized, normalized.Length()) == 0)
+			break;
+		if (errno == EINTR)
+			continue;
+
 		TRACE("%p: connecting to %s: %s\n", this,
 			normalized.ToString().c_str(), strerror(errno));
 		return fInitStatus = errno;
@@ -266,6 +257,13 @@ BAbstractSocket::AcceptNext(int& _acceptedSocket, BNetworkAddress& _peer)
 
 
 //	#pragma mark - private
+
+
+BAbstractSocket::BAbstractSocket(const BAbstractSocket& other)
+{
+	fInitStatus = B_NO_INIT;
+	debugger(NULL);
+}
 
 
 status_t

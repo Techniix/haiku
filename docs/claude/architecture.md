@@ -53,7 +53,7 @@ Roadmap: `R` = [RENGA_MASTER_ROADMAP.md](../../RENGA_MASTER_ROADMAP.md). Princip
 
 | Component | Where | Suites | Roadmap |
 | --- | --- | --- | --- |
-| app_server: screen capture, snap layouts (Lumina), several screens, HiDPI | `src/servers/app/` P | appserver, largefont, full set | [F-25](../../RENGA_MASTER_ROADMAP.md#f-25-lumina-shell-lumina_haikuos), [F-38](../../RENGA_MASTER_ROADMAP.md#f-38-multi-monitor-and-hidpi), [F-55](../../RENGA_MASTER_ROADMAP.md#f-55-colour-emoji-in-app_server) |
+| app_server: screen capture, snap layouts (Kasen desktop), several screens, HiDPI | `src/servers/app/` P | appserver, largefont, full set | [F-25](../../RENGA_MASTER_ROADMAP.md#f-25-kasen-desktop-formerly-lumina), [F-38](../../RENGA_MASTER_ROADMAP.md#f-38-multi-monitor-and-hidpi), [F-55](../../RENGA_MASTER_ROADMAP.md#f-55-colour-emoji-in-app_server) |
 | Control Panel | `src/apps/controlpanel/`, `headers/private/shared/control_panel_index.h` | controlpanel, largefont | [F-28](../../RENGA_MASTER_ROADMAP.md#f-28-control-panel-suite) |
 | Preferences (Audio, Media, Screen, Input, Screen recording, ...) | `src/preferences/` | per area, controlpanel, largefont | [F-60](../../RENGA_MASTER_ROADMAP.md#f-60-existing-applications-and-preferences-review-and-renga-refresh), [F-32](../../RENGA_MASTER_ROADMAP.md#f-32-audio-settings-redesign) |
 | Deskbar | `src/apps/deskbar/` | deskbar, largefont | [F-41](../../RENGA_MASTER_ROADMAP.md#f-41-deskbar-modernisation) |

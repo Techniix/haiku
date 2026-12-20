@@ -66,6 +66,7 @@
 #include <thread.h>
 #include <AutoDeleter.h>
 #include <util/AutoLock.h>
+#include <util/ThreadAutoLock.h>
 #include <util/Random.h>
 #include <real_time_clock.h>
 #include <smp.h>
@@ -1389,6 +1390,76 @@ generate_pid_stat(proc_buffer& out, team_id pid, thread_id tid)
 }
 
 
+#define LX_CAP_SYS_RESOURCE		24
+#define LX_OOM_SCORE_ADJ_MIN	-1000
+#define LX_OOM_SCORE_ADJ_MAX	1000
+
+
+//! R19: a team's oom_score_adj (0 for a native team or one between
+//! programs), read under its lock as renguin_team_released() expects.
+static int32
+team_oom_score_adj(team_id pid)
+{
+	Team* team = Team::Get(pid);
+	if (team == NULL)
+		return 0;
+	BReference<Team> teamReference(team, true);
+	TeamLocker teamLocker(team);
+	const renguin_team* data = (const renguin_team*)team->personality_data;
+	return data != NULL ? data->oom_score_adj : 0;
+}
+
+
+/*!	R19: a write to /proc/<pid>/oom_score_adj, parsed as Linux's
+	oom_score_adj_write() does: an integer with optional surrounding white
+	space, -1000 to 1000 (EINVAL otherwise); a value below the team's
+	oom_score_adj_min (0 until a privileged write) needs CAP_SYS_RESOURCE
+	(EACCES), and a privileged write also sets that bound (Linux's
+	__set_oom_adj()). A native team has no
+	value to set (ESRCH, as for a team that is gone). Haiku has no OOM
+	killer that reads it: programs (LTP, systemd, Chromium) read back what
+	they wrote.
+*/
+static status_t
+set_team_oom_score_adj(team_id pid, const char* text, size_t length)
+{
+	char buffer[24];
+	if (length == 0 || length >= sizeof(buffer))
+		return EINVAL;
+	memcpy(buffer, text, length);
+	buffer[length] = '\0';
+	char* start = buffer;
+	while (*start == ' ' || *start == '\t' || *start == '\n')
+		start++;
+	char* end;
+	long value = strtol(start, &end, 10);
+	if (end == start)
+		return EINVAL;
+	while (*end == ' ' || *end == '\t' || *end == '\n')
+		end++;
+	if (*end != '\0' || value < LX_OOM_SCORE_ADJ_MIN
+		|| value > LX_OOM_SCORE_ADJ_MAX) {
+		return EINVAL;
+	}
+
+	Team* team = Team::Get(pid);
+	if (team == NULL)
+		return ESRCH;
+	BReference<Team> teamReference(team, true);
+	bool capable = renguin_capable(LX_CAP_SYS_RESOURCE);
+	TeamLocker teamLocker(team);
+	renguin_team* data = (renguin_team*)team->personality_data;
+	if (data == NULL)
+		return ESRCH;
+	if (value < data->oom_score_adj_min && !capable)
+		return EACCES;
+	data->oom_score_adj = (int32)value;
+	if (capable)
+		data->oom_score_adj_min = (int32)value;
+	return B_OK;
+}
+
+
 static void
 generate_pid_status(proc_buffer& out, team_id pid, thread_id tid)
 {
@@ -1856,7 +1927,7 @@ generate(const proc_node& node, proc_buffer& out)
 			else if (strcmp(name, "cgroup") == 0)
 				out.Printf("0::/\n");
 			else if (strcmp(name, "oom_score_adj") == 0)
-				out.Printf("0\n");
+				out.Printf("%" B_PRId32 "\n", team_oom_score_adj(node.pid));
 			break;
 		}
 		case KIND_PID_FDINFO:
@@ -2068,6 +2139,8 @@ struct proc_content {
 	size_t		charged;
 	bool		path_only;		// R8: an O_PATH descriptor of a /sys link:
 								// read() and write() give EBADF
+	team_id		oom_team;		// R19: /proc/<pid>/oom_score_adj: the team
+								// a write sets it for; -1 for other files
 };
 
 static const size_t kMaxWritableContent = 4096;
@@ -2248,6 +2321,17 @@ content_write(struct file_descriptor* descriptor, off_t pos,
 	}
 	if (!content->writable)
 		return EBADF;
+	if (content->oom_team >= 0) {
+		// R19: each write() sets the value, as on Linux; the descriptor's
+		// content stays what it was at open()
+		char text[24];
+		size_t length = *_length;
+		if (length >= sizeof(text))
+			return EINVAL;
+		if (user_memcpy(text, buffer, length) != B_OK)
+			return B_BAD_ADDRESS;
+		return set_team_oom_score_adj(content->oom_team, text, length);
+	}
 
 	off_t position = pos == -1 ? content->position : pos;
 	size_t length = *_length;
@@ -2348,7 +2432,7 @@ static int64
 open_content(const char* data, size_t size, uint64 access, bool writable,
 	bool closeOnExec, const struct stat* st, const char* link,
 	const char* reopen, struct renguin_userns_handle* handle,
-	bool pathOnly = false)
+	bool pathOnly = false, team_id oomTeam = -1)
 {
 	// the budget first: what the descriptor will hold, a writable file's
 	// room to grow included
@@ -2374,6 +2458,7 @@ open_content(const char* data, size_t size, uint64 access, bool writable,
 	content->size = content->capacity = size;
 	content->writable = writable;
 	content->path_only = pathOnly;
+	content->oom_team = oomTeam;
 	content->st = *st;
 	strlcpy(content->link, link, sizeof(content->link));
 	if (reopen != NULL)
@@ -3210,7 +3295,7 @@ renguin_proc_open(const char* procPath, uint64 flags)
 		return -LX_ENOMEM;
 	return open_content(content.data != NULL ? content.data : "",
 		content.size, access, writable, closeOnExec, &st, node.path,
-		node.path, NULL);
+		node.path, NULL, false, writable ? node.pid : -1);
 }
 
 
@@ -3414,6 +3499,27 @@ renguin_proc_fstat(int fd, struct stat* st)
 		return false;
 	dir_stat(procPath, st);
 	return true;
+}
+
+
+/*!	R19 (execveat()): the Linux path of the directory open as \a fd in
+	the current team, as readlink("/proc/self/fd/<fd>") says it.
+*/
+status_t
+renguin_fd_dir_linux_path(int fd, char* path, size_t size)
+{
+	struct stat st;
+	status_t status = vfs_read_stat(fd, NULL, false, &st, false);
+	if (status != B_OK) {
+		// a generated /proc or /sys directory has no vnode of its own
+		char procPath[kMaxProcPath];
+		if (!proc_dir_for_fd(fd, procPath, sizeof(procPath)))
+			return status;
+	} else if (!S_ISDIR(st.st_mode))
+		return B_NOT_A_DIRECTORY;
+
+	describe_fd(thread_get_current_thread()->team->id, fd, path, size);
+	return path[0] == '/' ? B_OK : B_ENTRY_NOT_FOUND;
 }
 
 
