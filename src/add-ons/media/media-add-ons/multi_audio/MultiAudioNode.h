@@ -213,6 +213,7 @@ private:
 									bigtime_t& performanceTime);
 
 			void	 			_AllocateBuffers(node_output& channel);
+			int32				_RecordBufferCount();
 			BBuffer*	 		_FillNextBuffer(multi_buffer_info& info,
 									node_output& output);
 			bigtime_t			_SkewedTime(bigtime_t performanceTime,

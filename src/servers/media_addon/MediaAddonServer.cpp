@@ -396,6 +396,15 @@ MediaAddonServer::MessageReceived(BMessage* message)
 				server_rescan_defaults_command cmd;
 				SendToServer(SERVER_RESCAN_DEFAULTS, &cmd, sizeof(cmd));
 				_UpdatePhysicalNodes(found->second);
+			} else if (found != fInfoMap.end() && !fStartup) {
+				// RenkuOS #1017: an add-on that does not watch devices
+				// itself (usb_webcam: the camera's node is made by the
+				// application) still changes its flavors when a device
+				// comes or goes; the defaults follow (a camera that is
+				// unplugged stops being the default video input, and is
+				// one again when it is back).
+				server_rescan_defaults_command cmd;
+				SendToServer(SERVER_RESCAN_DEFAULTS, &cmd, sizeof(cmd));
 			}
 			gDormantNodeManager->PutAddOn(id);
 			return;

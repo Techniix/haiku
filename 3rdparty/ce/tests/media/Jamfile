@@ -191,3 +191,48 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests-media
 		: media_mixing_test ;
 }
+
+# The mixer's linear interpolation resampler (RenkuOS #797), built from the
+# mixer's own sources: a ramp through pieces of arbitrary size must come out
+# with no sample slips at the call boundaries. Needs no media services, so
+# it runs in the first phase, on every image.
+local mixerDir = [ FDirName $(HAIKU_TOP) src add-ons media media-add-ons
+	mixer ] ;
+ObjectHdrs [ FGristFiles mixer_interpolate_test.o Interpolate.o Resampler.o ]
+	: $(mixerDir) ;
+SEARCH_SOURCE += $(mixerDir) ;
+Application mixer_interpolate_test :
+	mixer_interpolate_test.cpp
+	Interpolate.cpp
+	Resampler.cpp
+	: be [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: mixer_interpolate_test ;
+}
+
+# The default video input follows a camera that goes away and comes back
+# (RenkuOS #1017), with the virtual camera add-on standing in for one.
+Application media_video_default_test :
+	media_video_default_test.cpp
+	: be media [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests-media
+		: media_video_default_test ;
+}
+
+# A recording keeps 200 ms of buffers (RenkuOS #757): BMediaRecorder's hook
+# stalls once for 120 ms and no buffer may be lost.
+Application media_record_pool_test :
+	media_record_pool_test.cpp
+	: be media [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests-media
+		: media_record_pool_test ;
+}

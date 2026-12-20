@@ -15,6 +15,7 @@
 #include <Path.h>
 #include <TimeSource.h>
 #include <string.h>
+#include <syslog.h>
 
 #include "DataExchange.h"
 #include "MediaDebug.h"
@@ -727,6 +728,22 @@ DefaultManager::_CheckDevices()
 		fPhysicalAudioIn = -1;
 	}
 
+	// RenkuOS #1017: the same for the video defaults. A camera's node is
+	// released when it is unplugged (or its flavor dropped), and the
+	// default kept pointing to it: as the rescan only looks for a video
+	// input while there is none, the camera never became the default again
+	// when it came back, until the media services were restarted.
+	volatile media_node_id* video[] = { &fPhysicalVideoIn, &fPhysicalVideoOut };
+	for (size_t i = 0; i < B_COUNT_OF(video); i++) {
+		if (*video[i] != -1 && (!_NodeExists(*video[i])
+				|| !_FlavorListed(*video[i]))) {
+			syslog(LOG_NOTICE, "media_server: the default video %s (node %"
+				B_PRId32 ") is gone\n", i == 0 ? "input" : "output",
+				*video[i]);
+			*video[i] = -1;
+		}
+	}
+
 	if (fAudioOutFallback && fPhysicalAudioOut != -1) {
 		media_node_id saved = _FindSavedAudioOut();
 		if (saved >= 0 && saved != fPhysicalAudioOut) {
@@ -882,10 +899,15 @@ DefaultManager::_ConnectMixerToOutput()
 	if (fPhysicalAudioOutFromMixer.node != media_node::null) {
 		// Disconnect the old output. (The mixer should be in auto-stop mode,
 		// and stop the output on its own.)
+		// The old output may be gone already (its node released, which
+		// disconnected it): that must not keep the mixer from the new one.
 		status_t status = fRoster->Disconnect(fMixerToPhysicalAudioOut,
 			fPhysicalAudioOutFromMixer);
-		if (status != B_OK)
-			return status;
+		if (status != B_OK) {
+			syslog(LOG_NOTICE, "media_server: disconnecting the mixer from the"
+				" old output failed (%s); connecting it to the new one anyway\n",
+				strerror(status));
+		}
 
 		fMixerToPhysicalAudioOut.node = media_node::null;
 		fPhysicalAudioOutFromMixer.node = media_node::null;
@@ -946,10 +968,16 @@ DefaultManager::_ConnectMixerToOutput()
 		goto finish;
 	}
 
+	// Without the chosen input among the free ones, this went on with the
+	// last one it looked at -- for the FA-101 at 192 kHz, which has three
+	// outputs where the other rates have five, its jacks 5/6. The first is
+	// the one a device's main outputs are on.
+	input = inputs[0];
 	for (int32 i = 0; i < count; i++) {
-		input = inputs[i];
-		if (input.destination.id == fPhysicalAudioOutInputID)
+		if (inputs[i].destination.id == fPhysicalAudioOutInputID) {
+			input = inputs[i];
 			break;
+		}
 	}
 
 	for (int i = 0; i < 6; i++) {

@@ -1322,6 +1322,8 @@ AudioControlInterface::_InitGainLimits(multi_mix_control& Control)
 				Control.gain.min_gain = range->subranges[0].min / 256.f;
 				Control.gain.max_gain = range->subranges[0].max / 256.f;
 				Control.gain.granularity = range->subranges[0].res / 256.f;
+				_CheckRawVolume(Control, range->subranges[0].min,
+					range->subranges[0].max, range->subranges[0].res);
 			}
 		} else {
 			TRACE(ERR, "Gain range of %04x:%04x failed: %#08x, %d bytes\n",
@@ -1337,6 +1339,8 @@ AudioControlInterface::_InitGainLimits(multi_mix_control& Control)
 			{ USB_AUDIO_GET_MAX, &Control.gain.max_gain },
 			{ USB_AUDIO_GET_RES, &Control.gain.granularity }
 		};
+		int16 raw[B_COUNT_OF(limits)] = { 0, 0, 1 };
+		bool answered[B_COUNT_OF(limits)] = {};
 		for (size_t i = 0; i < B_COUNT_OF(limits); i++) {
 			int16 data = 0;
 			status = ClassRequest(true, limits[i].request,
@@ -1349,7 +1353,11 @@ AudioControlInterface::_InitGainLimits(multi_mix_control& Control)
 				continue;
 			}
 			*limits[i].value = data / 256.f;
+			raw[i] = data;
+			answered[i] = true;
 		}
+		if (answered[0] && answered[1])
+			_CheckRawVolume(Control, raw[0], raw[1], answered[2] ? raw[2] : 1);
 	}
 	if (Control.gain.granularity <= 0)
 		Control.gain.granularity = 1. / 256;
@@ -1358,6 +1366,52 @@ AudioControlInterface::_InitGainLimits(multi_mix_control& Control)
 		Control.name, current / 256., Control.gain.min_gain,
 		Control.gain.max_gain, Control.gain.granularity);
 	return true;
+}
+
+
+/*!	RenkuOS #714: a volume is given in 1/256 dB (UAC1 5.2.2.4.3.2, the same
+	in UAC2), but some devices report plain steps: the microphone of an
+	AUKEY PC-LM1E webcam answers GET_MIN 0, GET_MAX 63 and GET_RES 1, and a
+	Trust GXT headset 0 to 100. Read as 1/256 dB those are ranges of a
+	quarter and four tenths of a decibel: sliders that did nothing, while
+	the microphone recorded at its lowest step. No volume control spans
+	less than a decibel, so such a range is taken for steps: the control
+	offers the device's own values, one per step, as Linux does when the
+	range it reads makes no sense in dB.
+*/
+void
+AudioControlInterface::_CheckRawVolume(multi_mix_control& Control,
+	int16 min, int16 max, int16 resolution)
+{
+	if (CS_FROM_CTLID(Control.id) != USB_AUDIO_VOLUME_CONTROL
+		|| max <= min || (int32)max - (int32)min >= 256) {
+		return;
+	}
+
+	Control.gain.min_gain = min;
+	Control.gain.max_gain = max;
+	Control.gain.granularity = resolution > 0 ? resolution : 1;
+
+	for (int32 i = 0; i < (int32)fRawVolumeControls.Count(); i++) {
+		if (fRawVolumeControls[i] == (uint32)Control.id)
+			return;
+	}
+	fRawVolumeControls.PushBack((uint32)Control.id);
+	TRACE(INF, "Control %s: range %d to %d is under 1 dB, using it as plain "
+		"steps\n", Control.name, min, max);
+}
+
+
+//!	RenkuOS #714: the value of one unit of a volume control, in the mixer's
+//	units (dB, or steps for a control _CheckRawVolume() found in steps).
+float
+AudioControlInterface::_VolumeScale(uint32 controlID) const
+{
+	for (int32 i = 0; i < (int32)fRawVolumeControls.Count(); i++) {
+		if (fRawVolumeControls[i] == controlID)
+			return 1.f;
+	}
+	return 256.f;
 }
 
 
@@ -2032,7 +2086,8 @@ AudioControlInterface::GetMix(multi_mix_value_info* Info)
 			case USB_AUDIO_AC_FEATURE_UNIT:
 				switch(CS_FROM_CTLID(Info->values[i].id)) {
 					case USB_AUDIO_VOLUME_CONTROL:
-						Info->values[i].gain = static_cast<float>(data) / 256.;
+						Info->values[i].gain = static_cast<float>(data)
+							/ _VolumeScale(Info->values[i].id);
 						TRACE(MIX, "Gain control %d; channel: %d; is %f dB.\n",
 							ID_FROM_CTLID(Info->values[i].id),
 							CN_FROM_CTLID(Info->values[i].id),
@@ -2095,7 +2150,14 @@ AudioControlInterface::SetMix(multi_mix_value_info* Info)
 			case USB_AUDIO_AC_FEATURE_UNIT:
 				switch(CS_FROM_CTLID(Info->values[i].id)) {
 					case USB_AUDIO_VOLUME_CONTROL:
-						data = static_cast<int16>(Info->values[i].gain * 256.);
+						// rounded (RenkuOS #714): with one unit per step, a
+						// value that arrives as 31.9999 is step 32, not 31
+						{
+							float units = Info->values[i].gain
+								* _VolumeScale(Info->values[i].id);
+							data = static_cast<int16>(units >= 0
+								? units + 0.5f : units - 0.5f);
+						}
 						length = 2;
 						TRACE(MIX, "Gain control %d; channel: %d; "
 							"about to set to %f dB.\n",

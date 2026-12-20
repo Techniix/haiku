@@ -11,13 +11,38 @@
 
 class MutexLocker {
 public:
-	MutexLocker(mutex& lock) : fLock(&lock) { mutex_lock(fLock); }
-	MutexLocker(mutex* lock) : fLock(lock) { mutex_lock(fLock); }
-	~MutexLocker() { if (fLock != NULL) mutex_unlock(fLock); }
-	void Unlock() { if (fLock != NULL) mutex_unlock(fLock); fLock = NULL; }
+	MutexLocker(mutex& lock) : fLock(&lock), fLocked(true)
+		{ mutex_lock(fLock); }
+	MutexLocker(mutex* lock, bool alreadyLocked = false, bool lockIfNotLocked
+			= true)
+		:
+		fLock(lock),
+		fLocked(alreadyLocked)
+	{
+		if (!fLocked && lockIfNotLocked) {
+			mutex_lock(fLock);
+			fLocked = true;
+		}
+	}
+	~MutexLocker() { Unlock(); }
+	bool Lock()
+	{
+		if (!fLocked) {
+			mutex_lock(fLock);
+			fLocked = true;
+		}
+		return true;
+	}
+	void Unlock()
+	{
+		if (fLocked)
+			mutex_unlock(fLock);
+		fLocked = false;
+	}
 
 private:
 	mutex*	fLock;
+	bool	fLocked;
 };
 
 #endif	// _USB_AUDIO_TEST_SHIM_AUTO_LOCK_H
