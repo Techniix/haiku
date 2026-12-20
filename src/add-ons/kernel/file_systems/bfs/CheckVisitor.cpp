@@ -766,7 +766,12 @@ CheckVisitor::_AddInodeToIndex(Inode* inode)
 			size_t keyLength = sizeof(key);
 			if (inode->ReadAttribute(index->name, B_ANY_TYPE, 0, key,
 					&keyLength) == B_OK) {
-				status = tree->Insert(transaction, key, keyLength, inode->ID());
+				// a value of the wrong size for the index is not indexed,
+				// as Index::Update() refuses it (RenkuOS #715)
+				if (tree->IsValidKeyLength(keyLength)) {
+					status = tree->Insert(transaction, key, keyLength,
+						inode->ID());
+				}
 			}
 		}
 

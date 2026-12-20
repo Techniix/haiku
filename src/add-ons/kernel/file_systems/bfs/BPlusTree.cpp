@@ -1703,6 +1703,35 @@ BPlusTree::_SplitNode(bplustree_node* node, off_t nodeOffset,
 }
 
 
+/*!	Returns whether a key of \a keyLength belongs in this tree. A tree of a
+	fixed-size type (int32, uint32, float, int64, uint64, double) takes keys
+	of exactly that size, as Index::Update() requires since upstream
+	78ec2c46f2: the tree compares its keys as whole values of the type
+	(QueryParser::compareKeys()), so a key of another size sorts into the
+	wrong place and cannot be found again. Ported from RenkuOS 39a0bfc699
+	(#715), which allowed longer keys; Renga follows upstream's exact size.
+*/
+bool
+BPlusTree::IsValidKeyLength(uint16 keyLength) const
+{
+	if (keyLength < BPLUSTREE_MIN_KEY_LENGTH
+		|| keyLength > BPLUSTREE_MAX_KEY_LENGTH)
+		return false;
+
+	switch (fHeader.DataType()) {
+		case BPLUSTREE_INT32_TYPE:
+		case BPLUSTREE_UINT32_TYPE:
+		case BPLUSTREE_FLOAT_TYPE:
+			return keyLength == sizeof(int32);
+		case BPLUSTREE_INT64_TYPE:
+		case BPLUSTREE_UINT64_TYPE:
+		case BPLUSTREE_DOUBLE_TYPE:
+			return keyLength == sizeof(int64);
+	}
+	return true;
+}
+
+
 /*!	This inserts a key into the tree. The changes made to the tree will
 	all be part of the \a transaction.
 	You need to have the inode write locked.
@@ -2397,6 +2426,15 @@ BPlusTree::_ValidateChildren(TreeCheck& check, uint32 level, off_t offset,
 	for (uint32 i = 0; i < count; i++) {
 		uint16 keyLength;
 		uint8* key = parent->KeyAt(i, &keyLength);
+		if (!IsValidKeyLength(keyLength)) {
+			// a key of the wrong size for the index's type, written before
+			// Index::Update() refused them (RenkuOS #715): checkfs rebuilds
+			// the tree without it
+			dprintf("inode %" B_PRIdOFF ": node %" B_PRIdOFF " key %"
+				B_PRIu32 " has invalid length %" B_PRIu16 "!\n",
+				fStream->ID(), offset, i, keyLength);
+			check.FoundError();
+		}
 		if (largestKey != NULL) {
 			int result = _CompareKeys(key, keyLength, largestKey,
 				largestKeyLength);

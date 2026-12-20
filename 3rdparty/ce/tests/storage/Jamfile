@@ -83,3 +83,25 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin
 		: bfs_concurrent_grow_check ;
 }
+
+# BFS index keys of the wrong size (upstream 78ec2c46f2 and 3f0168315b,
+# found through RenkuOS #715; its checkfs part ported): the test from
+# RenkuOS 39a0bfc699 (src/tests) built as bfs_index_key_size_check, and
+# bfs_index_keys_test, which runs it on a scratch volume and checks it
+# with checkfs.
+Application bfs_index_key_size_check :
+	bfs_index_key_size_test.cpp
+	: root
+;
+
+Application bfs_index_keys_test :
+	bfs_index_keys_test.cpp
+	: be [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests
+		: bfs_index_keys_test ;
+	AddFilesToHaikuImage system non-packaged bin
+		: bfs_index_key_size_check ;
+}
