@@ -588,6 +588,14 @@ expect("user networking with --package-integrity",
 expect("no network without --package-integrity",
 	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,
 		package_integrity=False)) == ["-nic", "none"])
+# --network (Control Panel audit piece 11): any run, on request only
+expect("user networking with --network",
+	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,
+		package_integrity=False, network=True))
+		== ["-nic", "user,model=e1000"])
+expect("no network without --network",
+	ce_test.nic_args(types.SimpleNamespace(mesa_upgrade=False,
+		package_integrity=False, network=False)) == ["-nic", "none"])
 # --only mesa_upgrade_test without --mesa-upgrade would pass with no checks
 # (renga-test mesa): refused
 for label, only, flag, refused in [
