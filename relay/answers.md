@@ -543,3 +543,11 @@ Windows System log: Kernel-Power 41 at 13:38:05 EST ("rebooted without cleanly s
 
 ## M-42 addendum 11 (2026-12-19 18:47 UTC): the Windows resets started today
 All Kernel-Power 41 events in his Windows log are from today, the first day Quasar ran on the RTX 5070 (several warm reboots between Renga with Quasar loaded and Windows). Working theory to check: the GPU kept state across warm reboots (GSP firmware or a hung engine from the vk-external-share hang surviving a warm reset, which a full power-off clears), and that state made the platform unstable afterwards, even under Windows. He will do a full power-off (PSU switched off for 30 s) at the next convenient moment and check the BIOS later. Quasar: review what nvidia_gsp does at shutdown and reboot (does it unload GSP and reset the GPU cleanly, like the Linux driver's shutdown path and nv_pci_shutdown?), and whether a warm reboot after a hang leaves the GPU running GSP; add a clean GPU teardown on shutdown and reboot if missing, and a "previous boot left the GPU running" check at load that does a function-level or bus reset first.
+
+## M-45 (2026-12-20 04:30 UTC): Quasar must not wait for the kit run
+Quasar has been idle since 16:41 EST 12-19 waiting for him to run kit v3; he cannot run it for a day or two. Under M-7 nothing waits on a hardware run. Renga session: pass this to Quasar (QUASAR.md "Maintainer direction") and nudge it. Quasar's work until the next run, in order:
+1. M-42 addendum 11: a clean GPU teardown at shutdown and reboot (GSP unloaded, engines idle), and at load a check for a GPU left running by an earlier boot with a function-level or bus reset first.
+2. Kit v4 from today's lessons: a skip list in a settings file, "started <step>" plus sync before every step, the kernel log mirrored into the report folder, vk-external-share kept but run after the fork() fix's own test, test.sh --only <step>, a soak step that logs GPU state with timestamps; prove it end to end in QEMU and the build VM.
+3. R-30 (OBS hang) against the fork() fix; then the M-27 checklist and M-36 Quasar Setup items not yet Built.
+4. Channel-timeout and RC logging in verbose mode (addendum 8).
+Keep the kit on C: updated; he runs the newest kit when he next can. Report progress in RENGA-STATUS.md as usual.
