@@ -966,6 +966,16 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   after `EndUpdate()`; totals per source. The cost of 15 full-screen reads
   while the host moves the pointer, old and new way (engine locked,
   pointer waits), is printed as INFO.
+- **compositor** (every image, `compositor_test`; Kasen phase 2, M-22
+  item 2): `is_composited_desktop()` is false by default. With
+  `ce-test.py --composited` (harness images only: it writes
+  `~/config/settings/Renga/compositor-test`, which app_server reads
+  besides the appearance setting) the desktop is composited, and the test
+  checks that a window's colour is on the screen, that a window moved off
+  another shows the lower one without it drawing again, that each shown
+  window has a "window buffer" area and a hidden one's is freed, and that
+  a `B_TRANSPARENT_WINDOW` shows the window behind it. front_copy's
+  tear-free checks step aside on a composited desktop.
 - **front_copy** tear-free checks (every image, `front_copy_test`; M-30,
   Kasen phase 1): on by default; 200 round-trip fills of one rectangle
   reach the screen in at most half as many copies and no more frames than

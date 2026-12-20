@@ -483,6 +483,10 @@ static const SettingInfo kSettings[] = {
 			"corners transparency animations kasen") },
 	{ "appearance", CP_MARK("Smooth text for LCD screens"),
 		CP_MARK("subpixel antialiasing cleartype font rendering") },
+	// (Kasen phase 2, PR #224: Appearance's Compositor tab)
+	{ "appearance", CP_MARK("Composited desktop"),
+		CP_MARK("compositor shadow rounded corners transparent "
+			"see-through") },
 	{ "keyboard", CP_MARK("Shortcut key (Ctrl or Alt)"),
 		CP_MARK("command control") },
 	// (A-25: the Desktop background page has these; a picture for each

@@ -69,6 +69,7 @@
 #include <Window.h>
 
 #include <FrontCopyInfo.h>
+#include <WindowPrivate.h>
 
 
 #define SUITE "front_copy"
@@ -409,7 +410,14 @@ main()
 	result("cursor_no_trail", traces == 0, "%d pixels differ from the view",
 		traces);
 
-	tear_free_checks(window, view);
+	// Kasen phase 2: on a composited desktop the compositor paces its own
+	// frames and the frame pacer stays off (compositor_test covers it)
+	if (is_composited_desktop()) {
+		printf("CE-INFO front_copy: composited desktop, the tear-free "
+			"checks run without the compositor\n");
+		fflush(stdout);
+	} else
+		tear_free_checks(window, view);
 
 	set_mode(B_FRONT_COPY_STREAM);
 	get_stats(stats, false);

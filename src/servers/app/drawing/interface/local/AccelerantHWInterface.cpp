@@ -1121,6 +1121,12 @@ AccelerantHWInterface::GetMonitorInfo(monitor_info* info)
 sem_id
 AccelerantHWInterface::RetraceSemaphore()
 {
+	// Renga (Kasen phase 2): the compositor asks for it every frame; once it
+	// is known, the write lock (which waits for all drawing) isn't needed
+	sem_id known = fRetraceSemaphore;
+	if (known != -1)
+		return known;
+
 	AutoWriteLocker _(this);
 
 	if (fRetraceSemaphore != -1)

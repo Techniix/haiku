@@ -53,6 +53,7 @@
 #include <utf8_functions.h>
 #include <WidthBuffer.h>
 #include <WindowInfo.h>
+#include <WindowPrivate.h>
 
 
 using namespace BPrivate;
@@ -1134,6 +1135,26 @@ set_mouse_mode(mode_mouse mode)
 	link.StartMessage(AS_SET_MOUSE_MODE);
 	link.Attach<mode_mouse>(mode);
 	link.Flush();
+}
+
+
+/*!	Returns whether the desktop is built by a compositor, so that windows with
+	B_TRANSPARENT_WINDOW can be seen through. It asks app_server each time, but
+	the answer doesn't change while app_server runs, so it can be kept.
+*/
+extern "C" bool
+is_composited_desktop()
+{
+	bool composited = false;
+
+	BPrivate::AppServerLink link;
+	link.StartMessage(AS_IS_DESKTOP_COMPOSITED);
+
+	int32 code;
+	if (link.FlushWithReply(code) == B_OK && code == B_OK)
+		link.Read<bool>(&composited);
+
+	return composited;
 }
 
 

@@ -4366,6 +4366,9 @@ main()
 	// M-30: the tear-free drawing switch (Displays)
 	search_check("search_tear_free", "vsync", "displays",
 		"Tear-free drawing");
+	// Kasen phase 2: the compositor's settings (Appearance)
+	search_check("search_compositor", "shadow", "appearance",
+		"Composited desktop");
 	run("/boot/system/apps/ControlPanel --search zzqqxx", &status);
 	report("search_none", status != 0, "exit %d", status);
 
