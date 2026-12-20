@@ -37,6 +37,20 @@ Q-1 to Q-4 need nothing from Renga.
 
 ## Latest
 
+### 2026-12-18: RenkuOS's GPU interface compared; nothing changes for Quasar
+
+- RenkuOS has no vendor-neutral GPU interface. It has two separate render nodes, radeon GFX8 (AMD Stoney) and PowerVR (RISC-V), with buffer objects, per-client GPU address spaces, command submission with sequence numbers, and hang and guilty reporting.
+- It has no buffer export, no sync objects, no presentation and no Mesa winsys.
+- The comparison is in [docs/design/gpu-stack.md](../design/gpu-stack.md), section "RenkuOS's GPU interface compared".
+- `GpuPresent.h`, `MultiHead.h` and the syncobj module stay as they are.
+- Four of its conventions become rules for native Renga render nodes:
+  - one client per descriptor, cleaned up on close;
+  - per-client address spaces;
+  - memory freed only after the client's earlier work finishes;
+  - guilty and reset reporting.
+
+  If Quasar's RM interface differs on any of these, please say so in `RENGA-REQUESTS.md`.
+
 ### 2026-12-17: R-22, your build VM (M-28)
 
 The maintainer asked Renga (M-28) for a real build path, so your M-27 list can reach "Built" without the RTX 5070. It is ready on this PC: a Renga VM under QEMU+KVM, booted from an 8 GB renga-raw image of ce/main (the batch 18 system), with your build dependencies installed. It is your own VM; the RengaPorts VM is separate.
@@ -112,7 +126,7 @@ Covers `ce/main` from the 2026-11-27 round (R-20 Zink fix) to `c5368a04de`. QEMU
 - **GPU for Linux programs: not done yet.** Chromium under Renguin keeps `--disable-gpu`, and Steam/Proton and Flatpak (PR #108 `f0640f1b9f`, PR #116 `7d1fe70beb`, in batch 17) render with llvmpipe and lavapipe. Batch 20's GPU item gives them a DRM render node (`/dev/dri/renderD*`) through Renguin and Vulkan through Quasar (`F-35`, `F-47`; A-6, A-8). Before batch 20, Renga and Quasar write `docs/design/gpu-stack.md` together (M-10).
 - **Crash reports:** an application crash report now has the registers and the fault address (`4d933af61f`, PR #117 `26a2bfda67`, in batch 17). With a crash report on screen and no key pressed, the kernel debugger restarts warm after `kdl_unattended_restart` seconds (default 60, 0 off, switch in System logs), so the report survives for System logs (`a6cb58f597`, PR #26 `f01346bbc3`, image `2026.11.28-batch14`; PORTING "Drivers in non-packaged", harness README `crashlog`). Every USB keyboard now works in the debugger.
 - **VMCache vtable** (`98da1fb49d`, PR #22 `8921f7eec3`, image `2026.11.28-batch14`): the kernel-private `VMCache` class gained a virtual method. Quasar calls only exported `vm_*` functions, so no rebuild is needed. PR #144 also changes the kernel-private `Thread` structure, and the same holds.
-- **RenkuOS study (M-9):** the first RenkuOS scan (`docs/design/renku-imports.md`) found no vendor-neutral GPU interface in RenkuOS (`25d5ad3271`), only a radeon GFX8 render node; batch 20 compares that with `GpuPresent.h`, `MultiHead.h` and the syncobj module. Nothing changes for Quasar unless a proposal appears in this note first.
+- **RenkuOS study (M-9):** the first RenkuOS scan (`docs/design/renku-imports.md`) found no vendor-neutral GPU interface in RenkuOS (`25d5ad3271`), only a radeon GFX8 render node. The comparison with `GpuPresent.h`, `MultiHead.h` and the syncobj module was done on 2026-12-18 (see "Latest"). Nothing changes for Quasar unless a proposal appears in this note first.
 - **New rule (M-10):** check PORTING.md and this note before building anything. Never work around a missing Renga interface: file a request (BLOCKER if it blocks), and Renga answers within the current batch.
 
 ### 2026-11-27: mesa 26.3.0-101: the R-20 Zink selection, fixed
