@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <syslog.h>
 
 #include <Autolock.h>
@@ -34,6 +35,7 @@
 #include <TimeSource.h>
 
 #include <LowLatencyAudio.h>
+#include <PulseStreamIdentity.h>
 
 #include "MixerCore.h"
 #include "MixerInput.h"
@@ -2610,6 +2612,27 @@ AudioMixer::UpdateParameterWeb()
 // #pragma mark - applications, routing, loopbacks
 
 
+/*!	Whether \a appInfo is Renga's pulse_server: its signature, and the
+	executable in the system's servers directory. The signature alone is
+	not enough, since any program can declare it in its resources or pass
+	it to BApplication.
+*/
+static bool
+is_pulse_server(const app_info& appInfo)
+{
+	if (strcasecmp(appInfo.signature, RENGA_PULSE_SERVER_SIGNATURE) != 0)
+		return false;
+
+	BPath executable;
+	BPath servers;
+	if (executable.SetTo(&appInfo.ref) != B_OK
+		|| find_directory(B_SYSTEM_SERVERS_DIRECTORY, &servers) != B_OK
+		|| servers.Append("pulse_server") != B_OK)
+		return false;
+	return strcmp(executable.Path(), servers.Path()) == 0;
+}
+
+
 /*!	Finds out which application \a producer belongs to, from the team that
 	owns its port. Producers in the media_addon_server itself (other media
 	add-ons) are not applications.
@@ -2630,6 +2653,20 @@ AudioMixer::_IdentifyApplication(MixerInput* input,
 	app_info appInfo;
 	if (be_roster != NULL
 		&& be_roster->GetRunningAppInfo(portInfo.team, &appInfo) == B_OK) {
+		// R10 part 1 (relay M-21): pulse_server plays for many Linux
+		// programs; each of its streams names its program
+		// (PulseStreamIdentity.h). Only that server's streams are read
+		// this way (its signature and its executable, is_pulse_server()),
+		// so no other program can take another's identity.
+		BString signature;
+		BString name;
+		if (is_pulse_server(appInfo)
+			&& BPrivate::parse_pulse_stream_name(input->MediaInput().name,
+				signature, name)) {
+			input->SetApplication(portInfo.team, signature.String(),
+				name.String());
+			return;
+		}
 		input->SetApplication(portInfo.team, appInfo.signature,
 			appInfo.ref.name);
 	} else

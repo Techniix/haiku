@@ -11,6 +11,7 @@
 #include "MultiAudioAddOn.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -57,6 +58,11 @@
 // RENGA_INPUT_PROCESSING_KIND), a hidden text parameter
 #define PARAMETER_ID_INPUT_PROCESSING	0x52474e05
 #define RENGA_INPUT_PROCESSING_KIND		"renga:input_processing"
+// A-26: what the card played, a hidden read-only text parameter for the
+// tests ("buffers=<n> left=<n> right=<n>"): the host's recording of a second
+// card is not reliable enough to judge routing by (relay Q-24)
+#define PARAMETER_ID_PLAYED_BUFFERS		0x52474e06
+#define RENGA_PLAYED_BUFFERS_KIND		"renga:played_buffers"
 static const int32 kBufferFrameChoices[] = { 128, 256, 512, 1024, 2048, 4096 };
 static const float kMinInputGain = -40.0f;
 static const float kMaxInputGain = 20.0f;
@@ -309,8 +315,10 @@ MultiAudioNode::MultiAudioNode(BMediaAddOn* addon, const char* name,
 	fPeriodRequest(0),
 	fClockSkew(0),
 	fSkewSince(0),
-	fSkewOffset(0)
+	fSkewOffset(0),
+	fPlayedBuffers(0)
 {
+	fAudibleBuffers[0] = fAudibleBuffers[1] = 0;
 	CALLED();
 	fInitStatus = B_NO_INIT;
 
@@ -1473,6 +1481,19 @@ MultiAudioNode::GetParameterValue(int32 id, bigtime_t* lastChange, void* value,
 		*lastChange = fInputProcessingChanged;
 		return B_OK;
 	}
+	if (id == PARAMETER_ID_PLAYED_BUFFERS) {
+		BString text;
+		text.SetToFormat("buffers=%" B_PRId64 " left=%" B_PRId64 " right=%"
+			B_PRId64, atomic_get64(&fPlayedBuffers),
+			atomic_get64(&fAudibleBuffers[0]),
+			atomic_get64(&fAudibleBuffers[1]));
+		if (*size < (size_t)text.Length() + 1)
+			return B_NO_MEMORY;
+		memcpy(value, text.String(), text.Length() + 1);
+		*size = text.Length() + 1;
+		*lastChange = 0;
+		return B_OK;
+	}
 	if (id == PARAMETER_ID_CLOCK_SKEW) {
 		if (*size < sizeof(int32))
 			return B_NO_MEMORY;
@@ -1620,6 +1641,8 @@ MultiAudioNode::SetParameterValue(int32 id, bigtime_t performanceTime,
 		return;
 	}
 
+	if (id == PARAMETER_ID_PLAYED_BUFFERS)
+		return;
 	if (id == PARAMETER_ID_CLOCK_SKEW) {
 		if (size < sizeof(int32))
 			return;
@@ -1874,6 +1897,10 @@ MultiAudioNode::MakeParameterWeb()
 			"renga:clock_skew_ppm");
 		skew->AddItem(0, "None");
 		skew->SetFlags(B_HIDDEN_PARAMETER);
+		// a test hook, see fPlayedBuffers
+		outputGroup->MakeTextParameter(PARAMETER_ID_PLAYED_BUFFERS,
+			B_MEDIA_RAW_AUDIO, "Played buffers", RENGA_PLAYED_BUFFERS_KIND,
+			64)->SetFlags(B_HIDDEN_PARAMETER);
 	}
 
 	if (description.input_channel_count > 0) {
@@ -2289,6 +2316,53 @@ MultiAudioNode::_FillWithZeros(node_input& input)
 }
 
 
+/*!	A-26: counts \a buffer in what the card played (fPlayedBuffers), and
+	whether it is audible on its first and second channel. Anything above
+	about -80 dBFS is audible; the scan stops at the first such sample.
+*/
+void
+MultiAudioNode::_CountPlayed(node_input& input, BBuffer* buffer)
+{
+	atomic_add64(&fPlayedBuffers, 1);
+
+	const media_raw_audio_format& format = input.fInput.format.u.raw_audio;
+	uint32 channelCount = format.channel_count;
+	size_t sampleSize = format.format
+		& media_raw_audio_format::B_AUDIO_SIZE_MASK;
+	if (channelCount == 0 || sampleSize == 0)
+		return;
+	size_t frames = buffer->SizeUsed() / sampleSize / channelCount;
+	for (uint32 channel = 0; channel < 2 && channel < channelCount;
+			channel++) {
+		const uint8* sample = (const uint8*)buffer->Data()
+			+ channel * sampleSize;
+		size_t stride = sampleSize * channelCount;
+		bool audible = false;
+		for (size_t i = 0; i < frames && !audible; i++, sample += stride) {
+			switch (format.format) {
+				case media_raw_audio_format::B_AUDIO_FLOAT:
+					audible = fabsf(*(const float*)sample) > 1e-4f;
+					break;
+				case media_raw_audio_format::B_AUDIO_INT:
+					audible = abs(*(const int32*)sample) > (3 << 16);
+					break;
+				case media_raw_audio_format::B_AUDIO_SHORT:
+					audible = abs(*(const int16*)sample) > 3;
+					break;
+				case media_raw_audio_format::B_AUDIO_CHAR:
+					audible = abs(*(const int8*)sample) > 0;
+					break;
+				case media_raw_audio_format::B_AUDIO_UCHAR:
+					audible = abs((int)*sample - 128) > 0;
+					break;
+			}
+		}
+		if (audible)
+			atomic_add64(&fAudibleBuffers[channel], 1);
+	}
+}
+
+
 void
 MultiAudioNode::_FillNextBuffer(node_input& input, BBuffer* buffer)
 {
@@ -2308,6 +2382,8 @@ MultiAudioNode::_FillNextBuffer(node_input& input, BBuffer* buffer)
 		fprintf(stderr, "MultiAudioNode: Rejecting buffer: channel count is different\n");
 		return;
 	}
+
+	_CountPlayed(input, buffer);
 
 	if (input.fResampler != NULL) {
 		size_t srcStride = channelCount * inputSampleSize;
@@ -2564,7 +2640,8 @@ MultiAudioNode::GetConfigurationFor(BMessage* message)
 		// Renga: the mixer's period request lasts while it runs; the
 		// clock skew is a test hook.
 		if (parameter->ID() == PARAMETER_ID_PERIOD_REQUEST
-			|| parameter->ID() == PARAMETER_ID_CLOCK_SKEW)
+			|| parameter->ID() == PARAMETER_ID_CLOCK_SKEW
+			|| parameter->ID() == PARAMETER_ID_PLAYED_BUFFERS)
 			continue;
 
 		PRINT(("getting parameter %" B_PRIi32 "\n", parameter->ID()));

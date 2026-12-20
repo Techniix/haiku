@@ -1865,8 +1865,11 @@ priority=1
 """
 # targets of make_patched_image whose directory may not exist yet
 CREATE_DIRECTORY_FOR = (INSTALLER_SOURCE_MIGRATION_MARKER,)
-# MB; the Chromium layer of the Linux root is about 500 MB extracted
-CHROMIUM_IMAGE_SIZE = 1600
+# MB; the Chromium layer of the Linux root is about 500 MB extracted. 1600
+# left a renga-raw image (1400 MB without it) 97 MiB free on /boot, under
+# renguin.boot_free's 128 MiB (run 20261218-052811); the default profile
+# had 574 MiB free
+CHROMIUM_IMAGE_SIZE = 1800
 # MB; the Wine layers of the Debian root (--wine) are 789 MiB extracted
 # (310 MiB to download) on top of a renga-* image (1400 MB): measured
 # 2026-12-08, R16 PR 4. The prefix renguin_test makes needs about 500 MiB
@@ -2178,9 +2181,12 @@ def nic_args(args):
 	"""The QEMU network options: none, so runs are offline by design, except
 	for --mesa-upgrade and --package-integrity, which get QEMU's user-mode
 	network (NAT, DHCP, DNS) for the Renga, HaikuPorts and Haiku package
-	repositories."""
+	repositories, and --network, which gives any run that network (an
+	e1000 device: the Control Panel's Network page switch, internet
+	time)."""
 	if getattr(args, "mesa_upgrade", False) \
-			or getattr(args, "package_integrity", False):
+			or getattr(args, "package_integrity", False) \
+			or getattr(args, "network", False):
 		return ["-nic", "user,model=e1000"]
 	return ["-nic", "none"]
 
@@ -4373,12 +4379,17 @@ def parse_serial(results_dir, report, parts=()):
 		# The runner's lines can land in the middle of another program's
 		# (batch 13: "package_daemon: [...] CE-INFO running
 		# pointer_logic_test" on UEFI), so they count after a space too.
-		match = re.search(r"(?:^|\s)(CE-INFO|CE-HARNESS) (.*)$",
+		match = re.search(r"(?:^|\s)(CE-INFO|CE-HARNESS|CE-TEST) (.*)$",
 			line.rstrip("\r"))
 		if not match:
 			continue
 		kind, rest = match.group(1), match.group(2)
-		if kind == "CE-HARNESS" and rest.startswith("START"):
+		if kind == "CE-TEST":
+			# the checks a program printed while it ran (see
+			# harness.programs_reported)
+			if timing and "seconds" not in timing[-1]:
+				timing[-1]["checks"] = timing[-1].get("checks", 0) + 1
+		elif kind == "CE-HARNESS" and rest.startswith("START"):
 			# the first boot's (crashlog_test reboots the guest; the
 			# runner's time then spans every boot)
 			timed.setdefault("runner_start", stamp)
@@ -4412,6 +4423,20 @@ def parse_serial(results_dir, report, parts=()):
 				"; missing: " + ", ".join(missing) if missing else "",
 				"; not selected but ran: " + ", ".join(extra)
 					if extra else "")})
+
+	# A program that exits with a failure status without printing a single
+	# check (it could not be loaded: a library missing from the image, a
+	# crash before its first line) would otherwise not fail the run: a
+	# failed check is what fails it (20261218-125950, bluetooth_stores_test
+	# exited with 3, "selection passed").
+	silent = ["%s (exit status %d)" % (t["test"], t["status"])
+		for t in timing if t.get("status", 0) != 0 and not t.get("checks")]
+	if timing:
+		tests.append({"name": "harness.programs_reported",
+			"pass": not silent,
+			"detail": "every program that failed printed checks" if not silent
+				else "exited with a failure status and no check: "
+					+ ", ".join(silent)})
 
 	tests += firmware_stall_checks(report)
 
@@ -5160,15 +5185,20 @@ def analyze_media_audio(results_dir, report):
 	for name, recording, left, right, seconds, level in MEDIA_PHASES:
 		segment = longest(recording, left, right)
 		passed = segment is not None and segment["seconds"] >= seconds
-		detail = "%s L %s / R %s Hz: %s" % (recording, left or "-",
-			right or "-", "%.1fs" % segment["seconds"] if segment
-				else "not found")
+		# A-26 (relay Q-24): the second card's recording is informational;
+		# media_test judges these phases in the guest (media.played_*).
+		informational = recording == "sdl-out.raw"
+		detail = "%s%s L %s / R %s Hz: %s" % ("informational, judged in "
+			"the guest (media.played_*): " if informational else "",
+			recording, left or "-", right or "-", "%.1fs" % segment["seconds"]
+				if segment else "not found")
 		if passed and level is not None and reference is not None:
 			ratio = segment["left_rms"] / reference["left_rms"]
 			passed = abs(ratio - level) <= 0.12 * level
 			detail += ", left level %.3f of the reference (want %.3f)" % (
 				ratio, level)
-		checks.append({"name": name, "pass": passed, "detail": detail})
+		checks.append({"name": name, "pass": passed, "detail": detail,
+			"informational": informational})
 
 	# Click check around the moves to and from the second card.
 	rate, samples, segments = recordings["sdl-out.raw"]
@@ -5176,7 +5206,9 @@ def analyze_media_audio(results_dir, report):
 	last = longest("sdl-out.raw", None, 2750)
 	if first is None or last is None:
 		checks.append({"name": "media_audio.route_click_free", "pass": False,
-			"detail": "the route phases are not in sdl-out.raw"})
+			"informational": True,
+			"detail": "informational (A-26): the route phases are not in "
+				"sdl-out.raw"})
 		return
 	window = rate // 10
 	start = max(0, (first["start"] - 3) * window)
@@ -5202,8 +5234,10 @@ def analyze_media_audio(results_dir, report):
 			(start + where) / rate - first["start"] / 10.0,
 			"followed by %d zero samples" % zeros if zeros > 8
 				else "a jump in the tone")
+	# informational (A-26): it reads the second card's recording
 	checks.append({"name": "media_audio.route_click_free",
-		"pass": len(region) > 0 and step <= bound, "detail": detail})
+		"pass": len(region) > 0 and step <= bound, "informational": True,
+		"detail": "informational (A-26): " + detail})
 
 
 def analyze_sound_audio(results_dir, report):
@@ -5235,9 +5269,18 @@ def analyze_sound_audio(results_dir, report):
 			in SOUND_PHASES:
 		segment = longest(recording, left, right)
 		where = "%s L %s / R %s Hz" % (recording, left or "-", right or "-")
+		# A-26 (relay Q-24): QEMU records the second card unreliably (its
+		# sound also lands in audio.wav, and sdl-out.raw misses it now and
+		# then), so its phases are informational; media_sound_test judges
+		# them in the guest (sound_settings.played_*).
+		informational = recording == "sdl-out.raw"
+		if informational:
+			where = "informational, judged in the guest " \
+				"(sound_settings.played_*): " + where
 		if not present:
 			absent = segment is None or segment["seconds"] < 0.3
 			checks.append({"name": name, "pass": absent,
+				"informational": informational,
 				"detail": "%s: %s" % (where, "absent, as it should be"
 					if absent else "%.1fs" % segment["seconds"])})
 			continue
@@ -5251,7 +5294,8 @@ def analyze_sound_audio(results_dir, report):
 			passed = abs(ratio - level) <= 0.08 * level
 			detail += ", left level %.3f of the first phase (want %.3f)" % (
 				ratio, level)
-		checks.append({"name": name, "pass": passed, "detail": detail})
+		checks.append({"name": name, "pass": passed, "detail": detail,
+			"informational": informational})
 
 
 def analyze_usb_audio(results_dir, report):
@@ -5896,7 +5940,9 @@ def write_report(results_dir, report):
 	checks += report.get("media_usb_audio", {}).get("checks", [])
 	checks += report.get("sound_audio", {}).get("checks", [])
 	checks += report.get("host_checks", [])
-	failed = [c for c in checks if not c["pass"]]
+	# informational checks (A-26) are listed, but neither pass nor fail
+	failed = [c for c in checks if not c["pass"]
+		and not c.get("informational")]
 
 	build_ok = report.get("build", {}).get("compile_status", 0) == 0 \
 		and report.get("build", {}).get("image_status", 0) == 0
@@ -6030,7 +6076,8 @@ def write_report(results_dir, report):
 		lines.append("| --- | --- | --- |")
 		for check in checks:
 			lines.append("| %s | %s | %s |" % (check["name"],
-				"PASS" if check["pass"] else "**FAIL**",
+				"INFO" if check.get("informational")
+					else "PASS" if check["pass"] else "**FAIL**",
 				check["detail"].replace("|", "/")))
 		lines.append("")
 
@@ -6143,6 +6190,11 @@ def main():
 			"needs a Techniix one: Renga's system and Techniix packages "
 			"must be kept (see README). Needs the network; never part of "
 			"the normal runs")
+	parser.add_argument("--network", action="store_true",
+		help="give the VM QEMU's user-mode network (an e1000 with NAT, DHCP "
+			"and DNS) for checks that need a network device, such as "
+			"control_panel.network_switch; runs are offline without it. "
+			"Never part of the normal runs or the sweep")
 	parser.add_argument("--displays", type=int, default=1, metavar="N",
 		help="N > 1: a virtio-gpu card with N outputs instead of the VGA "
 			"card, for app_server's several screens (displays_multi_test)")

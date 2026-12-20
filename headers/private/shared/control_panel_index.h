@@ -26,6 +26,8 @@
 #include <utility>
 #include <vector>
 
+#include <renga_desktop_name.h>
+
 
 namespace ControlPanelIndex {
 
@@ -118,7 +120,7 @@ static const PageInfo kPages[] = {
 		"Snap layouts, the window menu, workspaces and their names.",
 		NULL,
 		"snap tile tiling zone layout grid workspace virtual desktop "
-		"overview arrange lumina window menu" },
+		"overview arrange " RENGA_DESKTOP_NAME_LOWER " window menu" },
 	{ "backgrounds", "Appearance", "Backgrounds",
 		"The desktop background of each workspace.",
 		"/boot/system/preferences/Backgrounds", "wallpaper desktop image" },

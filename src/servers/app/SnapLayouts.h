@@ -15,7 +15,7 @@ class Desktop;
 class Window;
 
 
-/*!	Snap layouts (Renga, batch 7; roadmap F-25, Lumina rebuilt in
+/*!	Snap layouts (Renga, batch 7; roadmap F-25, the Kasen desktop in
 	app_server): zones on each screen and workspace, chosen while dragging
 	a window with the snap modifier, by Command+Control+digit, by the
 	window menu on the tab and by per-application rules. The settings are

@@ -13,3 +13,15 @@ if $(CE_HARNESS) {
 	AddFilesToHaikuImage system non-packaged bin ce-tests-media
 		: control_panel_ui_test ;
 }
+
+# The Control Panel tour (M-15 item 5e): every page at four sizes, opt-in
+# (runs only when picked by name), see the source.
+Application control_panel_tour :
+	control_panel_tour.cpp
+	: be [ TargetLibstdc++ ]
+;
+
+if $(CE_HARNESS) {
+	AddFilesToHaikuImage system non-packaged bin ce-tests-media
+		: control_panel_tour ;
+}

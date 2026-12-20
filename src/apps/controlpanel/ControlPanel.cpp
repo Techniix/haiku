@@ -47,6 +47,7 @@
 #include <ListView.h>
 #include <MenuField.h>
 #include <MenuItem.h>
+#include <MessageFilter.h>
 #include <MessageRunner.h>
 #include <OutlineListView.h>
 #include <PopUpMenu.h>
@@ -105,6 +106,9 @@ static const char* kSignature = "application/x-vnd.Renga-ControlPanel";
 static const uint32 kMsgSearchChanged = 'srch';
 static const uint32 kMsgPageSelected = 'psel';
 static const uint32 kMsgResultInvoked = 'rinv';
+static const uint32 kMsgResultSelected = 'rsel';
+static const uint32 kMsgFocusSearch = 'fsrc';
+static const uint32 kMsgScrollSidebar = 'scsb';
 static const uint32 kMsgOpenPreference = 'opnp';
 static const uint32 kMsgStreamerOption = 'stro';
 static const uint32 kMsgRecoveryOption = 'rcvo';
@@ -115,6 +119,11 @@ static const uint32 kMsgKeepRengaRestorePointsWrite = 'rpkw';
 // from other programs (tests)
 static const uint32 kMsgSearch = 'cpSr';
 static const uint32 kMsgShowPage = 'cpPg';
+static const uint32 kMsgTestState = 'cpSt';
+	// reply: "focus", "page", "sidebar", "sidebar_visible", "results",
+	// "result_selected"
+static const uint32 kMsgTestKey = 'cpKy';
+	// "byte": a key for the focused view, as typed
 
 
 // #pragma mark - pages and settings
@@ -1176,6 +1185,60 @@ private:
 };
 
 
+/*!	Keys of the search field and the results list (Control Panel audit,
+	decision 8, review 2 and 3): Escape clears the search (or goes back
+	to the field from the results), Down goes from the field to the
+	results, Return opens the selected (or first) result. Arrow keys in
+	the results only select; a click still opens at once.
+*/
+class SearchKeysFilter : public BMessageFilter {
+public:
+	SearchKeysFilter(BHandler* target, bool results)
+		:
+		BMessageFilter(B_ANY_DELIVERY, B_ANY_SOURCE),
+		fTarget(target),
+		fResults(results)
+	{
+	}
+
+	virtual filter_result Filter(BMessage* message, BHandler** target)
+	{
+		if (message->what == B_MOUSE_DOWN) {
+			if (fResults)
+				KeyboardSelection() = false;
+			return B_DISPATCH_MESSAGE;
+		}
+		if (message->what != B_KEY_DOWN)
+			return B_DISPATCH_MESSAGE;
+		int8 byte = 0;
+		message->FindInt8("byte", &byte);
+		if (fResults)
+			KeyboardSelection() = true;
+		uint32 what = 0;
+		if (byte == B_ESCAPE)
+			what = fResults ? kMsgFocusSearch : 'escs';
+		else if (!fResults && byte == B_DOWN_ARROW)
+			what = 'srdn';
+		else if (!fResults && byte == B_ENTER)
+			what = 'sren';
+		if (what == 0)
+			return B_DISPATCH_MESSAGE;
+		BMessenger(fTarget).SendMessage(what);
+		return B_SKIP_MESSAGE;
+	}
+
+	static bool& KeyboardSelection()
+	{
+		static bool sKeyboard = false;
+		return sKeyboard;
+	}
+
+private:
+	BHandler*	fTarget;
+	bool		fResults;
+};
+
+
 class ControlPanelWindow : public BWindow {
 public:
 	ControlPanelWindow(const char* pageID)
@@ -1187,6 +1250,8 @@ public:
 		fSearch = new BTextControl("search", NULL, "",
 			new BMessage(kMsgSearchChanged));
 		fSearch->SetModificationMessage(new BMessage(kMsgSearchChanged));
+		fSearch->SetToolTip(B_TRANSLATE("Search every setting (Command+F)"));
+		fSearch->TextView()->AddFilter(new SearchKeysFilter(this, false));
 
 		fSidebar = new BOutlineListView("sidebar");
 		fSidebar->SetSelectionMessage(new BMessage(kMsgPageSelected));
@@ -1241,7 +1306,8 @@ public:
 
 		fResults = new BListView("results");
 		fResults->SetInvocationMessage(new BMessage(kMsgResultInvoked));
-		fResults->SetSelectionMessage(new BMessage(kMsgResultInvoked));
+		fResults->SetSelectionMessage(new BMessage(kMsgResultSelected));
+		fResults->AddFilter(new SearchKeysFilter(this, true));
 
 		fCards = new BCardLayout();
 		BView* cards = new BView("pages", 0, fCards);
@@ -1272,6 +1338,15 @@ public:
 		ResizeTo(std::max(width, minimum.width),
 			std::max(height, minimum.height));
 		CenterOnScreen();
+
+		// typing goes to the search at once (review 3: nothing had focus)
+		AddShortcut('F', B_COMMAND_KEY, new BMessage(kMsgFocusSearch));
+		fSearch->MakeFocus(true);
+
+		// the sidebar is laid out when the window is shown: scroll to
+		// the open page then (scrolling now, in a list still a few pixels
+		// high, hid the "Hardware" heading)
+		PostMessage(kMsgScrollSidebar);
 	}
 
 	virtual void MessageReceived(BMessage* message)
@@ -1282,17 +1357,123 @@ public:
 				break;
 			case kMsgPageSelected:
 			{
+				int32 index = fSidebar->CurrentSelection();
 				PageItem* item = dynamic_cast<PageItem*>(fSidebar->ItemAt(
-					fSidebar->CurrentSelection()));
-				if (item != NULL && item->Page() != NULL)
+					index));
+				if (item != NULL && item->Page() == NULL) {
+					// a category is a heading, not a stop (review 3): go on
+					// to the page in the direction the selection moved, or
+					// its first page for a click
+					int32 step = index < fSidebarIndex ? -1 : 1;
+					int32 next = index + step;
+					if (next < 0)
+						next = index + 1;
+					if (!item->IsExpanded())
+						fSidebar->Expand(item);
+					if (next >= 0 && next < fSidebar->CountItems()) {
+						fSidebar->Select(next);
+						fSidebar->ScrollToSelection();
+					}
+					break;
+				}
+				fSidebarIndex = index;
+				if (item != NULL)
 					_ShowPage(item->Page()->id, false);
 				break;
 			}
+			case kMsgResultSelected:
+				// a click opens at once; arrow keys only move (review 2)
+				if (SearchKeysFilter::KeyboardSelection())
+					break;
+				// fall through
 			case kMsgResultInvoked:
 			{
 				int32 index = fResults->CurrentSelection();
 				if (index >= 0 && index < (int32)fResultPages.size())
 					_ShowPage(fResultPages[index].c_str());
+				break;
+			}
+			case kMsgScrollSidebar:
+				fSidebar->ScrollTo(0, 0);
+				fSidebar->ScrollToSelection();
+				break;
+			case kMsgFocusSearch:
+				fSearch->MakeFocus(true);
+				fSearch->TextView()->SelectAll();
+				break;
+			case 'escs':
+				// Escape in the search: clear it (back to the page)
+				if (fSearch->Text()[0] != '\0') {
+					fSearch->SetText("");
+					_Search("");
+				}
+				break;
+			case 'srdn':
+				// Down from the search: into the results
+				if (!fResultPages.empty()) {
+					SearchKeysFilter::KeyboardSelection() = true;
+					fResults->MakeFocus(true);
+					if (fResults->CurrentSelection() < 0)
+						fResults->Select(0);
+				}
+				break;
+			case 'sren':
+			{
+				// Return in the search: the first result
+				if (!fResultPages.empty())
+					_ShowPage(fResultPages[0].c_str());
+				break;
+			}
+			case kMsgTestState:
+			{
+				BMessage reply(B_REPLY);
+				BView* focus = CurrentFocus();
+				reply.AddString("focus", focus == NULL ? ""
+					: focus == fSearch->TextView() ? "search"
+					: focus->Name());
+				reply.AddString("page", fCurrent.c_str());
+				int32 selected = fSidebar->CurrentSelection();
+				BStringItem* item = dynamic_cast<BStringItem*>(
+					fSidebar->ItemAt(selected));
+				reply.AddString("sidebar", item != NULL ? item->Text() : "");
+				// visible: its middle is in view (BListView's scroll range
+				// stops a pixel short of the last item's bottom)
+				BRect frame = fSidebar->ItemFrame(selected);
+				reply.AddBool("sidebar_visible", selected >= 0
+					&& fSidebar->Bounds().Contains(BPoint(frame.left,
+						(frame.top + frame.bottom) / 2)));
+				reply.AddFloat("sidebar_top", fSidebar->Bounds().top);
+				BRect itemFrame = fSidebar->ItemFrame(selected);
+				BRect bounds = fSidebar->Bounds();
+				BString geometry;
+				geometry.SetToFormat("item %g-%g in %g-%g", itemFrame.top,
+					itemFrame.bottom, bounds.top, bounds.bottom);
+				reply.AddString("sidebar_geometry", geometry);
+				reply.AddInt32("results", fResultPages.size());
+				reply.AddInt32("result_selected",
+					fResults->CurrentSelection());
+				message->SendReply(&reply);
+				break;
+			}
+			case kMsgTestKey:
+			{
+				// as if typed: to the view with the focus, or to "view"
+				const char* name;
+				if (message->FindString("view", &name) == B_OK) {
+					if (BView* view = FindView(name))
+						view->MakeFocus(true);
+				}
+				int8 byte = message->GetInt8("byte", 0);
+				BMessage key(B_KEY_DOWN);
+				char bytes[2] = { (char)byte, '\0' };
+				key.AddString("bytes", bytes);
+				key.AddInt8("byte", byte);
+				key.AddInt32("raw_char", byte);
+				key.AddInt32("modifiers", message->GetInt32("modifiers", 0));
+				key.AddInt32("key", 0);
+				key.AddInt64("when", system_time());
+				if (BView* focus = CurrentFocus())
+					PostMessage(&key, focus);
 				break;
 			}
 			case kMsgOpenPreference:
@@ -1386,6 +1567,11 @@ private:
 						fSidebar->FullListItemAt(j));
 					if (item != NULL && item->Page() == &kPages[i]) {
 						fSidebar->Select(fSidebar->IndexOf(item));
+						// review 3: the open page was off the sidebar's
+						// visible part at larger sizes
+						if (!IsHidden())
+							fSidebar->ScrollToSelection();
+						fSidebarIndex = fSidebar->CurrentSelection();
 						break;
 					}
 				}
@@ -1423,6 +1609,7 @@ private:
 	std::vector<std::string> fResultPages;
 	BCardLayout*		fCards;
 	std::string			fCurrent;
+	int32				fSidebarIndex = -1;
 };
 
 
@@ -1461,6 +1648,8 @@ public:
 		switch (message->what) {
 			case kMsgSearch:
 			case kMsgShowPage:
+			case kMsgTestState:
+			case kMsgTestKey:
 				fWindow->PostMessage(message);
 				break;
 			default:
