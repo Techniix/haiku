@@ -934,7 +934,7 @@ SecretService::_LoadAllowed()
 		return status == B_ENTRY_NOT_FOUND ? B_OK : status;
 	BMessage archive;
 	if (key.DataLength() == 0
-		|| archive.Unflatten((const char*)key.Data()) != B_OK)
+		|| archive.Unflatten((const char*)key.Data(), key.DataLength()) != B_OK)
 		return B_BAD_DATA;
 	const char* program;
 	for (int32 i = 0; archive.FindString("program", i, &program) == B_OK;
@@ -1012,7 +1012,7 @@ item_from_key(const BKey& key, secret_item& item)
 {
 	BMessage archive;
 	if (key.DataLength() == 0
-		|| archive.Unflatten((const char*)key.Data()) != B_OK)
+		|| archive.Unflatten((const char*)key.Data(), key.DataLength()) != B_OK)
 		return false;
 	item.id = key.Identifier();
 	item.label = archive.GetString("label", "");

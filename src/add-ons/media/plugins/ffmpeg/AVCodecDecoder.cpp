@@ -109,6 +109,8 @@ AVCodecDecoder::AVCodecDecoder()
 	fBlockAlign(0),
 
 	fOutputColorSpace(B_NO_COLOR_SPACE),
+	fOutputWidth(0),
+	fOutputHeight(0),
 	fOutputFrameCount(0),
 	fOutputFrameRate(1.0),
 	fOutputFrameSize(0),
@@ -156,7 +158,8 @@ AVCodecDecoder::~AVCodecDecoder()
 
 	av_frame_free(&fPostProcessedDecodedPicture);
 	av_frame_free(&fRawDecodedPicture);
-	av_free(fRawDecodedAudio->opaque);
+	if (fRawDecodedAudio != NULL)
+		av_free(fRawDecodedAudio->opaque);
 	av_frame_free(&fRawDecodedAudio);
 	if (fCodecContext != NULL) {
 		fCodecContext->extradata = NULL;
@@ -200,6 +203,11 @@ AVCodecDecoder::Setup(media_format* ioEncodedFormat, const void* infoBuffer,
 	if (ioEncodedFormat->type != B_MEDIA_ENCODED_AUDIO
 		&& ioEncodedFormat->type != B_MEDIA_ENCODED_VIDEO)
 		return B_ERROR;
+
+	// Frames are allocated in the constructor, which can't report errors.
+	if (fPostProcessedDecodedPicture == NULL || fRawDecodedPicture == NULL
+			|| fRawDecodedAudio == NULL || fDecodedDataBuffer == NULL)
+	return B_NO_MEMORY;
 
 	fIsAudio = (ioEncodedFormat->type == B_MEDIA_ENCODED_AUDIO);
 	TRACE("[%c] AVCodecDecoder::Setup()\n", fIsAudio ? 'a' : 'v');
@@ -323,8 +331,13 @@ AVCodecDecoder::NegotiateOutputFormat(media_format* inOutFormat)
 		avcodec_free_context(&fCodecContext);
 	}
 
-	fCodecContext = avcodec_alloc_context3(fCodec);
 	fCodecInitDone = false;
+	fCodecContext = avcodec_alloc_context3(fCodec);
+	if (fCodecContext == NULL)
+		return B_NO_MEMORY;
+
+	// The AVFormatReader hands over pts/dts/duration in microseconds
+	fCodecContext->pkt_timebase = av_make_q(1, 1000000);
 
 	system_info info;
 	get_system_info(&info);
@@ -459,8 +472,9 @@ AVCodecDecoder::_NegotiateAudioOutputFormat(media_format* inOutFormat)
 	if (fRawDecodedAudio->opaque == NULL)
 		return B_NO_MEMORY;
 
+	// sets the passed pointer to NULL
+	swr_free(&fResampleContext);
 	if (av_sample_fmt_is_planar(fCodecContext->sample_fmt)) {
-		fResampleContext = NULL;
 		swr_alloc_set_opts2(&fResampleContext,
 			&fCodecContext->ch_layout,
 			fCodecContext->request_sample_fmt,
@@ -528,6 +542,9 @@ AVCodecDecoder::_NegotiateVideoOutputFormat(media_format* inOutFormat)
 #else
 	fFormatConversionFunc = 0;
 #endif
+
+	fOutputWidth = 0;
+	fOutputHeight = 0;
 
 	free(fChunkBuffer);
 	fChunkBuffer = NULL;
@@ -1469,13 +1486,10 @@ AVCodecDecoder::_LoadNextChunkIfNeededAndAssignStartTime()
 			// reader converts start_time, stream start offset included.
 			// (Since upstream Haiku commit 45bd581b70 passed the packets'
 			// pts and dts through; upstream is likely affected too.)
-			fTempPacket->pts = stream_time_to_microseconds(data->pts, *data);
-			fTempPacket->dts = stream_time_to_microseconds(data->dts, *data);
-			if (data->duration > 0 && data->time_base_num > 0
-				&& data->time_base_den > 0) {
-				fTempPacket->duration
-					= stream_duration_to_microseconds(data->duration, *data);
-			}
+			// Since the merge of upstream Haiku's 427f8164c6 the reader
+			// converts pts, dts and the duration to microseconds itself
+			// (with this same stream_time_to_microseconds(), stream start
+			// offset included): they are used as they are.
 		}
 	}
 
@@ -1555,6 +1569,20 @@ AVCodecDecoder::_CopyChunkToChunkBufferAndAddPadding(const void* chunk,
 status_t
 AVCodecDecoder::_HandleNewVideoFrameAndUpdateSystemState()
 {
+	// TODO: we should support size changes
+	if (fOutputWidth == 0 || fOutputHeight == 0) {
+		fOutputWidth = fRawDecodedPicture->width;
+		fOutputHeight = fRawDecodedPicture->height;
+	} else if (fRawDecodedPicture->width != fOutputWidth
+		|| fRawDecodedPicture->height != fOutputHeight) {
+		fprintf(stderr,
+			"AVCodecDecoder: video size changed from %dx%d to "
+			"%dx%d mid-stream, not supported\n", (int)fOutputWidth,
+			(int)fOutputHeight, fRawDecodedPicture->width,
+			fRawDecodedPicture->height);
+		return B_LAST_BUFFER_ERROR;
+	}
+
 	_UpdateMediaHeaderForVideoFrame();
 	status_t postProcessStatus = _DeinterlaceAndColorConvertVideoFrame();
 	if (postProcessStatus != B_OK)
@@ -1755,8 +1783,11 @@ AVCodecDecoder::_DeinterlaceAndColorConvertVideoFrame()
 		posix_memalign(reinterpret_cast<void**>(&fDecodedData),
 			kOptimalAlignmentForColorConversion, fDecodedDataSizeInBytes + 63);
 	}
-	if (fDecodedData == NULL)
+	if (fDecodedData == NULL) {
+		if (useDeinterlacedPicture)
+			av_freep(&deinterlacedPicture.data[0]);
 		return B_NO_MEMORY;
+	}
 
 	fPostProcessedDecodedPicture->data[0] = fDecodedData;
 	fPostProcessedDecodedPicture->linesize[0]

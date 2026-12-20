@@ -34,16 +34,29 @@
 
 class I2CBus;
 class I2CDevice;
+typedef struct acpi_resource ACPI_RESOURCE;
 
 extern device_manager_info *gDeviceManager;
+extern acpi_module_info* gACPI;
 extern struct device_module_info gI2CBusRawModule;
 extern i2c_bus_interface gI2CBusModule;
 extern i2c_device_interface gI2CDeviceModule;
 
+
+struct i2c_crs {
+	uint32	irq;
+	uint8	irq_triggering;
+	uint8	irq_polarity;
+	uint8	irq_shareable;
+	acpi_handle gpio_handle;
+	uint16	gpio_pin;
+};
+
+
 class I2CDevice {
 public:
 								I2CDevice(device_node* node, I2CBus* bus,
-									i2c_addr slaveAddress);
+									i2c_addr slaveAddress, acpi_handle handle);
 								~I2CDevice();
 
 			status_t			InitCheck();
@@ -53,11 +66,24 @@ public:
 									size_t dataLength);
 			status_t			AcquireBus();
 			void				ReleaseBus();
+			status_t			IntrEstablish(interrupt_handler handler, void* data);
+private:
+	static	int32				_InterruptHandler(void* data);
+	static	int32				_EventThread(void* data);
+			void				_CompleteEvents();
+	static	acpi_status			_ScanParseCallback(ACPI_RESOURCE *res, void *context);
 
 private:
 			device_node*		fNode;
 			I2CBus* 			fBus;
 			i2c_addr 			fSlaveAddress;
+			i2c_crs				fCrs;
+			uint32				fInterrupt;
+
+			sem_id				fEventSem;
+			thread_id			fEventThread;
+			interrupt_handler	fHandler;
+			void*				fData;
 };
 
 

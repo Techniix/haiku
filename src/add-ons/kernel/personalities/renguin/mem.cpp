@@ -102,7 +102,12 @@ renguin_find_free_topdown(team_id team, addr_t top, addr_t floor, size_t size)
 	addr_t result = 0;
 	while (end >= floor + size) {
 		const addr_t start = end - size;
-		// the area with the highest base below the candidate's end
+		// the area with the highest base below the candidate's end.
+		// FindClosestArea() skips reserved ranges (RESERVED_AREA_ID), so a
+		// reservation counts as free here, and B_EXACT_ADDRESS maps into
+		// one. The only Renguin reservation is the scratch window, above
+		// 4 GiB and excluded below; a new reservation under the i386 top
+		// must be excluded here too (review of #146).
 		VMArea* area = addressSpace->FindClosestArea(end - 1, true);
 		if (area != NULL && area->Base() + area->Size() > start) {
 			end = area->Base();

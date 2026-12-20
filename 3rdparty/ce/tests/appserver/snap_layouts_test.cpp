@@ -4,7 +4,7 @@
  */
 
 /*!	In-guest test: snap layouts and visible workspaces (batch 7; roadmap
-	F-25, Lumina rebuilt in app_server), with the S1-S8 acceptance check
+	F-25, the Kasen desktop in app_server), with the S1-S8 acceptance check
 	rewritten for the in-tree design (the 2026-11-12 rework):
 
 	  S1 classic identical    without the snap key, and with snap layouts
