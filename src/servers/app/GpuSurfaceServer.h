@@ -40,6 +40,9 @@
 	first present, clipping change (Desktop) or cursor change (ServerApp)
 	that breaks a condition ends it: the plane is disabled and the view
 	drawn again, and presents are composited.
+	Per output (step 3c): with several outputs, one surface per head, the
+	view covering exactly that output (not a mirror, not mirrored) with
+	the output's size; "the screen" above is then that output.
 */
 
 

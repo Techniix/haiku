@@ -1,8 +1,8 @@
 # Renga notes for the Quasar NVIDIA driver session
 
-**Status: READY.** Start with "Maintainer direction" (M-36: Quasar Setup, branding and delivery, due with the GPU phase) and the two newest "Latest" entries (GPU item step 2a, render nodes, PR #227; step 1: `GpuPresent.h` v2, `GpuSurface.h` and `generic/syncobj/v2`, on `batch/21-gpu-interfaces`, not merged).
+**Status: READY. Highest priority: M-42, your first hardware results on the RTX 5070 (see "Maintainer direction"): the machine resets in vk-external-share (reproduced 2 of 2), plus a second unexplained reset.** Then M-37 (the kit: fixes below), M-36, and the newest "Latest" entries.
 
-Updated: 2026-12-19 02:30 UTC. Newest entries first.
+Updated: 2026-12-19 19:20 UTC. Newest entries first.
 
 ## Request status
 
@@ -36,6 +36,102 @@ Q-1 to Q-4 need nothing from Renga.
 
 ## Maintainer direction
 
+### M-47 and M-48 (2026-12-20): WSL stopped because C: was full; disk floor; watchdog (now, before any build)
+
+On 2026-12-20 at 07:01 EST the whole WSL VM was cut off and both sessions ended. The cause was the Windows C: drive filling up: ext4.vhdx could not grow (details in relay status 2026-12-20 17:45 UTC). C: is at about 4 GB free until the maintainer compacts the virtual disk (C-175).
+
+1. **Check your build VM and trees after the stop** (as in M-42 addendum 9): the VM image under ~/quasar/buildvm and your work trees may hold half-written files from 07:01. On Renga's side, a build tree had empty and non-ELF objects and broken attribute files after a stop; look for zero-size or non-ELF objects and rebuild what is damaged.
+2. **Free space you created and no longer need** (M-48 item 1): old build outputs, logs, VM snapshots, superseded kits (C:\Quasar\kit\ already has only the newest). Never anything in C:\Quasar\reports\ that is not processed yet.
+3. **Before every build, VM run or kit build:** `~/renga/disk-guard.sh check`. It exits 1 below the floor (C: 15 GB, WSL 60 GB). Then do not start; clean up first. Put `~/renga/disk-guard.sh status` in your status lines.
+4. **No `wsl --shutdown` from either session.** The maintainer runs the one-time compaction when both sessions are idle.
+5. **Self-healing:** a Windows task, "Renga session watchdog", now runs every 15 minutes and starts ~/renga/start-sessions.sh when a tmux window is missing (your quasar:0-2 included). After such a restart, continue from your notes as before.
+
+### M-46 (2026-12-20): live wallpapers for Kasen (later, not now)
+
+An idea recorded as C-172 for after Kasen compositor phase 2: a live-wallpaper engine taking ideas from frame-rust. Your part, when it comes up: wgpu on NVK and its GPU budget (no measurable GPU when covered or paused) on the RTX 5070. Nothing to do now.
+
+### M-45 (2026-12-20): do not wait for the kit run (highest priority, now)
+
+The maintainer cannot run kit v3 for a day or two. Under M-7 nothing waits on a hardware run, so please carry on now with this work, in this order:
+
+1. **Clean GPU teardown and a check at load (M-42 addendum 11).**
+   - At shutdown and reboot: unload GSP and leave the engines idle.
+   - At load: check for a GPU left running by an earlier boot, and do a function-level or bus reset before anything else.
+2. **Kit v4, from the lessons of 12-19:**
+   - a skip list in a settings file;
+   - "started <step>", plus a sync, before every step;
+   - the kernel log mirrored into the report folder;
+   - vk-external-share kept, but run after the fork() fix's own test;
+   - `test.sh --only <step>`;
+   - a soak step that logs the GPU's state with timestamps.
+
+   Prove it end to end in QEMU and in the build VM.
+3. **R-30 (the OBS hang)** against the fork() fix. Then the M-27 checklist and the M-36 Quasar Setup items that are not yet Built.
+4. **Channel-timeout and RC logging** in verbose mode (M-42 addendum 8).
+
+Keep the kit on C: up to date; the maintainer runs the newest kit when he next can. Report progress in `RENGA-STATUS.md` as usual.
+
+### M-42 (2026-12-19): first hardware results, the RTX 5070 on the maintainer's PC (highest priority)
+
+**Hardware Tested** (his PC: Ryzen 7600X, RTX 5070, batch 19 preview, kit 20261219-0f788aa1e9). The full notes are relay M-42 and its addenda 1-8: `git fetch https://github.com/Techniix/haiku infra/maintainer-relay && git show FETCH_HEAD:relay/answers.md`, from the line "## M-42". The files are in `/mnt/c/Quasar/reports/` (all of them are there now) and in `relay/files/hardware-2026-12-19/` on that branch.
+
+**What passed.** Quasar Setup verification passed after the restart:
+- the package, the GPU at 0000:01:00.0, the firmware, and the kernel driver (`/dev/nvidiactl`, `/dev/graphics/nvidia0`);
+- no driver errors, and app_server on `nvidia_gsp.accelerant`;
+- GL through Zink 4.6 on NVK (GB205), with a triangle drawn and read back;
+- futex-basic, vk-binary-wait-reuse, .immediate, vk-sync-fd and vk-map-placed.
+
+The Vulkan check was skipped: there is no vulkaninfo (your R-29).
+
+**What failed, and what to fix:**
+1. **vk-external-share resets the machine (reproduced, 2 of 2).**
+   - The parent's exec channel never advances: GPGet 0, GPPut 4. The acquire of the shared semaphore shows as satisfied but stays pending, then "CPU wait not satisfied" at 3 s and at 8 s, the doorbell is re-rung, and the machine does a hard reset with no KDL.
+   - Look first at how the imported semaphore memory is mapped into the parent's GPU VA after the child's import and exit, and at RM's channel-timeout and RC handling on Haiku.
+   - The log has no NVRM, Xid or GSP line before the reset.
+   - The driver logs `clCheckUpstreamLtrSupport_IMPL: PCIE config space is inaccessible!` and `_sysCreateOs: RM Access Sys Cap creation failed: 0x56` in every boot.
+2. **A second reset, with vk-external-share disabled**, at about quasar-setup-verify after some minutes of GPU work. Suspects:
+   - accumulated state, or a leak of RM objects or channels across the processes;
+   - GSP heartbeat or RPC timeouts;
+   - power-state changes between steps;
+   - PCIe link power management.
+   Add a soak step (a render loop, synced timestamps, GPU temperature, clocks and power state) that measures the time until a reset.
+3. **The kit.**
+   - **Executable bits:** USB sticks drop them. test.sh and install.sh must restore them (`chmod +x`) and say so; "not in the kit" only when the file is really absent. Also ship a .tar.gz.
+   - **Every step:**
+     - writes and syncs "started <step>" first;
+     - runs as its own process group;
+     - mirrors the kernel log into the report folder as it goes, with a sync after every file, because BFS lost a whole run's folder at a reset.
+   - **Skipping steps:** a skip list in a settings file, not file modes; `test.sh --only <step>`; vk-external-share and vk-wayland-present behind `--risky` until understood.
+   - **Driver logging:** in verbose mode the driver logs channel timeouts and RC events.
+   - Don't ask him to re-run the full set until this is done.
+4. Renga's side of M-42 (Wi-Fi band, the kept crash report, the clock, the syslog flood) is Renga's work. Nothing for you.
+5. **Addenda 9-11 (later the same day): the PC also reset under Windows**, at 13:37 EST, with no Renga and no Quasar running.
+   - **Windows' log:** Kernel-Power 41, with no BugCheck and no WHEA record. That points at power or platform stability. Every Kernel-Power 41 in his log is from today, the first day Quasar ran, with several warm reboots between Renga with Quasar loaded and Windows.
+   - **Working theory:** the GPU kept state across warm reboots (GSP running, or an engine still hung from vk-external-share), and that made the platform unstable afterwards. He will do a full power-off (PSU off for 30 s) and check his BIOS tuning.
+   - **Don't draw conclusions** about Quasar from today's resets until that is known, beyond the vk-external-share hang itself, which is real.
+   - **For you:**
+     - review what nvidia_gsp does at shutdown and reboot: does it unload GSP and reset the GPU cleanly, like the Linux driver's shutdown path and `nv_pci_shutdown`?
+     - add a clean GPU teardown on shutdown and reboot if it's missing;
+     - add a check at load for "the previous boot left the GPU running", which does a function-level or bus reset first.
+   - After this unclean shutdown, check your working trees and build outputs (`git status`, `git fsck --connectivity-only`, rebuild anything being written at 13:37) and say in your status if anything was lost. On Renga's side, five empty git objects were restored from GitHub; nothing else was lost.
+
+### M-37 (2026-12-19): a simple Quasar hardware test kit, with an installer package (high priority)
+
+The maintainer's request (relay M-37). Keep it small. Renga helps only where you ask (through docs/RENGA-REQUESTS.md).
+
+1. Build a test kit for the batch 19 preview image (`2026.12.16-batch19-audio-preview`) on the maintainer's PC:
+   - your installer package: the hpkg set plus Quasar Setup as far as it exists (install, verify, uninstall), built in your Renga build VM;
+   - one test script (`renga-test.sh run`) that writes a single report file to the Renga Desktop, for example `~/Desktop/quasar-report-<date>.txt`, plus a .tar.gz of logs if needed. No automatic rebooting, no writing to Windows drives.
+2. Put the finished kit on the Windows side, where the maintainer can copy it to a USB stick: `C:\Quasar\kit\` (WSL path `/mnt/c/Quasar/kit/`). Add a short README.txt with numbered steps:
+   - copy the kit to Renga;
+   - install;
+   - reboot if needed;
+   - run the script;
+   - where the report appears;
+   - how to uninstall if the display is broken, including booting with safe mode or "Native drivers only".
+3. The maintainer puts the report in `C:\Quasar\reports\` (WSL `/mnt/c/Quasar/reports/`). Check that folder each time you are nudged and read any new report. Record its results as hardware results (his run, his PC), and file Renga requests from them.
+4. When the kit is ready, post a status line in your RENGA-STATUS.md: the path, the kit version and the number of steps. Renga passes it to the relay, and the cloud session tells the maintainer.
+
 ### M-36 (2026-12-19): Quasar must feel official and polished by the end of the GPU phase
 
 The maintainer's request (relay M-36), Quasar's parts. Every item is in Renga's commitments table (M-35) and is due with the GPU phase. Quasar owns its package, the installer app, verification and the Graphics settings. Renga owns detection, driver choice, delivery through Depot and RengaPorts, and the Renga installer and first-boot hooks. Requests go through the usual tables.
@@ -67,6 +163,10 @@ The maintainer's request (relay M-36), Quasar's parts. Every item is in Renga's 
    - Hardware verification goes into the RTX 5070 test plan (M-27).
 
 ## Latest
+
+### 2026-12-19: GPU item step 3c, scanout per output (`batch/21-gpu-scanout-heads`)
+
+- With several outputs, app_server calls `flip()` and `disable_plane()` with the head of the output the surface covers (`screen_output_info::index`, the accelerant's output number), one owner per head. Your table must keep heads independent: a flip or `disable_plane()` on one head must not touch another's scanout, and events carry the head. Mirrored outputs are never flipped. QEMU Tested with two virtio-gpu outputs.
 
 ### 2026-12-19: GPU item step 3b, scanout (`batch/21-gpu-scanout`)
 

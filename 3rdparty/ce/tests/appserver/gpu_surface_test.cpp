@@ -51,6 +51,19 @@
 	  gpu_surface.scanout_back    the window gone: flipped again
 	  gpu_surface.scanout_cursor  the cursor shown (drawn into the frame
 	                              buffer on virtio-gpu): composited
+
+	Scanout per output (step 3c), with ce-test.py --displays 2 (virtio-gpu,
+	two outputs side by side) and a window covering output 1 exactly:
+	  gpu_surface.scanout_head_info     the FLIP flag
+	  gpu_surface.scanout_head_flip     a present is FLIPPED, on head 1
+	                                    only (screenshots gpu_scanout_head0
+	                                    and gpu_scanout_head1: host check
+	                                    gpu_surface.scanout_head_shown)
+	  gpu_surface.scanout_head_other    a window on output 0: still flipped
+	  gpu_surface.scanout_head_covered  a window on output 1: composited
+	  gpu_surface.scanout_head_back     that window gone: flipped again
+	  gpu_surface.scanout_head_whole    a window over the whole screen (both
+	                                    outputs): no FLIP flag, composited
 */
 
 
@@ -68,6 +81,7 @@
 #include <Application.h>
 #include <Bitmap.h>
 #include <Screen.h>
+#include <ScreenOutputs.h>
 #include <View.h>
 #include <Window.h>
 
@@ -246,6 +260,154 @@ has_flip_flag(gpu_surface* surface)
 }
 
 
+//! A borderless grey window over \a frame, shown.
+static BWindow*
+cover_window(BRect frame, window_feel feel)
+{
+	BWindow* cover = new BWindow(frame, "cover", B_NO_BORDER_WINDOW_LOOK,
+		feel, B_NOT_MOVABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS);
+	BView* grey = new BView(cover->Bounds(), "grey", B_FOLLOW_ALL, 0);
+	grey->SetViewColor(128, 128, 128);
+	cover->AddChild(grey);
+	cover->Show();
+	snooze(1000000);
+	return cover;
+}
+
+
+/*!	Step 3c: with two outputs, a surface covering output 1 is scanned out
+	on head 1 alone; windows on output 0 leave it so, a window on output 1
+	does not. \a outputs, \a count: get_screen_outputs().
+*/
+static void
+scanout_head_checks(const screen_output_info* outputs, int32 count)
+{
+	static const uint32 kGreen = 0xff20c060;
+	char detail[512];
+	char log[640];
+
+	const screen_output_info* second = NULL;
+	for (int32 i = 0; i < count; i++) {
+		if (outputs[i].enabled && outputs[i].index == 1
+			&& outputs[i].mirror_of == 0xffffffff) {
+			second = &outputs[i];
+		}
+	}
+	if (second == NULL) {
+		result("scanout_head_info", false, "no output 1 of its own");
+		return;
+	}
+	BRect frame = second->frame;
+	uint32 width = frame.IntegerWidth() + 1;
+	uint32 height = frame.IntegerHeight() + 1;
+
+	be_app->HideCursor();
+	BWindow* window = new BWindow(frame, "GPU scanout head 1",
+		B_NO_BORDER_WINDOW_LOOK, B_FLOATING_ALL_WINDOW_FEEL, B_NOT_MOVABLE
+			| B_NOT_RESIZABLE | B_NOT_ZOOMABLE | B_ASYNCHRONOUS_CONTROLS);
+	BView* view = new BView(window->Bounds(), "scanout", B_FOLLOW_ALL, 0);
+	view->SetViewColor(B_TRANSPARENT_COLOR);
+	window->AddChild(view);
+	window->Show();
+	snooze(500000);
+
+	gpu_surface* surface = NULL;
+	gpu_buffer_desc desc;
+	uint32 green = 0;
+	area_id greenArea = make_buffer(kGreen, &desc, B_READ_AREA | B_WRITE_AREA
+		| B_CLONEABLE_AREA, width, height);
+	status_t status = gpu_surface_create(view, 0, &surface);
+	if (status == B_OK)
+		status = gpu_surface_import_buffer(surface, &desc, &green);
+	if (status != B_OK) {
+		snprintf(detail, sizeof(detail), "set up: %s", strerror(status));
+		result("scanout_head_info", false, detail);
+	} else {
+		uint64 presentId = 201;
+		bool flag = has_flip_flag(surface);
+		snprintf(log, sizeof(log), "output 1 at %d,%d %ux%u, FLIP flag %d",
+			(int)frame.left, (int)frame.top, width, height, flag);
+		result("scanout_head_info", flag, log);
+
+		detail[0] = '\0';
+		gpu_surface_event first = present_and_wait(surface, green,
+			presentId++, detail, sizeof(detail));
+		snprintf(log, sizeof(log), "present %s (%s)", mode_name(first.mode),
+			detail);
+		result("scanout_head_flip", first.mode == B_GPU_SURFACE_FLIPPED, log);
+		snooze(300000);
+		printf("CE-HOST screenshot_head gpu_scanout_head0 0\n");
+		fflush(stdout);
+		snooze(1500000);
+		printf("CE-HOST screenshot_head gpu_scanout_head1 1\n");
+		fflush(stdout);
+		snooze(1500000);
+
+		// a window on output 0 only
+		BWindow* cover = cover_window(BRect(100, 100, 399, 299),
+			B_MODAL_ALL_WINDOW_FEEL);
+		bool otherFlag = has_flip_flag(surface);
+		detail[0] = '\0';
+		gpu_surface_event other = present_and_wait(surface, green,
+			presentId++, detail, sizeof(detail));
+		snprintf(log, sizeof(log), "FLIP flag %d, present %s (%s)",
+			otherFlag, mode_name(other.mode), detail);
+		result("scanout_head_other", otherFlag
+			&& other.mode == B_GPU_SURFACE_FLIPPED, log);
+		if (cover->Lock())
+			cover->Quit();
+		snooze(500000);
+
+		// a window on output 1
+		cover = cover_window(BRect(frame.left + 100, 100, frame.left + 399,
+			299), B_MODAL_ALL_WINDOW_FEEL);
+		bool coveredFlag = has_flip_flag(surface);
+		detail[0] = '\0';
+		gpu_surface_event covered = present_and_wait(surface, green,
+			presentId++, detail, sizeof(detail));
+		snprintf(log, sizeof(log), "FLIP flag %d, present %s (%s)",
+			coveredFlag, mode_name(covered.mode), detail);
+		result("scanout_head_covered", !coveredFlag
+			&& covered.mode == B_GPU_SURFACE_COMPOSITED, log);
+		if (cover->Lock())
+			cover->Quit();
+		snooze(500000);
+
+		detail[0] = '\0';
+		gpu_surface_event back = present_and_wait(surface, green,
+			presentId++, detail, sizeof(detail));
+		snprintf(log, sizeof(log), "present %s (%s)", mode_name(back.mode),
+			detail);
+		result("scanout_head_back", back.mode == B_GPU_SURFACE_FLIPPED, log);
+
+		// the whole screen: no output shows all of it
+		if (window->Lock()) {
+			BRect whole = BScreen(window).Frame();
+			window->MoveTo(whole.LeftTop());
+			window->ResizeTo(whole.Width(), whole.Height());
+			window->Unlock();
+		}
+		snooze(1000000);
+		bool wholeFlag = has_flip_flag(surface);
+		detail[0] = '\0';
+		gpu_surface_event whole = present_and_wait(surface, green,
+			presentId++, detail, sizeof(detail));
+		snprintf(log, sizeof(log), "FLIP flag %d, present %s (%s)",
+			wholeFlag, mode_name(whole.mode), detail);
+		result("scanout_head_whole", !wholeFlag
+			&& whole.mode == B_GPU_SURFACE_COMPOSITED, log);
+	}
+
+	if (surface != NULL)
+		gpu_surface_delete(surface);
+	delete_area(greenArea);
+	if (window->Lock())
+		window->Quit();
+	be_app->ShowCursor();
+	snooze(300000);
+}
+
+
 /*!	Step 3b: a full-screen surface is scanned out where the display can
 	(virtio-gpu here), and composited again as soon as anything else would
 	have to be seen. Colours as in ce-test.py's GPU_SCANOUT_*.
@@ -257,6 +419,14 @@ scanout_checks()
 	static const uint32 kSecondBlue = 0xff3050e0;
 	bool virtio = access("/dev/graphics/virtio/0", F_OK) == 0;
 	char detail[512];
+
+	screen_output_info outputs[8];
+	int32 outputCount = 0;
+	if (virtio && BPrivate::get_screen_outputs(outputs, 8, &outputCount)
+			== B_OK && outputCount > 1) {
+		scanout_head_checks(outputs, outputCount);
+		return;
+	}
 
 	BRect frame = BScreen().Frame();
 	uint32 width = frame.IntegerWidth() + 1;
