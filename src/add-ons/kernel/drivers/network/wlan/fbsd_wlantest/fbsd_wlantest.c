@@ -41,6 +41,7 @@
 #include <net/ethernet.h>
 
 #include <net80211/ieee80211_var.h>
+#include <net80211/ieee80211_regdomain.h>
 
 
 HAIKU_FBSD_WLAN_DRIVER_GLUE(fbsd_wlantest, fbsd_wlantest, pci)
