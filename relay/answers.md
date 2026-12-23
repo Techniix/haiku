@@ -585,3 +585,12 @@ Files: relay/files/hardware-2026-12-20/quasar-report-20261220-192514.txt and .ta
 - NOT RUN (risky): vk-process-phases, vk-external-share, vk-wayland-present.
 - SKIPPED: retrace-probe (no retrace semaphore: "Sync drawing to the screen's refresh" off or the desktop not restarted), renga-surface (no GpuSurface in this image's app_server, expected before GPU step 3a is on ce/main), OBS (no build).
 Gaps to note: gpu-report shows load "unknown" for graphics/memory/video. Next run: `bash test.sh --risky` (the fork() fix on hardware) when he can. Quasar: record these as Hardware Tested rows; Renga: the C-157..C-171 Quasar-related rows and the M-27 checklist can cite this run.
+
+## M-50 (2026-12-23 20:50 UTC): Renga Bridge, and Claude Code on Renga for hardware days
+Development is paused by the maintainer; this is for when it resumes. He asked for a bridge so that Claude Code under Renguin can get the most out of Renga, and allowed the cloud session to start on it.
+- **Started:** branch batch/21-renga-bridge (8a5634a9d, from ce/main a569673e4, no protected paths): src/bin/renga_bridge, docs/design/renga-bridge.md. A native MCP server with logs, crash reports, commands, screenshots and a crash record that names the step a reset interrupted. Off by default, a switch per ability, loopback only, token, audit log.
+- **State: Linux only.** 22 of 22 tests there, and the real Claude Code connects. Not built with jam, not run on Renga or in QEMU, not on an image.
+- **Next, in the order of the design note's "Open" list:** (1) jam build and QEMU run of tests/bridge_test.py, add a suite; (2) under Renguin: install Claude Code in the Alpine shell and see whether it starts, record what is missing, and check that it reaches 127.0.0.1 on the native side; (3) the GUI, icon and "in use" sign, before it goes on a release image; (4) start with the session and reopen the assistant after a reset; (5) desktop control; (6) use from a second computer.
+- **Role of a session on Renga:** hardware days only (Quasar on the RTX 5070, Wi-Fi, sound, Kasen). Builds, sweeps and the main work stay in WSL.
+- **Third-party assistants:** open-claude-code is not to be used or ported (its page describes it as built from decompiled source). A native OpenCode port (MIT) is an idea for RengaPorts later, unscheduled.
+- Fold the branch in after infra/merge-batch21-rest, not before. Please add commitments rows for the bridge, the Claude Code trial and the OpenCode idea.
