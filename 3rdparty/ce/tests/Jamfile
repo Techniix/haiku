@@ -26,6 +26,7 @@ SubInclude HAIKU_TOP 3rdparty ce tests package_priority ;
 SubInclude HAIKU_TOP 3rdparty ce tests packagefs ;
 SubInclude HAIKU_TOP 3rdparty ce tests pointer ;
 SubInclude HAIKU_TOP 3rdparty ce tests posix_compat ;
+SubInclude HAIKU_TOP 3rdparty ce tests renga_bridge ;
 SubInclude HAIKU_TOP 3rdparty ce tests renguin ;
 SubInclude HAIKU_TOP 3rdparty ce tests renguinmanager ;
 SubInclude HAIKU_TOP 3rdparty ce tests rengadoctor ;

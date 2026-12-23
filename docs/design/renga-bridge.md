@@ -1,6 +1,6 @@
 # Renga Bridge: native abilities for AI assistants
 
-Status: first part Built on Linux only (2026-12-23). Not yet compiled for or run on Renga.
+Status: first part QEMU Tested (2026-12-23). Not run on real hardware, and on no image but the harness's.
 
 ## Purpose
 
@@ -56,9 +56,14 @@ on the host, from `src/bin/renga_bridge`:
     gcc -c cjson/cJSON.c -o /tmp/cJSON.o
     g++ -std=c++17 -Wall -Wextra *.cpp /tmp/cJSON.o -lpthread -o /tmp/renga_bridge
 
+On Renga: `ce-test.py --only renga_bridge_test` (suite `renga_bridge`). It simulates the reset by removing the
+shared memory object. A real one was tried by hand on 2026-12-23: QEMU's `system_reset` during a risky step;
+after the boot `bridge_status` named that step and not the one finished before it.
+
 ## Open
 
-1. Build with jam and run the tests in QEMU; add the program to the image (`build/jam`, protected).
+1. Add the suite to `tools/renga/suite-map` (protected), run it on renga-raw, where Screenshot exists, and on
+   real hardware; add the program to the image (`build/jam`, protected).
 2. Check that a client under Renguin reaches 127.0.0.1 on the native side, and that Claude Code starts there.
 3. GUI (standing rule): a settings page with the switches, a visible sign while a client is active, an icon.
    Until it exists the program is a developer tool and stays out of release images.
