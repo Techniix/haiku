@@ -414,6 +414,26 @@ int main(void)
 	close(pipes[1]);
 	printf("ppoll\n");
 
+	// A name only Haiku's /bin has can be used, but deleting it is not
+	// passed on to Haiku's file: the Linux root's /bin has no such entry.
+	// (apk removes the old file first, so "apk add bash" failed on it.)
+	{
+		static const char* const native = "/bin/listdev";
+		struct stat before, after;
+		CHECK(stat(native, &before) == 0, "Haiku's /bin seen");
+		errno = 0;
+		CHECK(unlink(native) == -1 && errno == ENOENT, "unlink Haiku's file");
+		int bin = open("/bin", O_RDONLY | O_DIRECTORY);
+		CHECK(bin >= 0, "open /bin");
+		errno = 0;
+		CHECK(unlinkat(bin, "listdev", 0) == -1 && errno == ENOENT,
+			"unlinkat Haiku's file");
+		close(bin);
+		CHECK(stat(native, &after) == 0 && after.st_ino == before.st_ino,
+			"Haiku's file still there");
+		printf("unlink-native\n");
+	}
+
 	// system information
 	struct sysinfo info;
 	CHECK(sysinfo(&info) == 0 && info.totalram > 0 && info.mem_unit >= 1

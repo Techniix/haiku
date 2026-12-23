@@ -1119,7 +1119,13 @@ renguin_sys_unlinkat(int dirfd, uint64 path, uint64 flags)
 	renguin_scratch scratch;
 	renguin_scratch_init(&scratch);
 	status_t status;
-	uint64 hostPath = renguin_user_path(&scratch, path, 0, &status, dirfd);
+	// Deleted is what was created: a name the Linux root's directory lacks
+	// is not there, also when Haiku's directory of the same name has it.
+	// Without MAY_CREATE the path fell through to Haiku's tree, so that
+	// unlink("/bin/bash") was passed on to Haiku's own bash (EROFS), and
+	// apk, which removes the old file first, could not install one.
+	uint64 hostPath = renguin_user_path(&scratch, path,
+		RENGUIN_PATH_MAY_CREATE, &status, dirfd);
 	if (status != B_OK)
 		return renguin_encode(status);
 
