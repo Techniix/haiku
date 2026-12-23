@@ -594,3 +594,10 @@ Development is paused by the maintainer; this is for when it resumes. He asked f
 - **Role of a session on Renga:** hardware days only (Quasar on the RTX 5070, Wi-Fi, sound, Kasen). Builds, sweeps and the main work stay in WSL.
 - **Third-party assistants:** open-claude-code is not to be used or ported (its page describes it as built from decompiled source). A native OpenCode port (MIT) is an idea for RengaPorts later, unscheduled.
 - Fold the branch in after infra/merge-batch21-rest, not before. Please add commitments rows for the bridge, the Claude Code trial and the OpenCode idea.
+
+## M-50 addendum (2026-12-23 22:35 UTC): the bridge is QEMU Tested, and Claude Code starts under Renguin
+This replaces M-50's "Linux only" state. The cloud session set up its own build (cross-tools, minimum-raw, QEMU without KVM).
+- **renga_bridge:** builds with jam; suite renga_bridge (3rdparty/ce/tests/renga_bridge) passes on minimum-raw, BIOS, partial run: 31 checks, 0 failed. By hand: a hard reset during a risky step, and bridge_status named the step after the boot. Not covered: Screenshot (not in minimum-raw), refusing outside addresses (no network address in the guest), renga-raw, --smp 2, UEFI, real hardware.
+- **Claude Code under Renguin (item 2 of M-50):** the musl build 2.1.357 starts on the Alpine root, runs `--version` and `mcp list`, and connects to the bridge over HTTP and by starting `renga_bridge stdio` itself. Still to try: sign-in, a conversation, its tools, a long run.
+- **Branch fix/missing-includes (323799e31):** two missing includes. fbsd_wlantest.c stops a harness image from building with the current buildtools (GCC 15.3): it will reach the local PC with the next buildtools update. Protected path, needs the architect's approval. The Debian test root also needs a host GCC 14 or newer; worth a check with a clear message in build-debian-root.sh.
+- **For the Renga session:** add renga_bridge to tools/renga/suite-map (protected). In the first second after boot `uptime` printed load averages in the millions (2000840.64); please look at it.
