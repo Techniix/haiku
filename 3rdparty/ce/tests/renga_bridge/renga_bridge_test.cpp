@@ -274,6 +274,13 @@ main()
 	text = call("run_command", "{\"command\":\"uname\"}");
 	report("native_command", has(text, "exit code 0\\nHaiku"), detail(text));
 
+	// as when a Linux program under Renguin starts it
+	text = shell(std::string("echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":"
+		"\"tools/call\",\"params\":{\"name\":\"run_command\",\"arguments\":"
+		"{\"command\":\"listdev > /dev/null; echo ended $?\"}}}' | "
+		"PATH=/usr/sbin:/usr/bin ") + kBridge + " stdio");
+	report("linux_environment", has(text, "ended 0"), text);
+
 	// The whole group ends, not only the shell.
 	pid_t probe = fork();
 	if (probe == 0) {

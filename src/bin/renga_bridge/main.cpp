@@ -10,6 +10,7 @@
 
 
 #include <atomic>
+#include <initializer_list>
 #include <string>
 #include <thread>
 
@@ -390,6 +391,22 @@ serve_stdio()
 // #pragma mark - command line
 
 
+// Started by a Linux program under Renguin, the bridge gets that program's
+// environment. Native programs it runs need Renga's own: with the Linux PATH
+// most of them would not be found.
+static void
+use_native_environment()
+{
+#ifdef __HAIKU__
+	setenv("PATH", "/boot/home/config/non-packaged/bin:/boot/home/config/bin:"
+		"/boot/system/non-packaged/bin:/boot/system/bin:/boot/system/apps:"
+		"/boot/system/preferences", 1);
+	for (const char* name : {"LD_LIBRARY_PATH", "LD_PRELOAD", "SHELL"})
+		unsetenv(name);
+#endif
+}
+
+
 static int
 usage(FILE* out)
 {
@@ -426,6 +443,7 @@ int
 main(int argc, char** argv)
 {
 	signal(SIGPIPE, SIG_IGN);
+	use_native_environment();
 
 	std::string command = argc > 1 ? argv[1] : "";
 	std::string argument = argc > 2 ? argv[2] : "";
@@ -470,9 +488,14 @@ main(int argc, char** argv)
 			fprintf(stderr, "renga_bridge: no access token could be made\n");
 			return 1;
 		}
-		printf("Run this once where Claude Code is installed. It contains your "
-			"access token,\nso do not share it:\n\n"
-			"claude mcp add --transport http renga "
+		printf("Run one of these once where Claude Code is installed.\n\n"
+			"On this computer, in the Linux shell:\n\n"
+			"claude mcp add --scope user renga -- "
+				"/boot/system/bin/renga_bridge stdio\n\n"
+			"For a client that cannot start native programs, with "
+			"\"renga_bridge serve\" running.\nIt contains your access token, "
+			"so do not share it:\n\n"
+			"claude mcp add --scope user --transport http renga "
 			"http://127.0.0.1:%s/mcp \\\n"
 			"  --header \"Authorization: Bearer %s\"\n",
 			settings.Value("port").c_str(), read_token().c_str());
