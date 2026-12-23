@@ -1,0 +1,16 @@
+SubDir HAIKU_TOP src bin renga_bridge ;
+
+# renga_bridge (Renga): native abilities for AI assistants over the Model
+# Context Protocol. Plain POSIX, so that it also builds and is tested on the
+# build host (tests/bridge_test.py). cJSON is imported unchanged.
+SEARCH_SOURCE += [ FDirName $(SUBDIR) cjson ] ;
+
+Application renga_bridge :
+	Bridge.cpp
+	Journal.cpp
+	main.cpp
+	Support.cpp
+
+	cJSON.c
+	: $(TARGET_NETWORK_LIBS) [ TargetLibstdc++ ]
+;
