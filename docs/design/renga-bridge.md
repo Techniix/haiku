@@ -64,7 +64,11 @@ after the boot `bridge_status` named that step and not the one finished before i
 
 1. Add the suite to `tools/renga/suite-map` (protected), run it on renga-raw, where Screenshot exists, and on
    real hardware; add the program to the image (`build/jam`, protected).
-2. Check that a client under Renguin reaches 127.0.0.1 on the native side, and that Claude Code starts there.
+2. A full session of Claude Code under Renguin: sign-in, the interactive interface, its own tools, long runs.
+   Shown so far (QEMU, by hand, 2026-12-23): Anthropic's musl build of Claude Code 2.1.357 starts under
+   Renguin on the Alpine root, runs `--version` and `mcp list`, and connects to the bridge both ways: over
+   HTTP on 127.0.0.1, and by starting the native program itself (`renga_bridge stdio`). The second needs no
+   server and no token, so it is the better default.
 3. GUI (standing rule): a settings page with the switches, a visible sign while a client is active, an icon.
    Until it exists the program is a developer tool and stays out of release images.
 4. Start with the session, and reopen the assistant after a reset.
