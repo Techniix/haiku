@@ -16,7 +16,7 @@ threads||0|ok
 pthread||0|mutex 160000\ncondvar 12502500\ntimedwait ETIMEDOUT\nonce 1\nsemaphore 100\nbarrier 10\ndetached\nrobust EOWNERDEAD\nok
 signals||0|ok
 libc-signals||0|raise 2\nsigqueue 4242\nsegv 0x40\npause EINTR\nsigwait 12\npthread_kill\ncancel\naltstack\nok
-libc-fs||0|statx\nstatfs\nchmod\nutimensat\nlinks\nmkfifo\ntruncate\nsendfile\nflock\nfadvise\npoll\nselect\nppoll\nsysinfo\nok
+libc-fs||0|statx\nstatfs\nchmod\nutimensat\nlinks\nmkfifo\ntruncate\nsendfile\nflock\nfadvise\npoll\nselect\nppoll\nunlink-native\nsysinfo\nok
 libc-procfs|x|0|stat\nstatus\ncmdline\nexe\nfd\nlisting\nsystem\nrelative\nlinks\nerrors\ntasklinks\ninodes\nok
 segv||139|
 libc-syncobj||0|create\ntimeline\nsync_file\neventfd\nwait\nok
@@ -79,7 +79,7 @@ i386-ldt||0|empty\nrace\nlate\nread\nhighest\nrefused\nclear\nzero\nthread\nfork
 i386.libc|x|3|hello from libc, argc=2 x
 i386.pthread||0|mutex 160000\ncondvar 12502500\ntimedwait ETIMEDOUT\nonce 1\nsemaphore 100\nbarrier 10\ndetached\nrobust EOWNERDEAD\nok
 i386.libc-signals||0|raise 2\nsigqueue 4242\nsegv 0x40\npause EINTR\nsigwait 12\npthread_kill\ncancel\naltstack\nok
-i386.libc-fs||0|statx\nstatfs\nchmod\nutimensat\nlinks\nmkfifo\ntruncate\nsendfile\nflock\nfadvise\npoll\nselect\nppoll\nsysinfo\nok
+i386.libc-fs||0|statx\nstatfs\nchmod\nutimensat\nlinks\nmkfifo\ntruncate\nsendfile\nflock\nfadvise\npoll\nselect\nppoll\nunlink-native\nsysinfo\nok
 i386.libc-ipc||0|timer_signal\ntimer_thread\ntimer_abstime\nshm\nsem\nmsg\nok
 i386.libc-unix||0|stream\ninuse\nmissing\nnulls\nautobind\ndgram\nok
 i386.libc-wait||0|exited\nkilled\nclose_range\nok
