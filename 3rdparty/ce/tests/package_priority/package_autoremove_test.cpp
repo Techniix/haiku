@@ -28,6 +28,11 @@
 	  autoremove.removes       then "pkgman autoremove -y" removes it
 	  mark_auto.autoremove     "pkgman mark-auto cetestakeep" and
 	                           autoremove remove an explicit package
+	  busy.install_waits       an install whose commit arrives while
+	                           package_daemon handles the file events of an
+	                           earlier change waits for it, instead of
+	                           failing with "Another package operation is
+	                           already in progress."
 	  hold.lists               "pkgman hold cetestahold" lists it
 	  hold.update_kept         with -2-1 in the repository, "pkgman
 	                           update" keeps -1-1
@@ -49,6 +54,8 @@
 
 #include <string>
 #include <vector>
+
+#include <StorageDefs.h>
 
 
 #define SUITE "pkg_autoremove"
@@ -335,6 +342,25 @@ clean_up()
 }
 
 
+/*!	Installs \a name as a step the following checks depend on. A failure is
+	reported as a check of its own, with what pkgman printed, so that it isn't
+	mistaken for a fault in what the following checks look at.
+*/
+static bool
+set_up_install(const char* name, const char* version)
+{
+	std::string output;
+	int status = run(std::string("pkgman install -y -R ") + name, output);
+	bool ok = status == 0 && active(name, version);
+	if (!ok) {
+		report((std::string("setup.install_") + name).c_str(), false,
+			"exit %d, %s; %s", status, active(name, version) ? "in" : "missing",
+			excerpt(output, 600).c_str());
+	}
+	return ok;
+}
+
+
 static void
 test_autoremove()
 {
@@ -359,8 +385,8 @@ test_autoremove()
 		listed(kAutoFile, "cetestalib") ? "still listed" : "not listed",
 		excerpt(output).c_str());
 
-	run("pkgman install -y -R cetestalib2", output);
-	run("pkgman install -y -R cetestaapp2", output);
+	set_up_install("cetestalib2", "1-1");
+	set_up_install("cetestaapp2", "1-1");
 	status = run("pkgman uninstall -y cetestaapp2", output);
 	report("uninstall.keeps_explicit", status == 0
 			&& !installed("cetestaapp2") && active("cetestalib2", "1-1")
@@ -371,7 +397,7 @@ test_autoremove()
 		excerpt(output).c_str());
 
 	write_file(kSwitchFile, "on_uninstall off\n");
-	run("pkgman install -y -R cetestaapp", output);
+	set_up_install("cetestaapp", "1-1");
 	status = run("pkgman uninstall -y cetestaapp", output);
 	report("switch_off.keeps", status == 0 && !installed("cetestaapp")
 			&& active("cetestalib", "1-1") && listed(kAutoFile, "cetestalib"),
@@ -389,7 +415,7 @@ test_autoremove()
 		installed("cetestalib2") ? "kept" : "removed",
 		excerpt(output).c_str());
 
-	run("pkgman install -y -R cetestakeep", output);
+	set_up_install("cetestakeep", "1-1");
 	int markStatus = run("pkgman mark-auto cetestakeep", output);
 	status = run("pkgman autoremove -y", output);
 	report("mark_auto.autoremove", markStatus == 0 && status == 0
@@ -400,13 +426,44 @@ test_autoremove()
 }
 
 
+/*!	package_daemon handles the node monitor events of the packages directory
+	0.5 s after the last one, as a job, and refuses commits meanwhile. Many
+	package files that come and go make that job long enough for the commit
+	of an install to arrive during it. (Empty files, gone again before the
+	daemon looks, so nothing is ever activated.)
+*/
+static void
+test_busy()
+{
+	std::string output;
+	const int kFiles = 150;
+	for (int i = 0; i < kFiles; i++) {
+		char path[B_PATH_NAME_LENGTH];
+		snprintf(path, sizeof(path), "%s/cetestbusy%d-1-1-any.hpkg",
+			kSystemPackages, i);
+		write_file(path, "");
+		unlink(path);
+	}
+	// the job starts 0.5 s after the last event and takes about a second;
+	// pkgman needs less than 0.1 s to get to its commit
+	usleep(800000);
+
+	int status = run("pkgman install -y -R cetestakeep", output);
+	report("busy.install_waits", status == 0 && active("cetestakeep", "1-1"),
+		"exit %d, cetestakeep %s; %s", status,
+		active("cetestakeep", "1-1") ? "in" : "missing",
+		excerpt(output, 400).c_str());
+	run("pkgman uninstall -y cetestakeep", output);
+}
+
+
 static void
 test_hold(std::vector<std::string> files)
 {
 	std::string output;
 	std::string error;
 
-	run("pkgman install -y -R cetestahold", output);
+	set_up_install("cetestahold", "1-1");
 	int status = run("pkgman hold cetestahold", output);
 	std::string list;
 	run("pkgman hold", list);
@@ -487,6 +544,7 @@ main()
 		report("setup", false, "%s", error.c_str());
 	} else {
 		test_autoremove();
+		test_busy();
 		test_hold(files);
 	}
 

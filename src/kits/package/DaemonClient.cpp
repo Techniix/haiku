@@ -13,6 +13,7 @@
 
 #include <Directory.h>
 #include <Entry.h>
+#include <OS.h>
 #include <package/CommitTransactionResult.h>
 #include <package/InstallationLocationInfo.h>
 #include <package/PackageInfo.h>
@@ -23,6 +24,12 @@
 
 namespace BPackageKit {
 namespace BPrivate {
+
+
+// How long CommitTransaction() waits for a busy installation location, and
+// how long it pauses between two attempts.
+static const bigtime_t kBusyTimeout = 10 * 1000000LL;
+static const bigtime_t kBusyRetryInterval = 50 * 1000LL;
 
 
 BDaemonClient::BDaemonClient()
@@ -137,13 +144,30 @@ BDaemonClient::CommitTransaction(const BActivationTransaction& transaction,
 	if (error != B_OK)
 		return error;
 
-	BMessage reply;
-	fDaemonMessenger.SendMessage(&request, &reply);
-	if (reply.what != B_MESSAGE_COMMIT_TRANSACTION_REPLY)
-		return B_ERROR;
+	// The daemon refuses a commit while it has any other job for the location,
+	// and it has one shortly after every change: handling the node monitor
+	// events of the package files that were moved. So a commit soon after
+	// another one could fail although nobody else is changing packages. The
+	// daemon hasn't touched anything when it reports the location busy, and it
+	// checks the transaction's change count when it accepts the request, so
+	// asking again is safe.
+	bigtime_t timeout = system_time() + kBusyTimeout;
+	while (true) {
+		BMessage reply;
+		fDaemonMessenger.SendMessage(&request, &reply);
+		if (reply.what != B_MESSAGE_COMMIT_TRANSACTION_REPLY)
+			return B_ERROR;
 
-	// extract the result
-	return _result.ExtractFromMessage(reply);
+		// extract the result
+		error = _result.ExtractFromMessage(reply);
+		if (error != B_OK
+			|| _result.Error() != B_TRANSACTION_INSTALLATION_LOCATION_BUSY
+			|| system_time() >= timeout) {
+			return error;
+		}
+
+		snooze(kBusyRetryInterval);
+	}
 }
 
 

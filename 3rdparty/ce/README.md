@@ -1481,7 +1481,9 @@ than 256 KB of output) or runs longer than 300 s is stopped.
   the switch (`on_uninstall off` in `/boot/system/settings/
   package-autoremove`, Renga Depot's Settings) is off; `autoremove` and
   `mark-auto`; a held package stays at its version through `update` and
-  `full-sync` until `unhold`. The test removes what it made.
+  `full-sync` until `unhold`. An install that commits while package_daemon
+  handles the file events of an earlier change waits for it
+  (`busy.install_waits`). The test removes what it made.
 - **pkg_boundary** (`package_boundary_unit_test`; M-4,
   `docs/design/renga-package-boundary.md`): the Renga package boundary's
   rules against `RengaBoundary` in libpackage, with package infos built in
