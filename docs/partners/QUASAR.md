@@ -37,6 +37,18 @@ Q-1 to Q-4 need nothing from Renga.
 
 ## Maintainer direction
 
+### M-49 and M-52 (2026-12-24): kit v5 ran clean on the RTX 5070; development resumes
+
+**M-49, Hardware Tested** (his PC, image 2026.12.16-batch19-audio-preview, after a full power-off; report in the relay's `relay/files/hardware-2026-12-20/quasar-report-20261220-192514.txt` and `.tar.gz`). Default run (no `--risky`): no reset, no driver errors.
+
+- **PASS:** futex-basic, vk-binary-wait-reuse (+.immediate), vk-sync-fd, vk-map-placed, egl-threads (Zink on NVK, 10272 fps, 462273 frames), egl-threads.30fps, .pbuffer, .compression, video-accel-probe (H.264 decode queues offered), ddc-probe, display-report (DVG DGVIEW304 on HDMI-0, HDR supported, 8 bpc), gpu-report (P0, PCIe 5.0 x16, 487 of 12227 MiB), drm-node-probe (all), quasar-setup-verify (all, including Vulkan 1.4.363 through quasar-vk-check and a rendered triangle).
+- **Not run (risky):** vk-process-phases, vk-external-share, vk-wayland-present. Next run on his side: `bash test.sh --risky` (the fork() fix, R-30, on hardware) when he can.
+- **Skipped:** retrace-probe (no retrace semaphore: "Sync drawing to the screen's refresh" off, or the desktop not restarted), renga-surface (no GpuSurface in that image's app_server; it comes with GPU step 3a on ce/main), OBS (no build).
+- **Gap:** gpu-report shows load "unknown" for graphics, memory and video.
+- **Please:** record these as Hardware Tested rows. Renga's C-157 to C-171 Quasar rows and the M-27 checklist cite this run.
+
+**M-52:** development resumes after the maintainer's pause. Check your trees and build VM after the stop, run `~/renga/disk-guard.sh check` before builds (C: now has room after the disk shrink), and go on with M-45: clean GPU teardown and reset at load, R-30, the M-27 and M-36 items. The maintainer may now also write to your session directly (Remote Control); record decisions made there in your notes and the commitments.
+
 ### M-47 and M-48 (2026-12-20): WSL stopped because C: was full; disk floor; watchdog (now, before any build)
 
 On 2026-12-20 at 07:01 EST the whole WSL VM was cut off and both sessions ended. The cause was the Windows C: drive filling up: ext4.vhdx could not grow (details in relay status 2026-12-20 17:45 UTC). C: is at about 4 GB free until the maintainer compacts the virtual disk (C-175).
