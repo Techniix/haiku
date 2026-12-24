@@ -2376,23 +2376,24 @@ public:
 			message->AddInt32("mode", i);
 			menu->AddItem(new BMenuItem(labels[i], message));
 		}
-		// the label on its own line keeps the page narrow at large fonts
-		BStringView* interTouchLabel = new BStringView("interTouchLabel",
+		// the label on its own line, wrapping like the check boxes, keeps
+		// the page narrow at large fonts
+		BView* interTouchLabel = new BPrivate::WrappingNote("interTouchLabel",
 			B_TRANSLATE("Synaptics touchpads over SMBus (InterTouch):"));
 		fInterTouch = new BMenuField("interTouch", NULL, menu);
 		fInterTouch->SetToolTip(B_TRANSLATE("Automatic uses SMBus for the "
 			"touchpads known to work with it; otherwise they stay on PS/2."));
 
-		fPrecision = new BCheckBox("precisionTouchpad",
+		fPrecision = new BPrivate::WrappingCheckBox("precisionTouchpad",
 			B_TRANSLATE("Precision Touchpads over I2C"),
 			new BMessage(kMsgPrecision));
 		fPrecision->SetToolTip(B_TRANSLATE("Several fingers: two finger "
 			"scrolling and tapping. Off, the touchpad works as a mouse."));
-		fElan = new BCheckBox("elanTouchpad",
+		fElan = new BPrivate::WrappingCheckBox("elanTouchpad",
 			B_TRANSLATE("Elan I2C touchpads"), new BMessage(kMsgElan));
 		fElan->SetToolTip(B_TRANSLATE("The Elan protocol, for the touchpads "
 			"of Chromebooks and other laptops."));
-		fThinkPad = new BCheckBox("thinkpadKeys",
+		fThinkPad = new BPrivate::WrappingCheckBox("thinkpadKeys",
 			B_TRANSLATE("ThinkPad Fn keys"), new BMessage(kMsgThinkPad));
 		fThinkPad->SetToolTip(B_TRANSLATE("Volume, brightness and "
 			"microphone mute keys."));

@@ -48,6 +48,7 @@
 #include <Window.h>
 
 #include <DriverChoice.h>
+#include <ScreenFit.h>
 
 #include "LinuxKPIManage.h"
 
@@ -755,9 +756,9 @@ public:
 					ceilf(be_plain_font->StringWidth(title.String())));
 			}
 		}
-		fList->SetExplicitMinSize(BSize(400 * scale, 220));
-			// wider with the font, not taller: the page must still fit a
-			// 768-pixel screen at 200 % (the list scrolls)
+		fList->SetExplicitMinSize(BSize(400, 220));
+			// the same at every font size: the page must fit a 1024x600
+			// screen at 200 %, and the list scrolls both ways
 		fList->SetSelectionMessage(new BMessage(kMsgSelection));
 		fList->SetInvocationMessage(new BMessage(kMsgChange));
 
@@ -765,7 +766,7 @@ public:
 		// as high as its text (a read-only text view's height follows
 		// its width); weight 0 below gives the list the rest
 
-		fSummary = new BStringView("devicesSummary", "");
+		fSummary = new BPrivate::WrappingNote("devicesSummary", "");
 		fShowAll = new BCheckBox("showAllDevices",
 			B_TRANSLATE("Show all devices"), new BMessage(kMsgShowAll));
 		fChange = new BButton("changeDriver",
@@ -793,20 +794,16 @@ public:
 			.Add(new BSeparatorView(B_HORIZONTAL))
 			.Add(fList, 1.0f)
 			.Add(fDetails, 0.0f)
-			.AddGroup(B_HORIZONTAL)
-				.Add(fSummary)
-				.AddGlue()
-				.Add(fShowAll)
-			.End()
-			.AddGroup(B_HORIZONTAL)
-				.Add(fChange)
-				.Add(new BButton("linuxkpiManager", B_TRANSLATE(
+			.Add(fSummary, 0.0f)
+			.Add(fShowAll)
+			// wraps instead of making the page scroll sideways (large fonts)
+			.Add((new BPrivate::FlowRow("driverButtons"))
+				->Add(fChange)
+				->Add(new BButton("linuxkpiManager", B_TRANSLATE(
 					"Linux drivers" B_UTF8_ELLIPSIS), open))
-				.AddGlue()
-				.Add(new BButton("resetAllDrivers",
+				->Add(new BButton("resetAllDrivers",
 					B_TRANSLATE("Reset all drivers" B_UTF8_ELLIPSIS),
-					new BMessage(kMsgResetAll)))
-			.End()
+					new BMessage(kMsgResetAll))))
 			.Add(fHistoryCheck)
 			.Add(fHistoryScroll);
 		_Fill();
@@ -997,9 +994,6 @@ private:
 			item->SetField(new BStringField(driver), 3);
 			item->SetField(new BStringField(row.why.c_str()), 4);
 			fList->AddRow(item);
-			printf("ControlPanel: device %s %s (%s): %s, %s, %s\n",
-				row.location.c_str(), row.name.c_str(), row.className.c_str(),
-				driver.String(), row.why.c_str(), light_name(row.light));
 		}
 		BString summary;
 		summary.SetToFormat(B_TRANSLATE("%" B_PRId32 " of %" B_PRIuSIZE
@@ -1105,7 +1099,7 @@ private:
 
 	BColumnListView*		fList;
 	BTextView*				fDetails;
-	BStringView*			fSummary;
+	BPrivate::WrappingNote*	fSummary;
 	BCheckBox*				fShowAll;
 	BButton*				fChange;
 	BCheckBox*				fHistoryCheck;
