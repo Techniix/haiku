@@ -473,9 +473,13 @@ TBarWindow::SetLocation(BMessage* message)
 	deskbar_location location;
 	bool expand, mini;
 	if (message->FindInt32("location", (int32*)&location) == B_OK
-		&& message->FindBool("expand", &expand) == B_OK
-		&& message->FindBool("mini", &mini) == B_OK)
+		&& message->FindBool("expand", &expand) == B_OK) {
+		// BDeskbar::SetLocation() has no "mini": a corner keeps the state
+		// it has, and from an edge it gets the full Deskbar
+		if (message->FindBool("mini", &mini) != B_OK)
+			mini = !fBarView->Vertical() && fBarView->MiniState();
 		SetDeskbarLocation(location, expand, mini);
+	}
 }
 
 
