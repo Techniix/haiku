@@ -16,9 +16,9 @@
 	This program records a physical audio input with BMediaRecorder and
 	stalls its hook once, for 120 ms, as such a write would. (In QEMU only
 	the second virtio sound card's input is fed, so it takes the first
-	input that delivers buffers.) The buffers'
-	start times then show any lost one as a gap. With the pool covering
-	200 ms nothing may be lost.
+	input that delivers buffers.) The buffers recorded meanwhile must all be
+	waiting when the hook returns: with the pool covering 200 ms there is
+	room for them, a pool of two has none.
 */
 
 
@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
 #include <vector>
 
 #include <AudioStreamControl.h>
@@ -64,6 +65,8 @@ report(const char* name, bool pass, const char* format, ...)
 struct Recording {
 	std::vector<bigtime_t>	starts;
 	bigtime_t				firstCall;
+	bigtime_t				stallEnd;
+	int32					waiting;
 	bool					stalled;
 };
 
@@ -78,10 +81,14 @@ record_buffer(void* cookie, bigtime_t timestamp, void*, size_t,
 	bigtime_t now = system_time();
 	if (recording->firstCall == 0)
 		recording->firstCall = now;
+	// the ones that waited come at once, new ones a period (21 ms) apart
+	if (recording->stalled && now - recording->stallEnd < 10000)
+		recording->waiting++;
 	// once the recording runs steadily: a write that blocks
 	if (!recording->stalled && now - recording->firstCall > 500000) {
 		recording->stalled = true;
 		snooze(kStall);
+		recording->stallEnd = system_time();
 	}
 }
 
@@ -93,6 +100,8 @@ record_once(const media_node& node, Recording& recording,
 {
 	recording.starts.clear();
 	recording.firstCall = 0;
+	recording.stallEnd = 0;
+	recording.waiting = 0;
 	recording.stalled = false;
 
 	BMediaRoster* roster = BMediaRoster::Roster();
@@ -137,6 +146,8 @@ main()
 	media_format format;
 	status_t status = B_ENTRY_NOT_FOUND;
 	BString used;
+	media_node usedNode;
+	bool haveNode = false;
 	// The nodes are still coming up just after media_server starts: up to
 	// three rounds over the inputs.
 	for (int round = 0; round < 3 && recording.starts.size() <= 10;
@@ -166,7 +177,11 @@ main()
 				continue;
 			status = record_once(node, recording, format);
 			used = infos[i].name;
-			roster->ReleaseNode(node);
+			if (status == B_OK && recording.starts.size() > 10) {
+				usedNode = node;
+				haveNode = true;
+			} else
+				roster->ReleaseNode(node);
 		}
 	}
 	report("recorded", status == B_OK && recording.starts.size() > 10,
@@ -180,22 +195,28 @@ main()
 	bigtime_t duration = raw.frame_rate > 0
 		? (bigtime_t)(frames * 1000000 / raw.frame_rate) : 0;
 
-	// a lost buffer leaves a gap of two periods or more between the start
-	// times of the ones on either side
-	int32 lost = 0;
-	bigtime_t largest = 0;
-	for (size_t i = 1; duration > 0 && i < recording.starts.size(); i++) {
-		bigtime_t gap = recording.starts[i] - recording.starts[i - 1];
-		largest = gap > largest ? gap : largest;
-		if (gap > duration * 3 / 2)
-			lost += (int32)((gap + duration / 2) / duration) - 1;
+	// The buffers recorded during the stall have to wait for the hook, all of
+	// them: one that finds no free buffer in the pool is lost. (Their start
+	// times cannot show it: in QEMU they shift by more than a period without
+	// any stall.) The host can hold up the emulated card during the stall, so
+	// that fewer are recorded; three tries. A pool that is too small holds
+	// too few in every one.
+	int32 expected = duration > 0 ? (int32)(kStall / duration) - 1 : 0;
+	int32 best = recording.waiting;
+	int tries = 1;
+	for (; tries < 3 && best < expected && status == B_OK; tries++) {
+		if (record_once(usedNode, recording, format) != B_OK)
+			break;
+		best = std::max(best, recording.waiting);
 	}
 	report("stall_loses_nothing", duration > 0 && recording.stalled
-			&& lost == 0,
-		"the hook stalled %s for %d ms; %d buffers of %.1f ms, %d lost "
-		"(largest gap %.1f ms)", recording.stalled ? "once" : "never",
-		(int)(kStall / 1000), (int)recording.starts.size(),
-		duration / 1000.0, (int)lost, largest / 1000.0);
+			&& best >= expected,
+		"the hook stalled %s for %d ms; %d buffers of %.1f ms had waited "
+		"(want at least %d), %d tries", recording.stalled ? "once" : "never",
+		(int)(kStall / 1000), (int)best, duration / 1000.0, (int)expected,
+		tries);
+	if (haveNode)
+		roster->ReleaseNode(usedNode);
 
 	printf("CE-SUITE " SUITE " DONE failures=%d\n", sFailures);
 	fflush(stdout);

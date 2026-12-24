@@ -312,6 +312,23 @@ main()
 
 	BApplication app("application/x-vnd.Renga-desktop-perf-test");
 
+	// The renga-* images' first-login phase has no Deskbar and no Tracker:
+	// they are started here and quit again at the end, as deskbar_test does.
+	bool startedDeskbar = false;
+	bool startedTracker = false;
+	if (be_roster->IsRunning("application/x-vnd.Haiku-FirstBootPrompt")) {
+		if (!be_roster->IsRunning("application/x-vnd.Be-TRAK")) {
+			startedTracker = true;
+			be_roster->Launch("application/x-vnd.Be-TRAK");
+		}
+		if (!be_roster->IsRunning("application/x-vnd.Be-TSKB")) {
+			startedDeskbar = true;
+			be_roster->Launch("application/x-vnd.Be-TSKB");
+		}
+		printf("CE-INFO desktop_perf: first login; started Deskbar %d, "
+			"Tracker %d\n", startedDeskbar, startedTracker);
+	}
+
 	// 1. The desktop is up and quiet.
 	bigtime_t deadline = system_time() + kQuietWait;
 	bool ready = false;
@@ -434,6 +451,19 @@ main()
 		loadMove.p50, loadMove.p95, cpus * 2, idleDraw.p50, idleDraw.p95,
 		loadDraw.p50, loadDraw.p95, idleMove.count, idleDraw.count,
 		loadMove.count, loadDraw.count, kSamples);
+
+	if (startedDeskbar)
+		BMessenger("application/x-vnd.Be-TSKB").SendMessage(B_QUIT_REQUESTED);
+	if (startedTracker)
+		BMessenger("application/x-vnd.Be-TRAK").SendMessage(B_QUIT_REQUESTED);
+	for (int i = 0; i < 40
+			&& ((startedDeskbar
+					&& be_roster->IsRunning("application/x-vnd.Be-TSKB"))
+				|| (startedTracker
+					&& be_roster->IsRunning("application/x-vnd.Be-TRAK")));
+			i++) {
+		snooze(250000);
+	}
 
 	printf("CE-SUITE %s DONE failures=%d\n", SUITE, sFailures);
 	return sFailures == 0 ? 0 : 1;
