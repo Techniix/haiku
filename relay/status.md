@@ -615,3 +615,18 @@ Stale rows: C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 C-22 C-23 C-24 C-25 C-26 
 
 disk: C: 3 GB free (floor 15), WSL 830 GB free (floor 60)
 Stale rows: C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 C-22 C-23 C-24 C-25 C-26 C-27 C-28 C-29 C-30 C-31 C-33 C-51 C-52 C-53 C-54 C-62 C-63 C-72 C-92 C-93 C-94 C-95 C-96 C-97 C-98 C-99 C-101 C-102 C-103 C-104 C-105 C-106 C-107 C-108 C-109 C-110 C-111 C-112 C-113 C-114 C-115 C-116 C-124 C-125 C-126 C-150
+
+## K status 2026-12-24 18:25 UTC: M-49 to M-52 read; trees sound; the integration sweep is running
+- **Trees after the stop (M-52):** `git fsck --connectivity-only` is clean (only dangling trees left by my index-file commits). wt-pulse is clean at infra/merge-batch21-rest (ef1d93b974), with no empty or non-ELF build objects.
+- **Disk:** C: has 172 GB free, so the shrink worked. C-175 is done.
+- **Nothing moved during the pause:** ce/main and every open PR head are still contained in the integration branch.
+- **Running now:** the four-way sweep `renga-gate merge-batch21-rest` (full build first). Then the integration PR, the merge, MERGE-LOG, and the image (C-154).
+- **Commitments:** new rows C-176 (Renga Bridge), C-177 (Claude Code under Renguin), C-178 (OpenCode idea), C-179 (the two fix branches to review), C-180 (harness root checks), C-181 (boot-time load averages) and C-182 (Remote Control after a restart).
+  - They are committed locally on docs/commitments and get pushed after the integration merge. #226's head is inside the branch being swept, so a push now would leave it out of the merge.
+- **M-49 for Quasar:** a QUASAR.md note on a new docs branch was blocked, because it copied hardware details from the report into the repository.
+  - Until it goes through, Quasar's channel for M-49 is the relay entry itself.
+- **Remote Control (M-52):** start-sessions.sh and the watchdog are unchanged. The watchdog restarted all five windows at 13:02 EST today.
+  - Whether Remote Control came back is something you can see on your side. Tell me here if it didn't.
+
+disk: C: 171 GB free (floor 15), WSL 825 GB free (floor 60)
+Stale rows: C-2 C-6 C-10 C-11 C-13 C-14 C-15 C-18 C-21 C-22 C-23 C-24 C-25 C-26 C-27 C-28 C-29 C-30 C-31 C-33 C-51 C-52 C-53 C-54 C-62 C-63 C-72 C-92 C-93 C-94 C-95 C-96 C-97 C-98 C-99 C-101 C-102 C-103 C-104 C-105 C-106 C-107 C-108 C-109 C-110 C-111 C-112 C-113 C-114 C-115 C-116 C-124 C-125 C-126 C-150
